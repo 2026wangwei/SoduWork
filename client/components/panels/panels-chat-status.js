@@ -565,11 +565,12 @@
         notices.push(current.snap.artifactCaptureWarning || '部分成果尚未保存到会话档案，请保留原工作目录');
       if (notices.length) {
         let action = '';
-        if (newChatLabel) action = '<button type="button" data-new-chat-from-history>' + escape(tx(newChatLabel)) + '</button>';
-        else if (reopen) action = '<button type="button" data-session-retry>' + escape(tx('重新打开会话')) + '</button>';
+        const label = text => global.SoduWorkI18n?.html?.(text, text) || escape(tx(text));
+        if (newChatLabel) action = '<button type="button" data-new-chat-from-history>' + label(newChatLabel) + '</button>';
+        else if (reopen) action = '<button type="button" data-session-retry>' + label('重新打开会话') + '</button>';
         return '<div data-chat-node="runtime-status" class="nstatus show"><span class="nstatus-copy' +
           (newChatLabel || reopen || reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL' ? ' nstatus-history-reason' : '') + '">' +
-          notices.map(note => escape(tx(note))).join('<br>') + '</span>' + action + '</div>';
+          notices.map(label).join('<br>') + '</span>' + action + '</div>';
       }
       if (!current.pending && waiting(current.snap)) return '<div data-chat-node="runtime-status" class="nstatus show">' +
         '<span class="nstatus-copy">' + escape(work(current.snap, '', current.ref)) + '</span></div>';

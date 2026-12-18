@@ -584,8 +584,16 @@
       destination.dataset.workCardVersion = version;
       const row = document.createElement('article'); row.className = 'cp-card nchat-work-record';
       const prompt = document.createElement('p'); prompt.className = 'nchat-work-prompt';
-      prompt.textContent = (record.actionId === 'work.automation.create' ? '【自动化】：' : '【需求】：') + record.prompt;
-      const title = document.createElement('strong'); title.textContent = record.state.receipt?.title || record.state.draft?.title || record.state.proposal?.title || record.prompt || '工作记录';
+      const prefix = document.createElement('span');
+      prefix.textContent = record.actionId === 'work.automation.create' ? '【自动化】：' : '【需求】：';
+      const content = document.createElement('span');
+      content.dataset.userContent = '';
+      content.textContent = record.prompt;
+      prompt.append(prefix, content);
+      const title = document.createElement('strong');
+      const savedTitle = record.state.receipt?.title || record.state.draft?.title || record.state.proposal?.title || record.prompt;
+      if (savedTitle) title.dataset.userContent = '';
+      title.textContent = savedTitle || '工作记录';
       const status = document.createElement('span');
       status.textContent = record.seed.source==='web-app' && record.state.phase==='loading'?'正在整理计划…':({succeeded:record.state.receipt?.enabled === false ? '已停用' : '已创建', cancelled:'已取消', submitting:'正在保存', loading:'待完善', error:'需要处理'})[record.state.phase] || '草稿 · 尚未创建';
       const open = document.createElement('button'); open.type = 'button'; open.className = 'cp-ghost';
@@ -593,7 +601,7 @@
       if (record.sharedOnDevice) {
         if (record.state.phase === 'submitting') status.textContent = '上次提交尚未确认';
         if (record.state.draft?.note && record.state.draft.note !== record.prompt)
-          prompt.textContent += '\n' + record.state.draft.note;
+          content.textContent += '\n' + record.state.draft.note;
         open.textContent = sharedRequirementId(record) ? '查看需求' : '复制到新对话';
       }
       open.onclick = () => { void activate(record).catch(error => tell(error.message)); };

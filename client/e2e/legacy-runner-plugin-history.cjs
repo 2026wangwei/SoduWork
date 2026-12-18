@@ -137,7 +137,23 @@ async function verifyDelayedJournal(chat) {
     assert.equal(await visibleRetries(), 1);
     assert.equal(await js('document.querySelector("#nchatInput").value'), followup);
     assert.equal((await rendered()).disabled, false);
-    assert.equal(await js('document.querySelector("#nchatInput").placeholder'), '发送后将在新对话中继续…');
+    for (const locale of attempt ? ['ja-JP', 'ko-KR', 'zh-CN'] : ['zh-CN', 'en-US']) {
+      const view = await js(`(() => {
+        const i18n = SoduWorkI18n;
+        i18n.setLocale('${locale}', { persist: false, broadcast: false });
+        const input = document.querySelector('#nchatInput');
+        return { draft: input.value, id: NativeChat.sessionInfo().sessionId, placeholder: input.placeholder,
+          retry: document.querySelector('.nstatus.show [data-session-retry]').innerText,
+          notice: document.querySelector('.nstatus.show .nstatus-copy').innerText,
+          expected: ['发送后将在新对话中继续…', '重新打开会话', '原记录已保留。发送后将在新对话中继续，不会自动重试之前的操作。']
+            .map(text => i18n.translateText(text)) };
+      })()`);
+      assert.equal(view.id, chat.id);
+      assert.equal(view.draft, followup);
+      assert.equal(view.placeholder, view.expected[0], locale + ' placeholder');
+      assert.equal(view.retry, view.expected[1], locale + ' retry');
+      assert.ok(view.notice.includes(view.expected[2]), locale + ' notice: ' + view.notice);
+    }
     const fork = await js('soduWorkAPI.conversationSession.newChatWorkdir(NativeChat.sessionInfo().ref, true)');
     assert.equal(fork.ok, true, fork.reason);
     assert.ok(fork.contextPrompt.includes(chat.answer));
@@ -197,6 +213,9 @@ async function main() {
     : electron.net.fetch(req.url, { bypassCustomProtocolHandlers: true }));
   win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_req, done) => done({ cancel: true }));
   await win.loadURL(origin);
+  const read = file => fs.readFileSync(path.join(client, file), 'utf8');
+  for (const file of JSON.parse(read('core/locales/manifest.json'))) await js(read('core/locales/' + file));
+  for (const file of ['core/i18n-dom.js', 'core/i18n.js']) await js(read(file) + '\nvoid 0;');
   await js('SoduWorkAPI.myModels=async()=>({usable:[{name:"fixture",label:"Fixture"}]});void 0');
   for (const chat of matches) {
     const before = admissions.length;

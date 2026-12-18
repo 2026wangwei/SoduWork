@@ -145,6 +145,11 @@ if (typeof electron === 'string') {
     fs.writeFileSync(path.join(out,'restored-cards.png'),(await win.webContents.capturePage()).toPNG());
     const projection = await sharedCards(a, Object.values(persisted[a]));
     await win.loadFile(page); await boot();
+    // Business text can match an existing UI label and must not be translated.
+    projection.cards.find(card => card.actionId === 'work.requirement.create').state.receipt.title = '查看需求';
+    const read = file => fs.readFileSync(path.join(client, file), 'utf8');
+    for (const file of JSON.parse(read('core/locales/manifest.json'))) await js(read('core/locales/' + file));
+    for (const file of ['core/i18n-dom.js', 'core/i18n.js']) await js(read(file) + '\nvoid 0;');
     await js(`(async () => {
       authScope='bob';
       const read=native.workCards;
@@ -157,6 +162,22 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelectorAll(".nchat-work-record").length'),2);
     assert.equal(await js('document.querySelectorAll("#cpCreate,#wazForm,.cp-ok,.waz-saved").length'),0);
     assert.equal(await js('viewed.length + drafts.length'),0);
+    for (const locale of ['en-US', 'ja-JP', 'ko-KR', 'zh-CN']) {
+      const view = await js(`(() => {
+        const i18n = SoduWorkI18n;
+        i18n.setLocale('${locale}', { persist: false, broadcast: false });
+        const records = [...document.querySelectorAll('.nchat-work-record')];
+        return { actions: records.map(node => node.querySelector('button').textContent).sort(),
+          expected: ['查看需求', '复制到新对话'].map(text => i18n.translateText(text)).sort(),
+          prefixes: records.map(node => node.querySelector('.nchat-work-prompt').firstChild.textContent).sort(),
+          expectedPrefixes: ['【需求】：', '【自动化】：'].map(text => i18n.translateText(text)).sort(),
+          titles: records.map(node => node.querySelector('strong').textContent) };
+      })()`);
+      assert.deepEqual(view.actions, view.expected, locale);
+      assert.deepEqual(view.prefixes, view.expectedPrefixes, locale);
+      if (locale !== 'zh-CN') assert.ok(view.actions.every(action => !['查看需求', '复制到新对话'].includes(action)));
+      assert.ok(view.titles.includes('查看需求'), locale + ' original title');
+    }
     const receipt = projection.cards.find(card => card.actionId === 'work.requirement.create').state.receipt;
     await js(`for (const button of document.querySelectorAll('.nchat-work-record button')) { button.focus(); button.click(); } void 0;`);
     assert.deepEqual(await js('viewed'),[['bob',receipt.id]]);

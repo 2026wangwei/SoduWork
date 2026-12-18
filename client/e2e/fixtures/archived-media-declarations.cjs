@@ -157,6 +157,10 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     await until(() => js('document.querySelector(".ncw-image img")?.naturalWidth===321'), 'original scroll opens with its original bytes');
   }
   async function checkHarp() {
+    // Previews load near the viewport. Visit the damaged image before checking its decode error.
+    await until(() => js('!!document.querySelectorAll("#nchatList .nmsg.ai")[2]?.querySelector("[data-output-image]")'),
+      'damaged image card');
+    await js('document.querySelectorAll("#nchatList .nmsg.ai")[2].querySelector("[data-output-image]").scrollIntoView({block:"center"})');
     let state;
     try {
       await until(async () => {

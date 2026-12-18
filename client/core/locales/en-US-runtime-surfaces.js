@@ -2,6 +2,13 @@
   const messages = {
     "暂时无法读取历史正文。发送后将在新对话中继续，仅使用当前输入。": "The transcript is unavailable. Sending will start a new chat with only your current message.",
     "原记录已保留。发送后将在新对话中继续，不会自动重试之前的操作。": "Your history is saved. Sending will start a new chat without automatically retrying previous actions.",
+    "【需求】：": "Issue · ",
+    "【自动化】：": "Automation · ",
+    "草稿 · 尚未创建": "Draft · Not created yet",
+    "工作记录": "Work record",
+    "查看记录": "View record",
+    "正在保存": "Saving",
+    "正在整理计划…": "Preparing the plan…",
     "查看需求": "View issue",
     "复制到新对话": "Copy to new chat",
     "上次提交尚未确认": "Previous submission unconfirmed",
