@@ -56,6 +56,7 @@ from .agent_setup_runtime import (
     _codex_native_spec,  # noqa: F401  re-exported for smoke_acp_team_admin
     _codex_native_version,
     _short,
+    bundled_pi_issue,
 )
 from .agent_version_probe import probe as _cached_version_probe
 from .cli_account_auth import probe as _account_auth_probe
@@ -288,6 +289,8 @@ def _install_commands(key: str, node: str) -> _InstallCommands:
 
 
 def _runtime_issue(key: str, *, package_version: str | None = None, native_probe=None) -> str:
+    if key == "pi":
+        return bundled_pi_issue()
     if _verified_version(key):
         if package_version is None:
             package_version = _pkg_version((_SPECS.get(key) or {}).get("pkg", ""))
@@ -982,6 +985,16 @@ def can_uninstall(key: str) -> bool:
     return key in _SPECS and key != "pi" and spec.get("installer") != "manual" and not is_bundled(key)
 
 
+def _check_bundled_pi(jid: str) -> None:
+    issue = bundled_pi_issue(refresh=True)
+    if issue:
+        _done(jid, False, issue, 2)
+        return
+    version = _version_of("pi")[0]
+    label = f"Pi {version}" if version else "Pi"
+    _done(jid, True, f"内置 {label} 启动检查通过。升级 SoduWork 时会一起升级。")
+
+
 def start_install(key: str, action: str, *, owner_id: str = "", repair: bool = False) -> str:
     """Start an explicit lifecycle or account-login job and return its polling ID."""
     if key not in _SPECS:
@@ -1016,14 +1029,7 @@ def start_install(key: str, action: str, *, owner_id: str = "", repair: bool = F
         _spawn(jid, _run_codex_login)
         return jid
     if is_bundled(key):
-        version = _version_of(key)[0]
-        name = str((_PROFILES.get(key) or {}).get("name") or key)
-        if action == "uninstall":
-            _done(jid, False, name + " 是 SoduWork 内置组件，不能单独卸载。")
-        else:
-            label = f"{name} {version}" if version else name
-            _done(jid, True, f"{label} 已随 SoduWork 内置；"
-                  "无需单独安装，升级 SoduWork 时会一起升级。")
+        _spawn(jid, _check_bundled_pi)
         return jid
     spec = _SPECS.get(key) or {}
     if acp_native_packages.asset_for(spec) or (spec.get("nativeRelease") and action == "uninstall"):

@@ -46,15 +46,16 @@ def _key(executable: str, args: list[str], files: Iterable[str]) -> tuple:
 
 
 def probe(executable: str, args: list[str], *, run: Callable,
-          files: Iterable[str] = (), timeout: int = 15) -> str:
-    """Coalesce concurrent checks; retry failures on the next independent call."""
+          files: Iterable[str] = (), timeout: int = 15, ttl: float = TTL_SECONDS,
+          refresh: bool = False, failure_ttl: float = 0) -> str:
+    """Coalesce concurrent checks; retry failures immediately by default."""
     if not executable:
         return ""
     files = tuple(files)
     key = _key(executable, args, files)
     with _lock:
         cached = _values.get(key)
-        if cached and cached[0] > time.monotonic():
+        if not refresh and cached and cached[0] > time.monotonic():
             return cached[1]
         _values.pop(key, None)
         future = _pending.get(key)
@@ -69,7 +70,9 @@ def probe(executable: str, args: list[str], *, run: Callable,
     unchanged = False
     try:
         value = str(run(executable, list(args), timeout=timeout) or "").strip()
-        unchanged = bool(value) and key == _key(executable, args, files)
+        if not value:
+            ttl = failure_ttl
+        unchanged = ttl > 0 and key == _key(executable, args, files)
     except Exception:
         # Match the underlying bounded version helper's empty failure result.
         # Waiting callers are released and the next call can immediately retry.
@@ -77,7 +80,7 @@ def probe(executable: str, args: list[str], *, run: Callable,
     finally:
         with _lock:
             if unchanged:
-                _values[key] = (time.monotonic() + TTL_SECONDS, value)
+                _values[key] = (time.monotonic() + ttl, value)
                 while len(_values) > MAX_ENTRIES:
                     _values.pop(next(iter(_values)))
             future.set_result(value)
