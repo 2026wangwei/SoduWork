@@ -337,7 +337,7 @@ Hub 模型拒绝错误通过 JSON、SSE 和原生会话摘要保留不透明的 
 
 首次体验推荐根目录的 `sh start.sh --desktop`。根目录启动器在专用 `venv/` 中安装 Hub 和 Runner 依赖，并明确将生成的桌面副本绑定到同一 Python 解释器。独立开发时保持 Hub 运行，在 `client/` 安装依赖 `npm ci` 后执行 `npm start`，三种桌面系统共用这一入口；请激活 `../hub-backend/.venv`，在 `client/` 执行 `python -m pip install -r ../hub-backend/requirements-runner.txt -r ../hub-backend/requirements-image.txt`。桌面端通过 Pillow 校验生成的图片后再写入成果。两种方式都执行当前后端源码，不要手工复制旧发行版 Runner 代替当前源码。
 
-登录并完成首次设置后，使用 SoduWork 默认主题、未选择过视觉风格且未主动关闭动画的用户会看到一次流光引导。每份本地配置按 Hub 和账号分别记录。源码调试时，先退出桌面端并停止已有的根目录启动会话，再在仓库根目录执行 `sh start.sh --desktop --preview-flow`（macOS 或 Linux）或 `.\start.cmd --desktop --preview-flow`（Windows PowerShell）。独立开发且 Hub 已运行时，可在 `client/` 下执行 `npm start -- --preview-flow`。调试重播会忽略并保留原有的引导记录，手动选择仍会保存。
+登录并完成首次设置后，本次流光更新会按本地配置、Hub 和账号展示一次引导。默认保留原主题的流光，原主题不可用时回退到 SoduWork。切换工作台页面会收起引导并保留当前主题的流光。点击「取消」会保存极简风格。原有动画偏好不变。源码调试时，先退出桌面端并停止已有的根目录启动会话，再在仓库根目录执行 `sh start.sh --desktop --preview-flow`（macOS 或 Linux）或 `.\start.cmd --desktop --preview-flow`（Windows PowerShell）。独立开发且 Hub 已运行时，可在 `client/` 下执行 `npm start -- --preview-flow`。调试重播会忽略并保留原有的引导记录，手动选择仍会保存。
 
 `npm test` 运行客户端的单元和契约检查。`npm run check:layout` 检查源码与生成目录的边界。`e2e/` 脚本应按文件声明选择隔离夹具或真实服务：隔离界面通过不等于真实模型、用户账号或线上交付验证通过。
 

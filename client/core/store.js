@@ -697,6 +697,7 @@ SoduWorkStoreLifecycle.install(Store,{
     else if(typeof applyTheme==='function')applyTheme();
     if(typeof applyRemind==='function')applyRemind();
     if(patch.uiScale&&typeof applyScale==='function')applyScale(patch.uiScale);
+    if(patch.ganttDensity) window.RequirementsBoard?.syncGanttDensity();
     if(!skinChanged){if(typeof render==='function')render();if(typeof updatePet==='function')updatePet();}
   },
   syncBindings:()=>{tasks=Store.tasks;cfg=Store.cfg;},
