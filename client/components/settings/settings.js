@@ -62,12 +62,11 @@ function _syncLocaleSelect(value) {
   if (root) globalThis.ForwardSelect?.enhance?.(root);
 }
 
-/* Window scale (--ui-scale) and font scale (--font-scale) are independent preferences.
-   Apply font tokens in both windows without changing the window's footprint. */
+/* Desktop widgets and text scale independently without resizing windows. */
 function applyScale(v) {
   const s = { small: 0.85, medium: 1, large: 1.22 }[v || cfg.uiScale || 'medium'] || 1;
   document.documentElement.style.setProperty('--ui-scale', s);
-  /* After scaling, clamp the pet and reposition task views and the sidebar when those desktop-only components exist. */
+  /* Keep the resized pet and dock on screen. */
   if (typeof restorePetPos === 'function') restorePetPos();
   if (typeof _syncSidebar === 'function') _syncSidebar();
 }
@@ -266,7 +265,7 @@ function applyTitlebarMotion() {
 function _bindSettingsEvents() {
   _bindAppSeg('visualStyleSeg', 'style', value => {
     cfg.visualStyle = value;
-    applyTitlebarMotion();
+    globalThis.SkinFlow?.styleChosen();
     saveCfg();
   });
   document.getElementById('titlebarMotion')?.addEventListener('change', event => {
@@ -508,7 +507,7 @@ function _initSettings() {
   _bindSettingsEvents();
   _bindClientUpdateStatus();
   applyTitlebarMotion();
-  applyScale();        /* 应用保存的任务视图大小 */
+  applyScale();        /* 应用保存的桌面组件大小 */
   applyFontScale();    /* 字体大小是独立一档（用户定） */
   applyPetVisible();   /* 桌宠显隐（设置项） */
   // Late saved preferences must refresh the originating renderer as well as

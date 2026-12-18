@@ -140,16 +140,29 @@ async function verifyFlowLaunch() {
     features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }]
   });
   const guide = "!!document.querySelector('.skin-flow-guide:not([hidden])')";
-  const marker = "localStorage.getItem('soduwork.skin-flow.v1:' + JSON.stringify(['fixture', 'launch']))";
+  const openPlugins = async () => {
+    await js("document.querySelector('[data-rail-view=skills]').click()");
+    await until(() => js("document.documentElement.dataset.workspaceView === 'skills'"), 'open plugins');
+    assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false, 'no guide over plugins');
+    assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), true);
+    assert.equal(await js("JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')).visualStyle"), 'flow');
+  };
+  const marker = "localStorage.getItem('soduwork.skin-flow.v2:' + JSON.stringify(['fixture', 'launch']))";
   async function launch(previewFlow, limited, setup = '') {
     await win.loadFile(path.join(client, 'desk.html'), { query: { panel: 'workspace' } });
     win.webContents.send('workspace-motion-state', { active: true, limited, previewFlow });
     await js(`SoduWorkAPI.hubBase=()=> 'fixture'; ${setup}
       dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'launch'}}}));`);
   }
-  await launch(true, false, "cfg.visualStyle='minimal';");
+  await launch(true, false, "cfg.visualStyle='minimal'; cfg._lastSkinId='jade-orb';");
   await until(() => js(guide), 'forced preview with explicit style', 300);
+  assert.equal(await js('document.documentElement.dataset.flowSkin'), 'jade-orb');
   assert.equal(await js(marker), null, 'preview does not consume the first look');
+  assert.equal(await js('cfg.visualStyle'), 'minimal');
+  await js(`const appearanceButton = document.querySelector('.skin-flow-guide button[aria-label] svg').parentElement;
+    appearanceButton.focus(); appearanceButton.click();`);
+  await until(() => js("document.documentElement.dataset.workspaceView === 'skin'"), 'guide opens appearance');
+  assert.equal(await js(guide), false);
   assert.equal(await js('cfg.visualStyle'), 'minimal');
   await launch(false, true);
   await until(() => js("!!document.querySelector('.skin-flow-guide[hidden]')"), 'first look starts');
@@ -160,15 +173,54 @@ async function verifyFlowLaunch() {
   await until(() => js(guide), 'static first look with limited GPU', 300);
   assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), false);
   assert.equal(await js(marker), '1');
-  await launch(true, false);
+  win.webContents.send('workspace-motion-state', { active:false, limited:false });
+  await until(() => js("document.documentElement.hasAttribute('data-flow-paused')"), 'workspace paused');
+  win.webContents.send('workspace-motion-state', { active:true, limited:false });
+  await until(() => js("!document.documentElement.hasAttribute('data-flow-paused')"), 'workspace resumed');
+  assert.equal(await js(guide), true, 'prompt survives focus changes');
+  await openPlugins();
+  await launch(true, false, "cfg._lastSkinId='bear-vivid'; cfg.visualStyle='minimal'; saveCfg();");
   await until(() => js(guide), 'forced preview after normal first look', 300);
   assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), true);
-  await launch(false, false, "cfg._lastSkinId='jade-orb'; localStorage.removeItem('soduwork.skin-flow.v1:' + JSON.stringify(['fixture','launch']));");
-  await until(() => js(marker), 'non-default skin skips introduction');
+  await openPlugins();
+  assert.equal(await js('document.documentElement.dataset.flowSkin'), 'bear-vivid');
+  await js("document.querySelector('[data-rail-view=create]').click()");
+  await delay(1200);
+  assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false, 'no replay on return');
+  const reset = "localStorage.removeItem('soduwork.skin-flow.v2:' + JSON.stringify(['fixture','launch']));";
+  await launch(false, false, reset + "cfg.visualStyle='minimal'; saveCfg();");
+  await until(() => js("!!document.querySelector('.skin-flow-guide[hidden]')"), 'ribbon before prompt');
+  await openPlugins();
+  assert.equal(await js(marker), '1', 'leaving before the prompt completes the guide');
+  await launch(false, false, "cfg.visualStyle='minimal'; saveCfg();");
+  await js("document.querySelector('[data-rail-view=skills]').click()");
+  await until(() => js("document.documentElement.dataset.workspaceView === 'skills'"), 'quick return to plugins');
+  await delay(1100);
+  assert.equal(await js('cfg.visualStyle'), 'minimal', 'navigation respects a previously completed choice');
   assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false);
-  assert.equal(await js('currentSkinId()'), 'jade-orb');
+  await launch(false, false, reset + `
+    localStorage.setItem('soduwork.skin-flow.v1:' + JSON.stringify(['fixture','launch']), '1');
+    cfg._lastSkinId='jade-orb'; cfg.visualStyle='minimal'; cfg.titlebarMotion=false;`);
+  await until(() => js(guide), 'existing skin gets its own guide after upgrade', 300);
+  assert.equal(await js('document.documentElement.dataset.flowSkin'), 'jade-orb');
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), false);
+  assert.equal(await js('cfg.visualStyle'), 'flow');
+  await launch(false, false);
+  await delay(1500);
+  assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false);
+  assert.equal(await js('document.documentElement.dataset.flowSkin'), 'jade-orb');
+  assert.equal(await js('cfg.titlebarMotion'), false);
+  await launch(false, false, reset + "cfg._lastSkinId='removed-skin';");
+  await until(() => js(guide), 'unavailable skin gets default guide', 300);
+  assert.equal(await js('document.documentElement.dataset.flowSkin'), 'soduwork-logo');
+  await js("document.querySelector('.skin-flow-guide button[aria-label]').click()");
+  await until(() => js("document.documentElement.dataset.workspaceView === 'skin'"), 'appearance retains flow');
+  assert.equal(await js('cfg.visualStyle'), 'flow');
+  await js("document.getElementById('titlebarMotion').click()");
+  assert.equal(await js('cfg.titlebarMotion'), true, 're-enable motion for the animation checks');
   await tools.sendCommand('Emulation.setEmulatedMedia', { features: [] });
-  report.cases.push('Source preview is independent of first use, limited graphics display static art, and other skins skip the guide.');
+  report.cases.push('Navigation to plugins keeps the current glow before and after the prompt. Focus changes leave the prompt open.');
+  report.cases.push('Source preview is independent of first use, limited graphics display static art, and the guide follows the restored skin or falls back to SoduWork.');
 }
 
 async function verifySkinPicker() {
@@ -273,6 +325,7 @@ const deadline = setTimeout(() => { console.error('Titlebar modal verification t
 app.whenReady().then(async () => {
   ipcMain.handle('pi-session-history', require('./fixtures/history-ipc.cjs').create(() => ({ ok: true, chats: [] })));
   ipcMain.handle('recent-workspace-get', () => ({ ok: true, dir: '' }));
+  ipcMain.handle('work-preview-reset-embedded', () => ({ ok: true }));
   ipcMain.handle('app-info', () => ({ version: 'fixture', website: '', releaseHistory: [] }));
   const fixture = path.join(__dirname, 'fixtures/sidebar-projects.html');
   const html = fs.readFileSync(fixture, 'utf8').replace('<head>', '<head><base href="' + pathToFileURL(path.dirname(fixture) + path.sep).href + '">')

@@ -74,17 +74,20 @@ app.whenReady().then(async () => {
   })()`);
   assert.ok(guide.below && guide.singleRow && guide.height <= 36 && guide.inset >= 24, JSON.stringify(guide));
   fs.writeFileSync(path.join(output, 'upgrade-guide.png'), (await win.webContents.capturePage()).toPNG());
-  await sleep(6800);
-  assert.ok(await js("!!document.querySelector('.skin-flow-guide:not([hidden])')"), 'actions remain after the glow fades');
-  assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), false);
-  await until("!document.querySelector('.skin-flow-guide')", 'automatic return to minimal');
+  await sleep(10500); // Beyond the former 10-second dismissal timer.
+  assert.ok(await js("!!document.querySelector('.skin-flow-guide:not([hidden])')"), 'actions remain alongside the glow');
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-visible')"), true);
+  assert.equal(await js("document.documentElement.hasAttribute('data-flow-running')"), true);
+  await js("document.querySelector('.skin-flow-guide .sw-btn-subtle:not([aria-label])').click()");
+  await until("!document.querySelector('.skin-flow-guide')", 'cancel restores minimal');
+  assert.equal(await js("JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')).visualStyle"), 'minimal');
   assert.equal(await js("document.documentElement.hasAttribute('data-flow-skin')"), false);
   await win.loadURL(origin + '/desk.html?panel=workspace');
   await js(`SoduWorkAPI.hubBase=()=> 'fixture';
     dispatchEvent(new CustomEvent('soduwork-device-auth',{detail:{state:'active',user:{id:'fixture-user',displayName:'Fixture'}}}))`);
   await sleep(1400);
   assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false, 'no replay on reload');
-  await js(`SoduWorkAPI.hubBase=()=> 'second-fixture'; SkinFlow.sync()`);
+  await js(`delete cfg.visualStyle; SoduWorkAPI.hubBase=()=> 'second-fixture'; SkinFlow.sync()`);
   await until("!!document.querySelector('.skin-flow-guide:not([hidden])')", 'independent account');
   await js("document.querySelector('.skin-flow-guide .sw-btn-primary').click()");
   assert.equal(await js("JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')).visualStyle"), 'flow');
@@ -111,7 +114,7 @@ app.whenReady().then(async () => {
     assert.ok(Math.max(...pixel.slice(0,3)) - Math.min(...pixel.slice(0,3)) > 12, 'glow below the titlebar');
   }
   debuggerAPI.detach();
-  results.push({name:'first look waits for onboarding, fades once, and offers persistent opt-in',ok:true});
+  results.push({name:'first look waits for onboarding and stays visible until a choice',ok:true});
   await appearance();
   const motion = 'document.getElementById("titlebarMotion")';
   await js("document.querySelector('#visualStyleSeg [data-style=minimal]').click()");
