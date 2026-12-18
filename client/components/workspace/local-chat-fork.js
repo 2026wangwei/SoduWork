@@ -30,7 +30,8 @@
     }
     const project = global.WorkspaceShell?.projectForChat?.(options.id);
     try {
-      const row = await request('create', options);
+      const preview = global.NativeChat?.localForkSelection?.(options.id);
+      const row = await request('create', preview ? { ...options, preview } : options);
       if (opening !== guard) return;
       global.WorkspaceShell?.upsertChat?.(row);
       if (project?.id) global.WorkspaceShell.fileChatInProject(row.id, project.id, row);
@@ -56,7 +57,7 @@
   }
   function replyButton(ctx, message, index) {
     if (!available() || !ctx._sessionId || ctx._snap?.busy || ctx._snap?.taskId || message.taskId ||
-        (ctx._snap?.adapterId || 'pi') !== 'pi' || !/^\d+$/.test(index)) return '';
+        ctx._snap?.cloud || ctx._snap?.remoteProjection || !/^\d+$/.test(index)) return '';
     return '<button type="button" class="nmessage-branch" title="更多" aria-label="更多" aria-haspopup="menu" data-local-fork="' +
       index + '">' + svg('<path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="4"/>') + '</button>';
   }

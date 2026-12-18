@@ -1243,6 +1243,15 @@
     refreshWorkflowComposer(ref) { if (ref && ref === _ref) _scheduleRender(); },
     isBusy: _runtimeBusy,
     hasSession, sessionInfo, refreshHistory, prepare,
+    localForkSelection(id) {
+      if (!_ref || _sessionId !== id || !_snap?.execution?.canContinueOnDevice) return;
+      const opts = _sessionOptions;
+      const adapterId = _snap.adapterId || opts.adapterId;
+      const original = _snap.execution.continuationAccess;
+      return { ref: _ref, adapterId, name: opts.modelName || '', providerId: opts.modelProviderId || '',
+        thinkingLevel: opts.reasoningEffort ?? opts.thinkingLevel ?? _snap.thinking?.level,
+        mode: opts.accessMode || (original?.adapterId === adapterId ? original.mode : undefined) };
+    },
     readingPosition: () => _readingPosition?.capture(),
     restoreReadingPosition: (reading, isCurrent) => _readingPosition?.restore(reading, isCurrent),
     revealSearchMatch: (query, isCurrent) => _readingPosition?.revealSearchMatch(query, isCurrent),

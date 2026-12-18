@@ -34,6 +34,27 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
   assert.equal(await js(`document.querySelectorAll('.ws-chat-menu:popover-open').length`), 0);
   mark('a single fork action without a secondary menu dismisses with one Escape');
   const sessions = [opened.sessionId];
+  const verifySettings = async label => {
+    if (process.env.SODUWORK_FORK_READONLY !== '1') return;
+    await wait("!!NativeChat.sessionInfo().ref && !!document.querySelector('#nchatAccessPop [aria-pressed=true]')",
+      label + ' composer settings', 8000);
+    const prefs = await js(`(async () => {
+      const info = NativeChat.sessionInfo();
+      const reply = await soduWorkAPI.conversationSession.snapshot(info.ref);
+      const snap = reply.snapshot || reply;
+      return { adapter: info.adapterId, name: snap.modelSelection?.name, provider: snap.modelSelection?.providerId,
+        mode: snap.execution?.continuationAccess?.mode || snap.accessPolicy?.mode,
+        selected: document.querySelector('#nchatAccessPop [aria-pressed="true"]')?.dataset.accessMode };
+    })()`);
+    report.settings ||= {};
+    report.settings[label] = prefs;
+    assert.equal(prefs.adapter, 'pi');
+    assert.equal(prefs.name, label === 'fork-4' ? 'platform-other' : 'platform-model', label + JSON.stringify(prefs));
+    assert.equal(prefs.provider, 'fixture-platform', label + JSON.stringify(prefs));
+    assert.equal(prefs.mode, 'readonly', label + JSON.stringify(prefs));
+    assert.equal(prefs.selected, 'readonly', label + JSON.stringify(prefs));
+    mark(label + ' retains the selected model and read-only mode');
+  };
   const row = id => '.ws-chat[data-chat-id="' + id + '"]';
   const more = id => '.ws-chat-row:has(' + row(id) + ') .ws-chat-more:not([hidden])';
   const current = id => wait('NativeChat.sessionInfo().sessionId === ' + JSON.stringify(id), 'opened ' + id, 12000);
@@ -49,10 +70,12 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
     assert.equal(await js("document.querySelector('#nchatInput').value"), '');
     assert.doesNotMatch(await js("document.querySelector('.ws-fork-history').innerText"), /暂时无法读取原会话的成果/);
     mark('normal numbered chat ' + ordinal + ' has its own ID, menu and no duplicate transcript');
+    await verifySettings('fork-' + ordinal);
     return id;
   };
   await click(row(opened.sessionId));
   await current(opened.sessionId);
+  await verifySettings('source');
   if (process.env.SODUWORK_FORK_FILES === '1') {
     await wait("!!document.querySelector('#nchatList [data-catt-message-image] img')?.naturalWidth", 'original thumbnail', 9000);
     await shot('source-materials');
@@ -72,8 +95,61 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
   const branchTitle = 'B29 original conversation (2)';
   report.child = await expectFork(2);
   await shot('fork-native');
+  if (process.env.SODUWORK_FORK_RUNNER === '1') {
+    const see = selector => wait('!!document.querySelector(' + JSON.stringify(selector) + ')', selector);
+    await click('#nchatRuntime');
+    await see('.nchat-runtime-pop [data-runtime=opencode]');
+    await click('.nchat-runtime-pop [data-runtime=opencode]');
+    await wait("NativeChat.sessionInfo().adapterId === 'opencode'", 'selected Runner');
+    await click('.nmodel-button');
+    await see('[data-model-name="platform-other"]');
+    await click('[data-model-name="platform-other"]');
+    await wait("NativeChat.sessionInfo().model === 'platform-other'", 'selected model');
+    await openMenu(report.child);
+    await click(trigger);
+    await wait("document.getElementById('nchatTitle')?.textContent === 'B29 original conversation (3)'", 'new chat');
+    const selected = await js('NativeChat.sessionInfo()');
+    assert.equal(selected.adapterId, 'opencode');
+    assert.equal(selected.model, 'platform-other');
+    assert.equal(report.dispatches.length, 0);
+    mark('a pending runtime and model selection survives a fork before first send');
+    await shot('fork-runtime');
+    await fill('#nchatInput', 'SYNTHETIC_RUNNER_FOLLOWUP');
+    await click('#nchatSend');
+    await wait("document.querySelector('#nchatList').innerText.includes('RUNNER_DONE')", 'Runner completed', 15000)
+      .catch(async error => { throw Error(error.message + ' ' + await js("document.querySelector('#cpChat').innerText.slice(-350)")); });
+    assert.deepEqual(report.dispatches, [{ id: 'opencode', model: 'platform-other', mode: 'readonly', previous: true }]);
+    mark('Runner dispatch receives inherited context with the original access policy');
+    await see('#nchatList [data-local-fork]');
+    await click('#nchatList [data-local-fork]');
+    await see('.ws-chat-menu:popover-open [data-fork-reply]');
+    await click('.ws-chat-menu:popover-open [data-fork-reply]');
+    await wait("document.getElementById('nchatTitle')?.textContent === 'B29 original conversation (4)'", 'mixed history');
+    await wait("document.querySelector('.ws-fork-history')?.innerText.includes('RUNNER_DONE')", 'Runner history');
+    assert.equal(await js('NativeChat.sessionInfo().adapterId'), 'opencode');
+    mark('reply fork after a Runner send preserves both native segments');
+    report.runtimeRemoved = true;
+    await fill('#nchatInput', 'NO_FALLBACK');
+    await click('#nchatSend');
+    await wait("document.querySelector('#nchatSend') && document.querySelector('#nchatInput').value === 'NO_FALLBACK'",
+      'preserve original input', 6000);
+    await delay(1800);
+    assert.ok(report.removalDetected);
+    assert.equal(report.dispatches.length, 1);
+    assert.equal(await js('NativeChat.sessionInfo().adapterId'), 'opencode');
+    assert.ok(await js("document.querySelector('.ws-fork-history')?.innerText.includes('RUNNER_DONE')"));
+    assert.equal((await requests()).length, before.length);
+    mark('unavailable runtime leaves history readable and never dispatches a fallback');
+    return;
+  }
   for (const ordinal of [3,4]) {
     await delay(800);
+    if (ordinal === 4 && process.env.SODUWORK_FORK_READONLY === '1') {
+      await click('.nmodel-button');
+      await wait(`!!document.querySelector('[data-model-name="platform-other"]')`, 'other model');
+      await click('[data-model-name="platform-other"]');
+      await wait(`NativeChat.sessionInfo().model === 'platform-other'`, 'unsent picker change');
+    }
     await openMenu(sessions.at(-1));
     await click(trigger);
     await expectFork(ordinal);
@@ -169,6 +245,7 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
         throw Error(error.message + ' ' + await js("document.querySelector('#cpChat').innerText.slice(-420)"));
       });
     const calls = (await requests()).filter(row => JSON.stringify(row.messages).includes(text));
+    await verifySettings('sent-' + turn);
     assert.equal(calls.length, 1);
     assert.doesNotMatch(JSON.stringify(calls[0].messages), /UNSENT_PARENT_ONLY/);
     assert.equal(JSON.stringify(calls[0].messages).split('B29 sidebar menu verification').length, 2);
@@ -241,6 +318,7 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
   await wait(`!!document.querySelector('#nchatScroll .ws-fork-history')`, 'restored prefix', 12000);
   await wait(`document.getElementById('nchatTitle')?.textContent===` + JSON.stringify(branchTitle), 'reopened fork title', 7000);
   await shot('fork-reopened');
+  await verifySettings('reopened');
   if (append) {
     await wait(`!!document.querySelector('.ws-fork-page .ntext [data-open-app]')`, 'reopen previous version');
     assert.doesNotMatch(await js(`document.querySelector('.ws-fork-history').innerText`), /later\.md|LATER_PARENT_ONLY|B29 later parent/);
@@ -278,6 +356,7 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
     await click('[data-catt-preview-close]');
   }
   mark('grandchild retains the ancestor and excludes the later reply');
+  await verifySettings('reply-fork');
   await click('.ws-fork-page [data-local-fork]');
   await click(action);
   await expectFork(6);
@@ -368,4 +447,35 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
   await wait("!!document.querySelector('.ws-fork-history .nmsg.ai .ntext')");
   assert.equal((await requests()).length, count);
   mark('archive, restore, cancel deletion and permanent deletion leave the parent usable');
+};
+
+module.exports.installRunner = report => {
+  const catalog = require('../../main/agent-runtime/runtime-catalog');
+  const runtime = require('../../main/runner-runtime');
+  const runs = new Map();
+  report.dispatches = [];
+  runtime.rpc = async (op, input) => {
+    if (op === 'runtime.detect' && input.key === 'opencode' && report.runtimeRemoved) {
+      report.removalDetected = true;
+      return { ok: true, data: { installed: false, state: 'missing', reason: 'Fixture runtime removed' } };
+    }
+    if (op === 'runtime.detect') return { ok: true, data: { installed: true, state: 'ready',
+      accessControl: catalog.runtime(input.key)?.accessControl } };
+    if (op === 'runtime.sessions') return { ok: true, data: { runs: [...runs.values()] } };
+    if (op === 'job.dispatch') {
+      const ref = require('../../main/agent-runtime/runner-adapter').runnerRefForDispatch(input.dispatchId);
+      report.dispatches.push({ id: input.cli, model: input.cfg.llm?.model, mode: input.cfg.accessPolicy?.mode,
+        previous: input.task.note.includes('B29 sidebar menu verification') });
+      runs.set(ref, { ref, cli: input.cli, taskId: input.task.id, title: input.task.title,
+        workDir: input.ctx.workDir, state: 'done', items: [{ seq: 1, kind: 'user', text: input.ctx.conversationUserText },
+          { seq: 2, kind: 'say', text: 'RUNNER_DONE' }] });
+      return { ok: true, data: { ref } };
+    }
+    if (op === 'job.session' && runs.has(input.ref)) {
+      const run = runs.get(input.ref);
+      return { ok: true, data: { ref: input.ref, status: 'done', round: 1, seq: run.items.length,
+        items: run.items.filter(item => item.seq > (input.since || 0)).slice(0, input.limit || 500) } };
+    }
+    return { ok: false, reason: 'Unavailable in isolated Runner fixture: ' + op };
+  };
 };

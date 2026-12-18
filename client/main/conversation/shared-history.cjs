@@ -475,8 +475,12 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     const adapterId = active?.adapterId || row.adapterId || 'pi';
     const nativeId = active?.sessionId || row.id;
     if (adapterId === 'pi') {
-      const name = active?.modelName || await require('../pi-session/session').archivedModelName(app, nativeId);
-      return { adapterId, name, label: name, ...historyModel(name) };
+      const choice = active?.modelName ? { name: active.modelName } :
+        await require('../pi-session/session').archivedModelSelection(app, nativeId, { preview: true });
+      const name = choice?.name || '';
+      return { adapterId: !shared && choice?.adapterId || adapterId, name, label: name, ...historyModel(name),
+        ...(!shared && choice?.thinkingLevel ? { reasoningEffort: choice.thinkingLevel } : {}),
+        ...(!shared && choice?.providerId ? { providerId: choice.providerId } : {}) };
     }
     const selection = require('./model-selection').savedRunnerChoice(app, nativeId, active);
     return { adapterId, ...selection, label: selection.name, ...historyModel(selection.name) };

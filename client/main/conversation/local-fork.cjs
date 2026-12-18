@@ -87,12 +87,12 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
     }
     return pick;
   }
-  async function readable(actor, id, child = false) {
+  async function readable(actor, id) {
     const row = await history.store.get(id);
     current(actor);
-    if (row?.id !== id || row.deleted || row.cached || row.workOnly || row.cloud || row.historyAliasIds?.length ||
-        !child && row.adapterId && row.adapterId !== 'pi' || !access.usesDeviceChatContext(app, { chatId: id }, row)) disabled();
+    if (row?.id !== id || row.deleted || row.cached || row.workOnly || row.cloud || !access.usesDeviceChatContext(app, { chatId: id }, row)) disabled();
     access.assertReadable(app, id, actor, row);
+    source.verifySegments(app, actor, row);
     source.verifyOwner(app, actor, id);
     return row;
   }
@@ -257,7 +257,10 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
     const pick = await snapshot(actor, options);
     check();
     const token = crypto.randomUUID();
-    const draft = store.confirm(owner, token, { ...pick, native: true });
+    const { preferences: saved, ...record } = pick;
+    const settings = () => input.preview ? source.selectedPreview(session, event, options.id, input.preview, saved) : saved;
+    const preferences = settings();
+    const draft = store.confirm(owner, token, { ...record, native: true });
     const files = require('./workspace-binding.cjs');
     const worker = session.reserveArchive ? session : require('../agent-runtime/process-session');
     let plan, binding, scratch, label;
@@ -275,7 +278,8 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
       check();
       const latest = await snapshot(actor, options);
       check();
-      if (storage.digest(JSON.stringify(pick)) !== storage.digest(JSON.stringify(latest))) disabled();
+      if (storage.digest(JSON.stringify(pick)) !== storage.digest(JSON.stringify(latest)) ||
+          JSON.stringify(settings()) !== JSON.stringify(preferences)) disabled();
       const id = plan.id;
       const memory = require('./session-memory');
       const filename = path.join(app.getPath('userData'), 'session-memory-bindings', storage.digest(id) + '.json');
@@ -286,14 +290,14 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
       linked = true;
       store.bind(owner, draft.id, token, id);
       bound = true;
-      await worker.commitArchive(app, plan, selected(draft));
+      await worker.commitArchive(app, plan, selected(draft), preferences);
       committed = true;
       check();
       label = require('./titles').save(app, id, draft.title, { automatic: true });
       // Count only the child's own messages, as in the native history projection.
       const row = { id, cwd, title: draft.title, ...label, count: 0,
         ...(workspace.deliveryWorkspaceKey ? { deliveryWorkspaceKey: workspace.deliveryWorkspaceKey } : {}),
-        at: Date.now(), adapterId: 'pi', state: 'completed', usedHarnesses: ['pi'] };
+        at: Date.now(), adapterId: 'pi', state: 'completed', usedHarnesses: [preferences?.adapterId || 'pi'] };
       await history.register([row]);
       published = true;
       check();
@@ -392,7 +396,7 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
     if (op === 'child') {
       const row = store.child(owner, data.id);
       if (!row) return null;
-      await readable(actor, data.id, true);
+      await readable(actor, data.id);
       current(actor);
       trusted(event);
       return exposed(row);
@@ -402,7 +406,7 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
     if (op === 'materials') {
       const row = await restoreOrigins(actor, store.get(owner, data.id));
       return require('./local-fork-materials.cjs').open(row, data.to, history, async id => {
-        if (row.child) await readable(actor, row.child, true);
+        if (row.child) await readable(actor, row.child);
         await readable(actor, id);
         trusted(event);
         store.get(current(actor), row.id);
@@ -508,6 +512,15 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
         }, draft.turns);
       },
       recall: personal(actor, () => store.get(owner, draft.id).child),
+      handover() {
+        if (!draft.native) return [];
+        const turns = selected(draft);
+        if (!turns.length) return [];
+        const messages = turns.flatMap(([question, answer]) => [
+          { role: 'user', text: question }, { role: 'assistant', text: answer },
+        ]);
+        return [require('./device-history-handover.cjs').brief({ messages })];
+      },
       turns: draft.native ? undefined : selected(draft),
     };
   }

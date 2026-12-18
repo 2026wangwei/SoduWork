@@ -205,9 +205,11 @@ Closing a conversation automation form preserves a draft card at its original po
 
 ## Local chat forks (experimental)
 
-Set `SODUWORK_LOCAL_FORK=1` for the desktop development profile. From a completed local Pi chat, choose **… → Fork** in the sidebar, or choose **… → Branch to new chat** below an answer to stop at that reply. Each action creates a regular chat in the same sidebar project. It has its own ID and title immediately. You can fork it again before sending. Titles use (2), (3) and so on. Renaming starts a new sequence.
+Set `SODUWORK_LOCAL_FORK=1` for the desktop development profile. From a completed ordinary local chat, choose **… → Fork** in the sidebar, or choose **… → Branch to new chat** below an answer to stop at that reply. Each action creates a regular chat in the same sidebar project. It has its own ID and title immediately. You can fork it again before sending. Titles use (2), (3) and so on. Renaming starts a new sequence.
 
-The Pi archive stores the conversation pairs, subject to any exclusions saved by earlier versions. Normal model context limits apply. Original cards, images and available file versions are loaded through authorized history references. A missing source can limit playback or preview. Creation makes no model request, replays no tools and transfers no approvals.
+Both entry points retain the source chat's selected local Agent, model, provider and access mode at the time of the click. The answer determines the history cutoff only. Unsent picker changes in the open history preview are scoped to that chat and window. Forking does not probe the selected provider. Sending uses the ordinary Agent availability and authorization checks. A new policy is bound to the destination workspace.
+
+The local archive stores the conversation pairs, subject to any exclusions saved by earlier versions. Normal model context limits apply. Original cards, images and available file versions are loaded through authorized history references. A missing source can limit playback or preview. Creation makes no model request, replays no tools and transfers no approvals.
 
 Temporary chats get separate directories. Set `SODUWORK_FORK_SHARED=1` to allow a verified existing project folder. Edits in a shared folder affect both chats. Private delivery directories stay separate. `SODUWORK_FORK_WORKTREE=1` retains the optional detached checkout in the local service, outside the menus. It uses a verified commit and leaves uncommitted changes in place. Cloud forks are unavailable.
 

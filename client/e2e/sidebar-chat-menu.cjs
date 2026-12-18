@@ -152,6 +152,8 @@ if (typeof electron === 'string') {
     require('./fixtures/full-client-isolation.cjs').install({app,electron,root:appRoot,workspace,client,report});
     if (process.env.SODUWORK_FORK_WORKER !== '1') require('./fixtures/full-client-inprocess-runtime.cjs').install({client,report});
     if (process.env.SODUWORK_FORK_E2E === '1') {
+      if (process.env.SODUWORK_FORK_RUNNER === '1')
+        require('./fixtures/local-chat-fork.cjs').installRunner(report);
       // Use the archive service's recycle adapter. Never access the user's Windows recycle bin.
       const history = require('../main/pi-session/history-ipc.js');
       const install = history.install;
@@ -215,7 +217,9 @@ if (typeof electron === 'string') {
       git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-s', '-m', 'Test shared base');
       fs.writeFileSync(path.join(cwd, 'file.txt'), 'dirty');
     }
-    const opened=await js(`soduWorkAPI.conversationSession.open({adapterId:'pi',modelName:'platform-model',cwd:${JSON.stringify(cwd)}})`);
+    const readOnlyFork = process.env.SODUWORK_FORK_E2E === '1' && process.env.SODUWORK_FORK_READONLY === '1';
+    const opened=await js(`soduWorkAPI.conversationSession.open(${JSON.stringify({adapterId:'pi',
+      modelName:readOnlyFork ? 'platform-other' : 'platform-model',cwd})})`);
     assert.equal(opened.ok,true,JSON.stringify(opened));
     if (process.env.SODUWORK_FORK_E2E === '1') mark('ordinary local conversation opened');
     const inputs = [];
@@ -252,13 +256,23 @@ if (typeof electron === 'string') {
     }
     const prompt = media ? 'B29 media' : 'B29 sidebar menu verification' + (materials ? ' B29 materials' : '');
     const sent=await js(`soduWorkAPI.conversationSession.send(${JSON.stringify(opened.ref)},${JSON.stringify(prompt)},${JSON.stringify(inputs)},{})`);assert.equal(sent.ok,true,JSON.stringify(sent));
-    if (materials || media) {
+    if (materials || media || readOnlyFork) {
       const snap = await until(async () => {
         const state = await js(`soduWorkAPI.conversationSession.snapshot(${JSON.stringify(opened.ref)})`);
         const current = state.snapshot || state;
         assert.notEqual(current.status, 'unreachable', current.statusText || current.completion?.error);
         return current.status === 'idle' && current.messages?.at(-1)?.stopReason === 'stop' && current;
       }, 'completed source reply and tool output', 45000);
+      if (readOnlyFork) {
+        assert.equal(snap.modelSelection.name, 'platform-other');
+        assert.equal(snap.accessPolicy.mode, 'standard');
+        const ref = JSON.stringify(opened.ref);
+        const selected = await js(`soduWorkAPI.conversationSession.selectModel(${ref},'platform-model','fixture-platform')`);
+        assert.ok(selected.ok, selected.reason);
+        const changed = await js(`soduWorkAPI.conversationSession.setAccessMode(${ref},'readonly',${snap.accessPolicy.revision})`);
+        assert.ok(changed.ok, changed.reason);
+        mark('model and access mode changed after the last completed turn without another send');
+      }
       report.inputs = [snap.status, snap.uiRequest?.method, snap.messages?.map(m => [m.role, m.stopReason, m.errorMessage, m.attachments?.length]), snap.tools?.map(t=>[t.name,t.state])];
       flush();
       await js('NativeChat.refreshHistory?.()');

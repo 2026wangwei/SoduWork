@@ -87,7 +87,7 @@ async function plan(app, cwd, title, owner) {
 }
 // Use the SDK's ordinary message tree. Mark entries outside the model payload
 // so the UI can render their original cards once through the verified source.
-function publishFork(sdk, row, turns) {
+function publishFork(sdk, row, turns, preferences) {
   if (!Array.isArray(turns) || fs.existsSync(row.file)) throw denied();
   const manager = sdk.SessionManager.inMemory(row.header.cwd, undefined, [row.header]);
   manager.appendSessionInfo(row.title);
@@ -98,6 +98,18 @@ function publishFork(sdk, row, turns) {
     manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: pair[1] }], timestamp,
       stopReason: 'stop', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  }
+  // Persist picker values only. Never transfer grants, provider credentials or the parent's workspace.
+  if (preferences) {
+    const { name, providerId, thinkingLevel, mode, adapterId } = preferences;
+    const runner = adapterId && adapterId !== 'pi';
+    // The main process owns the live catalog, including user-installed Agents.
+    // The archive worker only validates the identifier format.
+    if (runner && (typeof adapterId !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/.test(adapterId))) throw denied();
+    if (name || runner) manager.appendCustomEntry('soduwork.model.selection', { name: name || '',
+      ...(runner ? { forkAdapterId: adapterId } : {}),
+      ...(providerId ? { providerId } : {}), ...(thinkingLevel ? { thinkingLevel } : {}) });
+    manager.appendCustomEntry('soduwork.access.policy', require('../access-control/policy').create(mode, row.header.cwd));
   }
   const temp = row.file + '.' + row.nonce + '.tmp';
   const fd = fs.openSync(temp, 'wx', 0o600);
@@ -115,7 +127,7 @@ function publishFork(sdk, row, turns) {
   } finally { fs.unlinkSync(temp); }
 }
 
-async function commit(app, supplied, turns) {
+async function commit(app, supplied, turns, preferences) {
   const row = find(app, supplied);
   if (row.state !== 'planned') throw denied();
   row.state = 'committing';
@@ -123,7 +135,7 @@ async function commit(app, supplied, turns) {
     const sdk = await storageSdk(app);
     find(app, supplied);
     if (turns !== undefined) {
-      publishFork(sdk, row, turns);
+      publishFork(sdk, row, turns, preferences);
       const { bytes, stat } = readOwned(row);
       row.state = 'committed';
       row.fileIdentity = { dev: stat.dev, ino: stat.ino, size: stat.size };

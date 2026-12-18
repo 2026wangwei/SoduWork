@@ -31,8 +31,11 @@ function cut(messages, through = messages.length - 1, inherited = []) {
   const turns = inherited.slice();
   let user = '', reply;
   function finish(end) {
+    // Runner journals use a terminal done flag without Pi's stop reason.
+    const runnerDone = !reply?.stopReason && require('../agent-runtime/runtime-catalog')
+      .runtime(reply?.sourceAgent?.agentId)?.transport === 'runner';
     if (!user || reply?.role !== 'assistant' || reply.done !== true || reply.errorMessage ||
-        !['stop', 'end_turn', 'completed', 'done', 'success'].includes(reply.stopReason)) reject();
+        !runnerDone && !['stop', 'end_turn', 'completed', 'done', 'success'].includes(reply.stopReason)) reject();
     const merged = piDisplayReply(messages, end, end + 1, 0);
     const answer = merged?.text ?? conversationTranscriptMessages([reply])[0]?.text;
     if (!answer?.trim()) reject();

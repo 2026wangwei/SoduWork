@@ -1002,7 +1002,7 @@ function _paintChatRow(row, c, isPinned) {
       state !== 'starting' && state !== 'running' && state !== 'waiting';
     const fork = row.querySelector('.ws-fork-trigger');
     if (fork) fork.hidden = !canDelete || linked || c.cached || c.cloud || c.offlineCloudCache ||
-      c.workOnly || c.importedHistory || c.deviceTransferId || Boolean(c.adapterId && c.adapterId !== 'pi');
+      c.workOnly || c.importedHistory || c.deviceTransferId || c.accountProjection || c.remoteProjection;
     archive.hidden = !canDelete;
     archive.title = '归档此会话';
     archive.setAttribute('aria-label', '归档“' + label + '”');

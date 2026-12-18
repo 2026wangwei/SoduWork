@@ -75,6 +75,26 @@ test('creation registers a normal chat immediately and never stages a first send
   assert.deepEqual((await call('list')).value, []);
 });
 
+test('only the verified source supplies fork settings and changes during allocation abort publication', async t => {
+  const { call, source, session, rows } = nativeFixture(t);
+  source.preferences = { name: 'model-b', providerId: 'second', mode: 'readonly' };
+  const committed = [];
+  session.commitArchive = async (_app, _plan, _turns, prefs) => committed.push(prefs);
+  const spoof = { id: 'A', preferences: { name: 'other', mode: 'full' }, accessMode: 'full' };
+  const created = await call('create', spoof);
+  assert.ok(created.ok, created.reason);
+  assert.deepEqual(committed, [source.preferences]);
+  assert.equal(created.value.preferences, undefined);
+  const reserve = session.reserveArchive;
+  session.reserveArchive = async (...args) => {
+    source.preferences.mode = 'standard';
+    return reserve(...args);
+  };
+  assert.equal((await call('create', spoof)).ok, false);
+  assert.equal(rows.length, 1);
+  assert.equal(committed.length, 1);
+});
+
 test('creation fails closed on source change or write failure and permits a clean retry', async t => {
   const { call, source, service, rows, session, root, history, archives } = nativeFixture(t);
   source.sourceTitle = 'Stable';
@@ -347,4 +367,35 @@ test('a manual rename starts a new title family without changing the original or
   assert.equal(titles.read(app,'B').title,'New label');
   source.sourceTitle = 'New label';
   assert.equal((await create('B')).title,'New label (2)');
+});
+
+test('both fork entry points honor pending catalog choices only from the attached source preview', async t => {
+  const { call, source, event, session, service, actor } = nativeFixture(t);
+  const view = { sessionId: 'A', historyPreview: true, localReplica: true, attachedWindow: { webContents: event.sender },
+    snapshot: () => ({ execution: { canContinueOnDevice: true } }) };
+  session.get = ref => ref === 'preview' ? view : null;
+  source.preferences = { adapterId: 'pi', name: 'old', mode: 'standard' };
+  let stored;
+  session.commitArchive = async (_app, _plan, _turns, prefs) => { stored = prefs; };
+  const picker = { ref: 'preview', name: 'new', providerId: 'second', mode: 'readonly', thinkingLevel: 'high' };
+  for (const { id } of require('../main/agent-runtime/runtime-catalog').runtimes()) {
+    const preview = { ...picker, adapterId: id };
+    const fork = await call('create', { id: 'A', preview, through: 1, anchor: 'answer' });
+    assert.ok(fork.ok, id);
+    assert.deepEqual(stored, { adapterId: id, name: 'new', providerId: 'second', mode: 'readonly', thinkingLevel: 'high' });
+    const op = service.prepare(actor, event, { chatId: fork.value.id, adapterId: id }, '', true);
+    assert.match(op.handover()[0], /question/);
+  }
+  source.preferences = { ...source.preferences, providerId: 'first', thinkingLevel: 'medium' };
+  const attempt = changes => call('create', { id: 'A', preview: { ...picker, adapterId: 'pi', ...changes } });
+  assert.ok((await attempt({ name: 'old', providerId: '', thinkingLevel: undefined })).ok);
+  assert.equal(stored.providerId, 'first');
+  assert.equal(stored.thinkingLevel, 'medium');
+  for (const invalid of [{ mode: 'full' }, { ref: 'stale' }, { adapterId: 'unknown' }, { name: 'a\nb' }])
+    assert.equal((await attempt(invalid)).ok, false);
+  view.sessionId = 'B';
+  assert.equal((await attempt({})).ok, false);
+  view.sessionId = 'A';
+  view.attachedWindow = {};
+  assert.equal((await attempt({})).ok, false);
 });

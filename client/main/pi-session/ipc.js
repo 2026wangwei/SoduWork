@@ -1189,7 +1189,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const deviceChatContext = Boolean(continuationGrant || desktopContinuation &&
         historyAccess.usesDeviceChatContext(app, opts, local, resume));
       if (fork && (!deviceChatContext || !fork.native && (opts.adapterId || 'pi') !== 'pi'))
-        throw Error('聊天分支仅支持本机 Pi 普通聊天。');
+        throw Error('聊天分支仅支持本机普通聊天。');
       const memoryOptions = { ...opts, cwd, workspaceExplicit: !scratchCwd, resumed: Boolean(resume), deviceChatContext,
         ...(fork ? { forkContext: true } : {}) };
       const memoryContextPromise = deviceChatContext ? Promise.resolve({ ids: [], items: [], prompt: '', scopes: [] })
@@ -1330,6 +1330,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             '【本次明确选用的 Skill】' + resolved.selectedSkills.join('、') +
             '。若任务匹配，请优先遵循这些 Skill；仍须以已加载的 SKILL.md 为准。',
           ] : []),
+          ...(fork?.native && deviceHistoryRecovery ? fork.handover() : []),
           ..._entryContextPrompts(opts.contextPrompts),
           ...(editSource ? [editSource.guide] : []),
           ...(memoryContext.prompt ? [memoryContext.prompt] : []),
@@ -1888,7 +1889,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     if (s.requirementBotStart) s.requirementBotStart = null;
     if (!submitted.queued) void firstTurnTitle.accepted(s, titleRequest, submitted.completion);
     if (!workflowTurn && !taskId && !automationTurn && !appRequest && !rawOptions?.nativeRelayGuard &&
-        !pluginIds.length && !staged.files.length && s.adapterId === 'pi') {
+        !pluginIds.length && !staged.files.length && (s.adapterId === 'pi' || s.assertForkSend)) {
       try { _sharedHistory?.localForks?.accepted(currentIdentity, s.sessionId, text, submitted.completion, sendOptions.submissionId); }
       catch { /* The accepted turn always takes precedence over learning. */ }
     }

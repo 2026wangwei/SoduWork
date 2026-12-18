@@ -171,3 +171,28 @@ test('a long single turn is not silently excluded from the execution history', (
   const result = '回答'.repeat(5000);
   assert.deepEqual(selected(choose(cut(pair('request', result)), {})), [['request', result]]);
 });
+
+test('ordinary fork history accepts every registered Runner and verified runtime switches', () => {
+  const { select } = require('../main/conversation/local-fork-source.cjs');
+  const catalog = require('../main/agent-runtime/runtime-catalog');
+  for (const { id } of catalog.runnerRuntimes()) {
+    const messages = [...pair('Pi'), ...pair('Runner')];
+    const last = messages.at(-1);
+    delete last.stopReason;
+    last.sourceAgent = { agentId: id };
+    const sources = [{ adapterId: 'pi' }, { adapterId: id }];
+    const native = { snapshot: { messages }, coverage: { complete: true, sources } };
+    assert.deepEqual(select(native, [], undefined, []).turns, [['Pi', 'Same'], ['Runner', 'Same']], id);
+    assert.deepEqual(select(native, [], 1, [], 'Same').turns, [['Pi', 'Same']]);
+    native.localBusyRunnerIds = ['running'];
+    assert.throws(() => select(native, [], undefined, []));
+    delete native.localBusyRunnerIds;
+    last.done = false;
+    assert.throws(() => select(native, [], undefined, []));
+    last.done = true;
+    last.stopReason = 'aborted';
+    assert.throws(() => select(native, [], undefined, []));
+    sources[1].adapterId = 'account-sync';
+    assert.throws(() => select(native, [], 1, [], 'Same'));
+  }
+});
