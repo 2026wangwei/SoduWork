@@ -130,7 +130,11 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     assert.equal(accepted, true, 'open ' + id);
     await until(() => js('NativeChat.sessionInfo()?.sessionId===' + JSON.stringify(id)), 'opening ' + id);
   }
-  function mediaState() {
+  async function mediaState() {
+    // Visit pending previews in order. A previous image can push the next one outside the lazy loading margin.
+    await js(`document.querySelector(
+      '#nchatList .nmsg.ai [data-output-image] .nmedia-item:is([data-media-state=idle],[data-media-state=loading])'
+    )?.scrollIntoView({ block: 'center', behavior: 'instant' })`);
     return js('Array.from(document.querySelectorAll("#nchatList .nmsg.ai"), message => ({' +
       'text:message.querySelector(".ntext")?.innerText, cards:[...message.querySelectorAll("[data-output-image]")].map(n=>[n.querySelector("img")?.naturalWidth||0,n.dataset.outputImage]),' +
       'galleries:[...message.querySelectorAll(".noutput-gallery.nmedia-grid")].map(group=>[...group.querySelectorAll("[data-output-image] img")].map(img=>img.naturalWidth)),' +
@@ -157,10 +161,6 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     await until(() => js('document.querySelector(".ncw-image img")?.naturalWidth===321'), 'original scroll opens with its original bytes');
   }
   async function checkHarp() {
-    // Previews load near the viewport. Visit the damaged image before checking its decode error.
-    await until(() => js('!!document.querySelectorAll("#nchatList .nmsg.ai")[2]?.querySelector("[data-output-image]")'),
-      'damaged image card');
-    await js('document.querySelectorAll("#nchatList .nmsg.ai")[2].querySelector("[data-output-image]").scrollIntoView({block:"center"})');
     let state;
     try {
       await until(async () => {
