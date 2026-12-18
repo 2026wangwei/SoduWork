@@ -593,6 +593,28 @@ def discard_stage(stage: str) -> None:
     shutil.rmtree(_io_path(root), ignore_errors=True)
 
 
+# Locking follows the running interpreter, independent of the native package target.
+if sys.platform == "win32":
+    def _lock_host_file(fd: int, exclusive: bool) -> None:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        # A zeroed OVERLAPPED selects byte zero. Closing the handle releases the lock.
+        position = ctypes.create_string_buffer(32)
+        flags = 1 | (2 if exclusive else 0)  # FAIL_IMMEDIATELY | EXCLUSIVE_LOCK
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        if not kernel.LockFileEx(wintypes.HANDLE(msvcrt.get_osfhandle(fd)),
+                                 flags, 0, 1, 0, ctypes.byref(position)):
+            raise ctypes.WinError(ctypes.get_last_error())
+else:
+    def _lock_host_file(fd: int, exclusive: bool) -> None:
+        import fcntl
+
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+
+
 def lock_host(root: str, *, exclusive: bool = False):
     """Keep a shared lock for each live adapter, or a nonblocking exclusive uninstall lock."""
     # The lock survives removal and replacement of the host directory.
@@ -601,23 +623,7 @@ def lock_host(root: str, *, exclusive: bool = False):
         raise OSError("Unsafe DSH lease path")
     handle = path.open("a+b")
     try:
-        if sys.platform == "win32":
-            import ctypes
-            import msvcrt
-            from ctypes import wintypes
-
-            # A zeroed OVERLAPPED selects byte zero. Closing the handle releases the lock.
-            position = ctypes.create_string_buffer(32)
-            flags = 1 | (2 if exclusive else 0)  # FAIL_IMMEDIATELY | EXCLUSIVE_LOCK
-            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-            if not kernel.LockFileEx(wintypes.HANDLE(msvcrt.get_osfhandle(handle.fileno())),
-                                     flags, 0, 1, 0, ctypes.byref(position)):
-                raise ctypes.WinError(ctypes.get_last_error())
-        else:
-            import fcntl
-
-            mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-            fcntl.flock(handle, mode | fcntl.LOCK_NB)
+        _lock_host_file(handle.fileno(), exclusive)
         return handle
     except BaseException:
         handle.close()
