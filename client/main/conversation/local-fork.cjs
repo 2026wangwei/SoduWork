@@ -142,7 +142,8 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
     if (runtime.connectionScope(identity) !== owner) return;
     const generation = store.facts()?.epoch(owner) || 0;
     void Promise.resolve(completion).then(result => {
-      if (!learning() || result?.cancelled || result?.uncertain || result?.error || result?.ok === false) return;
+      if (!learning() || result?.cancelled || result?.paused || result?.failed ||
+          result?.uncertain || result?.error || result?.ok === false) return;
       current(actor);
       const index = store.facts(true);
       if (generation === index.epoch(owner) && index.enqueue(owner, id, text, store.marked(id), submissionId)) schedule();
@@ -150,7 +151,7 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
   }
   function personal(actor, sessionId, currentId = sessionId) {
     if (!recalling()) return;
-    return async (query, recent) => {
+    return async (query, recent, snapshotOnly = false) => {
       if (!recalling() || typeof query !== 'string' || !query.trim()) return [];
       const owner = current(actor);
       if (disabledOwners.has(owner)) return [];
@@ -171,7 +172,7 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
       const chat = currentId?.();
       const prior = Array.isArray(recent) ? recent.findLast(item => item.role === 'user') : null;
       const evidence = prior ? [{ role: prior.role, text: prior.text, taskId: prior.taskId, attachments: prior.attachments }] : [];
-      return (rows || []).map(row => {
+      const candidates = (rows || []).map(row => {
         const supported = index.supports(owner, chat, row, evidence);
         let reason = 'terms';
         if (supported) reason = 'recent';
@@ -193,6 +194,10 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
           },
         };
       });
+      // Runner consumes the selection immediately. Never export live database
+      // callbacks to the worker as part of a per-turn result.
+      return snapshotOnly ? candidates.filter(row => row.active()).map(({ text, tier, supported, incomplete }) =>
+        ({ text, tier, supported, incomplete })) : candidates;
     };
   }
   function rememberCursor(actor, state) {

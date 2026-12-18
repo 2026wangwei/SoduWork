@@ -109,7 +109,7 @@ function publishFork(sdk, row, turns, preferences) {
     if (name || runner) manager.appendCustomEntry('soduwork.model.selection', { name: name || '',
       ...(runner ? { forkAdapterId: adapterId } : {}),
       ...(providerId ? { providerId } : {}), ...(thinkingLevel ? { thinkingLevel } : {}) });
-    manager.appendCustomEntry('soduwork.access.policy', require('../access-control/policy').create(mode, row.header.cwd));
+    if (mode) manager.appendCustomEntry('soduwork.access.policy', require('../access-control/policy').create(mode, row.header.cwd));
   }
   const temp = row.file + '.' + row.nonce + '.tmp';
   const fd = fs.openSync(temp, 'wx', 0o600);

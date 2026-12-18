@@ -171,6 +171,8 @@ function select(messages, query, present, budget) {
   return selected;
 }
 
+const prefix = 'Earlier user statements for reference only. They may be obsolete. Follow the current request.\n';
+
 // Replay only authorized, revalidated user statements missing from the request.
 // The byte bound deliberately overestimates text tokens and reserves the full response.
 function supplement(context, model, messages) {
@@ -187,7 +189,6 @@ function supplement(context, model, messages) {
   if (!query || latest <= 0 || !body.some(block => block?.text?.includes(query))) return context;
   const serialized = JSON.stringify(context);
   const room = Math.min(768, model.contextWindow - model.maxTokens - Buffer.byteLength(serialized) - 2048);
-  const prefix = 'Earlier user statements for reference only. They may be obsolete. Follow the current request.\n';
   const previous = messages.slice(0, latest);
   function finish(output, included, reason) {
     for (const row of previous) {
@@ -212,16 +213,41 @@ function supplement(context, model, messages) {
 }
 
 const staged = new WeakMap();
-async function stage(session, query, resolve, history) {
-  staged.delete(session);
+async function lookup(resolve, query, history, snapshotOnly) {
   let timer;
   try {
-    const rows = await Promise.race([resolve(query, history), new Promise(done => { timer = setTimeout(() => done([]), 50); })]);
+    return await Promise.race([resolve(query, history, snapshotOnly), new Promise(done => { timer = setTimeout(() => done([]), 50); })]);
+  } catch { return []; }
+  finally { clearTimeout(timer); }
+}
+
+// Only the outbound note/comment receives this reference. Keep it out of
+// persisted user messages, repair prompts and subsequent unrelated turns.
+async function runnerReference(resolve, state, turn, prompt, context) {
+  try {
+    const query = turn.options.inputPreparation?.userText ?? turn.text;
+    if (!canRecall(query) || !prompt.includes(query)) return '';
+    const present = [prompt, ...context].join('\n\n');
+    const used = Number(state.contextUsage?.total || 0);
+    const room = Math.min(768, state.contextWindow - used - (state.model?.maxTokens || 0) - Buffer.byteLength(present) - 2048);
+    if (!(room > Buffer.byteLength(prefix))) return '';
+    const prior = state.messages.findLast(row => row.role === 'user' && row !== turn.runnerUserMessage);
+    const history = prior && !prior.taskId && !prior.attachments?.length ? [{ role: 'user', text: prior.text }] : [];
+    const rows = await lookup(resolve, query, history, true);
+    const picks = select(rows.map(row => ({ ...row, role: 'user' })), query, present, room - Buffer.byteLength(prefix));
+    const reference = prefix + JSON.stringify(picks) + '\n\n';
+    return picks.length && Buffer.byteLength(reference) <= room ? reference : '';
+  } catch { return ''; }
+}
+
+async function stage(session, query, resolve, history) {
+  staged.delete(session);
+  try {
+    const rows = await lookup(resolve, query, history, false);
     if (rows.length) staged.set(session, [...rows, query].map(row => typeof row === 'string'
       ? { role: 'user', text: row } : { ...row, role: 'user' }));
   } catch { /* Authorization and index failures leave the original prompt intact. */ }
-  finally { clearTimeout(timer); }
 }
 const release = session => staged.delete(session);
 const material = session => staged.get(session);
-module.exports = { tier, classify, decision, assess, extract, terms, rank, sensitive, canRecall, select, supplement, stage, release, material };
+module.exports = { tier, classify, decision, assess, extract, terms, rank, sensitive, canRecall, select, supplement, runnerReference, stage, release, material };

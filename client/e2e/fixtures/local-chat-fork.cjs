@@ -1,5 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
+const runnerId = process.env.SODUWORK_FORK_RUNNER_ID || 'opencode';
+const runnerRule = '个人约定：#1971 的交付日为星期三。';
+const ordinaryRule = '个人约定：#1988 的核对日为星期二。';
 
 module.exports = async function run({ win, js, click, wait, key, shot, mark, opened, openMenu, delay, report, ready, json, fill, profile }) {
   const fs = require('node:fs'), path = require('node:path');
@@ -56,6 +59,7 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
     mark(label + ' retains the selected model and read-only mode');
   };
   const row = id => '.ws-chat[data-chat-id="' + id + '"]';
+  const archiveRoot = path.join(profile, 'pi-agent', 'sessions');
   const more = id => '.ws-chat-row:has(' + row(id) + ') .ws-chat-more:not([hidden])';
   const current = id => wait('NativeChat.sessionInfo().sessionId === ' + JSON.stringify(id), 'opened ' + id, 12000);
   const expectFork = async ordinal => {
@@ -98,28 +102,53 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
   if (process.env.SODUWORK_FORK_RUNNER === '1') {
     const see = selector => wait('!!document.querySelector(' + JSON.stringify(selector) + ')', selector);
     await click('#nchatRuntime');
-    await see('.nchat-runtime-pop [data-runtime=opencode]');
-    await click('.nchat-runtime-pop [data-runtime=opencode]');
-    await wait("NativeChat.sessionInfo().adapterId === 'opencode'", 'selected Runner');
+    const runtime = require('../../main/agent-runtime/runtime-catalog').runtime(runnerId);
+    const perRequest = runtime.accessControl.approval === 'acp-request';
+    const selector = '.nchat-runtime-pop [data-runtime="' + runtime.id + '"]';
+    await see(selector);
+    await click(selector);
+    await wait('NativeChat.sessionInfo().adapterId === ' + JSON.stringify(runtime.id), 'selected Runner ' + runtime.id);
     await click('.nmodel-button');
-    await see('[data-model-name="platform-other"]');
-    await click('[data-model-name="platform-other"]');
+    const model = '[data-model-name="platform-other"]';
+    await see('[data-native-list], ' + model);
+    if (await js("!!document.querySelector('[data-native-list]')")) await click('[data-native-list]');
+    await see(model);
+    await click(model);
     await wait("NativeChat.sessionInfo().model === 'platform-other'", 'selected model');
+    if (await js("document.querySelector('.nmodel-button').getAttribute('aria-expanded') === 'true'")) key('Escape');
     await openMenu(report.child);
     await click(trigger);
     await wait("document.getElementById('nchatTitle')?.textContent === 'B29 original conversation (3)'", 'new chat');
     const selected = await js('NativeChat.sessionInfo()');
-    assert.equal(selected.adapterId, 'opencode');
+    assert.equal(selected.adapterId, runtime.id);
     assert.equal(selected.model, 'platform-other');
     assert.equal(report.dispatches.length, 0);
     mark('a pending runtime and model selection survives a fork before first send');
     await shot('fork-runtime');
-    await fill('#nchatInput', 'SYNTHETIC_RUNNER_FOLLOWUP');
+    const recall = process.env.SODUWORK_FORK_RECALL === '1' && process.env.SODUWORK_FORK_MEMORY === '1';
+    if (perRequest) assert.equal(await js("document.getElementById('nchatModeName').textContent"), '按次确认');
+    await fill('#nchatInput', recall ? runnerRule : 'SYNTHETIC_RUNNER_FOLLOWUP');
     await click('#nchatSend');
     await wait("document.querySelector('#nchatList').innerText.includes('RUNNER_DONE')", 'Runner completed', 15000)
       .catch(async error => { throw Error(error.message + ' ' + await js("document.querySelector('#cpChat').innerText.slice(-350)")); });
-    assert.deepEqual(report.dispatches, [{ id: 'opencode', model: 'platform-other', mode: 'readonly', previous: true }]);
+    assert.deepEqual(report.dispatches, [{ id: runtime.id, model: 'platform-other', mode: perRequest ? undefined : 'readonly', previous: true }]);
     mark('Runner dispatch receives inherited context with the original access policy');
+    if (recall) {
+      await wait(`soduWorkAPI.conversationSession.localFork('summaries').then(r =>
+        r.value?.rows.some(x => x.goal.includes('#1971') && x.result.includes('RUNNER_DONE')))`, 'Runner fork digest', 12000);
+      await wait(`soduWorkAPI.conversationSession.localFork('catalog').then(r =>
+        r.value?.rows.some(x => x.text.includes('#1971')))`, 'Runner input indexed', 12000);
+      const query = '请核实 #1971 的交付日';
+      await fill('#nchatInput', query);
+      await click('#nchatSend');
+      await wait("document.querySelector('#nchatList').innerText.includes('RUNNER_SECOND')", 'Runner second turn', 15000);
+      assert.equal(report.comment?.text, query);
+      assert.equal(report.comment?.references, 1);
+      await wait(`soduWorkAPI.conversationSession.localFork('summaries').then(r =>
+        r.value?.rows.length === 1 && r.value.rows[0].goal === '${query}' && r.value.rows[0].result.includes('RUNNER_SECOND'))`,
+        'Runner updates its own digest', 12000);
+      mark('Runner indexes new work, recalls the rule once and updates the fork digest without rewriting user text');
+    }
     // Keep discovery pending on this reply fork until the permission label has been observed.
     let resume, started;
     const pending = new Promise(resolve => { resume = resolve; });
@@ -129,23 +158,31 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
       win.webContents.send('agent-runtimes-changed');
       await Promise.race([probing, delay(5000).then(() => { throw Error('Runtime refresh did not start'); })]);
       await see('#nchatList [data-local-fork]');
+      await js("document.querySelector('#nchatList [data-local-fork]').scrollIntoView({block:'center',behavior:'instant'})");
       await click('#nchatList [data-local-fork]');
       await see('.ws-chat-menu:popover-open [data-fork-reply]');
       await click('.ws-chat-menu:popover-open [data-fork-reply]');
       await wait("document.getElementById('nchatTitle')?.textContent === 'B29 original conversation (4)'", 'mixed history');
       await wait("document.querySelector('.ws-fork-history')?.innerText.includes('RUNNER_DONE')", 'Runner history');
-      assert.equal(await js('NativeChat.sessionInfo().adapterId'), 'opencode');
+      assert.equal(await js('NativeChat.sessionInfo().adapterId'), runtime.id);
       mark('reply fork after a Runner send preserves both native segments');
-      report.initialMode = await js("document.getElementById('nchatModeName').textContent");
-      assert.equal(report.initialMode, '只读');
-      await click('#nchatMode');
-      assert.equal(await js("document.querySelector('#nchatAccessPop .nchat-access-options')?.hidden"), true);
-      key('Escape');
-      report.pendingMode = await js("document.getElementById('nchatModeName').textContent");
-      assert.equal(report.pendingMode, '只读');
+      if (!perRequest) {
+        report.initialMode = await js("document.getElementById('nchatModeName').textContent");
+        assert.equal(report.initialMode, '只读');
+        await click('#nchatMode');
+        assert.equal(await js("document.querySelector('#nchatAccessPop .nchat-access-options')?.hidden"), true);
+        key('Escape');
+        report.pendingMode = await js("document.getElementById('nchatModeName').textContent");
+        assert.equal(report.pendingMode, '只读');
+      }
     } finally { delete report.holdProbe; resume(); }
-    await wait("document.querySelector('#nchatAccessPop .nchat-access-options')?.hidden === false", 'verified controls');
-    mark('reply fork shows its own permission before discovery completes and keeps changes gated');
+    if (perRequest) {
+      await wait("document.getElementById('nchatModeName').textContent === '按次确认'", 'per-request approval');
+      mark('reply fork keeps per-request approval without a stale unified policy');
+    } else {
+      await wait("document.querySelector('#nchatAccessPop .nchat-access-options')?.hidden === false", 'verified controls');
+      mark('reply fork shows its own permission before discovery completes and keeps changes gated');
+    }
     report.runtimeRemoved = true;
     await fill('#nchatInput', 'NO_FALLBACK');
     await click('#nchatSend');
@@ -154,10 +191,49 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
     await delay(1800);
     assert.ok(report.removalDetected);
     assert.equal(report.dispatches.length, 1);
-    assert.equal(await js('NativeChat.sessionInfo().adapterId'), 'opencode');
+    assert.equal(await js('NativeChat.sessionInfo().adapterId'), runtime.id);
     assert.ok(await js("document.querySelector('.ws-fork-history')?.innerText.includes('RUNNER_DONE')"));
     assert.equal((await requests()).length, before.length);
     mark('unavailable runtime leaves history readable and never dispatches a fallback');
+    if (recall) {
+      report.runtimeRemoved = false;
+      win.webContents.send('agent-runtimes-changed');
+      const mixed = await js('NativeChat.sessionInfo().sessionId');
+      await click('#nchatRuntime');
+      await click('.nchat-runtime-pop [data-runtime="pi"]');
+      await wait("NativeChat.sessionInfo().adapterId === 'pi'", 'selected Pi');
+      await openMenu(mixed);
+      await click(trigger);
+      await wait("document.getElementById('nchatTitle')?.textContent === 'B29 original conversation (5)'", 'back to Pi');
+      assert.equal(await js('NativeChat.sessionInfo().adapterId'), 'pi');
+      await fill('#nchatInput', 'PI_BACK #1971');
+      await click('#nchatSend');
+      await wait("!!document.querySelector('#nchatList [data-local-fork]')", 'Pi reply after Runner fork', 24000);
+      const back = (await requests()).filter(row => JSON.stringify(row.messages).includes('PI_BACK'));
+      assert.equal(back.length, 1);
+      assert.equal(JSON.stringify(back[0].messages).split(runnerRule).length, 2);
+      assert.doesNotMatch(JSON.stringify(back[0].messages), /RUNNER_SECOND|NO_FALLBACK/);
+      mark('switching back to Pi includes the selected Runner rule once and excludes later turns');
+      const ordinary = await js(`soduWorkAPI.conversationSession.open(${JSON.stringify({
+        adapterId: runtime.id, modelName: 'platform-other', cwd: archiveCwd(opened.sessionId),
+        mode: perRequest ? 'full' : 'readonly',
+      })})`);
+      assert.ok(ordinary.ok, ordinary.reason);
+      for (const text of [ordinaryRule, '核实 #1988 的核对日']) {
+        const sent = await js(`soduWorkAPI.conversationSession.send(${JSON.stringify(ordinary.ref)},${JSON.stringify(text)},[],{})`);
+        assert.ok(sent.ok, sent.reason);
+        const reply = text === ordinaryRule ? 'RUNNER_DONE' : 'RUNNER_SECOND';
+        await wait(`soduWorkAPI.conversationSession.snapshot(${JSON.stringify(ordinary.ref)}).then(r => {
+          const last = (r.snapshot || r).messages?.at(-1);
+          return last?.done && JSON.stringify(last).includes('${reply}');
+        })`, 'ordinary Runner completion ' + reply, 12000);
+        if (text === ordinaryRule) await wait(`soduWorkAPI.conversationSession.localFork('catalog').then(r =>
+          r.value?.rows.some(x => x.text.includes('#1988')))`, 'ordinary Runner input indexed', 12000);
+      }
+      assert.equal(report.comment.ordinaryReferences, 1);
+      assert.equal(report.comment.references, 0);
+      mark('ordinary Runner chat indexes and recalls its own rule independently');
+    }
     return;
   }
   for (const ordinal of [3,4]) {
@@ -217,7 +293,6 @@ module.exports = async function run({ win, js, click, wait, key, shot, mark, ope
     mark('the original process toggle and intermediate write card remain usable');
   }
   assert.equal(await js(`document.getElementById('nchatInput').value`), '');
-  const archiveRoot = path.join(profile, 'pi-agent', 'sessions');
   function archiveCwd(id) {
     const file = fs.readdirSync(archiveRoot, { recursive: true }).find(item => item.endsWith('_' + id + '.jsonl'));
     return JSON.parse(fs.readFileSync(path.join(archiveRoot, file), 'utf8').split('\n')[0]).cwd;
@@ -473,8 +548,10 @@ module.exports.installRunner = report => {
   const runs = new Map();
   report.dispatches = [];
   runtime.rpc = async (op, input) => {
-    if (op === 'runtime.detect' && input.key === 'opencode') await report.holdProbe?.();
-    if (op === 'runtime.detect' && input.key === 'opencode' && report.runtimeRemoved) {
+    if (op === 'runtime.models' && input.key === 'codex') return { ok: true, data: { ok: true,
+      catalogAvailable: true, models: [{ id: 'platform-model' }, { id: 'platform-other' }] } };
+    if (op === 'runtime.detect' && input.key === runnerId) await report.holdProbe?.();
+    if (op === 'runtime.detect' && input.key === runnerId && report.runtimeRemoved) {
       report.removalDetected = true;
       return { ok: true, data: { installed: false, state: 'missing', reason: 'Fixture runtime removed' } };
     }
@@ -483,16 +560,23 @@ module.exports.installRunner = report => {
     if (op === 'runtime.sessions') return { ok: true, data: { runs: [...runs.values()] } };
     if (op === 'job.dispatch') {
       const ref = require('../../main/agent-runtime/runner-adapter').runnerRefForDispatch(input.dispatchId);
-      report.dispatches.push({ id: input.cli, model: input.cfg.llm?.model, mode: input.cfg.accessPolicy?.mode,
+      report.dispatches.push({ id: input.cli, model: input.cfg.llm?.model || input.cfg.codex_model, mode: input.cfg.accessPolicy?.mode,
         previous: input.task.note.includes('B29 sidebar menu verification') });
       runs.set(ref, { ref, cli: input.cli, taskId: input.task.id, title: input.task.title,
         workDir: input.ctx.workDir, state: 'done', items: [{ seq: 1, kind: 'user', text: input.ctx.conversationUserText },
           { seq: 2, kind: 'say', text: 'RUNNER_DONE' }] });
       return { ok: true, data: { ref } };
     }
+    if (op === 'job.comment' && runs.has(input.ref)) {
+      report.comment = { text: input.text, references: input.promptText.split(runnerRule).length - 1,
+        ordinaryReferences: input.promptText.split(ordinaryRule).length - 1 };
+      runs.get(input.ref).items.push({ seq: 3, kind: 'user', text: input.text },
+        { seq: 4, kind: 'say', text: 'RUNNER_SECOND' });
+      return { ok: true, data: { ok: true, ref: input.ref } };
+    }
     if (op === 'job.session' && runs.has(input.ref)) {
       const run = runs.get(input.ref);
-      return { ok: true, data: { ref: input.ref, status: 'done', round: 1, seq: run.items.length,
+      return { ok: true, data: { ref: input.ref, status: 'done', round: run.items.length / 2, seq: run.items.length,
         items: run.items.filter(item => item.seq > (input.since || 0)).slice(0, input.limit || 500) } };
     }
     return { ok: false, reason: 'Unavailable in isolated Runner fixture: ' + op };

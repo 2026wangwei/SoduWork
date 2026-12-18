@@ -25,17 +25,20 @@ function choose(plan, { keepFrom = 0, sendFrom = plan.sendFrom || 0, skipHistory
   return row;
 }
 
+// Runner journals use a terminal done flag without Pi's stop reason.
+function completedReply(reply) {
+  if (reply?.role !== 'assistant' || reply.done !== true || reply.errorMessage) return false;
+  return reply.stopReason ? ['stop', 'end_turn', 'completed', 'done', 'success'].includes(reply.stopReason)
+    : require('../agent-runtime/runtime-catalog').runtime(reply.sourceAgent?.agentId)?.transport === 'runner';
+}
+
 // Resolve positions against the verified native snapshot, never against DOM text.
 function cut(messages, through = messages.length - 1, inherited = []) {
   if (!Number.isSafeInteger(through) || through < 1 || through >= messages.length) reject();
   const turns = inherited.slice();
   let user = '', reply;
   function finish(end) {
-    // Runner journals use a terminal done flag without Pi's stop reason.
-    const runnerDone = !reply?.stopReason && require('../agent-runtime/runtime-catalog')
-      .runtime(reply?.sourceAgent?.agentId)?.transport === 'runner';
-    if (!user || reply?.role !== 'assistant' || reply.done !== true || reply.errorMessage ||
-        !runnerDone && !['stop', 'end_turn', 'completed', 'done', 'success'].includes(reply.stopReason)) reject();
+    if (!user || !completedReply(reply)) reject();
     const merged = piDisplayReply(messages, end, end + 1, 0);
     const answer = merged?.text ?? conversationTranscriptMessages([reply])[0]?.text;
     if (!answer?.trim()) reject();
@@ -86,4 +89,4 @@ function prefix(row, index) {
   return { ...plan, skipHistory, inheritedLocal, sendFrom: skipHistory ? 0 : Math.max(plan.sendFrom, inheritedLocal),
     origins: row.origins.slice(plan.offset, index + 1), offset: (row.offset || 0) + plan.offset };
 }
-module.exports = { cut, reference, addReference, choose, selected, prefix };
+module.exports = { cut, reference, addReference, choose, selected, prefix, completedReply };

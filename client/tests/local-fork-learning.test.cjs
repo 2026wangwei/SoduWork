@@ -18,6 +18,27 @@ test('only the latest completed pair is learned, never inherited work or a parti
   assert.equal(summary(failed, 'B', []), undefined);
 });
 
+test('fork summaries accept terminal Runner text across the catalog, never a partial or failed turn', () => {
+  const { create } = require('../main/agent-runtime/runner-messages');
+  const runners = require('../main/agent-runtime/runtime-catalog').runnerRuntimes();
+  assert.ok(runners.length);
+  for (const { id } of runners) {
+    const state = { adapterId: id, status: 'idle', tools: [], messages: [{ role: 'user', text: 'build site' }] };
+    const stream = create(state);
+    stream.apply({ kind: 'text', seq: 1 }, 'site generated');
+    assert.equal(summary(state, 'B', []), undefined);
+    stream.finish(Date.now());
+    assert.deepEqual(summary(state, 'B', []), { goal: 'build site', result: 'site generated' }, id);
+    for (const patch of [{ status: 'streaming' }, { completion: { reason: 'cancelled' } },
+      { execution: { paused: true } }, { completion: { error: 'failed' } }, { tools: [{ state: 'running' }] }]) {
+      assert.equal(summary({ ...state, ...patch }, 'B', []), undefined, id);
+    }
+  }
+  const incomplete = snap();
+  delete incomplete.messages.at(-1).stopReason;
+  assert.equal(summary(incomplete, 'B', []), undefined);
+});
+
 test('no backfill at attach or close and only one write per new completion', () => {
   const writes = [];
   let send;

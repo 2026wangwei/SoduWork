@@ -1166,7 +1166,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       if (!permitted.ok) { await capabilityPromise.catch(() => {}); return permitted; }
       const replacedWorkspace = workspaceBinding.replaced && !continuationGrant && resume &&
         workspaceBinding.unverifiedAliases.some(old => workspaces.samePath(old, resume.cwd));
-      if (!startSavedCopy && (continuationGrant || startDeviceSegment || replacedWorkspace) && deviceHistoryRecovery) {
+      // The preview supplies "standard" when no unified mode is selected.
+      // Per-request Agents must negotiate each action with the live Runner.
+      const requestOnlyFork = fork?.native && startDeviceSegment && !continuationGrant && !replacedWorkspace &&
+        !opts.accessPolicy && opts.mode !== 'readonly' && opts.accessMode === 'standard' &&
+        require('../agent-runtime/runtime-catalog').runtime(opts.adapterId)?.accessControl?.approval === 'acp-request';
+      if (!requestOnlyFork && !startSavedCopy && (continuationGrant || startDeviceSegment || replacedWorkspace) && deviceHistoryRecovery) {
         const rules = require('../access-control/policy');
         const readOnly = opts.mode === 'readonly' || opts.accessMode === 'readonly';
         if (replacedWorkspace && !readOnly) {
@@ -1219,14 +1224,13 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const allowPersonal = !deviceChatContext && memoryContext.prompt &&
         memoryContext.items?.some(item => item.scope === 'personal');
       const recallPersonal = !fork && desktopContinuation && !continuationGrant && !deviceHistoryRecovery &&
-        (deviceChatContext || allowPersonal) && !opts.taskRef && !opts.taskId && !opts.pluginEditId &&
-        (opts.adapterId || 'pi') === 'pi'
+        (deviceChatContext || allowPersonal) && !opts.taskRef && !opts.taskId && !opts.pluginEditId
         ? _sharedHistory?.localForks?.personal(requestActor, deviceChatContext ? () => recallSessionId : undefined,
           () => recallSessionId)
         : undefined;
       const spec = sessionSpec.build({ ...opts, cwd }, resolved, {
         cwd,
-        readOnly: (_conf().mode || 'full') === 'readonly',
+        readOnly: !requestOnlyFork && (_conf().mode || 'full') === 'readonly',
       });
       if (automationContext) automationAccess.assertCurrent(automationContext, await identityOf(app));
       if (event && !preferences.isTrusted(event)) return { ok: false, reason: '请在 SoduWork 工作区中打开对话' };
@@ -1889,7 +1893,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     if (s.requirementBotStart) s.requirementBotStart = null;
     if (!submitted.queued) void firstTurnTitle.accepted(s, titleRequest, submitted.completion);
     if (!workflowTurn && !taskId && !automationTurn && !appRequest && !rawOptions?.nativeRelayGuard &&
-        !pluginIds.length && !staged.files.length && (s.adapterId === 'pi' || s.assertForkSend)) {
+        !pluginIds.length && !effectiveIds.length && !staged.files.length && !sendOptions.controlled &&
+        !sendOptions.internal && !sendOptions.goalMode && !s.taskRef && !s.taskIds?.length &&
+        !selectedSkills.length && (Array.isArray(rawOptions?.skills) || !s.ui?.selectedSkills?.length)) {
       try { _sharedHistory?.localForks?.accepted(currentIdentity, s.sessionId, text, submitted.completion, sendOptions.submissionId); }
       catch { /* The accepted turn always takes precedence over learning. */ }
     }

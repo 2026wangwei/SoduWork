@@ -1,13 +1,14 @@
 'use strict';
 
 const { digestSnapshot } = require('./session-memory');
+const { completedReply } = require('./local-fork-text.cjs');
 const { sensitive, extract, rank } = require('./local-fork-recall.cjs');
 
 function summary(snapshot, sessionId, inherited) {
   const messages = snapshot?.messages || [];
   const index = messages.findLastIndex(item => item.role === 'user');
   const last = messages.at(-1);
-  if (index < 0 || last?.role !== 'assistant' || !last.done || !last.stopReason ||
+  if (index < 0 || !completedReply(last) ||
       snapshot.tools?.some(tool => !['done', 'completed', 'error', 'failed', 'cancelled', 'canceled'].includes(tool.state))) return;
   const digest = digestSnapshot({ ...snapshot, messages: messages.slice(index) }, sessionId, { deviceChatContext: true });
   if (!digest?.completed) return;

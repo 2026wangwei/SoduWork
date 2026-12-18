@@ -288,12 +288,17 @@ test('only an authorized completed input corroborates a weak hint and forgetting
   const session = {}, base = { messages: [{ role: 'user', content: query }] };
   const dispatch = () => supplement(base, { contextWindow: 4096, maxTokens: 512 }, material(session));
   const resolve = service.personal(actor, () => 'A');
+  const remote = () => require('../main/conversation/local-fork-recall.cjs').runnerReference(
+    resolve, { messages: history, contextWindow: 4096 }, { text: query, options: {} }, query, []);
+  assert.equal(await remote(), '');
   await stage(session, query, resolve, history);
   assert.equal(dispatch(), base);
   const catalog = async () => (await call('catalog', {})).value.rows;
   assert.equal((await catalog())[0].usage.state, 'weak');
   index.enqueue('alice', 'A', previous, false, 'one');
   index.resolve(index.pending('alice')[0], messages);
+  assert.ok((await remote()).includes(text));
+  assert.deepEqual(await service.personal(actor, () => 'B')(query, history, true), []);
   await stage(session, query, resolve, history);
   assert.ok(JSON.stringify(dispatch()).includes(text));
   const entry = (await catalog())[0];
@@ -303,6 +308,7 @@ test('only an authorized completed input corroborates a weak hint and forgetting
   assert.equal(entry.locator, undefined);
   await stage(session, query, resolve, history);
   index.forget('alice', previous);
+  assert.equal(await remote(), '');
   assert.equal(dispatch(), base);
   index.forget('alice', text);
   assert.equal(dispatch(), base);
@@ -378,6 +384,11 @@ test('both fork entry points honor pending catalog choices only from the attache
   let stored;
   session.commitArchive = async (_app, _plan, _turns, prefs) => { stored = prefs; };
   const picker = { ref: 'preview', name: 'new', providerId: 'second', mode: 'readonly', thinkingLevel: 'high' };
+  source.preferences.mode = 'readonly';
+  const perRequest = { ...picker, adapterId: 'codebuddy', mode: undefined };
+  assert.ok((await call('create', { id: 'A', preview: perRequest })).ok);
+  assert.equal(stored.mode, undefined, 'per-request approval cannot inherit a different Agent permission');
+  source.preferences.mode = 'standard';
   for (const { id } of require('../main/agent-runtime/runtime-catalog').runtimes()) {
     const preview = { ...picker, adapterId: id };
     const fork = await call('create', { id: 'A', preview, through: 1, anchor: 'answer' });

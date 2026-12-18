@@ -60,8 +60,10 @@ function verifySegments(app, actor, row) {
 }
 
 function choice(adapterId, model, mode) {
-  if (typeof adapterId !== 'string' || !catalog.runtime(adapterId)) unavailable();
-  const result = { adapterId, mode };
+  const runtime = typeof adapterId === 'string' && catalog.runtime(adapterId);
+  if (!runtime) unavailable();
+  const result = { adapterId };
+  if (runtime.accessControl?.approval !== 'acp-request' || mode === 'readonly' || mode === 'full') result.mode = mode;
   if (model?.name) {
     if (typeof model.name !== 'string' || model.name.length > require('../../core/model-choice').nameLimit(model.name) ||
         /[\r\n\0]/.test(model.name)) unavailable();
@@ -82,7 +84,9 @@ function selectedPreview(session, event, id, preview, saved) {
   if (!view?.historyPreview || !view.localReplica || view.sessionId !== id || view.detached ||
       view.attachedWindow?.webContents !== event.sender || !view.snapshot().execution?.canContinueOnDevice) unavailable();
   const same = saved.adapterId === preview.adapterId;
-  let mode = same ? saved.mode : saved.mode === 'readonly' ? 'readonly' : 'standard';
+  const perRequest = catalog.runtime(preview.adapterId)?.accessControl?.approval === 'acp-request';
+  let mode = same ? saved.mode : 'standard';
+  if (!same && !perRequest && saved.mode === 'readonly') mode = 'readonly';
   if (preview.mode === 'readonly' || preview.mode === 'standard' && mode === 'full') mode = preview.mode;
   if (preview.mode === 'full' && mode !== 'full') unavailable();
   // A name-only legacy preview must not erase a verified provider route.
