@@ -1172,7 +1172,7 @@ def _run_npm_installation(jid: str, key: str, action: str, repair: bool = False)
 
 @agent_npm_runtime.serial_install
 def _run_npm(jid: str, key: str, action: str, *, publish=None, external: str = "") -> None:
-    targets = ()
+    targets: tuple[Path, ...] = ()
     if action == "uninstall" and key in _SHARED_NPM_AGENTS:
         targets = _shared_npm_targets(key)
         try:
