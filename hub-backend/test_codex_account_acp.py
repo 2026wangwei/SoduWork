@@ -200,10 +200,24 @@ class AccountAcpTests(unittest.TestCase):
     def test_codex_install_includes_shared_permission_adapter_without_removing_it_on_uninstall(self):
         from app.services import agent_setup
         commands = []
+        cli = self.root / "@openai/codex"
+        adapter = self.root / account.PACKAGE
+
+        def stream(jid, argv, **kw):
+            commands.append(argv)
+            package = self.root / argv[-1]
+            if "uninstall" in argv:
+                package.rmdir()
+            else:
+                package.mkdir(parents=True)
+            return 0, ""
+
         with patch.object(agent_setup, "node_env", return_value={"ok": True, "nodePath": "node", "npmPath": "npm"}), \
              patch.object(agent_setup.agent_npm_runtime, "environment", return_value={}), \
              patch.object(agent_setup.agent_npm_runtime, "activate_environment"), \
-             patch.object(agent_setup, "_stream", side_effect=lambda jid, argv, **kw: (commands.append(argv) or (0, ""))), \
+             patch.object(agent_setup.agent_npm_runtime, "private_root", return_value=str(self.root)), \
+             patch.object(agent_setup.agent_npm_runtime, "private_bin_dir", return_value=str(self.root)), \
+             patch.object(agent_setup, "_stream", side_effect=stream), \
              patch.object(agent_setup, "_say"), patch.object(agent_setup, "_done"), \
              patch.object(agent_setup, "_runtime_issue", return_value=""), \
              patch.object(agent_setup, "_pkg_version", return_value="1.0"), \
@@ -211,6 +225,8 @@ class AccountAcpTests(unittest.TestCase):
              patch.object(agent_setup, "_short", return_value="1.0"):
             agent_setup._run_npm("fixture", "codex", "update")
             agent_setup._run_npm("fixture", "codex", "uninstall")
+        self.assertFalse(cli.exists())
+        self.assertTrue(adapter.is_dir())
         self.assertEqual([argv[-1] for argv in commands[:2]], ["@openai/codex", account.PACKAGE])
         self.assertEqual(commands[-1][-3:], ["uninstall", "-g", "@openai/codex"])
 
