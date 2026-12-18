@@ -685,7 +685,7 @@ const Store={
     else if(action==='toggle-tasks'){ if(typeof _toggleTasks==='function')_toggleTasks(); }
     /* Route settings through Entry into the workspace so the desktop overlay retains its stacking behavior. */
     else if(action==='open-settings'){ if(typeof openSettingsEntry==='function')openSettingsEntry(); }
-    else if(action==='set-skin'){ if(payload&&payload.skinId&&typeof applySkin==='function')applySkin(payload.skinId); }
+    else if(action==='set-skin'){ if(payload&&payload.skinId&&typeof applySkin==='function')applySkin(payload.skinId,{remote:true}); }
     else if(action==='apply-update'){ if(typeof _otaUpdate==='function')_otaUpdate(); }
   }
 };
@@ -752,7 +752,7 @@ let cfg=Store.cfg;
  */
 let pet=document.getElementById('pet');
 const save=()=>Store.save();
-const saveCfg=()=>Store.saveCfg();
+const saveCfg=(...editedFields)=>Store.saveCfg(...editedFields);
 
 /*
  * Centralize task status changes and timeline entries here. Empty text records a status

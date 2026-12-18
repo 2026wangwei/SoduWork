@@ -405,6 +405,7 @@ function openDeskWindow(payload, sourceWin) {
       const thermal = process.platform === 'darwin' && powerMonitor.getCurrentThermalState?.();
       win.webContents.send('workspace-motion-state', {
         previewFlow: !app.isPackaged && process.argv.includes('--preview-flow'),
+        previewOnboarding: !app.isPackaged && process.argv.includes('--preview-onboarding'),
         active: !suspended && win.isVisible() && !win.isMinimized() && win.isFocused(),
         limited: /disabled|software|unavailable/.test(gpu) || ['serious', 'critical'].includes(thermal)
       });

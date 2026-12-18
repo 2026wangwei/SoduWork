@@ -266,19 +266,19 @@ function _bindSettingsEvents() {
   _bindAppSeg('visualStyleSeg', 'style', value => {
     cfg.visualStyle = value;
     globalThis.SkinFlow?.styleChosen();
-    saveCfg();
+    saveCfg('visualStyle');
   });
   document.getElementById('titlebarMotion')?.addEventListener('change', event => {
     cfg.titlebarMotion = event.target.checked;
     applyTitlebarMotion();
-    saveCfg();
+    saveCfg('titlebarMotion');
   });
   _bindAppSeg('scaleSeg', 'scale', v => {
-    cfg.uiScale = v; saveCfg();
+    cfg.uiScale = v; saveCfg('uiScale');
     applyScale(v);
   });
   _bindAppSeg('fontSeg', 'font', v => {
-    cfg.fontScale = v; saveCfg();
+    cfg.fontScale = v; saveCfg('fontScale');
     applyFontScale(v);
   });
   const localeSelect = document.getElementById('localeSelect');
@@ -296,7 +296,7 @@ function _bindSettingsEvents() {
   if (pv) {
     pv.checked = cfg.petVisible === true;
     pv.addEventListener('change', () => {
-      cfg.petVisible = pv.checked; saveCfg();
+      cfg.petVisible = pv.checked; saveCfg('petVisible');
       applyPetVisible();
     });
   }
@@ -304,7 +304,7 @@ function _bindSettingsEvents() {
   if (dv) {
     dv.checked = cfg.dockVisible === true && cfg.tasksOn !== false;
     dv.addEventListener('change', () => {
-      cfg.dockVisible = dv.checked; cfg.tasksOn = true; saveCfg();
+      cfg.dockVisible = dv.checked; cfg.tasksOn = true; saveCfg('dockVisible', 'tasksOn');
       applyDockVisible();
     });
   }
@@ -314,7 +314,7 @@ function _bindSettingsEvents() {
   if (tv) {
     tv.checked = cfg.trayVisible !== false;
     tv.addEventListener('change', () => {
-      cfg.trayVisible = tv.checked; saveCfg();
+      cfg.trayVisible = tv.checked; saveCfg('trayVisible');
     });
   }
 }

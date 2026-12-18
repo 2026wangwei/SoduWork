@@ -42,7 +42,7 @@ function currentSkinId() {
  * Apply the skin locally and broadcast saved configuration through WinSync so the other
  * window refreshes its own theme and pet.
  */
-function applySkin(skinId) {
+function applySkin(skinId, { remote = false } = {}) {
   const s = SkinRegistry ? SkinRegistry.getSkin(skinId) : _getSkins().find(x => x.id === skinId);
   if (!s || s.legacy) return;
   const previousSkinId = cfg._lastSkinId;
@@ -51,7 +51,8 @@ function applySkin(skinId) {
   cfg.tube = s.tube;
   cfg._lastSkinId = s.id;
   cfg._defaultLogoVersion = 1;
-  saveCfg();
+  if (remote) saveCfg();
+  else saveCfg('_lastSkinId', 'character', 'theme', 'tube');
   refreshSkinAppearance(previousSkinId);
 }
 

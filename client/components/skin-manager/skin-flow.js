@@ -8,9 +8,12 @@
   const workspace = global.__deskPanel === 'workspace';
   const t = text => global.SoduWorkI18n?.t(text, text) || text;
   const motion = document.getElementById('titlebarMotion');
-  let ready = false, active = true, limited = false, preview = false, pending, intro, done;
+  const previewKey = 'soduwork.skin-flow.previewed';
+  let ready = false, active = true, limited = false, pending, intro, done;
+  let previewRequested = false, previewOwner;
   const foreground = () => active && document.hasFocus() && !document.hidden &&
-    !root.classList.contains('soduwork-auth-pending');
+    !root.classList.contains('soduwork-auth-pending') &&
+    !global.ClientAuth?.isLoginReloadPending?.();
 
   function ownerKey() {
     const user = global.ClientAuth?.snapshot()?.user;
@@ -48,19 +51,20 @@
     finish();
   }
 
-  function saveStyle(style) {
+  function saveStyle(style, explicit = false) {
     if (cfg.visualStyle === style) return;
     cfg.visualStyle = style;
-    saveCfg();
+    if (explicit) saveCfg('visualStyle');
+    else saveCfg();
   }
 
   function needsGuide(key) {
-    if (preview) return true;
-    try { return !localStorage.getItem(key); } catch { return false; }
+    if (key === previewOwner) return true;
+    try { return !localStorage.getItem(key) && !global.sessionStorage.getItem(key); } catch { return false; }
   }
 
   function keepFlow(key) {
-    if (!preview) {
+    if (key !== previewOwner) {
       try { localStorage.setItem(key, '1'); } catch { return; }
     }
     saveStyle('flow');
@@ -86,7 +90,7 @@
     }
     function choose(style) {
       if (ownerKey() !== key) return finish();
-      saveStyle(style);
+      saveStyle(style, true);
       finish();
     }
     action('保留', () => choose('flow'), true).title = t('保留流光');
@@ -103,23 +107,37 @@
     paint();
     intro.timer = setTimeout(() => {
       if (blocked() || key !== ownerKey()) return interrupt();
-      if (!preview) keepFlow(key);
+      if (key !== previewOwner) keepFlow(key);
       notice.hidden = false;
       label.textContent = t('喜欢这道流光吗？');
     }, 3900);
   }
 
   function blocked() {
-    return !foreground() || root.dataset.workspaceView === 'skin' ||
-      document.querySelector('dialog[open], #wsSettingsDialog[open]');
+    if (!foreground() || root.dataset.workspaceView === 'skin') return true;
+    const dialog = document.querySelector('dialog[open], #wsSettingsDialog[open]');
+    // Onboarding removes its dialog before the queued close event reaches the document.
+    dialog?.addEventListener('close', schedule, { once: true });
+    return !!dialog;
   }
 
   function schedule() {
     clearTimeout(pending?.timer);
     pending = null;
-    if (!ready || intro || blocked()) return;
+    if (!ready || intro || !foreground()) return;
     const key = ownerKey();
     if (!key || done === key) return;
+    // Motion IPC repeats on focus and every login reload. Reserve the source
+    // preview for the first authenticated document, even if a dialog delays it.
+    if (previewRequested && previewOwner === undefined) {
+      try {
+        const previous = global.sessionStorage.getItem(previewKey);
+        if (!previous) global.sessionStorage.setItem(previewKey, key);
+        previewOwner = previous ? null : key;
+        if (previous === key) { done = key; return; }
+      } catch { previewOwner = null; }
+    }
+    if (blocked()) return;
     // Give account restore, the first-run wizard and legal notices priority.
     pending = { key, view: root.dataset.workspaceView };
     pending.timer = setTimeout(() => {
@@ -147,9 +165,11 @@
   // A choice in Appearance during startup takes precedence over a pending guide.
   function styleChosen() {
     const key = ownerKey();
-    if (!preview && key) {
+    if (key) {
       done = key;
-      try { localStorage.setItem(key, '1'); } catch { /* Keep the session choice. */ }
+      // A preview choice persists across login reloads without consuming the first look.
+      try { (key === previewOwner ? global.sessionStorage : localStorage).setItem(key, '1'); }
+      catch { /* Keep the session choice. */ }
     }
     sync();
   }
@@ -158,7 +178,7 @@
   reduced.addEventListener('change', sync);
   if (!workspace) return;
   global.soduWorkAPI?.onWorkspaceMotion?.(state => {
-    preview = state.previewFlow === true;
+    previewRequested = state.previewFlow === true;
     active = state.active;
     limited = state.limited;
     sync();
@@ -167,7 +187,6 @@
   for (const name of ['focus','blur','soduwork-device-auth','soduwork-data-scope-changed',
     'soduwork-client-auth-required','soduwork-personalization-changed']) global.addEventListener(name, sync);
   document.addEventListener('visibilitychange', sync);
-  document.addEventListener('close', schedule, true);
   document.addEventListener('toggle', event => {
     if (event.target.matches?.('dialog')) sync();
   }, true);

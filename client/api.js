@@ -4040,12 +4040,14 @@
           if (!sameDomainScope(scope) || !latest?._configRevision) return false;
           var remote = rememberConfig(scope, latest, null, false);
           var previous = initial?.remote || {};
-          var agreed = {};
+          var agreed = {}, conflictingKeys = [];
           for (var key of Object.keys(remote)) {
-            if (!Object.prototype.hasOwnProperty.call(patch || {}, key) ||
-                JSON.stringify(previous[key]) !== JSON.stringify(remote[key])) agreed[key] = remote[key];
+            var edited = Object.prototype.hasOwnProperty.call(patch || {}, key);
+            if (edited && JSON.stringify(previous[key]) === JSON.stringify(remote[key])) continue;
+            agreed[key] = remote[key];
+            if (edited && JSON.stringify(patch[key]) !== JSON.stringify(remote[key])) conflictingKeys.push(key);
           }
-          return { conflict: true, current: agreed, accept(local) {
+          return { conflict: true, current: agreed, conflictingKeys, accept(local) {
             if (!sameDomainScope(scope)) return;
             // Advance only after the store applied this response to the same edit. Local-only
             // preferences (e.g. an explicit locale) must not replay over the winning Hub value.
