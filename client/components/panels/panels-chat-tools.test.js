@@ -192,3 +192,11 @@ assert.equal(tools.batchSummary([modelErrorPreview]).errors, 0);
 assert.equal(tools.batchSummary([modelErrorPreview]).state, 'cancelled');
 assert.equal(tools.batchSummary([{ ...modelErrorPreview, isError: true }]).state, 'error');
 console.log('conversation workspace checks passed');
+
+const repair = running('soduwork_agent_setup', { action: 'install', agentKey: 'codex', runnerId: 'desktop' },
+  { partial: JSON.stringify({ state: 'running', operation: 'update', message: 'Checking package' }) });
+assert.equal(tools.render(repair).title, '修复底座');
+assert.match(tools.render(repair).sub, /codex.*desktop\s+Checking package/);
+const failed = tools.render({ ...repair, state: 'done', result: JSON.stringify({ message: '<script>test</script>' }) });
+assert.doesNotMatch(failed.body, /<script>/);
+assert.doesNotMatch(failed.sub, /正在自动跟踪/);
