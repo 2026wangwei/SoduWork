@@ -40,13 +40,24 @@ async function checkConnectionTags() {
      row.tags = tags;
      return {ok:true,...connectionData};
    };
-   window.secondary = {ok:true,provider:'feishu',connectionId:'east',added:true,connected:true,state:'connected',
+   window.secondary = {ok:true,provider:'feishu',connectionId:'east',added:true,connected:true,state:'connected',removalToken:'east-revision',
      tags:['华东','订单'],account:'华东团队',registrationId:'soduwork-feishu-east'};
    connectionData.personal.push({id:secondary.registrationId,name:'feishu-east',enabled:true,tags:secondary.tags});
    Object.assign(soduWorkAPI.platformConnections, {
+     uninstall: async (provider, data) => {
+       if (provider !== 'feishu' || data.connectionId !== 'east' || data.removalToken !== secondary.removalToken)
+         throw Error('Unexpected uninstall target');
+       if (!window.uninstallAttempts++) {
+         Object.assign(secondary,{ok:false,connected:false,disconnected:true,state:'error',removalToken:'east-retry'});
+         return {...secondary,reason:'Fixture offline'};
+       }
+       secondary.added=false;
+       connectionData.personal=connectionData.personal.filter(row=>row.id!==secondary.registrationId);
+       return {ok:true,removed:true,provider,connectionId:'east'};
+     },
      create: async () => { throw Error('Only the guide may create accounts'); },
      list: async key => ({ok:true,items:[{...nativeStates[key],connectionId:'default'},
-       ...(key==='feishu'?[structuredClone(secondary)]:[])]}),
+       ...(key==='feishu'&&secondary.added?[structuredClone(secondary)]:[])]}),
      update: async (key, data) => {
        if(key!=='feishu'||data.connectionId!=='east'||data.originalTags.join(',')!=='华东,订单')return {ok:false};
        secondary.tags=data.tags;
@@ -158,7 +169,9 @@ async function checkConnectionTags() {
  await wait('document.querySelector("[data-connection-key=\\"personal:figma-1\\"]")');
  assert.deepEqual(await chips('personal:figma-1'),[]);
  report.checks.push('A previous session cannot change tags after a scope reset');
+ await checkNativeUninstall();
  await page(async()=>{
+   delete soduWorkAPI.platformConnections.uninstall;
    delete soduWorkAPI.platformConnections.list;
    delete soduWorkAPI.platformConnections.create;
    delete soduWorkAPI.platformConnections.update;
@@ -167,6 +180,32 @@ async function checkConnectionTags() {
    await SoduWorkPlatformDirectory.load({force:true});
  });
  report.checks.push('同平台多账号独立显示和修改标签，标签可搜索及清空，飞书注册不重复显示');
+}
+async function checkNativeUninstall() {
+ const row='[data-connection-key="native:feishu:east"]';
+ await fill('#capSearch','');
+ await js('window.uninstallAttempts=0');
+ await wait(`document.querySelector('${row}')`);
+ for(const action of ['cancel','confirm']){
+   await click(row+' summary');
+   assert.equal(await js(`document.querySelector('${row} [data-discard-connection]').getClientRects().length`),0);
+   await click(row+' [data-uninstall-connection]');
+   assert.match(await js('document.querySelector(".cap-delete-summary").innerText'),/华东团队/);
+   assert.equal(await js('uninstallAttempts'),0);
+   if(action==='confirm')await shot('uninstall-connector');
+   await click('[data-delete-'+action+']');
+ }
+ await wait('!document.querySelector("[data-delete-error]").hidden');
+ assert.equal(await js('uninstallAttempts'),1);
+ assert.equal(await js('secondary.added'),true);
+ await click('[data-delete-confirm]');
+ await wait(`document.querySelector("#capModalLayer").hidden && !document.querySelector('${row}')`);
+ assert.equal(await js('uninstallAttempts'),2);
+ await js('SoduWorkCapabilities.openConnectorDirectory()');
+ assert.equal(await js(`!!document.querySelector('${row}')`),false);
+ assert.equal(await js(`!!document.querySelector('[data-connection-key="native:feishu"]')`),true);
+ assert.equal(await js('connectionData.personal.some(row=>row.id===secondary.registrationId)'),false);
+ report.checks.push('Native uninstall confirms the selected account, supports retry and preserves its sibling');
 }
 async function checkSystemCopyDeletion() {
  await page(async () => {

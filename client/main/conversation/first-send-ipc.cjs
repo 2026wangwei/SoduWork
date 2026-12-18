@@ -68,6 +68,7 @@ function install({ app, session, ipcMain, BrowserWindow, identityOf, openConvers
         return { ok: false, notSent: true, reason: error.message };
       }
     },
+    interruptedConnection: (owner, row) => require('./connector-checkpoint.cjs').interrupted(app, owner, row),
     received: (context, row) => require('./first-send-receipt.cjs').received({ app, session, row, owner: context.owner,
       guard: () => history.assertCurrent(app, context.captured) }),
     notify() {

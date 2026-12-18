@@ -12,6 +12,7 @@ const outputs = require('./pi-session/outputs');
 const artifactRuntime = require('./conversation/artifact-runtime');
 const appBridgeContract = require('./soduwork-app-bridge-contract.cjs');
 const appOwner = require('./work-preview-app-owner.cjs');
+const loginPreview = require('./connector-login-preview.cjs');
 // The main process always exposes __dirname. Parser/lifecycle fixtures load
 // this module in a VM, where it is intentionally absent, so keep the bridge
 // path deterministic without making those isolated tests depend on a global.
@@ -225,6 +226,10 @@ async function appRequest(event, raw) {
 function snapshot(owner, item, patch) {
   const wc = liveContents(owner, item);
   if (!wc) return null;
+  if (item.loginWebsite) return {
+    tabId: item.id, url: item.loginWebsite, title: item.label, loading: wc.isLoading(),
+    loginIssuer: item.loginIssuer || '', error: patch?.error ? '页面没有加载成功' : '',
+  };
   const history = wc.navigationHistory;
   const url = item.pendingNavigation || wc.getURL() || item.requested || '';
   const displayUrl = item.sourceKind === 'file' && !item.appBridge
@@ -508,7 +513,7 @@ function bindView(owner, item) {
 function denyPermissionRequest(_wc, _permission, callback) { callback(false); }
 function denyPermissionCheck() { return false; }
 
-function createView(owner, id, appBridge, detached, webContents, partition) {
+function createView(owner, id, appBridge, detached, webContents, partition, loginWebsite) {
   const view = new DEPS.WebContentsView({
     ...(webContents ? { webContents } : {}),
     webPreferences: {
@@ -518,7 +523,8 @@ function createView(owner, id, appBridge, detached, webContents, partition) {
       webSecurity: true,
       allowRunningInsecureContent: false,
       spellcheck: false,
-      partition: partition || owner.lease.partition,
+      partition: loginWebsite ? 'connector-preview-' + randomBytes(18).toString('hex') : partition || owner.lease.partition,
+      ...(loginWebsite ? { devTools: false } : {}),
       ...(appBridge ? { preload: APP_PRELOAD } : {}),
     },
   });
@@ -541,7 +547,14 @@ function createView(owner, id, appBridge, detached, webContents, partition) {
   const isolated = view.webContents.session;
   isolated.setPermissionRequestHandler(denyPermissionRequest);
   isolated.setPermissionCheckHandler(denyPermissionCheck);
-  bindView(owner, item);
+  if (loginWebsite) {
+    item.loginWebsite = loginWebsite;
+    loginPreview.bind(contents, loginWebsite, issuer => {
+      item.loginIssuer = issuer;
+      emit(owner, item);
+    });
+    contents.on('did-stop-loading', () => emit(owner, item));
+  } else bindView(owner, item);
   return item;
 }
 
@@ -668,7 +681,12 @@ async function show(event, raw) {
     owner.pendingShows.set(id, opening);
     item = null;
   }
-  item = item || createView(owner, id, requestedBridge);
+  const loginWebsite = payload.connectorPreview === true;
+  if ((loginWebsite && (requestedBridge || payload.kind && payload.kind !== 'url' ||
+      !loginPreview.originOf(requestedTarget || item?.loginWebsite))) ||
+      (item && (Boolean(item.loginWebsite) !== loginWebsite ||
+        loginWebsite && requestedTarget && item.loginWebsite !== requestedTarget))) return closedResult();
+  item = item || createView(owner, id, requestedBridge, false, null, null, loginWebsite && requestedTarget);
   if (requestedBridge) item.appBridge = requestedBridge;
   const generation = item.showGeneration = (item.showGeneration || 0) + 1;
   item.ref = String(nextRef || item.ref || '');
@@ -763,6 +781,7 @@ async function command(event, raw) {
   if (!wc) return closedResult();
   const history = wc.navigationHistory;
   const action = String(payload.action || '');
+  if (item.loginWebsite && !['stop', 'reload'].includes(action)) return closedResult();
   if (action === 'back' && history.canGoBack()) history.goBack();
   else if (action === 'forward' && history.canGoForward()) history.goForward();
   else if (action === 'reload') {

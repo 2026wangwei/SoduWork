@@ -229,7 +229,9 @@
         opts.acceptanceArtifactVersionId && owner && !review) {
       review = { owner, taskId: opts.taskRef, approvalId: opts.approvalId || '', version: opts.acceptanceArtifactVersionId };
     }
-    const memoryOnly = global.ConnectorSecretFile?.marked(text) || global.SoduWorkCreationDialogue?.active(ctx) ||
+    const memoryOnly = global.ConnectorSecretFile?.marked(text) || global.CreationCredentials?.sensitiveSubmission?.(text) ||
+      global.SoduWorkCreationDialogue?.active(ctx) ||
+      global.CreationCredentials?.configuration?.(text, creating || resolvedKey.startsWith('create:')) ||
       (creating || resolvedKey.startsWith('create:') || global.SoduWorkCreation?.intent(text) ||
       ctx._conversationDrafts.get(resolvedKey)?.memoryOnly) && global.CreationCredentials?.contains(text);
     if (text.trim() || skills.length || rework?.owner || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
