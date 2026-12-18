@@ -162,8 +162,14 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
       await until(async () => {
         state = await mediaState();
         return state[0]?.statuses.some(status => status.includes(previews[0])) &&
-          state[1]?.galleries.some(group => JSON.stringify(group) === '[208,209]') && state[2]?.errors === 1;
+          state[1]?.galleries.some(group => JSON.stringify(group) === '[208,209]');
       }, 'indexed-only screenshot status and two verified evidence previews');
+      // Local images are read on approach to the viewport, including damaged.jpg.
+      await until(async () => {
+        await js('document.querySelectorAll("#nchatList .nmsg.ai")[2]?.querySelector("[data-output-image] .nmedia-item")?.scrollIntoView({block:"center"})');
+        state = await mediaState();
+        return state[2]?.errors === 1;
+      }, 'the damaged image reports a load error when scrolled into view');
     } catch (error) { throw Error(error.message + ': ' + JSON.stringify(state)); }
     assert.deepEqual(state[0].cards, []);
     assert.ok(state[0].diagnostics.includes('unindexed'));
