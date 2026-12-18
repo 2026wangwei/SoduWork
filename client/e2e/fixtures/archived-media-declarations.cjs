@@ -130,11 +130,7 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     assert.equal(accepted, true, 'open ' + id);
     await until(() => js('NativeChat.sessionInfo()?.sessionId===' + JSON.stringify(id)), 'opening ' + id);
   }
-  async function mediaState() {
-    // Visit pending previews in order. A previous image can push the next one outside the lazy loading margin.
-    await js(`document.querySelector(
-      '#nchatList .nmsg.ai [data-output-image] .nmedia-item:is([data-media-state=idle],[data-media-state=loading])'
-    )?.scrollIntoView({ block: 'center', behavior: 'instant' })`);
+  function mediaState() {
     return js('Array.from(document.querySelectorAll("#nchatList .nmsg.ai"), message => ({' +
       'text:message.querySelector(".ntext")?.innerText, cards:[...message.querySelectorAll("[data-output-image]")].map(n=>[n.querySelector("img")?.naturalWidth||0,n.dataset.outputImage]),' +
       'galleries:[...message.querySelectorAll(".noutput-gallery.nmedia-grid")].map(group=>[...group.querySelectorAll("[data-output-image] img")].map(img=>img.naturalWidth)),' +
@@ -142,11 +138,17 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
       'diagnostics:[...message.querySelectorAll("[data-media-diagnostic]")].map(node=>node.dataset.mediaDiagnostic),' +
       'errors:message.querySelectorAll(".nmedia-item[data-media-state=error]").length}))');
   }
+  async function inspectImages() {
+    // Only visible cards start decoding. A restored conversation may open at
+    // either end, so visit each pending image, including the damaged JPEG.
+    await js('document.querySelector("#nchatList .nmsg.ai [data-output-image] .nmedia-item[data-media-state=loading]")?.scrollIntoView({block:"center"})');
+    return mediaState();
+  }
   async function checkScrolls(revisedPresent) {
     let state;
     try {
       await until(async () => {
-        state = await mediaState();
+        state = await inspectImages();
         return state[0]?.galleries.some(group => JSON.stringify(group) === JSON.stringify(initialWidths)) &&
           (!revisedPresent || state[1]?.cards.some(card => card[0] === revisedWidth));
       }, 'the four scrolls in declaration order and the new revision in its own turn');
@@ -164,10 +166,14 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     let state;
     try {
       await until(async () => {
-        state = await mediaState();
+        state = await inspectImages();
         return state[0]?.statuses.some(status => status.includes(previews[0])) &&
-          state[1]?.galleries.some(group => JSON.stringify(group) === '[208,209]') && state[2]?.errors === 1;
+          state[1]?.galleries.some(group => JSON.stringify(group) === '[208,209]');
       }, 'indexed-only screenshot status and two verified evidence previews');
+      await until(async () => {
+        state = await inspectImages();
+        return state[2]?.errors === 1;
+      }, 'the damaged image reports a load error when scrolled into view');
     } catch (error) { throw Error(error.message + ': ' + JSON.stringify(state)); }
     assert.deepEqual(state[0].cards, []);
     assert.ok(state[0].diagnostics.includes('unindexed'));
@@ -198,7 +204,7 @@ async function run({ ipcMain, sessions, root, phase, win, js, until, screenshot 
     let state;
     try {
       await until(async () => {
-        state = await mediaState();
+        state = await inspectImages();
         return state[0]?.diagnostics.length && (!created ||
           state[1]?.galleries.some(group => JSON.stringify(group) === '[240,241]'));
       }, 'newly produced screenshots load on their own reply');
