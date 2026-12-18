@@ -750,9 +750,9 @@ function _agModelHtml(a) {
 
 function _agUninstallConfirmation(a, ak, externalSetup) {
   if (_agConfirm !== ak || !_agCanUninstall(a)) return '';
-  return '<div class="sch-confirm"><div>真的把 ' + esc(a.name) + ' 从执行机上卸掉？' +
+  return '<div class="sch-confirm"><div>确定卸载 SoduWork 管理的 ' + esc(a.name) + ' 副本？' +
     '<i>' + (externalSetup ? '将移除 SoduWork 管理的副本。此执行机目前无法一键重装。'
-      : '这台机器上所有人都会少一个能派活的助手；手上正在跑的活会失败。装回来只要点一次「装上」。') + '</i></div>' +
+      : '使用此副本的任务可能会中断。其他渠道安装的程序会保留。') + '</i></div>' +
     '<div class="sch-c-ops">' +
     '<button class="btn-mini" data-acancel="1">算了</button>' +
     '<button class="btn-mini danger-solid" data-adoun="' + esc(ak) + '">确定卸载</button>' +
