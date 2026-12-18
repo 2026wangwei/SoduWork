@@ -253,7 +253,8 @@ async function open(opts) {
       let result;
       if (worker) result = await worker.agentSetup(ref, args, revision, signal);
       else {
-        setupService ||= require('../agent-runtime/agent-setup-service.cjs').create({ identity,
+        setupService ||= require('../agent-runtime/agent-setup-service.cjs').create({ identity, app,
+          sessionId: piSession.sessionId || piSession.sessionManager.getSessionId(),
           current: () => deviceAuth.authenticatedIdentity(app) });
         result = await setupService.run(args, signal, check, turnQueue.active()?.id);
       }

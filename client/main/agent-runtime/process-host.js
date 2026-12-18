@@ -396,7 +396,8 @@ function createProcessHost(app, options = {}) {
         if (identity?.hub && identity.clientId && (identity.session || identity.secret)) {
           const auth = auths.get(authFor(identity).id);
           const owner = auth.publicIdentity();
-          if (owner.session && !owner.grantsRevoked) agentSetups.set(ref, require('./agent-setup-service.cjs').create({ identity: owner,
+          if (owner.session && !owner.grantsRevoked) agentSetups.set(ref, require('./agent-setup-service.cjs').create({
+            identity: owner, app, sessionId: result.session.sessionId,
             current: async () => { await auth.ensureSession(); return auth.publicIdentity(); } }));
         }
         if (!sessionCapabilities.has(ref)) sessionCapabilities.set(ref, new Set());

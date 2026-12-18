@@ -361,9 +361,16 @@
       else body.textContent = block.text;
       if (follow && body.closest('.nthink.is-live')) body.scrollTop = body.scrollHeight;
     });
-    /* Running tool bodies are the other frequently changing nodes. Their
-       shell and grouping are stable here; only replace the body markup. */
+    // Setup progress stays visible even while the diagnostic body is collapsed.
     tools.filter((tool) => tool && tool.state === 'running').forEach((tool) => {
+      if (tool.name === 'soduwork_agent_setup') {
+        const row = _findDataNode(list, 'data-tool-node', tool.id);
+        const summary = row?.querySelector('.ntool-args');
+        const title = row?.querySelector('.ntool-name');
+        const view = global.ChatTools?.render(tool);
+        if (view?.setup && summary && summary.textContent !== view.sub) summary.textContent = view.sub;
+        if (view?.setup && title && title.textContent !== view.title) title.textContent = view.title;
+      }
       if (!ctx._openTool.has(tool.id) || tool.phase === 'preparing' || global.ChatTools?.render(tool)?.side || global.ChatTools?.isCommandTool?.(tool)) return;
       const node = _findDataNode(list, 'data-tool-node', tool.id);
       const body = node && node.querySelector('.ntool-body');
@@ -604,7 +611,7 @@
       '<span class="ntool-args"' + (kind.localizedSub ? '' : ' data-user-content') + '>' + (kind.subHtml || ctx.esc(kind.sub || '')) + '</span></div></div>';
     if (kind) {
       /* Open write/edit cards in the data-tool-side pane rather than inline. */
-      return '<div class="ntool ' + t.state + (open && !kind.readSnapshot ? ' open' : '') + '"' + (kind.side ? ' data-tool-side="1"' : '') + ' data-tool-node="' + ctx.esc(t.id) + '">' +
+      return '<div class="ntool ' + t.state + (kind.setup ? ' ntool-setup' : '') + (open && !kind.readSnapshot ? ' open' : '') + '"' + (kind.side ? ' data-tool-side="1"' : '') + ' data-tool-node="' + ctx.esc(t.id) + '">' +
         '<button class="ntool-head" data-tool="' + ctx.esc(t.id) + '" title="' + ctx.esc(kind.tip || '') + '">' +
           (global.ChatTools?.icon ? ChatTools.icon(t) : '') +
           "<span class=\"ntool-name\">" + ctx.esc(kind.title) + '</span>' +

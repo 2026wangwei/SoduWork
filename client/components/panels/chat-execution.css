@@ -122,3 +122,13 @@
 .nchat-runtime-pop [role="status"] { padding: 8px 12px; font-size: var(--ui-font-12, 12px); color: var(--text-secondary); }
 button.wc-agent-badge { border: 0; background: transparent; font: inherit; cursor: pointer; }
 button.wc-agent-badge:disabled { opacity: .5; cursor: default; }
+
+/* Keep the selected target and the latest Runner activity visible on narrow screens. */
+.ntool.ntool-setup{width:min(540px,100%);max-width:100%;box-sizing:border-box;
+  border:1px solid var(--line);border-radius:12px;background:var(--bg-0);overflow:hidden}
+.ntool.ntool-setup .ntool-head{display:flex;width:100%;max-width:100%;align-items:baseline;
+  padding:12px 14px;gap:10px;box-sizing:border-box;text-align:left;white-space:normal}
+.ntool.ntool-setup .ntool-head:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+.ntool.ntool-setup .ntool-name{flex:none;color:var(--ink)}
+.ntool.ntool-setup .ntool-args{flex:1;min-width:0;white-space:pre-line;overflow-wrap:anywhere;line-height:1.6;color:var(--ink-2)}
+.ntool.ntool-setup .ntool-body{padding:0 14px 12px}
