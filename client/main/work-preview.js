@@ -330,6 +330,7 @@ function destroyTab(owner, id) {
   const item = owner.views.get(id);
   if (!item) return;
   owner.views.delete(id);
+  item.recoveredPreview?.close();
   item.disposeScheduling?.();
   if (owner.active === id) owner.active = '';
   item.appTabs?.dispose();
@@ -620,6 +621,22 @@ function setBounds(owner, item, raw) {
   return bounds;
 }
 
+async function restoreArtifact(owner, item, source) {
+  const { ref, artifactId, showGeneration, navigationGeneration } = item;
+  const order = owner.showOrder, original = item.view.webContents.getURL();
+  const recovered = await artifactRuntime.recoverPreview(source, ref, artifactId);
+  if (!recovered) return null;
+  if (!liveContents(owner, item) || sessions.get(ref) !== source || order !== owner.showOrder ||
+      showGeneration !== item.showGeneration || navigationGeneration !== item.navigationGeneration ||
+      original !== item.view.webContents.getURL()) {
+    recovered.close();
+    return closedResult();
+  }
+  item.recoveredPreview?.close();
+  item.recoveredPreview = recovered;
+  return { ok: true, url: recovered.url };
+}
+
 async function show(event, raw) {
   const payload = raw || {};
   const owner = ownerFor(event);
@@ -670,12 +687,15 @@ async function show(event, raw) {
       // Only retry a pinned version, never resolve a mutable path or a past view.
       const archiveChanged = error?.code === 'ARTIFACT_VERSION_CHANGED' &&
         source && !source.historyPreview && !source.localReplica && /^version:[a-f0-9]{64}$/.test(artifactId);
-      if (!archiveChanged && error?.code !== 'ARTIFACT_SOURCE_CHANGED') throw error;
       if (!liveContents(owner, item) || owner.pendingShows.get(id) !== opening ||
-          order !== owner.showOrder || sessions.get(ref) !== source) return closedResult();
-      // The output index can be replaced while a reopened artifact is loading.
-      // Reauthorize one read against the same session and the same artifact.
-      started = await prepare();
+          order !== owner.showOrder || sessions.get(ref) !== source || generation !== item.showGeneration) return closedResult();
+      if (error?.code === 'HISTORY_SCOPE_CHANGED' && /^version:[a-f0-9]{64}$/.test(artifactId)) {
+        started = await restoreArtifact(owner, item, source);
+        if (!started) throw error;
+      } else if (archiveChanged || error?.code === 'ARTIFACT_SOURCE_CHANGED') {
+        // Reauthorize one read against the same session and the same artifact.
+        started = await prepare();
+      } else throw error;
     }
     if (!liveContents(owner, item) || sessions.get(ref) !== source) return closedResult();
     if (generation !== item.showGeneration) return { ok: false, reason: '预览内容已切换' };
@@ -718,6 +738,10 @@ async function show(event, raw) {
   syncVisibility(owner);
   if (target) item.sourceKind = payload.kind === 'artifact' || payload.kind === 'file' ? 'file' : 'url';
   if (target && (target !== item.requested || payload.reload === true)) {
+    if (item.recoveredPreview && target !== item.recoveredPreview.url) {
+      item.recoveredPreview.close();
+      item.recoveredPreview = null;
+    }
     item.requested = target;
     loadTarget(owner, item, target);
   }
@@ -741,7 +765,26 @@ async function command(event, raw) {
   const action = String(payload.action || '');
   if (action === 'back' && history.canGoBack()) history.goBack();
   else if (action === 'forward' && history.canGoForward()) history.goForward();
-  else if (action === 'reload') wc.reload();
+  else if (action === 'reload') {
+    const original = wc.getURL();
+    const pinned = item.sourceKind === 'file' && original === item.requested &&
+      /^version:[a-f0-9]{64}$/.test(item.artifactId);
+    if (!pinned) wc.reload();
+    else {
+      const source = sessions.get(item.ref);
+      if (!source) return closedResult();
+      const generation = item.navigationGeneration = (item.navigationGeneration || 0) + 1;
+      const restored = await restoreArtifact(owner, item, source);
+      if (!liveContents(owner, item) || sessions.get(item.ref) !== source ||
+          generation !== item.navigationGeneration || wc.getURL() !== original) return closedResult();
+      if (!restored) wc.reload();
+      else if (!restored.ok) return restored;
+      else {
+        item.requested = restored.url;
+        loadTarget(owner, item, restored.url);
+      }
+    }
+  }
   else if (action === 'stop') { item.navigationGeneration = (item.navigationGeneration || 0) + 1; wc.stop(); }
   else if (action === 'load') {
     const target = safeWebUrl(payload.url);
@@ -749,6 +792,8 @@ async function command(event, raw) {
     item.requested = target;
     item.showGeneration = (item.showGeneration || 0) + 1;
     item.sourceKind = 'url';
+    item.recoveredPreview?.close();
+    item.recoveredPreview = null;
     loadTarget(owner, item, target);
   } else if (action === 'external') {
     const target = /^https?:\/\//i.test(wc.getURL()) ? wc.getURL() : '';
