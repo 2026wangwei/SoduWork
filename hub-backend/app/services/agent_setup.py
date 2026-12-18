@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
 
 from ..agent_catalog import AGENTS, install_specs, managed_provider
 from . import (
@@ -206,8 +207,8 @@ def _verified_version_issue(key: str, actual: str) -> str:
     return ""
 
 
-def _verified_cli_issue(key: str, reported: str) -> str:
-    expected = _verified_version(key)
+def _verified_cli_issue(key: str, reported: str, *, expected: str = "") -> str:
+    expected = expected or _verified_version(key)
     if not expected:
         return ""
     package = str((_SPECS.get(key) or {}).get("pkg") or "")
@@ -225,24 +226,64 @@ def _verified_cli_issue(key: str, reported: str) -> str:
     return ""
 
 
-def _selected_cli_version(key: str, *, cached: bool = True, executable: str | None = None, probe=None) -> str:
-    if executable is None:
-        executable = _bin_of(key)
+def _cli_command(key: str, executable: str) -> list[str]:
     if not executable:
-        return ""
-    entry = executable
+        return []
     prefix = list(((_PROFILES.get(key) or {}).get("argv_prefix") or (lambda: []))())
     if (_PROFILES.get(key) or {}).get('acp_key'):
         from .acp_agents import executable_command
         try:
             command = executable_command(key, executable)
         except RuntimeError:
-            return ''
+            return []
         executable, prefix = command[0], [*command[1:], *prefix]
+    return [executable, *prefix]
+
+
+def _selected_cli_version(key: str, *, cached: bool = True, executable: str | None = None, probe=None) -> str:
+    entry = _bin_of(key) if executable is None else executable
+    command = _cli_command(key, entry)
+    if not command:
+        return ""
+    executable, *prefix = command
     if not cached:
         return (probe or _short)(executable, [*prefix, "--version"])
     return _cached_version_probe(executable, [*prefix, "--version"], run=_short,
                                  files=_package_files((_SPECS.get(key) or {}).get("pkg", ""), executable=entry))
+
+
+class _InstallCommands(NamedTuple):
+    entry: str
+    staged: list[str]
+    selected: list[str]
+    identities: tuple
+
+
+def _install_commands(key: str, node: str) -> _InstallCommands:
+    """Bind verification to the staged prefix even when selection uses an override."""
+    from .agent_installation import selected_manifest
+    from .agent_version_probe import _file_identity
+
+    package = _SPECS[key]["pkg"]
+    root = Path(agent_npm_runtime.private_root(key=key))
+    manifest = root.joinpath(*package.split("/"), "package.json")
+    selected = _bin_of(key)
+    current = _cli_command(key, selected)
+    if not current or (key == "pi" and not all(current[1:])):
+        raise RuntimeError("找不到当前选中的执行程序，请检查底座路径配置。")
+    if key == "pi":
+        entry = agent_npm_runtime.package_entry(package, "pi", key=key)
+        candidate = [node, entry]
+    else:
+        entry = agent_npm_runtime.isolated_bin(key, acp_agents.CATALOG[key]["bins"])
+        candidate = _cli_command(key, entry)
+    if (not entry or not candidate or manifest.resolve() != manifest
+            or not Path(entry).resolve().is_relative_to(agent_environments.prefix(key))
+            or Path(selected_manifest(package, entry)) != manifest):
+        raise RuntimeError("找不到本次安装包对应的启动入口，请重新安装。")
+    files = (str(manifest), entry, selected, *candidate, *current)
+    identities = tuple(_file_identity(p) for p in dict.fromkeys(files) if os.path.isabs(p))
+    return _InstallCommands(entry, candidate, current, identities)
 
 
 def _runtime_issue(key: str, *, package_version: str | None = None, native_probe=None) -> str:
@@ -1301,8 +1342,39 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None, external: str = "
         if issue := _verified_version_issue(key, actual):
             _done(jid, False, issue, 2)
             return
-        if key == "dsh" and (issue := _verified_cli_issue(key, _selected_cli_version(key, cached=False))):
+        if key == "dsh" and not publish and (issue := _verified_cli_issue(key, _selected_cli_version(key, cached=False))):
             _done(jid, False, issue, 2)
+            return
+    checked = None
+
+    def publish_checked():
+        if checked and checked != _install_commands(key, env["nodePath"]):
+            raise RuntimeError("校验期间底座启动入口已改变，请重新探测。")
+        if publish:
+            publish()
+
+    if publish and (verified or key == "pi"):
+        checked = _install_commands(key, env["nodePath"])
+        if key == "pi" and _pkg_version(pkg, root=agent_npm_runtime.private_root(key=key)) != version:
+            _done(jid, False, "本次安装的 Pi 版本与指定版本不一致。", 2)
+            return
+        commands = [checked.selected]
+        if checked.staged != checked.selected:
+            commands.append(checked.staged)
+        for command in commands:
+            reported = _short(command[0], [*command[1:], "--version"])
+            if issue := _verified_cli_issue(key, reported, expected=version):
+                if command != checked.selected:
+                    issue = f"本次安装的 {target_pkg} 启动自检失败，请重新安装。"
+                _done(jid, False, issue, 2)
+                return
+
+        if key != "dsh":
+            if issue := _runtime_issue(key):
+                _done(jid, False, issue, 2)
+                return
+            publish_checked()
+            _done(jid, True, f"装好了：{target_pkg}", code)
             return
     if key == "codex":
         from .codex_account_acp import PACKAGE
@@ -1315,9 +1387,10 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None, external: str = "
     if code == 0 and key == "dsh":
         stage = ""
         try:
+            adapter = checked.entry if checked else _bin_of(key)
             _say(jid, "正在校验并准备 DeepSeek Harness 固定版本运行时…")
             plan = dsh_runtime.stage_bundled_runtime(
-                _data_root(), _bin_of(key), agent_npm_runtime.private_root() or _npm_root())
+                _data_root(), adapter, agent_npm_runtime.private_root() or _npm_root())
             stage = str(plan["path"])
             for native in plan.get("nativePackages") or []:
                 _phase(jid, "supplement")
@@ -1337,19 +1410,24 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None, external: str = "
             # its first boot. Keep the complete ACP handshake and a bounded
             # cold-start budget; ordinary runtime probes retain their deadline.
             stage_issue = dsh_runtime.stage_boot_issue(
-                _bin_of(key), stage, str(plan["version"]), timeout=60)
+                adapter, stage, str(plan["version"]), timeout=60)
             if stage_issue:
                 raise RuntimeError(stage_issue)
+
             def commit_adapter():
-                issue = _runtime_issue(key) or _acp_runtime_issue(key, probe=True)
-                if issue:
-                    raise RuntimeError(issue)
-                if publish:
-                    publish()
+                if checked:
+                    issue = dsh_runtime.boot_issue(adapter, _data_root(), str(plan["version"]), force=True)
+                    if issue:
+                        raise RuntimeError(issue)
+                if not checked or checked.selected != checked.staged:
+                    issue = _runtime_issue(key) or _acp_runtime_issue(key, probe=True)
+                    if issue:
+                        raise RuntimeError(issue)
+                publish_checked()
 
             dsh_runtime.activate_stage(
                 stage, _data_root(), str(plan["version"]),
-                str(plan.get("sha256") or ""), executable=_bin_of(key), commit=commit_adapter)
+                str(plan.get("sha256") or ""), executable=adapter, commit=commit_adapter)
             stage = ""
             _done(jid, True, f"已安装 {pkg}@{version} 并验证 DeepSeek Harness 执行运行时。", code)
             return

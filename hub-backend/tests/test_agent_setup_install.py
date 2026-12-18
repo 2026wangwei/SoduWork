@@ -183,11 +183,96 @@ class AgentSetupInstallTests(unittest.TestCase):
               patch.object(agent_setup, "_pkg_version", return_value=version),
               patch.object(agent_setup, "_runtime_issue", return_value=issue),
               patch.object(agent_setup, "_bin_of", return_value="fixture-agent"),
-              patch.object(agent_setup, "_short", return_value=version if reported is None else reported),
+              patch.object(agent_setup, "_short", return_value=version if reported is None else reported,
+                           side_effect=reported if callable(reported) else None),
               patch.object(agent_setup, "_load_probes", side_effect=AssertionError("Install must not consume model probe state")),
               patch.object(agent_setup, "_done") as done):
             agent_setup._run_npm("fixture", key, action, publish=publish)
         return done
+
+    def test_external_cli_cannot_hide_a_missing_staged_entry(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for key in ("qwen", "kimi", "pi", "dsh"):
+                with (self.subTest(key=key),
+                      patch.object(agent_setup.agent_environments, "agent_root", return_value=Path(folder)),
+                      patch.object(agent_setup, "_cli_command", return_value=["node", "external.js"]),
+                      patch.object(agent_setup.dsh_runtime, "stage_bundled_runtime") as stage,
+                      agent_setup.agent_environments.staging_npm(key) as publish):
+                    with self.assertRaisesRegex(RuntimeError, "启动入口"):
+                        self.run_install(key=key, action="update", publish=publish)
+                    stage.assert_not_called()
+                    self.assertFalse(agent_setup.agent_environments.owns_npm(key))
+
+    def test_staged_pi_never_reuses_a_fallback_script_or_publishes_over_a_working_binding(self):
+        environments = agent_setup.agent_environments
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.object(environments, "agent_root", return_value=Path(folder).resolve())):
+            with environments.staging_npm("pi") as publish:
+                publish()
+            previous = environments.prefix("pi")
+            old_script = previous / "old.js"
+            old_script.write_text("working", encoding="utf-8")
+            with (environments.staging_npm("pi") as publish,
+                  patch.object(agent_setup.agent_npm_runtime, "package_entry", return_value=str(old_script)),
+                  patch.object(agent_setup, "_cli_command", return_value=["node", str(old_script)]),
+                  self.assertRaisesRegex(RuntimeError, "启动入口")):
+                self.run_install(key="pi", action="update", publish=publish)
+            self.assertEqual(environments.prefix("pi"), previous)
+            self.assertEqual(old_script.read_text(encoding="utf-8"), "working")
+
+    def test_same_node_different_scripts_require_independent_version_checks(self):
+        version = agent_setup._SPECS["pi"]["version"]
+        staged = ["fixture-node", "installed.js"]
+        external = ["fixture-node", "other.js"]
+        for selected, wrong, count in ((staged, "", 1), (external, "", 2),
+                                       (external, staged[1], 2), (external, external[1], 1)):
+            with self.subTest(selected=selected, wrong=wrong):
+                commands = agent_setup._InstallCommands(staged[1], staged, selected, ())
+                publish = Mock()
+
+                def report(node, args, wrong=wrong):
+                    self.assertEqual(node, staged[0])
+                    return "0.0.1" if args[0] == wrong else version
+
+                probe = Mock(side_effect=report)
+                with patch.object(agent_setup, "_install_commands", return_value=commands):
+                    done = self.run_install(key="pi", publish=publish, reported=probe)
+                self.assertEqual(done.call_args.args[1], not wrong)
+                self.assertEqual(publish.call_count, int(not wrong))
+                self.assertEqual(probe.call_count, count)
+
+    def test_replaced_entry_is_not_published_after_verification(self):
+        publish = Mock()
+        before = agent_setup._InstallCommands("qwen", ["qwen"], ["qwen"], ("original",))
+        after = before._replace(identities=("replacement",))
+        with (patch.object(agent_setup, "_install_commands", side_effect=[before, after]),
+              self.assertRaisesRegex(RuntimeError, "已改变")):
+            self.run_install(key="qwen", publish=publish)
+        publish.assert_not_called()
+
+    def test_dsh_uses_candidate_for_both_boot_checks_and_checks_the_override(self):
+        runtime = agent_setup.dsh_runtime
+        commands = agent_setup._InstallCommands("candidate", ["candidate"], ["override"], ())
+        for failure in ("", "stage", "active", "override"):
+            publish = Mock()
+            with (self.subTest(failure=failure),
+                  patch.object(agent_setup, "_install_commands", return_value=commands),
+                  patch.object(runtime, "stage_bundled_runtime", return_value={"path": "temp", "version": "1"}) as plan,
+                  patch.object(runtime, "stage_boot_issue", return_value="failed" if failure == "stage" else "") as first,
+                  patch.object(runtime, "activate_stage", side_effect=lambda *a, **kw: kw["commit"]()),
+                  patch.object(runtime, "boot_issue", return_value="failed" if failure == "active" else "") as final,
+                  patch.object(runtime, "discard_stage"),
+                  patch.object(agent_setup, "_acp_runtime_issue",
+                               return_value="failed" if failure == "override" else "") as selected):
+                done = self.run_install(key="dsh", publish=publish)
+                self.assertEqual(plan.call_args.args[1], "candidate")
+                self.assertEqual(first.call_args.args[0], "candidate")
+                if failure != "stage":
+                    self.assertEqual(final.call_args.args[0], "candidate")
+                if failure in {"", "override"}:
+                    selected.assert_called_once_with("dsh", probe=True)
+                self.assertEqual(done.call_args.args[1], not failure)
+                self.assertEqual(publish.call_count, int(not failure))
 
     def test_dsh_cold_start_has_time_to_handshake_but_cannot_activate_after_timeout(self):
         for startup_seconds in (35, 90):
