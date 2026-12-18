@@ -2662,6 +2662,12 @@
       mark(true); return r;
     },
     async connectorOAuthProviders() { return jfetch('/mcp-servers/oauth/providers', {taskScope:taskStorageKey('ops')}); },
+    async discoverConnectorOAuth(request) {
+      return jfetch('/mcp-servers/oauth/discover', {method:'POST', taskScope:taskStorageKey('ops'), body:JSON.stringify(request)});
+    },
+    async reviewConnectorOAuth(connectionId) {
+      return jfetch('/mcp-servers/oauth/review', {method:'POST', taskScope:taskStorageKey('ops'), body:JSON.stringify({connectionId})});
+    },
     async startConnectorOAuth(provider, connectorId, server) {
       return jfetch('/mcp-servers/oauth/start', {method:'POST', taskScope:taskStorageKey('ops'), body:JSON.stringify({provider,connectorId,...(server?{server}:{})})});
     },

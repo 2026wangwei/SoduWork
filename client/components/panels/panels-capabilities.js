@@ -609,9 +609,9 @@
         });
         if (!mcpReady) return;
         closeModal();
-        const creator = item.builtIn && ['plugin', 'skill', 'connector'].find(kind =>
-          canCreate(kind) && window.SoduWorkCreation.pluginId(kind) === item.pluginId);
-        if (creator) return window.SoduWorkCreation.open(creator);
+        const creator = item.builtIn && window.SoduWorkCreatorRegistry?.all().find(entry =>
+          canCreate(entry.kind) && entry.pluginId === item.pluginId);
+        if (creator) return window.SoduWorkCreation.open(creator.kind);
         setTimeout(function () {
           const payload = {
             newSession: true,

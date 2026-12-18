@@ -1201,7 +1201,7 @@
       const state = creator?.current(context);
       if (ref !== _ref || state?.kind !== kind) return;
       return () => {
-        if (ref === _ref && state === creator.current(context)) creator.exit(context, state);
+        if (ref === _ref && state === creator.current(context)) creator.exit(context, state, true);
       };
     },
     async focusApproval(taskId, approvalId) {

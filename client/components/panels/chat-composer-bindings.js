@@ -300,7 +300,7 @@ function _mount() {
       WorkComposer.upgradeChat(host.querySelector('.nbox'), {
         picker: () => ctx._pluginMention,
         onCreate: (kind, brief) => global.SoduWorkCreation.start(ctx, kind, { brief }),
-        isConnecting: () => global.SoduWorkCreation.current(ctx)?.kind === 'connector',
+        activeCreator: () => global.SoduWorkCreation.current(ctx)?.kind,
         scope: () => JSON.stringify([ctx._viewEpoch, ctx._ref, ctx._draftScopeEpoch,
           ctx._draftOwnerScope(), ctx._pluginResolveSeq]),
         state: () => ({ cloudHandoff: ctx._snap?.cloudHandoff,
@@ -1053,17 +1053,16 @@ function _bind(el) {
           global.ChatWorkbench?.openLink?.(inlineFile.textContent, { source: inlineFile, deferredOnly: true })) return;
       if (handleDeliveryAction(e.target)) return;
       if (handleLibraryAction(e.target)) return;
+      if (global.SoduWorkCreationDialogue?.openTarget(ctx, e.target)) return;
       const preview = outputPreviewButton(e.target);
       const connectorDraft = e.target.closest('[data-open-connector-draft]');
       if (connectorDraft) {
-        if (global.SoduWorkCreationDialogue?.open(ctx, connectorDraft)) return;
         void global.openConversationConnectorDraft?.(connectorDraft.dataset.connectorDraftRef,
           connectorDraft.dataset.openConnectorDraft, connectorDraft);
         return;
       }
       const pluginDraft = e.target.closest('[data-install-plugin-draft]');
       if (pluginDraft) {
-        if (global.SoduWorkCreationDialogue?.open(ctx, pluginDraft)) return;
         if (typeof global.openConversationPluginDraft === 'function') {
           void global.openConversationPluginDraft(pluginDraft.dataset.pluginDraftRef,
             pluginDraft.dataset.installPluginDraft, pluginDraft);
