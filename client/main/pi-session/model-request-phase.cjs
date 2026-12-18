@@ -58,9 +58,10 @@ function recoveryOptions(session, model, options) {
 
 // Observe only requests from this foreground agent. The SDK supplies the LLM
 // context here after prepareRequest, transformContext and message conversion.
-function subscribe(session, listener, getFailureTarget) {
+function subscribe(session, listener, getFailureTarget, forkReference, recallMessages) {
   const agent = session.agent;
   const stream = agent?.streamFunction;
+  if (forkReference && typeof stream !== 'function') throw Error('此执行底座不支持聊天分支。');
   if (typeof stream !== 'function') return session.subscribe(listener);
   let toolResultId, request;
   function streamRequest(model, context, options) {
@@ -113,6 +114,11 @@ function subscribe(session, listener, getFailureTarget) {
         options = recoveryOptions(session, model, options);
         context = resumed;
       }
+    }
+    if (forkReference) context = require('../conversation/local-fork-text.cjs').addReference(context, forkReference, model);
+    if (recallMessages) {
+      try { context = require('../conversation/local-fork-recall.cjs').supplement(context, model, recallMessages()); }
+      catch { /* Optional recall cannot change the original request on failure. */ }
     }
     request = current;
     if (!toolResultId || last?.role !== 'toolResult' || last.toolCallId !== toolResultId ||

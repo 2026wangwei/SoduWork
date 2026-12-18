@@ -699,7 +699,7 @@ function createReaderProvider(profile, id, archive, guard, authorize, deliveryLi
     return [...selected];
   }
   async function build(rows, verified) {
-    const result = await readers(profile, id, { versions: rows, files: archive.files }, guard, authorize, verified);
+    const result = await readers(profile, id, { versions: rows, files: archive?.files }, guard, authorize, verified);
     if (deliveryLink) for (const { reader } of result) reader.deliveryLink = deliveryLink;
     return result;
   }
