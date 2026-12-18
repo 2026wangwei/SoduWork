@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
+from pathlib import Path
 
-from .local_base import _WIN, _bundled_pi_cli_js, _bundled_pi_node, _npm_root
 from . import agent_npm_runtime, agent_version_probe
+from .local_base import _WIN, _bundled_pi_cli_js, _bundled_pi_node, _npm_root
 
 
 def _kill_probe_tree(proc: subprocess.Popen) -> None:

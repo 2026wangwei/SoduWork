@@ -47,7 +47,6 @@ from .agent_setup_probe import (
     probe_succeeded as _probe_succeeded,
 )
 from .agent_setup_runtime import (
-    bundled_pi_issue,
     _codex_dependency_version,
     _codex_native_binary,
     _codex_native_matches,
@@ -55,6 +54,7 @@ from .agent_setup_runtime import (
     _codex_native_spec,  # noqa: F401  re-exported for smoke_acp_team_admin
     _codex_native_version,
     _short,
+    bundled_pi_issue,
 )
 from .agent_version_probe import probe as _cached_version_probe
 from .cli_account_auth import probe as _account_auth_probe
