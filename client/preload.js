@@ -456,7 +456,8 @@ const soduWorkBridge = {
   openWindowMenu: (name) => ipcRenderer.invoke('window-menu-open', name),
   onWorkspaceMotion: (callback) => {
     const listener = (_event, state) => callback({
-      active: !!state.active, limited: !!state.limited, previewFlow: state.previewFlow === true
+      active: !!state.active, limited: !!state.limited, previewFlow: state.previewFlow === true,
+      previewOnboarding: state.previewOnboarding === true
     });
     ipcRenderer.on('workspace-motion-state', listener);
     return () => ipcRenderer.removeListener('workspace-motion-state', listener);

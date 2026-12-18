@@ -138,7 +138,8 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
   --badge-surface:var(--ws-side);
   /* Center short counts on the bell corner, keeping wider counts inside the rail. */
   left:auto;right:-5px;bottom:calc(50% + 5px);transform:translateX(min(0px, calc(50% - 12px)));
-  padding:0 2.5px;min-width:calc(1em + 2px);height:calc(1em + 2px);
+  font-family:"Segoe UI Variable Text","Segoe UI",var(--font-latin);font-weight:400;
+  padding:0 3px;min-width:calc(1em + 3px);height:calc(1em + 3px);
 }
 .ws-rail-notices .ui-count-badge:not(.show){display:none}
 .ws-rail-popover{position:fixed;left:0;top:0;width:168px;padding:8px;border:1px solid color-mix(in srgb,var(--line) 82%,transparent);border-radius:12px;background:var(--bg-0);
@@ -503,6 +504,25 @@ html[data-desk-panel="workspace"] :is(#aiDeskPanel,#historyBoard,#settingsPanel,
  * navigation.
  */
 html[data-desk-panel="workspace"] #libraryPanel{overflow:auto!important}
+/* Share one animation between the canvas and the workspace controls.
+   The popup is a sibling of the bar and retains its foreground layer. */
+html[data-desk-panel="workspace"][data-workspace-layout][data-flow-visible] {
+  & .window-menu{z-index:9}
+  /* The viewport-sized shell must not trap the sidebar behind the flow. */
+  & .workspace-shell{position:absolute;z-index:auto}
+  & .ws-side{z-index:10}
+  & .ws-rail{z-index:11;background:transparent}
+  & :is(#historyBoard,#schPanel,#skPanel,#capPanel,#appsPanel,#libraryPanel,#noticePanel,#aiDeskPanel,#teamPanel,#briefPanel,
+      #personalAccountPanel,#sessionMemoryPanel,#usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#archivePanel,#settingsPanel,#skinManager,#shortcutsPanel){
+    &, & .ws-page-head{background:transparent!important}
+  }
+  & #capPanel > .ws-page-head > .cap-toolbar{background:transparent}
+  /* Once scrolled, the sticky heading must hide rows passing behind it. */
+  & #settingsPanel{container-type:scroll-state}
+  @container scroll-state(scrollable: top){
+    & #settingsPanel > .set-page-head{background:var(--bg-0)!important}
+  }
+}
 html[data-desk-panel="workspace"] #addMask.workspace-hosted{position:fixed!important;left:var(--ws-main-left,220px)!important;right:var(--ws-frame-right)!important;
   width:auto!important;height:auto!important;background:var(--ws-main-bg)!important;z-index:20!important;display:block!important;
   border:1px solid color-mix(in srgb,var(--line) 88%,transparent)!important;overflow:hidden!important}

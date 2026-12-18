@@ -327,6 +327,8 @@ def serve(state: Path, config: dict, args) -> None:
             if client is not None:
                 desktop_output = (state / 'desktop.log').open('ab')
                 options = {'preview_flow': True} if args.preview_flow else {}
+                if args.preview_onboarding:
+                    options['preview_onboarding'] = True
                 desktop = launch_desktop(state, client, env, base, desktop_output, **options)
                 print("正在打开桌面端，使用上面的同一账号密码登录。\n"
                       "Opening desktop. Sign in with the administrator account you created.\n"
@@ -433,7 +435,7 @@ def request_workspace_activation(state: Path) -> bool:
 
 
 def launch_desktop(state: Path, client: Path, env: dict, base: str, output, *,
-                   preview_flow: bool = False) -> subprocess.Popen:
+                   preview_flow: bool = False, preview_onboarding: bool = False) -> subprocess.Popen:
     """The source session owns a separate profile and never rewrites an installed client."""
     profile = desktop_profile(state)
     profile.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -505,6 +507,8 @@ def launch_desktop(state: Path, client: Path, env: dict, base: str, output, *,
     command = [shutil.which('node'), str(client / 'scripts/start-client.cjs')]
     if preview_flow:
         command.append('--preview-flow')
+    if preview_onboarding:
+        command.append('--preview-onboarding')
     return subprocess.Popen(command, cwd=client,
                             env=desktop_env, stdin=subprocess.PIPE, stdout=output,
                             stderr=subprocess.STDOUT, **spawn_options())
@@ -648,6 +652,8 @@ def main(argv=None) -> int:
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--desktop", action="store_true", help="Also install and open the desktop client with an isolated profile")
     parser.add_argument("--preview-flow", action="store_true", help="Replay the flow guide on a fresh --desktop launch")
+    parser.add_argument("--preview-onboarding", action="store_true",
+                        help="Replay the first-use wizard after sign-in on a fresh --desktop launch")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="Check prerequisites and HTTP port availability without installing or changing files")
     mode.add_argument("--prepare-only", action="store_true", help="Install dependencies and build the UI, without starting a service or asking for a password")
@@ -657,6 +663,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.preview_flow and not args.desktop:
         parser.error("--preview-flow requires --desktop")
+    if args.preview_onboarding and not args.desktop:
+        parser.error("--preview-onboarding requires --desktop")
     if not 1024 <= args.port <= 65535:
         parser.error("--port must be between 1024 and 65535")
     if not args.admin_user.strip() or len(args.admin_user) > 64:
@@ -703,8 +711,9 @@ def main(argv=None) -> int:
             serve(state, config, args)
         return 0
     except DataDirectoryInUse as exc:
-        if args.preview_flow:
-            print("--preview-flow requires a new session. Stop the existing launcher before retrying.", file=sys.stderr)
+        if args.preview_flow or args.preview_onboarding:
+            flag = '--preview-onboarding' if args.preview_onboarding else '--preview-flow'
+            print(f"{flag} requires a new session. Stop the existing launcher before retrying.", file=sys.stderr)
             return 1
         if args.desktop and not (args.prepare_only or args.prepare_runtime):
             try:

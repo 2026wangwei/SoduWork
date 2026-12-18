@@ -356,7 +356,7 @@ function _placePetPosition(x, y, display, size, persist) {
     cfg.hubX = nx; cfg.hubY = ny;
     if (anchor) cfg.petAnchor = anchor;
     else delete cfg.petAnchor;
-    if (persist === 'user') { if (changed) saveCfg(); }
+    if (persist === 'user') { if (changed) saveCfg('hubX', 'hubY'); }
     else _persistPetPlacementLocally({ hubX: nx, hubY: ny, petAnchor: anchor || undefined });
   }
   positionPetBubble();
@@ -571,7 +571,7 @@ function updatePet() {
 function _toggleTasks() {
   cfg.dockVisible = !(cfg.dockVisible === true && cfg.tasksOn !== false);
   cfg.tasksOn = true;
-  saveCfg();
+  saveCfg('dockVisible', 'tasksOn');
 
   _syncSidebar();
   if (typeof petSay === 'function') petSay(!cfg.dockVisible ? '桌面快捷栏已隐藏' : '桌面快捷栏已显示');

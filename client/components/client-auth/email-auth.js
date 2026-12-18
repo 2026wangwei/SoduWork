@@ -55,7 +55,7 @@
       const dir = right ? -1 : 1;
       const span = narrow ? width * .59 : Math.min(width * .51, (width - 180) * .5);
       const rise = narrow ? Math.min(325, height * .39, width * .68) : Math.min(height, width * .76);
-      const center = narrow ? height * .239 : height * .5;
+      const center = narrow ? height * .239 : height * .42;
       const drift = dir * x * .064 + phase * (right ? -.078 : .074);
       const pitch = (y * .084 + fold * .11 + phase * .065) * (narrow ? .56 : 1);
       const turn = (narrow && right) ? -.8 : 1;
@@ -122,16 +122,20 @@
     function requestDraw() {
       if (!frame) frame = global.requestAnimationFrame(draw);
     }
+    function refreshShades() {
+      if (!width || !height) return;
+      shades = ['sea', 'ice', 'deep', 'mist', 'clear'].map(color);
+      requestDraw();
+    }
     function resize() {
       width = canvas.clientWidth;
       height = canvas.clientHeight;
       if (!width || !height) return;
-      shades = ['sea', 'ice', 'deep', 'mist', 'clear'].map(color);
       scale = Math.min(global.devicePixelRatio || 1, 2, 2400 / width, 1700 / height);
       canvas.width = Math.round(width * scale);
       canvas.height = Math.round(height * scale);
       if (!start) start = global.performance.now();
-      requestDraw();
+      refreshShades();
     }
     function reset() {
       targetX = targetY = 0;
@@ -140,6 +144,11 @@
     }
     const observer = new ResizeObserver(resize);
     observer.observe(canvas);
+    // The skin can change without resizing the canvas.
+    const themeObserver = new MutationObserver(refreshShades);
+    themeObserver.observe(document.documentElement, {
+      attributeFilter: ['data-theme', 'data-character', 'data-skin', 'style']
+    });
     gate.addEventListener('pointermove', event => {
       if (motion.matches || event.pointerType === 'touch' || !width || !height) return;
       targetX = event.clientX / width * 2 - 1;
@@ -158,6 +167,7 @@
     document.addEventListener('visibilitychange', requestDraw, options);
     return () => {
       observer.disconnect();
+      themeObserver.disconnect();
       events.abort();
       global.cancelAnimationFrame(frame);
     };
@@ -186,7 +196,7 @@
       '</div></div>' +
       '<section class="ac-auth-content" aria-labelledby="soduWorkAuthTitle">' +
       '<header class="ac-auth-heading"><div class="ac-wordmark"><span class="ac-mark" aria-hidden="true"><img src="icon.png" alt="" width="88" height="88" draggable="false"><i></i><i></i></span><b>SoduWork</b></div>' +
-      '<h1 id="soduWorkAuthTitle">登录 SoduWork</h1><p class="ac-auth-intro" hidden></p></header>' +
+      '<p class="ac-tagline"></p><h1 id="soduWorkAuthTitle">登录 SoduWork</h1><p class="ac-auth-intro" hidden></p></header>' +
       '<form class="soduwork-auth-form ac-auth-form" novalidate>' +
       '<label class="ac-account-field"><span class="ac-account-label">账号</span><input id="soduWorkAuthAccount" name="username" type="text" autocomplete="username" maxlength="254" placeholder="输入账号" aria-describedby="acAccountError acAccountErrorHint" required>' +
       '<span id="acAccountError" class="ac-field-error" aria-live="polite" hidden></span><span id="acAccountErrorHint" class="ac-status ac-field-hint" hidden></span></label>' +
@@ -203,7 +213,7 @@
       '<div class="soduwork-auth-status" role="status" aria-live="polite"></div>' +
       '<div class="ac-status" data-mail-availability hidden><span data-mail-message></span> ' +
       '<button type="button" class="ac-link" data-recheck-policy>重新检查</button></div>' +
-      '<button class="soduwork-auth-submit ac-primary" type="submit"><span>登录</span></button></form>' +
+      '<button class="soduwork-auth-submit sw-btn sw-btn-primary" type="submit"><span>登录</span></button></form>' +
       '<nav class="ac-auth-links"><button type="button" class="ac-link" data-auth-mode="resetPassword">忘记密码</button>' +
       '<button type="button" class="ac-link" data-auth-mode="register">创建账号</button></nav>' +
       '<button type="button" class="ac-link ac-auth-back" data-auth-mode="password" hidden>返回登录</button></section>' +
@@ -284,6 +294,7 @@
         if (node) node.textContent = tx(source);
       };
       text('.ac-service-toggle', '服务连接');
+      text('.ac-tagline', '你的 AI 协作工作台');
       text('h1', copy.title); text('.ac-auth-intro', copy.intro);
       text('[data-auth-code] > span', '邮箱验证码');
       text('[data-send-code]', '获取验证码');
@@ -401,6 +412,7 @@
     function setBusy(value, label) {
       busy = !!value;
       if (busy) stopDelivery();
+      else form.classList.remove('is-masking-password');
       form.querySelectorAll('input,button').forEach(el => { el.disabled = busy; });
       gate.querySelectorAll('[data-edit-hub], .soduwork-auth-retry, .ac-hub-dialog input, .ac-hub-dialog button').forEach(el => { el.disabled = busy; });
       gate.querySelectorAll('[data-auth-mode]').forEach(el => { el.disabled = busy || (el.dataset.authMode === 'register' && policy?.allowSelfRegistration === false); });
@@ -469,15 +481,26 @@
       onLoaded: result => setPolicy(result)
     })));
     ui.bindPassword(gate);
+    const visibilityToggle = gate.querySelector('[data-password-toggle]');
+    function syncEyes(target) {
+      // Preserve the expression when a click moves focus to Submit or disables the fields.
+      if (busy || target === submit) return;
+      const field = target === visibilityToggle ? password : target;
+      form.classList.toggle('is-masking-password',
+        (field === password || field === confirm) && field.type === 'password' && !field.matches(':placeholder-shown'));
+    }
+    form.addEventListener('focusin', event => syncEyes(event.target));
+    form.addEventListener('focusout', event => syncEyes(event.relatedTarget));
+    form.addEventListener('input', () => syncEyes(document.activeElement));
+    visibilityToggle.addEventListener('click', () => syncEyes(visibilityToggle));
     form.addEventListener('keydown', event => {
       if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || !confirm.getClientRects().length) return;
       // Keep the two password fields adjacent in keyboard order without removing
       // the visibility button from navigation or changing ordinary sign-in.
       const fields = [...form.querySelectorAll('input,button')].filter(node => !node.disabled && node.getClientRects().length);
-      const toggle = gate.querySelector('[data-password-toggle]');
-      if (!fields.includes(confirm) || !fields.includes(toggle)) return;
-      fields.splice(fields.indexOf(toggle), 1);
-      fields.splice(fields.indexOf(confirm) + 1, 0, toggle);
+      if (!fields.includes(confirm) || !fields.includes(visibilityToggle)) return;
+      fields.splice(fields.indexOf(visibilityToggle), 1);
+      fields.splice(fields.indexOf(confirm) + 1, 0, visibilityToggle);
       const index = fields.indexOf(event.target), next = fields[index + (event.shiftKey ? -1 : 1)];
       if (index < 0 || !next) return;
       event.preventDefault(); next.focus();
