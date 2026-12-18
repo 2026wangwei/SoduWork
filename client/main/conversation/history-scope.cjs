@@ -127,6 +127,6 @@ function create({ app, store, identityOf, actorOf = () => access.actor(app, iden
     if (superseded(captured, view, confirmed, retry)) return lifecycleRows(captured, true);
     return rows.filter(row => view.allowed.has(row.id));
   }
-  return { actor, guard, captureActor, readable: policy.readable, page, list, directory, lifecycleRows };
+  return { actor, guard, captureActor, readable: policy.readable, readableSet: policy.readableSet, page, list, directory, lifecycleRows };
 }
 module.exports = { create, createPageBudget };

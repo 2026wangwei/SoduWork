@@ -776,7 +776,9 @@
     const turnIndexes = new Map();
     const walker=doc.createTreeWalker(root,filter.SHOW_TEXT,{acceptNode(node){
       const parent=node.parentElement;
-      return parent && !parent.closest('a,button,pre,textarea,input,[data-media-candidate],[data-staged-output],[contenteditable="true"],[data-media-candidate],.user,.ntool,.nthink,.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft') &&
+      // Diagnostics can abbreviate an unmatched absolute path to its basename.
+      // Only the original declaration may resolve it against a refreshed index.
+      return parent && !parent.closest('a,button,pre,textarea,input,[data-media-candidate],[data-staged-output],[contenteditable="true"],[data-media-diagnostic],.user,.ntool,.nthink,.ndelivery,.noutput-library,.noutput-image,.noutput-video,.nplugin-draft') &&
         String(node.nodeValue||'').trim() ? filter.FILTER_ACCEPT : filter.FILTER_REJECT;
     }});
     const nodes=[]; while(walker.nextNode())nodes.push(walker.currentNode);
@@ -1448,9 +1450,13 @@
     return {...row,url:hub.attachmentUrl(row)};
   }
   async function readPreview(file, api, ref, mode='read', current = () => true) {
-    if (file.cloudPending && !file.processEvidence) file = await materialize(file, api, ref, { previewOnly: true });
+    if (file.cloudPending && !file.processEvidence) {
+      file = await materialize(file, api, ref, { previewOnly: true });
+      if (!current()) return { ok: false };
+    }
     if (file.taskId && file.attachmentId) {
       const row = await taskAttachment(file,global.SoduWorkAPI);
+      if (!current()) return { ok: false };
       if (mode === 'preview' && isVideo(file)) {
         const url = String(row.url || '');
         return videoUrl({ok:true,url}) ? {ok:true,url,mimeType:row.mimeType||''} :
@@ -1495,42 +1501,73 @@
     return () => owner.isConnected && owner.dataset.outputScope === options.ref &&
       owner.dataset.outputVersion === version && owner.dataset.outputSource === source && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
   }
-  // Verification galleries can contain many full-resolution captures. Keep the
-  // lightweight cards mounted, and read image bytes as they approach the viewport.
-  const waitingScreenshots = new Map();
-  let screenshotObserver;
-  function loadScreenshot(node, load) {
-    if (!global.IntersectionObserver || !node.closest('[data-requirement-evidence]')) { load(); return; }
-    if (node.querySelector('img[src]') || node.dataset.mediaState === 'loading' || waitingScreenshots.has(node)) return;
-    if (!screenshotObserver) screenshotObserver = new global.IntersectionObserver(entries => {
-      for (const entry of entries) {
-        const start = waitingScreenshots.get(entry.target);
-        if (!start || !entry.isIntersecting) continue;
-        waitingScreenshots.delete(entry.target);
-        screenshotObserver.unobserve(entry.target);
-        if (entry.target.isConnected) start();
+  // History and evidence galleries share the same full-resolution preview
+  // bridge. Keep only nearby cards eligible, including while waiting for a slot.
+  let imageQueue;
+  function createImageQueue() {
+    const waiting = new Map(), nearby = new Set();
+    let active = 0;
+    const observer = global.IntersectionObserver && new global.IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        if (!waiting.has(target)) continue;
+        if (!target.isConnected) remove(target).resolve('');
+        else if (isIntersecting) nearby.add(target);
+        else nearby.delete(target);
       }
+      drain();
     }, { rootMargin: '320px' });
-    waitingScreenshots.set(node, load);
-    screenshotObserver.observe(node);
+    function remove(node) {
+      const task = waiting.get(node);
+      waiting.delete(node); nearby.delete(node);
+      observer?.unobserve(node);
+      return task;
+    }
+    function drain() {
+      for (const node of nearby) {
+        if (active >= 4) break;
+        const { read, resolve } = remove(node);
+        active++;
+        resolve(read().finally(() => { active--; drain(); }));
+      }
+    }
+    return {
+      enqueue(node, read) {
+        return new Promise(resolve => {
+          waiting.set(node, { read, resolve });
+          if (observer) observer.observe(node);
+          else { nearby.add(node); drain(); }
+        });
+      },
+      sweep() {
+        for (const node of waiting.keys()) if (!node.isConnected) remove(node).resolve('');
+      },
+      reset() {
+        observer?.disconnect();
+        for (const task of waiting.values()) task.resolve('');
+        waiting.clear(); nearby.clear();
+      },
+    };
   }
   function hydrateImages(root, files, options = {}) {
-    for (const node of waitingScreenshots.keys()) {
-      if (!node.isConnected) { waitingScreenshots.delete(node); screenshotObserver?.unobserve(node); }
-    }
     if (global.ChatMedia) {
-      root.querySelectorAll('[data-output-image] .nmedia-item').forEach(node => {
-        const file = asFiles(files).find(item => key(item) === node.closest('[data-output-image]').dataset.outputImage);
-        if (file) {
-          const owner = node.closest('[data-output-image]');
-          if (owner.dataset.outputScope !== options.ref) return;
-          const current = mediaOwnerCurrent(owner, options);
-          owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
-          loadScreenshot(node, () => global.ChatMedia.load(node, async () => {
-            const reply = await readPreview(file, options.api, options.ref, 'image-full', current);
-            return current() ? imageUrl(reply) : '';
-          }));
-        }
+      imageQueue?.sweep();
+      const cards = root.querySelectorAll('[data-output-image] .nmedia-item');
+      if (!cards.length) return;
+      const queue = imageQueue ||= createImageQueue(), index = new Map();
+      for (const file of asFiles(files)) if (!index.has(key(file))) index.set(key(file), file);
+      cards.forEach(node => {
+        const owner = node.closest('[data-output-image]');
+        const id = owner.dataset.outputImage, file = index.get(id);
+        if (!file || owner.dataset.outputScope !== options.ref) return;
+        const owned = mediaOwnerCurrent(owner, options);
+        const current = () => imageQueue === queue && node.isConnected && node.closest('[data-output-image]') === owner &&
+          owner.dataset.outputImage === id && owned();
+        owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
+        global.ChatMedia.load(node, () => current() ? queue.enqueue(node, async () => {
+          if (!current()) return '';
+          const reply = await readPreview(file, options.api, options.ref, 'image-full', current);
+          return current() ? imageUrl(reply) : '';
+        }) : '');
       });
       return;
     }
@@ -1938,8 +1975,8 @@
   // and the WeakMap drops entries for replaced nodes on its own.
   function resetDecorateCache() {
     decorateMemo = null;
-    screenshotObserver?.disconnect();
-    waitingScreenshots.clear();
+    imageQueue?.reset();
+    imageQueue = null;
   }
   const api={presentDeliveryPaths,filesForTurn,deliveryTurns,scoped,taskOutputId,fileTarget,workspaceFileTarget,markdownPath,packageLink,mergeFileChanges,archivedJournalWebsite,mentions,linkify,decorate,sanitize,load,taskAttachment,openTaskFile,materialize,materializeTask,shouldRefresh,liveFilesChanged,
     isImage,isVideo,readPreview,imageUrl,videoUrl,hydrateImages,hydrateVideos,recoverMediaLines,restorePreviousImages,

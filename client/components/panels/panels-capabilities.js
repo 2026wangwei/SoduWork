@@ -398,11 +398,6 @@
     return window.SoduWorkConnectorDirectory?.count(mcp || {}) ?? mcpCount();
   }
 
-  function appCount() {
-    return window.SoduWorkCapabilityDirectory
-      ? SoduWorkCapabilityDirectory.appCount(data, mcp, companyMcp) : mcpCount();
-  }
-
   function marketCount() {
     return window.SoduWorkCapabilityPlugins && SoduWorkCapabilityPlugins.marketCount
       ? SoduWorkCapabilityPlugins.marketCount() : 0;
@@ -688,17 +683,10 @@
 
   function directoryContext() {
     return {
-      data, mcp, companyMcp, catalog: pluginSnapshot(),
-      onToggleCompany: name => { connectorEditRevision++; connectorController().toggle('company', name); },
-      onTogglePersonal: id => { connectorEditRevision++; connectorController().toggle('personal', id); },
-      onEditPersonal: function (item) { openMcpEditor(item, null); },
-      onTemplate: function (item) { createConnection(item); },
+      catalog: pluginSnapshot(),
       onOpenPlugin: function (pluginId) {
         if (window.SoduWorkCapabilityPlugins && SoduWorkCapabilityPlugins.open)
           SoduWorkCapabilityPlugins.open(pluginId, pluginContext());
-      },
-      onOpenPlugins: function (sourceQuery) {
-        viewRevision++; tab = 'plugins'; query = sourceQuery || ''; render();
       },
     };
   }

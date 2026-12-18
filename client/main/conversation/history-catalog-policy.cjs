@@ -100,7 +100,21 @@ function create(app) {
     catch (_) { return false; }
   }
 
-  return { snapshot: options => snapshot(app, options), checker, readable };
+  function readableSet(rows, captured) {
+    const allowed = partitions.filter(app), ordinary = [], visible = new Set();
+    for (const row of rows) {
+      if (automaticAccountCache(row) || !allowed(row)) continue;
+      // The batch reader uses sessionId first. Keep logical-ID authorization
+      // for a projection whose execution handle has a different identity.
+      if (row.sessionId && row.sessionId !== row.id) {
+        if (readable(row, captured)) visible.add(row);
+      } else ordinary.push(row);
+    }
+    for (const row of access.authorizedRows(app, ordinary, captured.identity, true, captured)) visible.add(row);
+    return visible;
+  }
+
+  return { snapshot: options => snapshot(app, options), checker, readable, readableSet };
 }
 
 module.exports = { create };

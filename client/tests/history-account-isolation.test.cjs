@@ -35,6 +35,31 @@ async function fixture(t, options = {}) {
   t.after(async () => { await history.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return { root, app, a, b, store, session, history, row, cached, set current(value) { current = value; }, get current() { return current; } };
 }
+test('one native history refresh shares one manifest scan and a later refresh sees new protection', async t => {
+  const f = await fixture(t);
+  const segments = require('../main/conversation/runtime-segments');
+  const scans = t.mock.method(segments, 'identities');
+  const rows = Array.from({ length: 20 }, (_, i) =>
+    f.row('local-' + i, f.a, { localReplica: true, deviceHistory: true }));
+  const projected = await f.history.projectRows(rows);
+  assert.deepEqual(projected.map(row => row.id), rows.map(row => row.id));
+  assert.equal(scans.mock.callCount(), 1);
+  const actor = access.actor(f.app, f.a);
+  access.assertDeviceChatReadable(f.app, rows[0].id, actor, rows[0]);
+  const directory = path.join(f.root, 'session-memory-bindings');
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, crypto.createHash('sha256').update(rows[0].id).digest('hex') + '.json'),
+    JSON.stringify({ owner: scope(f.b), ids: ['private'] }));
+  assert.throws(() => access.assertDeviceChatReadable(f.app, rows[0].id, actor, rows[0]));
+  // A private memory binding restricts artifact access, but the local transcript remains visible.
+  assert.deepEqual((await f.history.projectRows(rows)).map(row => row.id), rows.map(row => row.id));
+  const handoffs = path.join(f.root, 'conversation-handoffs');
+  fs.mkdirSync(handoffs, { recursive: true });
+  fs.writeFileSync(path.join(handoffs, crypto.createHash('sha256').update(rows[0].id).digest('hex') + '.json'),
+    JSON.stringify({ sessionId: rows[0].id, owner: require('../main/platform-connections/runtime.cjs').connectionScope(f.b) }));
+  assert.deepEqual((await f.history.projectRows(rows)).map(row => row.id), rows.slice(1).map(row => row.id));
+});
+
 test('A to B to A scopes pages, catalog aliases/origins, archives and direct cached reads without deleting data', async t => {
   const f = await fixture(t);
   await f.cached('a', f.a, { historyAliasIds: ['alias-a'], source: { id: 'source-a', account: 'one', hub: f.a.hub } });

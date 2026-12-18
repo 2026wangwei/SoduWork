@@ -1,6 +1,6 @@
 'use strict';
 const path=require('node:path'),{fileURLToPath}=require('node:url');
-const runtime=require('./runtime.cjs'),feishu=require('./feishu.cjs'),wecomQr=require('./wecom-qr.cjs');
+const runtime=require('./runtime.cjs');
 let installed=null;
 function loginHint(key,raw){const clean=String(raw||'').replace(/\x1b\[[0-9;]*m/g,'');const urls=clean.match(/https:\/\/[^\s<>"']+/g)||[];const authUrl=urls.find(value=>{try{const u=new URL(value.replace(/[),;]+$/,''));const domain=key==='wecom'?'weixin.qq.com':'dingtalk.com';return !u.username&&!u.password&&(u.hostname===domain||u.hostname.endsWith('.'+domain))&&![...u.searchParams.keys()].some(k=>/token|secret|password/i.test(k));}catch(_){return false}})||'';const code=clean.match(/(?:user_code|userCode|授权码|设备码)\s*[":：=]*\s*([A-Z0-9]{4,16}(?:-[A-Z0-9]{4,16})?)/i);return{authUrl:authUrl.replace(/[),;]+$/,'').slice(0,2048),userCode:code?code[1]:''};}
 function authResult(key,result){if(key==='wecom'){const text=result.output.trim();if(result.code===0&&text==='authorized')return true;if(text==='unauthorized')return false;throw Error('未能确认企业微信授权状态，请重试')}

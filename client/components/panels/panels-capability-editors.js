@@ -36,10 +36,8 @@
     const openModal = ctx.openModal;
     const closeModal = ctx.closeModal;
     const load = ctx.load;
-    const render = ctx.render;
     const ICON = { warn: ctx.warnIcon };
     let mcp = ctx.mcp;
-    const companyMcp = ctx.companyMcp;
     let data = ctx.data;
 
     function skillReadError(error, fallback) {

@@ -155,7 +155,6 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .cp-more-title,.wc-more-section-head{display:flex;align-items:center;justify-content:space-between;
   padding:4px 9px;min-height:26px;box-sizing:border-box;line-height:18px;color:var(--ink-4);
   font-size:max(var(--font-min-readable,12px),var(--ui-font-12,12px));font-weight:400}
-.cp-more-title-tools{margin-top:5px;padding-top:10px;border-top:1px solid var(--line-2)}
 .cp-more-pop>.cp-modelwrap,.cp-more-pop>.wc-context-button{width:100%;max-width:none;flex:none}
 .cp-more-pop .cp-modelbtn,.cp-more-pop>.wc-context-button{display:flex;width:100%;height:32px;max-width:none;
   justify-content:flex-start;gap:8px;padding:5px 9px;border-radius:9px;color:var(--ink-3)}

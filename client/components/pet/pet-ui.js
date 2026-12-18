@@ -267,10 +267,9 @@ function blink() {
   pet.classList.add('blinking');
   setTimeout(() => pet.classList.remove('blinking'), 130);
 }
-let _blinkTimer = null;
 function _scheduleBlink() {
   const delay = 3000 + Math.random() * 4500;
-  _blinkTimer = setTimeout(() => { blink(); _scheduleBlink(); }, delay);
+  setTimeout(() => { blink(); _scheduleBlink(); }, delay);
 }
 
 /* Stable layout dimensions also work while the pet is display:none. Reserve its

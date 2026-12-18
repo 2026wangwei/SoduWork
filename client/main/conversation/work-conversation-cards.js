@@ -379,7 +379,8 @@ function create({ app, identityOf, session, accountHistory, sharedHistory, cloud
     const file = location(app, id), text = JSON.stringify({ ...header, protection: protectionSummary(record), cards });
     if (Buffer.byteLength(text) > MAX_STORE_BYTES) throw Error('本会话的表单材料超过 256 MB，未保存，请减少附件或新建会话');
     await fsp.mkdir(directory(app), { recursive: true });
-    const temp = file + '.' + crypto.randomUUID() + '.tmp';
+    // Some Windows filesystems reject extension changes during atomic rename.
+    const temp = path.join(path.dirname(file), crypto.randomUUID() + '.tmp.json');
     try {
       await fsp.writeFile(temp, text, { flag: 'wx', mode: 0o600 });
       // Selection and cards share this session queue and the final identity check.

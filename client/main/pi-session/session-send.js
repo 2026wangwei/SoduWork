@@ -324,9 +324,16 @@ async send(text, turnAttachments, sendOptions) {
           }
           if (interrupted()) return { ok: true, cancelled: true, manualStop: true };
           const contract = require('../conversation/agent-contract');
-          const guide = !internal && !turn.controlled && !selectedSkills.names.length && !effectivePluginIds.length &&
-            ctx.piSession.getActiveToolNames?.()?.includes('read')
+          const drawingRequest = ordinaryChat && drawingDelivery.requested(inputPrepText);
+          const creationKind = ordinaryChat && !drawingRequest && !ctx.opts.readOnly && !selectedSkills.names.length &&
+            !turn.modelRecovery && require('./edit-recovery.cjs').creationKind(inputPrepText);
+          const tools = ctx.piSession.getActiveToolNames?.() || [];
+          const skillGuide = !internal && !turn.controlled && !selectedSkills.names.length && !effectivePluginIds.length &&
+            tools.includes('read')
             ? contract.skillReminder(ctx.resources?.resourceLoader?.getSkills?.()?.skills || []) : '';
+          const sceneGuide = creationKind === 'scene' && tools.includes('write')
+            ? '制作三维场景时，先按用户要求和技能指引完成必要检查，尽早用已授权工具建立最小可运行场景。验证后分步补充细节，达到原要求再交付。' : '';
+          const guide = [skillGuide, sceneGuide].filter(Boolean).join('\n\n');
           modelPrompt = require('./input-context.cjs').augment(modelPrompt,
             [turn.promptText, contract.originalRequest(rawText, turn.inputPreparation),
               materialUnderstanding.eligible ? materialUnderstanding.prompt : ''].filter(Boolean).join('\n\n'));
@@ -376,11 +383,9 @@ async send(text, turnAttachments, sendOptions) {
           });
           if (!samePermissions() || !pluginGate.canStart()) return { ok: true, cancelled: true, manualStop: true };
           let completion, verifyDrawing = false;
-          const drawingRequest = ordinaryChat && drawingDelivery.requested(inputPrepText);
           try {
             completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [], drawingRequest,
-                fileCreation: ordinaryChat && !drawingRequest && !ctx.opts.readOnly && !selectedSkills.names.length &&
-                  !turn.modelRecovery && require('./edit-recovery.cjs').newFileRequest(inputPrepText),
+                fileCreation: Boolean(creationKind),
                 reasoningRecovery: turn.reasoningRecovery,
                 workflowOutputFiles: ctx.opts.workflowOutputFiles });
             verifyDrawing = !completion?.incomplete && drawingRequest &&

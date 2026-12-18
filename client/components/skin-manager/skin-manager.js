@@ -32,7 +32,6 @@ function _getSections() {
   }
   return builtin;
 }
-const SKIN_SECTIONS = _getSections();
 
 /* Render the skin grid. */
 function renderSkinGrid() {

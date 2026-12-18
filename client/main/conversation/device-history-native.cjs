@@ -558,7 +558,7 @@ async function retiredTailAbsent(app, runtime, parts, firstId, guard) {
 }
 async function read({ app, session, row, guard, previousToolReceipts = [], previousSources = [], previousSnapshot, frozenPi,
   previousBusyRunnerIds = [],
-  expectedManifest, retainsScope = () => true,
+  expectedManifest, idlePi, retainsScope = () => true,
   mayVerifyLegacyRetired = () => false, mayRecoverUnstartedPi = () => false,
   mayPreviewOversizedPrefix = () => false, runtime = require('../runner-runtime') }) {
   const record = require('./runtime-segments').read(app, row.id);
@@ -621,15 +621,17 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
           !record.deviceShared && !record.deviceTransferId && record.historyRecovery?.mode === 'device-history' &&
           !record.historyRecovery.transcriptTail && !record.historyRecovery.retiredRunnerSources?.length) {
         const recovery = require('./unstarted-pi-recovery.cjs');
-        const check = async () => {
+        const check = async reuse => {
           const valid = await mayRecoverUnstartedPi(record, () => recovery.verified({
-            app, session, row, record, sources: frozenPi || previousSources, guard, matchesRevision: matchesPiRevision }));
+            app, session, row, record, sources: frozenPi || previousSources, guard, matchesRevision: matchesPiRevision, reuse }));
           verifyManifest();
           return valid;
         };
         // Keep the independent checkpoint (including native revisions and tool
         // receipts). Only genuine absence permits the existing continuation path.
-        if (await check()) {
+        // An idle handle can be inspected for preview or reattachment only.
+        // Retirement always calls check() again without that handle.
+        if (await check(idlePi)) {
           recovery.remember(error, record, check);
           throw error;
         }

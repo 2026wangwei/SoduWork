@@ -411,6 +411,15 @@ function assertDeviceReadable(app, id, captured = actor(app), row = {}, local = 
 function isLocalImport(row) {
   return row.importedHistory === true && /^[a-f0-9]{64}$/.test(row.importDigest);
 }
+// Artifact readers need both checks at the same instant. Use one fresh
+// manifest snapshot per call, never a cached grant across requests or awaits.
+function assertDeviceChatReadable(app, id, captured, candidate) {
+  const row = require('./history-evidence.cjs').mergeNativeEvidence(candidate);
+  const local = classifyLocal(app, id, row);
+  if (row.cached || row.workOnly || row.historyProtection || !ordinaryDeviceChat(row, local))
+    throw Error('会话归属已变化，请重新打开成果');
+  return assertClassifiedReadable(app, id, captured, row, local, true);
+}
 function isDeviceChat(row, local) {
   return local.native && !local.invalid && !local.savedCopy && !local.clouds.length &&
     !row.continuedSavedCopy && !row.savedCopyRunRef &&
@@ -595,6 +604,6 @@ function assertSameActor(captured, current) {
     throw Error('账号已切换，请在当前账号重新打开会话');
 }
 module.exports = { ownsHandoff, assertLocalCurrent, assertLocalMutation, actor, assertOwner, assertReadable, assertCurrent, assertSameActor,
-  assertHistoryViewer, signedOutActor, assertDeviceReadable,
+  assertHistoryViewer, signedOutActor, assertDeviceReadable, assertDeviceChatReadable,
   isDeviceChat, usesDeviceChatContext, requestsAccountContext, visible, visibleOnDevice,
   authorizedRows, visibleAsync, isOwnerlessNativeArchive, classifyLocal, catalogChecker, readScope };

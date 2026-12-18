@@ -8,9 +8,7 @@ const runtimeSession = require('../agent-runtime/pi-session-bridge');
 const pluginDraft = require('./plugin-draft');
 const pluginGrant = require('./plugin-grant');
 const attachments = require('./attachments');
-const attachmentContract = require('./attachment-contract');
 const taskInput = require('./task-input');
-const modelConfig = require('./model-config');
 const capabilities = require('../conversation/capabilities');
 const skillRoots = require('../conversation/skill-roots');
 const skillTurn = require('./skill-turn');
@@ -752,8 +750,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         });
       };
       let verifiedArtifacts;
-      const verifiedDeviceHistory = async () => {
+      const verifiedDeviceHistory = async idlePi => {
         const verified = await _sharedHistory.prepareContinuation(local.id, { refresh: true,
+          ...(idlePi ? { idlePi } : {}),
           ...(startDeviceSegment ? { allowUndispatchedTail: !continuationGrant, allowRetiredTools: !continuationGrant,
             expectedPendingUserDigest: opts.expectedPendingUserDigest ?? null } : {}) });
         await assertHistoryCurrent();
@@ -892,7 +891,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           if (opts.accessMode === 'full') await savedFullAccess(local.cwd);
           let reusable = deviceContinuation.matchesLiveSelection(live, opts, identity, historyActor.owner);
           if (reusable || opts.expectedPendingUserDigest || live.verifyRecoverySend) {
-            const verified = await verifiedDeviceHistory();
+            const verified = await verifiedDeviceHistory(reusable && live.adapterId === 'pi' ? live : null);
             if (session.findBySessionId(opts.chatId) !== live || switching.busy(live) ||
                 switching.goalSwitchBlocked(live.snapshot()) ||
                 deviceContinuation.matchesLiveSelection(live, opts, identity, historyActor.owner) !== reusable)
