@@ -189,50 +189,6 @@ class AgentSetupInstallTests(unittest.TestCase):
             agent_setup._run_npm("fixture", key, action, publish=publish)
         return done
 
-    def test_shared_uninstall_only_checks_its_own_package_and_launchers(self):
-        runtime = agent_setup.agent_npm_runtime
-        with (tempfile.TemporaryDirectory() as folder,
-              patch.object(runtime, "private_prefix", return_value=folder),
-              patch.object(agent_setup.agent_environments, "owns_npm", return_value=False),
-              patch.object(agent_setup.dsh_runtime, "remove_host") as cleanup):
-            for key, name in (("codex", "codex"), ("codex-harness", "codex-acp"),
-                              ("kimi", "kimi"), ("qwen", "qwen"), ("dsh", "dsh-acp")):
-                with self.subTest(key=key):
-                    commands = []
-                    self.assertFalse(agent_setup.can_uninstall(key))
-                    done = self.run_install(key=key, action="uninstall", commands=commands)
-                    self.assertFalse(done.call_args.args[1])
-                    self.assertFalse(commands)
-                    package = Path(runtime.private_root()) / agent_setup._SPECS[key]["pkg"]
-                    package.mkdir(parents=True)
-                    self.assertTrue(agent_setup.can_uninstall(key))
-                    done = self.run_install(key=key, action="uninstall")
-                    self.assertFalse(done.call_args.args[1])
-                    package.rmdir()
-                    shim = Path(runtime.private_bin_dir()) / (name + (".ps1" if os.name == "nt" else ""))
-                    shim.parent.mkdir(exist_ok=True)
-                    shim.touch()
-                    done = self.run_install(key=key, action="uninstall")
-                    self.assertFalse(done.call_args.args[1])
-                    shim.unlink()
-                    with patch.object(agent_setup, "_shared_npm_present", side_effect=[True, False]):
-                        done = self.run_install(key=key, action="uninstall", commands=commands)
-                    self.assertTrue(done.call_args.args[1])
-                    self.assertNotIn("fixture-agent", done.call_args.args[2])
-                    self.assertEqual(len(commands), 1)
-                    self.assertEqual(commands[0][2:5], ["uninstall", "-g", agent_setup._SPECS[key]["pkg"]])
-            cleanup.assert_called_once()
-
-    def test_shared_uninstall_preserves_failure_or_unverified_result(self):
-        with patch.object(agent_setup.dsh_runtime, "remove_host") as cleanup:
-            for code, presence in ((7, [True]), (0, [PermissionError()]), (0, [True, PermissionError()])):
-                with (self.subTest(code=code, checks=len(presence)),
-                      patch.object(agent_setup, "_shared_npm_present", side_effect=presence)):
-                    done = self.run_install(code=code, key="dsh", action="uninstall")
-                    self.assertFalse(done.call_args.args[1])
-                    self.assertEqual(done.call_args.args[3], code or 2)
-            cleanup.assert_not_called()
-
     def test_dsh_cold_start_has_time_to_handshake_but_cannot_activate_after_timeout(self):
         for startup_seconds in (35, 90):
             with self.subTest(startup_seconds=startup_seconds):
@@ -493,6 +449,50 @@ class AgentSetupInstallTests(unittest.TestCase):
         done.assert_called_once()
         self.assertIs(done.call_args.args[1], False)
         self.assertIn("npm", done.call_args.args[2])
+
+    def test_shared_uninstall_only_checks_its_own_package_and_launchers(self):
+        runtime = agent_setup.agent_npm_runtime
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.object(runtime, "private_prefix", return_value=folder),
+              patch.object(agent_setup.agent_environments, "owns_npm", return_value=False),
+              patch.object(agent_setup.dsh_runtime, "remove_host") as cleanup):
+            for key, name in (("codex", "codex"), ("codex-harness", "codex-acp"),
+                              ("kimi", "kimi"), ("qwen", "qwen"), ("dsh", "dsh-acp")):
+                with self.subTest(key=key):
+                    commands = []
+                    self.assertFalse(agent_setup.can_uninstall(key))
+                    done = self.run_install(key=key, action="uninstall", commands=commands)
+                    self.assertFalse(done.call_args.args[1])
+                    self.assertFalse(commands)
+                    package = Path(runtime.private_root()) / agent_setup._SPECS[key]["pkg"]
+                    package.mkdir(parents=True)
+                    self.assertTrue(agent_setup.can_uninstall(key))
+                    done = self.run_install(key=key, action="uninstall")
+                    self.assertFalse(done.call_args.args[1])
+                    package.rmdir()
+                    shim = Path(runtime.private_bin_dir()) / (name + (".ps1" if os.name == "nt" else ""))
+                    shim.parent.mkdir(exist_ok=True)
+                    shim.touch()
+                    done = self.run_install(key=key, action="uninstall")
+                    self.assertFalse(done.call_args.args[1])
+                    cleanup.assert_not_called()
+                    shim.unlink()
+                    with patch.object(agent_setup, "_shared_npm_present", side_effect=[True, False]):
+                        done = self.run_install(key=key, action="uninstall", commands=commands)
+                    self.assertTrue(done.call_args.args[1])
+                    self.assertNotIn("fixture-agent", done.call_args.args[2])
+                    self.assertEqual(len(commands), 1)
+                    self.assertEqual(commands[0][2:5], ["uninstall", "-g", agent_setup._SPECS[key]["pkg"]])
+
+    def test_shared_uninstall_preserves_failure_or_unverified_result(self):
+        with patch.object(agent_setup.dsh_runtime, "remove_host") as cleanup:
+            for code, presence in ((7, [True]), (0, [PermissionError()]), (0, [True, PermissionError()])):
+                with (self.subTest(code=code, checks=len(presence)),
+                      patch.object(agent_setup, "_shared_npm_present", side_effect=presence)):
+                    done = self.run_install(code=code, key="dsh", action="uninstall")
+                    self.assertFalse(done.call_args.args[1])
+                    self.assertEqual(done.call_args.args[3], code or 2)
+            cleanup.assert_not_called()
 
     def test_missing_package_finishes_without_starting_npm(self):
         with (patch.dict(agent_setup._SPECS, {"qwen": {"installer": "npm"}}),
