@@ -19,6 +19,7 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 
 from ..agent_catalog import AGENTS, install_specs, managed_provider
@@ -1108,6 +1109,40 @@ def _codex_repair_cli() -> str:
     return str(path)
 
 
+def _shared_dsh_present() -> bool:
+    root = Path(agent_npm_runtime.private_root(shared=True))
+    directory = Path(agent_npm_runtime.private_bin_dir(agent_npm_runtime.private_prefix(shared=True)))
+    names = [*acp_agents.CATALOG["dsh"]["bins"], "dsh-acp.ps1"]
+    for path in [root / _SPECS["dsh"]["pkg"], *(directory / name for name in names)]:
+        try:
+            path.lstat()
+            return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def _finish_dsh_uninstall(jid: str, *, shared: bool) -> None:
+    detail = "已卸载共享适配器。" if shared else "已卸载此底座的独立安装。"
+    try:
+        legacy = _shared_dsh_present()
+        if shared and legacy:
+            _done(jid, False, "受管目录中仍有适配器文件，请重新卸载。", 2)
+            return
+        errors: list[Exception] = []
+        if legacy or agent_environments.owns_npm("dsh") or _bin_of("dsh", errors=errors):
+            detail += "仍有其他适配器，已保留运行时。"
+        elif (errors or os.environ.get("SODUWORK_AGENT_DSH_BIN") or os.environ.get("SODUWORK_DSH_ACP_MANIFEST")
+              or os.path.lexists(agent_environments.agent_root("dsh") / "npm" / "active.json")):
+            detail += "无法核实其他适配器，已保留运行时。"
+        else:
+            detail += dsh_runtime.remove_host(_data_root())
+    except (OSError, RuntimeError):
+        _done(jid, False, "适配器卸载后无法完成运行时清理，请检查目录和权限。", 2)
+        return
+    _done(jid, True, detail)
+
+
 def _run_npm_installation(jid: str, key: str, action: str, repair: bool = False) -> None:
     # Previous installations remain usable. Only explicit setup creates a new
     # toolchain and prefix; removing an old copy uses its original prefix.
@@ -1119,11 +1154,20 @@ def _run_npm_installation(jid: str, key: str, action: str, repair: bool = False)
                 with agent_environments.staging_npm(key) as publish:
                     _run_npm(jid, key, action, publish=publish, **({"external": external} if external else {}))
         elif action == "uninstall":
-            with agent_environments.install_lock(key):
+            with agent_environments.install_lock(key), (
+                dsh_runtime.lock_host(dsh_runtime.host_root(_data_root()), exclusive=True)
+                if key == "dsh" else nullcontext()
+            ):
                 if not agent_environments.owns_npm(key):
+                    if key == "dsh" and not _shared_dsh_present():
+                        _done(jid, False, "没有找到受管适配器，未清理运行时。", 2)
+                        return
                     _run_npm(jid, key, action)
                     return
                 agent_environments.remove_npm(key)
+                if key == "dsh":
+                    _finish_dsh_uninstall(jid, shared=False)
+                    return
                 if _SPECS[key].get("previousPackages") and _private_acp_package(key):
                     # A Runner upgraded from the shared prefix can also own a legacy launcher.
                     _run_npm(jid, key, action)
@@ -1132,6 +1176,9 @@ def _run_npm_installation(jid: str, key: str, action: str, repair: bool = False)
         else:
             _run_npm(jid, key, action)
     except Exception as exc:
+        if action == "uninstall" and key == "dsh":
+            _done(jid, False, "卸载未完成，运行时已保留。请确认没有运行中的任务或安装，并检查目录权限。", 2)
+            return
         phase = (job(jid) or {}).get("phase", "prepare")
         stage = {"install": "安装软件包", "supplement": "补齐依赖", "verify": "校验安装",
                  "activate": "启用新版本"}.get(phase, "准备独立依赖环境")
@@ -1244,7 +1291,8 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None, external: str = "
             return
         if code == 0 and key == "dsh":
             try:
-                dsh_runtime.remove_host(_data_root())
+                _finish_dsh_uninstall(jid, shared=True)
+                return
             except Exception as exc:  # noqa: BLE001
                 _done(jid, False, "适配器已卸载，但 SoduWork 运行时清理失败：" + str(exc)[:220], 2)
                 return
