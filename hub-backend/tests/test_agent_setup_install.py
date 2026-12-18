@@ -466,9 +466,19 @@ class AgentSetupInstallTests(unittest.TestCase):
                     self.assertFalse(commands)
                     package = Path(runtime.private_root()) / agent_setup._SPECS[key]["pkg"]
                     package.mkdir(parents=True)
+                    if key == "codex":
+                        self.assertFalse(agent_setup.can_uninstall(key))
+                        with patch.object(os, "scandir", side_effect=PermissionError):
+                            self.assertFalse(agent_setup.can_uninstall(key))
+                            done = self.run_install(key=key, action="uninstall", commands=commands)
+                            self.assertFalse(done.call_args.args[1])
+                            self.assertFalse(commands)
+                    residue = package / "incomplete-install"
+                    residue.touch()
                     self.assertTrue(agent_setup.can_uninstall(key))
                     done = self.run_install(key=key, action="uninstall")
                     self.assertFalse(done.call_args.args[1])
+                    residue.unlink()
                     package.rmdir()
                     shim = Path(runtime.private_bin_dir()) / (name + (".ps1" if os.name == "nt" else ""))
                     shim.parent.mkdir(exist_ok=True)

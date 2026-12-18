@@ -206,10 +206,13 @@ class AccountAcpTests(unittest.TestCase):
         def stream(jid, argv, **kw):
             commands.append(argv)
             package = self.root / argv[-1]
+            manifest = package / "package.json"
             if "uninstall" in argv:
+                manifest.unlink()
                 package.rmdir()
             else:
                 package.mkdir(parents=True)
+                manifest.write_text(json.dumps({"name": argv[-1]}))
             return 0, ""
 
         with patch.object(agent_setup, "node_env", return_value={"ok": True, "nodePath": "node", "npmPath": "npm"}), \
@@ -226,7 +229,7 @@ class AccountAcpTests(unittest.TestCase):
             agent_setup._run_npm("fixture", "codex", "update")
             agent_setup._run_npm("fixture", "codex", "uninstall")
         self.assertFalse(cli.exists())
-        self.assertTrue(adapter.is_dir())
+        self.assertTrue((adapter / "package.json").is_file())
         self.assertEqual([argv[-1] for argv in commands[:2]], ["@openai/codex", account.PACKAGE])
         self.assertEqual(commands[-1][-3:], ["uninstall", "-g", "@openai/codex"])
 

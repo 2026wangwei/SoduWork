@@ -11,6 +11,7 @@ import logging
 import os
 import platform
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -908,13 +909,18 @@ def _shared_npm_targets(key: str) -> tuple[Path, ...]:
     return tuple(packages + shims)
 
 
-def _shared_npm_present(targets: tuple[Path, ...]) -> bool:
+def _shared_npm_present(key: str, targets: tuple[Path, ...]) -> bool:
     for target in targets:
         try:
-            target.lstat()
-            return True
+            info = target.lstat()
         except FileNotFoundError:
             continue
+        # Removing the personal Codex wrapper can leave an empty directory beside the shared native package.
+        if key == "codex" and stat.S_ISDIR(info.st_mode) and not getattr(info, "st_reparse_tag", 0):
+            with os.scandir(target) as entries:
+                if next(entries, None) is None:
+                    continue
+        return True
     return False
 
 
@@ -927,7 +933,7 @@ def can_uninstall(key: str) -> bool:
         return acp_native_packages.owns_install(key)
     if key in _SHARED_NPM_AGENTS:
         try:
-            return agent_environments.owns_npm(key) or _shared_npm_present(_shared_npm_targets(key))
+            return agent_environments.owns_npm(key) or _shared_npm_present(key, _shared_npm_targets(key))
         except OSError:
             return False
     if spec.get("installer") == "npm" and spec.get("probe") == "acp":
@@ -1176,7 +1182,7 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None, external: str = "
     if action == "uninstall" and key in _SHARED_NPM_AGENTS:
         targets = _shared_npm_targets(key)
         try:
-            if not _shared_npm_present(targets):
+            if not _shared_npm_present(key, targets):
                 _done(jid, False, "未找到受管安装，外部程序请通过原安装渠道卸载。", 2)
                 return
         except OSError:
@@ -1286,7 +1292,7 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None, external: str = "
             return
         if targets and code == 0:
             try:
-                if _shared_npm_present(targets):
+                if _shared_npm_present(key, targets):
                     _done(jid, False, "受管目录中仍有此底座的文件，请重新卸载。", 2)
                     return
             except OSError:
