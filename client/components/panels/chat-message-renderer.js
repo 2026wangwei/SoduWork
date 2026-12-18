@@ -1138,7 +1138,16 @@
     const savedNotice = savedRecoveryEnded && (execution.canContinueOnDevice
       ? '模型在生成答复前用完了单次输出额度，自动续接也达到了上限。你可以在当前对话接着说。'
       : '模型在生成答复前用完了单次输出额度，自动续接也达到了上限。');
-    const runtimeNotice = budgetStopped ? execution.reason : (pluginStatus || ctx._snap.statusText || savedNotice ||
+    const recovery = execution.modelRecovery;
+    const canRecover = Boolean(ctx._ref && recovery?.available === true &&
+      typeof recovery.id === 'string' && recovery.id.trim() && !execution.readOnly);
+    const statusText = ctx._snap.statusText;
+    // Retryable model errors can outlive the queue entry needed to resume them.
+    const interrupted = !canRecover && st === 'unreachable' && typeof statusText === 'string' &&
+      statusText.startsWith('模型服务在回答过程中中断了这一轮') &&
+      statusText.endsWith('已有内容和工具结果已保留，可恢复这一轮继续。');
+    const notice = interrupted ? statusText.replace(/可恢复这一轮继续。$/, '请检查模型服务或配置后再继续。') : statusText;
+    const runtimeNotice = budgetStopped ? execution.reason : (pluginStatus || notice || savedNotice ||
       (runtimeFailed ? execution.reason || '本轮执行失败，请检查工作目录和执行底座后重试。' : ''));
     const lastMessage = allMessages.at(-1);
     const usage = lastMessage?.role === 'assistant' ? lastMessage.usage : null;
@@ -1154,8 +1163,8 @@
       (sessionOpenFailure && ctx._snap.sessionOpenCode === 'HISTORY_TOO_LARGE' ?
         '<button type="button" data-new-chat-from-history>' + uiText('新建对话') + '</button>' : sessionOpenFailure ?
         '<button type="button" data-session-retry>' + uiText(ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED' ? '重新定位工作目录' : '重新打开会话') + '</button>' :
-       execution.modelRecovery && execution.modelRecovery.available && ctx._ref ?
-        '<button type="button" data-model-retry="' + ctx.esc(execution.modelRecovery.id) + '">' + uiText(execution.modelRecovery.mode === 'text-summary' ? '切换模型并总结已有结果' : '恢复这一轮') + '</button>' :
+       canRecover ?
+        '<button type="button" data-model-retry="' + ctx.esc(recovery.id) + '">' + uiText(recovery.mode === 'text-summary' ? '切换模型并总结已有结果' : '恢复这一轮') + '</button>' :
         ctx._retryDraft && ctx._pluginAuthorization?.missing?.length
           ? '<button type="button" data-plugin-new-session>' + uiText('新建会话并继续') + '</button>'
           : ctx._retryDraft && !pluginAuthorizationBlocked
