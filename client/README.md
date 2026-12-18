@@ -307,9 +307,13 @@ Ordinary new chats use a fresh private working directory; the previous chat's
 directory and the recent folder picker location are not inherited. Explicitly
 selected project folders remain shared. Personal memory excludes automatic
 runtime identity and knowledge-cutoff summaries and filters such historical
-claims from injected local context. My Memory shows rendered Markdown by default,
-with source editing available under Edit Markdown. Existing conversations retain
-their history and working directory.
+claims from injected local context. My Memory keeps a short topic and result for
+completed work, along with explicit decisions and constraints. Identical notes
+are shown once. On first access, the desktop shortens an old automatic note only
+when it still matches both the saved checksum and the signed session summary.
+Handwritten notes, corrections and the source summaries remain intact. My Memory
+shows Markdown by default, with source editing available under Edit Markdown.
+Existing conversations retain their history and working directory.
 
 After successfully sending the first message of a new local chat or goal in an
 explicitly selected working or project directory, the desktop remembers the
