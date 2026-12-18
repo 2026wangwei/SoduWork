@@ -53,7 +53,7 @@ function legacyBlock(digest, id) {
 
 // Session snapshots may already have flattened all line breaks. Keep short
 // excerpts of the actual text, never infer a preference from an action.
-function prose(value) {
+function prose(value, previous) {
   return clean(value, 2400)
     .replace(/(\x60{3}|~~~)[\s\S]*?(?:\1|$)/g, ' ')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
@@ -61,25 +61,56 @@ function prose(value) {
     .replace(/(?:^|\s)#{1,6}\s+/g, '\n')
     .replace(/^[ \t]*\|.*\|.*$/gm, '')
     .replace(/\s+\|[^\n|]*\|[^\n]*?\|[ \t]*:?-{2,}:?[ \t]*\|[^\n]*/g, ' ')
-    .replace(/\*\*|__|\x60/g, '').replace(/[^\S\n]+/g, ' ').trim();
+    // Double underscores are also literal parts of paths and identifiers.
+    .replace(previous ? /\*\*|__|\x60/g : /\*\*|\x60/g, '').replace(/[^\S\n]+/g, ' ').trim();
 }
 function excerpt(text, limit) {
   const chars = Array.from(text);
   return chars.length <= limit ? text : chars.slice(0, limit - 1).join('').trimEnd() + '…';
 }
 const acknowledgement = /^(?:好的?|收到|明白了?|谢谢你?|不客气|继续|可以|嗯+|ok(?:ay)?|thanks?|continue)[。.!！ ]*$/i;
-function blockFor(digest, id) {
+const qualification = /^(?:但|仍|尚未|未能|缺少|还需|目前仅|however\b|still\b|pending\b|unable\b)/i;
+// Only used to verify the exact auto-generated text before upgrading it.
+function previousResult(sentences) {
+  const first = sentences[0] || '';
+  const caveat = sentences.slice(1).find(s => qualification.test(s));
+  return [excerpt(first, caveat ? 80 : 120), caveat && excerpt(caveat, 60)].filter(Boolean).join(' ');
+}
+
+function compactResult(sentences) {
+  // Keep complete short outcomes, including corrections with no signal word.
+  // Exclude bare progress reports and follow-up instructions, not their results.
+  const lines = sentences.filter((line, i) => !i || !(
+    line === sentences[i - 1] ||
+    /^(?:后续操作|如果你需要|如需查看|next steps\b)/i.test(line) ||
+    /^(?:逐项|逐条|依次)?(?:核对|检查|验证)了\s*(?:第[一二三四五六七八九十百\d]+项|[a-z\d]+)[。.!！]?$/i.test(line)
+  ));
+  const join = parts => parts.join(' ').replace(/([。！？]) /g, '$1');
+  const result = join(lines);
+  if (Array.from(result).length <= 180) return result;
+  // A suffix sliced in the middle of a sentence can lose a negation.
+  // Keep the final complete sentences and mark the omitted context.
+  let tail = '', i = lines.length - 1;
+  for (; i >= 0; i--) {
+    const next = tail ? join([lines[i], tail]) : lines[i];
+    if (Array.from(next).length > 179) break;
+    tail = next;
+  }
+  if (!tail) return '结果较长，请核对原会话。';
+  const caveat = lines.slice(0, i + 1).find(s => qualification.test(s));
+  if (caveat && Array.from(caveat + '…' + tail).length <= 180) return caveat + '…' + tail;
+  return '…' + tail;
+}
+
+function blockFor(digest, id, previous = false) {
   const { goal, outcomes, constraints, decisions } = digest.fields;
   if ([digest.title, goal, outcomes, constraints, decisions].some(hasRuntimeIdentity)) return '';
-  const topic = prose(goal || digest.title).replace(/\s+/g, ' ');
+  const topic = prose(goal || digest.title, previous).replace(/\s+/g, ' ');
   const title = acknowledgement.test(topic) ? '' : excerpt(topic, 48);
-  const sentences = prose(outcomes).split(/(?<=[。！？])\s*|(?<=[.!?])\s+|\n/u)
+  const sentences = prose(outcomes, previous).split(/(?<=[。！？])\s*|(?<=[.!?])\s+|\n/u)
     .map(s => s.trim().replace(/^(?:结论|处理结果|交付结果|结果|摘要|summary|result)[：:\s]+/i, ''))
     .filter(s => s && !acknowledgement.test(s) && s !== topic);
-  const first = sentences[0] || '';
-  // Keep important qualifications even when they follow verification steps.
-  const caveat = sentences.slice(1).find(s => /^(?:但|仍|尚未|未能|缺少|还需|目前仅|however\b|still\b|pending\b|unable\b)/i.test(s));
-  const result = [excerpt(first, caveat ? 80 : 120), caveat && excerpt(caveat, 60)].filter(Boolean).join(' ');
+  const result = previous ? previousResult(sentences) : compactResult(sentences);
   const facts = [title && '**' + title + '**', result];
   for (const [label, value] of [['已确认决定', decisions], ['约束', constraints]]) {
     const fact = clean(value, 1000);
@@ -158,19 +189,21 @@ function reconcile({ root, write, digest, key, backfill = false }) {
     }
   }
   const candidates = [];
-  if (!state.compacted) {
+  if (state.compactionVersion !== 2) {
     const wanted = new Set(Object.keys(state.sources).filter(id => !state.sources[id].ignored && !state.sources[id].pruned));
     if (wanted.size) {
       for (const { id, digest } of history(root, excluded, wanted)) {
         const prior = state.sources[id], block = sourceBlock(content, id);
-        if (!block || hash(block.text) !== prior.hash || block.text !== legacyBlock(digest, id)) continue;
+        if (!block || hash(block.text) !== prior.hash) continue;
+        if (prior.sig && prior.sig !== fieldSignature(digest)) continue;
+        if (block.text !== legacyBlock(digest, id) && block.text !== blockFor(digest, id, true)) continue;
         const compact = blockFor(digest, id);
         content = content.slice(0, block.start) + compact + content.slice(block.finish);
         if (compact) prior.hash = hash(compact);
         else prior.pruned = true;
       }
     }
-    state.compacted = true;
+    state.compactionVersion = 2;
   }
   if (!state.scanned && backfill) {
     // An existing canonical tombstone means "forgotten", not "migrate again".
@@ -189,7 +222,8 @@ function reconcile({ root, write, digest, key, backfill = false }) {
     const prior = state.sources[id];
     const existing = sourceBlock(content, id);
     if (prior?.ignored || prior?.hash === signature) continue;
-    if (prior?.pruned && prior.hash === hash(legacyBlock(candidate.digest, id))) continue;
+    if (prior?.pruned && (prior.hash === hash(legacyBlock(candidate.digest, id)) ||
+        prior.hash === hash(blockFor(candidate.digest, id, true)))) continue;
     // Missing/edited generated content is a deliberate correction or forgetting.
     if (prior && !prior.pruned && (!existing || hash(existing.text) !== prior.hash)) {
       state.sources[id] = { ...prior, ignored: true };
