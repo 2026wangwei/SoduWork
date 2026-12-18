@@ -27,6 +27,7 @@ const archiveSource = handle => facadeSources.get(handle) || handle;
 const turnArchives = new WeakMap();
 const replyFiles = new WeakMap();
 const continuationArchives = new WeakMap();
+const previewRecovery = new WeakMap();
 const archiveReaders = new WeakMap();
 const duplicateVersions = new WeakMap();
 const RECORDS = new Map();
@@ -683,7 +684,12 @@ async function authorizeRequest(record) {
 
 async function serve(record, request, response) {
   if (record.historyArtifacts) {
-    try { await authorizeRequest(record); } catch (_) { sendError(response, 404, 'Not found'); return; }
+    try { await authorizeRequest(record); }
+    catch (_) {
+      if (record.recoveredView) response.once('finish', () => stopRecord(record));
+      sendError(response, 404, 'Not found');
+      return;
+    }
   }
   record.lastUsed = Date.now();
   const method = String(request.method || 'GET').toUpperCase();
@@ -750,6 +756,9 @@ async function serve(record, request, response) {
 function stopRecord(record) {
   if (!record) return;
   record.closed = true;
+  const view = record.recoveredView;
+  record.recoveredView = null;
+  if (view) void view.close().catch(() => {});
   if (RECORDS.get(record.key) === record) RECORDS.delete(record.key);
   try { record.server.close(); } catch (_) { /* already closed */ }
   record.server.closeAllConnections?.();
@@ -787,8 +796,7 @@ function previewReader(found) {
     ? found.historyArtifacts.appPreview(found.item.frozenAppFiles) : found.historyArtifacts;
 }
 
-async function startResolvedPreview(found, ref, artifactId, session) {
-  const key = keyOf(ref, artifactId);
+async function startResolvedPreview(found, ref, artifactId, session, key = keyOf(ref, artifactId)) {
   const packagePage = draftPages.mount(found);
   const version = [found.path, found.stat.mtimeMs, found.stat.size, packagePage?.revision].join(':');
   const current = RECORDS.get(key);
@@ -805,7 +813,7 @@ async function startResolvedPreview(found, ref, artifactId, session) {
   const mount = versionFiles && found.item.kind === 'website' ? '.soduwork-preview-' + crypto.randomBytes(12).toString('hex') + '/' : '';
   const record = {
     download: needsArchiveDownload(found),
-    packagePage, frozenAppFiles: found.item.frozenAppFiles, versionFiles, mount, siteRoot: mount && (found.item.pluginPageEntry
+    packagePage, entries, frozenAppFiles: found.item.frozenAppFiles, versionFiles, mount, siteRoot: mount && (found.item.pluginPageEntry
       ? found.item.relative.slice(0, -found.item.pluginRelativePath.length) : path.posix.dirname(found.item.relative)), key, ref: String(ref || ''), artifactId: String(artifactId || ''),
     itemAt: Number(found.item.at || 0), version, root, entry, sourceReader: found.historyArtifacts, historyArtifacts,
     server: null, sockets: new Set(), url: '', lastUsed: Date.now(),
@@ -855,6 +863,39 @@ async function preview(session, ref, artifactId) {
     .finally(() => { if (PENDING.get(key) === promise) PENDING.delete(key); });
   PENDING.set(key, promise);
   return promise;
+}
+
+// Only desktop tab operations can request a new reader. A request to an
+// expired preview URL must never trigger reauthorization.
+async function recoverPreview(session, ref, artifactId) {
+  if (!/^version:[a-f0-9]{64}$/.test(artifactId)) return;
+  const reopen = previewRecovery.get(archiveSource(session));
+  if (!reopen) return;
+  const previous = RECORDS.get(keyOf(ref, artifactId));
+  const fresh = await reopen();
+  if (!fresh) return;
+  const key = Symbol('history preview');
+  let retained = false;
+  try {
+    const found = await resolveView(fresh, artifactId);
+    if (!found.ok || found.item.kind !== 'website' || found.item.artifactId !== artifactId) return;
+    const entries = previewReader(found)?.packageFiles?.(found.item);
+    if (!entries?.length || previous && (!isDeepStrictEqual(previous.entries, entries) ||
+        !isDeepStrictEqual(previous.frozenAppFiles, found.item.frozenAppFiles))) return;
+    const started = await startResolvedPreview(found, ref, artifactId, fresh, key);
+    const record = RECORDS.get(key);
+    if (!started.ok || !record) return;
+    await record.historyArtifacts.authorize();
+    if (record.closed) return;
+    record.recoveredView = fresh;
+    retained = true;
+    return { url: started.url, close: () => stopRecord(record) };
+  } finally {
+    if (!retained) {
+      stopRecord(RECORDS.get(key));
+      await fresh.close();
+    }
+  }
 }
 
 async function previewInput(session, ref, rawTarget, cacheAccess) {
@@ -1062,9 +1103,12 @@ module.exports = {
     const source = facadeSources.get(facade);
     facadeSources.delete(facade);
     turnArchives.delete(source);
+    previewRecovery.delete(source);
     replyFiles.delete(source);
     continuationArchives.delete(source);
   },
+  recoverPreview,
+  bindPreviewRecovery(handle, reopen) { previewRecovery.set(archiveSource(handle), reopen); },
   bindTurnArchives(handle, readers) { turnArchives.set(archiveSource(handle), readers); },
   bindReplyFiles(handle, access) { replyFiles.set(archiveSource(handle), access); },
   replyFiles(handle, token) { return replyFiles.get(archiveSource(handle))?.(token); },
