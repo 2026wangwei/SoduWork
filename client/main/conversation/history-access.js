@@ -393,6 +393,15 @@ function assertReadable(app, id, captured = actor(app), row = {}) {
 function assertDeviceReadable(app, id, captured = actor(app), row = {}) {
   return assertClassifiedReadable(app, id, captured, row, null, true);
 }
+// Artifact readers need both checks at the same instant. Use one fresh
+// manifest snapshot per call, never a cached grant across requests or awaits.
+function assertDeviceChatReadable(app, id, captured, candidate) {
+  const row = require('./history-evidence.cjs').mergeNativeEvidence(candidate);
+  const local = classifyLocal(app, id, row);
+  if (row.cached || row.workOnly || row.historyProtection || !isDeviceChat(row, local))
+    throw Error('会话归属已变化，请重新打开成果');
+  return assertClassifiedReadable(app, id, captured, row, local, true);
+}
 // An original oversized archive may use a retired enrollment only for its
 // authenticated creator on the original Hub. General desktop sharing is wider.
 function assertOriginalPreviewReadable(app, id, captured, row, local) {
@@ -592,6 +601,6 @@ function assertSameActor(captured, current) {
     throw Error('账号已切换，请在当前账号重新打开会话');
 }
 module.exports = { ownsHandoff, assertLocalCurrent, assertLocalMutation, actor, assertOwner, assertReadable, assertCurrent, assertSameActor,
-  assertHistoryViewer, signedOutActor, assertDeviceReadable, assertOriginalPreviewReadable,
+  assertHistoryViewer, signedOutActor, assertDeviceReadable, assertDeviceChatReadable, assertOriginalPreviewReadable,
   usesDeviceChatContext, requestsAccountContext, visible, visibleOnDevice,
   authorizedRows, visibleAsync, isOwnerlessNativeArchive, classifyLocal, catalogChecker, readScope };

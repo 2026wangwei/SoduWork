@@ -335,26 +335,9 @@
 
   let root = null, active = '', nav = null, rail = null, railMoreMenu = null, recent = null, chats = null, pinnedChats = null, chatItems = [];
   // The chat list subscribes to account changes and needs the workspace state above.
-  const { mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, pinStorageKey, legacyPinnedIds, pinnedIds, togglePinned, forgetPinned, deleteHistoryChat, archiveHistoryChat, rememberChatName, updateChatState, renameChat, closeChatMenu, openChatRename, chatMenuItem, _newChatRow, _paintChatLocale, _paintChatRow, _syncChatList, renderChats, subscribeConversationPresence, refreshConversationHistory } = global.WorkspaceChatList.create(chatContext);
-  /* The main process persists the last manually selected directory. It is a fallback
-     for new chats, not project membership; choosing the default workspace clears it. */
-  let recentWorkspace = { dir: '', name: '' }, recentWorkspaceLoaded = false;
-  function loadRecentWorkspace() {
-    if (recentWorkspaceLoaded) return;
-    recentWorkspaceLoaded = true;
-    const bridge = global.soduWorkAPI && global.soduWorkAPI.recentWorkspace;
-    if (!bridge || typeof bridge.get !== 'function') return;
-    Promise.resolve(bridge.get()).then(reply => {
-      if (reply && reply.ok && reply.dir) recentWorkspace = { dir: reply.dir, name: reply.name || '' };
-    }).catch(() => {});
-  }
-  /* Reload the main-process directory preference after a manual update or reset. */
-  function refreshRecentWorkspace() {
-    recentWorkspace = { dir: '', name: '' };
-    recentWorkspaceLoaded = false;
-    loadRecentWorkspace();
-  }
-  loadRecentWorkspace();
+  const { mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, legacyPinnedIds,
+    updateChatState, renameChat, closeChatMenu, _paintChatLocale, renderChats,
+    subscribeConversationPresence, refreshConversationHistory } = global.WorkspaceChatList.create(chatContext);
   let openChatMenu = null;
   let updateStatus = null;
   let activeChatId = '';
@@ -363,7 +346,7 @@
   let chatsLoading = true;
   let historyLoad = null;
   const chatNames = new Map();
-  const { MAX_CHAT_ITEMS, CHAT_STATE, chatState, _chatAt, _chatUiKey, _withChatUiKey, _sameDraft, _settleDraft, _reconcileChats, _upsertChatItems } = global.WorkspaceChatHistory;
+  const { MAX_CHAT_ITEMS, CHAT_STATE, chatState, _chatUiKey, _reconcileChats, _upsertChatItems } = global.WorkspaceChatHistory;
   let mode = 'home';              // home | settings
   let collaborationCollapsed = true; // Start collapsed; preserve expansion during navigation and permission refreshes.
   let lastHomeView = '';
@@ -963,7 +946,6 @@
                             openSearchProject: id => sidebarProjects?.openSearchProject(id),
                             newSessionContext, newSessionPayload, projectForChat, fileChatInProject,
                             refreshConversationHistory, setApprovalCount, setNoticeCount, setConnected, refreshNav, setUpdateState,
-                            refreshRecentWorkspace,
                             _reconcileChats, _upsertChatItems, _chatState: chatState,
                             get active() { return active; }, get mode() { return mode; },
                             get activeChatId() { return activeChatId; }, set activeChatId(value) { activeChatId = value; },

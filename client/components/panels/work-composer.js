@@ -371,7 +371,11 @@
     const originLeft = origin.left + (parent?.clientLeft || 0) - (parent?.scrollLeft || 0);
     const originTop = origin.top + (parent?.clientTop || 0) - (parent?.scrollTop || 0);
     const runtimeGrid = popup.classList?.contains('cp-runtime-pop');
-    const width = Math.min(runtimeGrid ? 432 : 320, global.innerWidth - edge * 2);
+    // The workspace clips the picker at its sidebar even when the window is wide enough.
+    const panel = popup.closest('.desk-panel')?.getBoundingClientRect();
+    const minLeft = Math.max(0, panel?.left ?? 0) + edge;
+    const maxRight = Math.min(global.innerWidth, panel?.right ?? global.innerWidth) - edge;
+    const width = Math.max(0, Math.min(runtimeGrid ? 432 : 320, maxRight - minLeft));
     const above = Math.max(0, anchor.top - edge - gap);
     const below = Math.max(0, global.innerHeight - anchor.bottom - edge - gap);
     const upward = above >= 240 || above >= below;
@@ -379,7 +383,7 @@
     popup.style.maxHeight = Math.min(runtimeGrid ? 458 : 400, upward ? above : below) + 'px';
     const rect = popup.getBoundingClientRect();
     const preferredLeft = runtimeGrid ? anchor.right - rect.width : anchor.left;
-    const left = Math.max(edge, Math.min(preferredLeft, global.innerWidth - edge - rect.width));
+    const left = Math.max(minLeft, Math.min(preferredLeft, maxRight - rect.width));
     const top = upward ? anchor.top - gap - rect.height : anchor.bottom + gap;
     // Do not move the popup to (0, 0) to measure: that transient position can
     // create scrollbars and move a centered composer underneath the anchor.

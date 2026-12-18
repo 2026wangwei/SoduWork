@@ -49,7 +49,6 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .workspace-app-mark img{width:56px;height:56px;object-fit:contain;border-radius:12px}
 .ws-rail-more-wrap{position:relative;width:100%;display:flex;justify-content:center}
 
-
 .ws-rail-account,.ws-rail-button{position:relative;appearance:none;box-sizing:border-box;flex:none;width:36px;height:36px;padding:0;display:grid;place-items:center;border:1px solid transparent;border-radius:50%;background:transparent;cursor:pointer}
 .ws-rail-button{border-color:var(--ws-rail-edge);background:linear-gradient(160deg,var(--ws-rail-face-hi),var(--ws-rail-face-lo));color:var(--ink-3);
   box-shadow:0 1px 2px color-mix(in srgb,var(--ink) 4%,transparent);transition:color .16s ease,border-color .16s ease,box-shadow .16s ease}
@@ -365,8 +364,6 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
 .ws-stage{position:relative;min-width:0;background:var(--ws-side);overflow:hidden}
 /* The sidebar divider supports horizontal resizing. */
 
-
-
 .ws-resizer{position:fixed;top:var(--ws-panel-top);bottom:var(--ws-frame-bottom);left:var(--ws-main-left,220px);width:12px;margin-left:-6px;z-index:60;cursor:col-resize;background:transparent}
 /* Reveal the divider on hover or drag by changing color only; keep its geometry stable to avoid flicker. */
 .ws-resizer::before{content:"";position:absolute;left:50%;top:8px;bottom:8px;width:1px;transform:translateX(-50%);border-radius:99px;
@@ -514,10 +511,3 @@ html[data-desk-panel="workspace"][data-workspace-view="add"] #addMask .modal{--w
   overflow-y:auto!important;padding:26px 28px!important;background:var(--ws-main-bg)!important}
 html[data-desk-panel="workspace"][data-workspace-view="add"] #addMask .modal>*{max-width:960px;margin-left:auto;margin-right:auto}
 html[data-desk-panel="workspace"] :is(.np-close,.panel-close,.hb-close,.dk-close,.mc-x,.sm-close,.tp-close,.tp-max){display:none!important}
-/*
- * Replace hidden overlay close controls with Back: close standalone detail windows or
- * return to the previous hosted page.
- */
-.pg-back{display:none}
-.pg-back svg{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-/* Offset the title when a Back action is present. */

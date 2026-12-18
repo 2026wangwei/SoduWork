@@ -739,6 +739,36 @@ test('读取选项期间已初始化的会话不能返回旧草稿选择', async
   assert.equal(read.workOnly, false); assert.equal(read.draftSelection, null); assert.equal(read.draftSelectionRevision, 0);
 });
 
+test('draft and workspace updates stay atomic on volumes rejecting cross-extension renames', async t => {
+  const touched = new Set();
+  function sameExtension(rename) {
+    return (from, to) => {
+      const dir = path.basename(path.dirname(to));
+      if (dir === 'conversation-work-cards' || dir === 'conversation-workspaces') {
+        touched.add(dir);
+        if (path.extname(from) !== path.extname(to))
+          throw Object.assign(Error('cross-extension rename'), { code: 'EXDEV' });
+      }
+      return rename(from, to);
+    };
+  }
+  t.mock.method(fsp, 'rename', sameExtension(fsp.rename));
+  t.mock.method(fs, 'renameSync', sameExtension(fs.renameSync));
+  const f = await fixture(t);
+  const made = await f.store.reserve({ title: 'Draft', draftSelection: draftSelection() });
+  assert.equal(made.ok, true, made.reason);
+  const selection = draftSelection({ modelName: 'second-choice' });
+  const saved = await f.store.saveDraftSelection(made.sessionId, { selection, revision: 1 });
+  assert.equal(saved.ok, true, saved.reason);
+  assert.deepEqual((await f.module.create(f.dependencies).read(made.sessionId)).draftSelection, selection);
+  assert.deepEqual([...touched].sort(), ['conversation-work-cards', 'conversation-workspaces']);
+  for (const dir of touched) {
+    const files = await fsp.readdir(path.join(f.root, dir));
+    assert.equal(files.length, 1);
+    assert.match(files[0], /^[a-f0-9]{64}\.json$/);
+  }
+});
+
 test('草稿选择写盘失败与切账号均不覆盖，恢复后可用同 revision 重试', async t => {
   let fail = false;
   const f = await fixture(t, { replace: async (...args) => {

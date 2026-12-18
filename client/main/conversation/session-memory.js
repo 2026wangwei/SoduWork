@@ -181,7 +181,8 @@ async function context(app, identity, options = {}, requestFn = request) {
         try {
           const importedIds = selected.filter(id => /^[a-f0-9]{32}$/.test(id));
           const imported = importedMemory.context({ app, owner: localOwner, ids: importedIds });
-          const documents = localMemory.contextIds({ app, owner: localOwner, cwd: options.cwd || '', scopes: specs, ids: selected.filter(id => !importedIds.includes(id)) });
+          const documents = localMemory.contextIds({ app, owner: localOwner, cwd: options.cwd || '', scopes: specs,
+            ids: selected.filter(id => !importedIds.includes(id)), budget: 32000 - imported.prompt.length - 2 });
           const selectedContext = { items: [...imported.items, ...documents.items], prompt: [imported.prompt, documents.prompt].filter(Boolean).join('\n\n') };
           if (selectedContext.items.length) {
             legacy = { ids: selected, items: selectedContext.items, prompt: selectedContext.prompt };
@@ -201,8 +202,10 @@ async function context(app, identity, options = {}, requestFn = request) {
   let dimensionSupported = true;
   const modernAuthReady = identity?.hub && identity?.clientId && (identity?.session || identity?.secret);
   if (requestFn === request && localOwner) {
-    // Account-local personal memory also applies to a brand-new unbound chat.
-    try { modern = localMemory.context({ app, owner: localOwner, cwd: options.cwd || '', scopes: specs }); }
+    // Explicit selections already carry these documents, including legacy
+    // bindings that resolved to the current canonical personal document.
+    try { modern = localMemory.context({ app, owner: localOwner, cwd: options.cwd || '', scopes: specs,
+      excludeIds: legacy.items.map(item => item.id) }); }
     catch (error) { console.error('[session-memory] modern local context failed:', error && (error.stack || String(error))); modern.warning = '本地记忆暂时无法读取，已跳过；对话可以正常继续。'; }
   }
   for (const data of [legacy, modern]) {

@@ -36,8 +36,10 @@
         revision === WorkComposer.menuPluginRevision();
     },
   };
-  const { _rememberComposeDraft, _restoreComposeDraft, _clearComposeDraft,
-    _upgradeStartComposer, _panel, _bind, _renderMorePlugins, _paintSetup, refreshComposeRecommendations } = global.ComposeSurface.create(context);
+  const {
+    _rememberComposeDraft, _restoreComposeDraft, _clearComposeDraft, _panel, _bind, _renderMorePlugins,
+    _paintSetup, refreshComposeRecommendations,
+  } = global.ComposeSurface.create(context);
   let _attachments = null;    // Shared starter and clipboard attachment controller.
   let _usedAtts = [];         // Materials already attached to this conversation remain attached when creating a requirement.
   let _pickedModel = '';      // Selected conversation model; empty until the catalog loads.
@@ -135,9 +137,6 @@
         void Promise.resolve(bridge.recentWorkspace[action](...args)).catch(() => {});
       }
     } catch (_) { /* Persistence failure does not invalidate this selection. */ }
-    if (global.WorkspaceShell && typeof global.WorkspaceShell.refreshRecentWorkspace === 'function') {
-      global.WorkspaceShell.refreshRecentWorkspace();
-    }
   }
   function _bindSetup(p) {
     global.ComposeDirectoryPreferences?.bind({ workspace: () => _workspace,

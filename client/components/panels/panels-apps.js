@@ -49,7 +49,6 @@ function removeFavoriteApp(key) {
 }
 
 /* Creation still selects an app type; catalog cards identify only the local installation source. */
-const APP_KIND_LABELS = { web: '网页即用', desktop: '桌面客户端', lite: '轻即用' };
 function appSourceTagHtml(app) {
   return app.item.personal ? '<span class="appsx-source-tag">本机</span>' : '';
 }
@@ -636,21 +635,6 @@ async function openConversationApplication(pluginId) { return openAppFromItem((a
 async function settingsConversationApplication(pluginId) { return openAppSettings(await conversationApplication(pluginId)); }
 function conversationCardHtml(item) {
   return appsCardHtml({ item, title: String(item.name || '即用'), desc: String(item.description || '') }, 0, false, true);
-}
-
-/*
- * Route plugin management through workspace navigation to update sidebar selection;
- * standalone windows fall back to the plugin panel.
- */
-function openAppsPluginsPage() {
-  if (document.documentElement.getAttribute('data-desk-panel') === 'workspace' &&
-      window.WorkspaceHost && typeof window.WorkspaceHost.open === 'function') {
-    window.WorkspaceHost.open('skills');
-    return;
-  }
-  if (typeof openSkillPanel !== 'function') { sayAppsMessage('插件页暂时不可用，请更新客户端'); return; }
-  closeAppsPanel();
-  openSkillPanel();
 }
 
 /* Local installation uses the personal-plugin package selection, preflight, and save flow. */
