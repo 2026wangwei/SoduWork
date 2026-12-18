@@ -10,9 +10,9 @@ const key = (owner, word) => hash([owner, word]);
 // Deferring to whichever repository is active is portable. Concrete values
 // or additional conditions scoped to a particular workspace remain local.
 function portable(text) {
-  const scope = /(?:本|这个|当前|仅此)(?:项目|工程|仓库|对话|会话|分支)|\b(?:this|current) (?:project|repo|chat)\b/i;
+  const scope = /(?:本|这个|当前|此|该)(?:项目|工程|仓库|对话|会话|分支|工作区|工作空间|工作目录|目录|文件夹)|\b(?:this|current)\s+(?:project|repo(?:sitory)?|chat|conversation|workspace|working directory|folder|branch)\b/i;
   const subject = text.replace(/(?:遵守|遵循|参照|服从)(?:本|当前)(?:项目|仓库)(?:约定|规范|规则|要求)[。.]?$/, '');
-  return !scope.test(subject);
+  return !scope.test(subject) && /^(?:个人约定|(?:请)?记住.{0,10}(?:全局|所有项目|所有对话)|always\b)/i.test(text);
 }
 
 // Keep source coordinates and scoped hashes, not a second transcript.
@@ -127,9 +127,7 @@ function create(db) {
       if (hidden.get(owner, fingerprint)) continue;
       const locator = hash([owner, chat, position, revision, item.start, item.end]);
       // Only an explicit personal rule from an original conversation may travel.
-      const globalRule = !branch && item.tier === 'protected' &&
-        portable(item.text) &&
-        /^(?:个人约定|(?:请)?记住.{0,10}(?:全局|所有项目|所有对话)|always\b)/i.test(item.text);
+      const globalRule = !branch && item.tier === 'protected' && portable(item.text);
       const added = put.run(locator, owner, chat, position, item.start, item.end - item.start, revision, fingerprint,
         Number(globalRule), RULE_VERSION).changes;
       // Re-index new derived keys on a verified old receipt without reactivating retired values.
@@ -151,13 +149,13 @@ function create(db) {
   }
   function edited(owner, previous, next) {
     if (previous === next) return;
-    // Match only explicit statements already present in the private source index.
-    // Markdown formatting, titles and unrelated edits must not teach new rules.
+    // Record removed statements even if their source receipt is still waiting
+    // for the archive. A late write checks the same owner-scoped fingerprint.
     const statements = content => {
       const result = new Set();
       for (const match of content.matchAll(/(?:个人约定|请记住|记住|always\b)[^。！？!?；\r\n]{0,1200}[。！？!?；]?/giu)) {
         const value = match[0].trim();
-        if (value.length <= 1200) result.add(key(owner, value));
+        if (value.length <= 1200 && portable(value) && classify(value) === 'protected') result.add(key(owner, value));
       }
       return result;
     };
@@ -167,8 +165,7 @@ function create(db) {
     if (!removed.size) return;
     transaction(() => {
       const hide = db.prepare('INSERT OR IGNORE INTO forgotten VALUES(?,?)');
-      const rows = db.prepare('SELECT DISTINCT fingerprint FROM facts WHERE owner=? AND globalRule=1').all(owner);
-      for (const row of rows) if (removed.has(row.fingerprint)) hide.run(owner, row.fingerprint);
+      for (const fingerprint of removed) hide.run(owner, fingerprint);
       remove('owner=? AND fingerprint IN (SELECT fingerprint FROM forgotten WHERE owner=?)', owner, owner);
     });
   }
@@ -186,7 +183,8 @@ function create(db) {
       AND ((?='' AND peer.globalRule=1) OR peer.chat=?))))`);
   function verifySource(row, messages) {
     const source = messages?.[row.position];
-    if (source?.role !== 'user' || hash(source.text) !== row.revision) return;
+    if (source?.role !== 'user' || typeof source.text !== 'string' || hash(source.text) !== row.revision ||
+        sensitive(source.text)) return;
     const text = source.text.slice(row.offset, row.offset + row.length);
     if (key(row.owner, text) === row.fingerprint) return text;
   }
@@ -206,7 +204,7 @@ function create(db) {
       if (classify(text) !== 'protected') continue;
       const turn = messages.slice(0, row.position + 1).filter(item => item.role === 'user').length;
       items.push({ text, turn, sessionId: row.chat, start: row.offset, end: row.offset + row.length,
-        globalRule: Boolean(row.globalRule), locator: row.locator });
+        globalRule: Boolean(row.globalRule) && portable(text), locator: row.locator });
     }
     const rows = items.filter(item => {
       const scope = item.globalRule ? '' : item.sessionId;
@@ -245,6 +243,8 @@ function create(db) {
       }
       const text = verifySource(row, archives.get(row.chat));
       if (!text) { incomplete = true; continue; }
+      // A database created by a previous version may have broader scope flags.
+      if (!localId && !portable(text)) continue;
       verified.push({ text, chat: row.chat, position: row.position, locator: row.locator });
     }
     // Forget, erase and correction can race the asynchronous source reads.

@@ -5,7 +5,7 @@ const path = require('node:path');
 const catalog = require('../agent-runtime/runtime-catalog');
 const segments = require('./runtime-segments');
 const access = require('./history-access');
-const { conversationTranscriptMessages } = require('./conversation-transcript.cjs');
+const { conversationTranscriptMessages, piDisplayReply } = require('./conversation-transcript.cjs');
 const { cut } = require('./local-fork-text.cjs');
 const { digest } = require('./local-fork-store.cjs');
 
@@ -37,6 +37,13 @@ function select({ snapshot, coverage, localBusyRunnerIds }, saved, through, inhe
   const messages = snapshot.messages;
   const transcript = conversationTranscriptMessages(messages);
   if (saved.length && JSON.stringify(transcript) !== JSON.stringify(conversationTranscriptMessages(saved))) unavailable();
+  // The visible Pi bubble owns the first raw index of a continued reply.
+  // Expand only its verified chain. cut() still requires a terminal answer.
+  if (Number.isSafeInteger(through) && through > 0 && messages[through + 1]?.continuation) {
+    const reply = piDisplayReply(messages, through);
+    if (!reply || reply.text !== anchor) unavailable();
+    through = reply.end - 1;
+  }
   const selected = !messages.length && inherited.length && through === undefined
     ? { turns: inherited, offset: 0, sendFrom: 0, through: -1 }
     : cut(messages, through, inherited);
@@ -106,7 +113,12 @@ async function preferences(app, session, row, actor, record) {
     if (live.adapterId !== adapterId || !identity || identity.accountScope !== actor.owner ||
         identity.clientId !== actor.identity.clientId || identity.hub !== actor.identity.hub) unavailable();
     const snapshot = live.snapshot();
-    model = { ...snapshot.modelSelection, thinkingLevel: snapshot.thinking?.level };
+    const selection = snapshot.modelSelection;
+    // Match captureTurn for routes resolved by a v2 Hub. Legacy provider
+    // labels alone cannot pin a route.
+    const resolved = selection?.model?.quotaVersion === 2 && selection.model.providerId ? selection.model : null;
+    model = { name: selection?.name || resolved?.selectionName || resolved?.id,
+      providerId: selection?.providerId || resolved?.providerId, thinkingLevel: snapshot.thinking?.level };
   } else if (adapterId === 'pi') {
     model = active?.modelName ? { name: active.modelName, providerId: active.modelProviderId, thinkingLevel: active.reasoningEffort }
       : await require('../pi-session/session').archivedModelSelection(app, active?.sessionId || row.id);

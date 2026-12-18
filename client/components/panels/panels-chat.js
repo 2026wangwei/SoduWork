@@ -1248,8 +1248,9 @@
       const opts = _sessionOptions;
       const adapterId = _snap.adapterId || opts.adapterId;
       const original = _snap.execution.continuationAccess;
+      const effort = adapterId === 'codex' || globalThis.SoduWorkModelChoice?.parseVendorModelRef?.(opts.modelName);
       return { ref: _ref, adapterId, name: opts.modelName || '', providerId: opts.modelProviderId || '',
-        thinkingLevel: opts.reasoningEffort ?? opts.thinkingLevel ?? _snap.thinking?.level,
+        thinkingLevel: (effort ? opts.reasoningEffort : opts.thinkingLevel) ?? _snap.thinking?.level,
         mode: opts.accessMode || (original?.adapterId === adapterId ? original.mode : undefined) };
     },
     readingPosition: () => _readingPosition?.capture(),

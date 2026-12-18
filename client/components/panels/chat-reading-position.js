@@ -264,6 +264,12 @@
         pageHost = page;
         summaries.apply(page);
         page.addEventListener('click', event => {
+          const branch = event.target.closest('[data-local-fork]');
+          if (branch) {
+            event.stopPropagation();
+            if (page.isConnected && !ctx._snap?.busy) global.LocalChatFork?.reply(pageContext, branch);
+            return;
+          }
           const olderTools = event.target.closest('[data-earlier-tools]');
           if (olderTools) {
             const generation = pageGeneration;

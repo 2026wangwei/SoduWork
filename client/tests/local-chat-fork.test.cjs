@@ -76,6 +76,62 @@ test('verified native coverage, archive agreement and stable anchor are required
   assert.throws(() => select(native, messages));
 });
 
+test('a continued Pi bubble uses its verified terminal fragment without including a later turn', () => {
+  const { select } = require('../main/conversation/local-fork-source.cjs');
+  const stream = require('../main/pi-session/event-stream').create();
+  const part = (text, continuation, stopReason) => ({ role: 'assistant', done: true, scope: 'normal',
+    continuation, stopReason, sourceAgent: { agentId: 'pi' }, blocks: [{ kind: 'text', text, index: 0, done: true }] });
+  const messages = [{ role: 'user', done: true, text: 'first', blocks: [] },
+    part('start', false, 'length'), part('middle', true, 'length'), part('end', true, 'stop')];
+  stream.state.messages.push(...messages);
+  const visible = stream.uiSnapshot({ messageLimit: 80 });
+  assert.equal(visible.messages.length, 2);
+  const through = visible.history.messageIndices.at(-1);
+  const anchor = visible.messages.at(-1).blocks.map(block => block.text).join('\n');
+  messages.push(...pair('later'));
+  const native = { snapshot: { messages }, coverage: { complete: true, sources: [{ adapterId: 'pi' }] } };
+  const selected = select(native, messages, through, [], anchor);
+  assert.equal(selected.through, 3);
+  assert.deepEqual(selected.turns, [['first', 'start\nmiddle\nend']]);
+  assert.throws(() => select(native, messages, through, [], 'start'));
+  messages[3].stopReason = 'aborted';
+  assert.throws(() => select(native, messages, through, [], anchor));
+  messages[3].stopReason = 'stop';
+  messages[3].continuation = false;
+  assert.throws(() => select(native, messages, through, [], anchor));
+});
+
+test('live forks preserve the effective v2 provider, without pinning legacy display labels', async t => {
+  const fs = require('node:fs'), path = require('node:path');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'fork-provider-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, actor = { owner: 'fixture', identity: { hub: 'https://test.invalid', clientId: 'fixture' } };
+  const row = { adapterId: 'pi', id: 'A', cwd: path.join(root, 'temp', 'A') };
+  const messages = pair('first');
+  const access = require('../main/conversation/history-access');
+  const source = require('../main/conversation/local-fork-source.cjs');
+  const file = path.join(root, 'session-memory-bindings', require('../main/conversation/local-fork-store.cjs').digest(row.id) + '.json');
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, JSON.stringify({ owner: actor.owner, hub: actor.identity.hub, ids: [] }));
+  t.mock.method(access, 'assertCurrent', () => {});
+  t.mock.method(access, 'assertReadable', () => {});
+  t.mock.method(access, 'usesDeviceChatContext', () => true);
+  t.mock.method(require('../main/conversation/device-local-continuation.cjs'), 'nativeAccessPolicy', async () => null);
+  t.mock.method(require('../main/conversation/device-history-native.cjs'), 'read', async () => ({
+    snapshot: { messages }, coverage: { complete: true, sources: [{ adapterId: 'pi' }] },
+  }));
+  const history = { store: { get: async () => row, conversationTranscript: async () => messages } };
+  for (const [name, providerId, quotaVersion] of [['shared', '', 2], ['', '', 2], ['shared', 'explicit', 2], ['shared', '', 1]]) {
+    const choice = require('../main/conversation/model-selection').create({ name, providerId,
+      model: { id: 'shared', quotaVersion, quotaProvider: 'provider-B', quotaScope: 'platform' } });
+    const session = { findBySessionId: () => ({ adapterId: 'pi', usageIdentity: { ...actor.identity, accountScope: actor.owner },
+      snapshot: () => ({ modelSelection: choice.view() }) }) };
+    const fork = await source.read({ id: row.id, workRoot: () => root, app, session, history, actor, inherited: [] });
+    assert.equal(fork.preferences.name, choice.captureTurn().modelName);
+    assert.equal(fork.preferences.providerId || '', choice.captureTurn().modelProviderId);
+  }
+});
+
 test('passive history isolates the selected turn and closes when its authorization changes', async () => {
   const { open, origins } = require('../main/conversation/local-fork-materials.cjs');
   const messages = sample();

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-function fixture(t, history, session) {
+function fixture(t, history, session, confirmForkAccess) {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'fork-preview-'));
   const previous = process.env.SODUWORK_LOCAL_FORK;
   process.env.SODUWORK_LOCAL_FORK = '1';
@@ -24,6 +24,7 @@ function fixture(t, history, session) {
   });
   let handler;
   const service = require('../main/conversation/local-fork.cjs').install({
+    confirmForkAccess,
     history, session, newCwd: () => fs.mkdtempSync(path.join(root, 'scratch-')), workRoot: () => root, app: { getPath: () => root }, ipcMain: { handle(_name, fn) { handler = fn; } },
   });
   t.after(() => {
@@ -37,7 +38,7 @@ function fixture(t, history, session) {
   return { actor, event, source, call, root, service };
 }
 
-function nativeFixture(t) {
+function nativeFixture(t, confirmForkAccess) {
   const rows = [], archives = new Map(), session = {
     async reserveArchive(app, cwd, title) { return { id: 'child-' + rows.length, cwd, title }; },
     async commitArchive(app, plan, turns) { archives.set(plan.id, turns); },
@@ -45,7 +46,7 @@ function nativeFixture(t) {
   };
   const history = { register: async items => rows.push(...items),
     store: { get: async id => rows.find(row => row.id === id) } };
-  const f = fixture(t, history, session);
+  const f = fixture(t, history, session, confirmForkAccess);
   const now = Math.floor(Date.now() / 1000);
   const claims = { typ: 'device', uid: 'alice', cid: 'fixture', iat: now, exp: now + 3600 };
   f.actor.identity.session = Buffer.from(JSON.stringify(claims)).toString('base64url') + '.' + '0'.repeat(64);
@@ -75,6 +76,26 @@ test('creation registers a normal chat immediately and never stages a first send
   assert.deepEqual((await call('list')).value, []);
 });
 
+test('disabling new forks preserves authorized text only and still checks the owner', async t => {
+  const { actor, source, call } = nativeFixture(t);
+  actor.owner = require('../main/platform-connections/runtime.cjs').scope(actor.identity);
+  const created = await call('create', { id: 'A' });
+  assert.ok(created.ok);
+  const id = created.value.id;
+  const access = require('../main/conversation/history-access');
+  t.mock.method(access, 'usesDeviceChatContext', () => true);
+  t.mock.method(access, 'assertReadable', () => {});
+  process.env.SODUWORK_LOCAL_FORK = '0';
+  const history = await call('child', { id });
+  assert.ok(history.ok, history.reason);
+  assert.deepEqual(Object.keys(history.value).sort(), ['child', 'id', 'turns']);
+  assert.deepEqual(history.value.turns, source.turns);
+  assert.equal((await call('create', { id })).ok, false);
+  assert.equal((await call('materials', { id: history.value.id, to: 1 })).ok, false);
+  actor.owner = 'bob';
+  assert.equal((await call('child', { id })).ok, false);
+});
+
 test('only the verified source supplies fork settings and changes during allocation abort publication', async t => {
   const { call, source, session, rows } = nativeFixture(t);
   source.preferences = { name: 'model-b', providerId: 'second', mode: 'readonly' };
@@ -93,6 +114,35 @@ test('only the verified source supplies fork settings and changes during allocat
   assert.equal((await call('create', spoof)).ok, false);
   assert.equal(rows.length, 1);
   assert.equal(committed.length, 1);
+});
+
+test('a full-access fork always needs fresh consent bound to this archive and a stable source', async t => {
+  let prompts = 0, allow = false, change = false;
+  const { call, source, session, rows, event } = nativeFixture(t, async sender => {
+    assert.equal(sender, event);
+    prompts++;
+    if (change) source.revision = 'changed';
+    return allow;
+  });
+  const commits = [];
+  session.commitArchive = async (_app, plan, _turns, prefs) => {
+    assert.equal(prefs.confirmedFullAccessFor, plan.id);
+    commits.push(prefs.adapterId);
+  };
+  source.preferences = { adapterId: 'freehand', mode: 'full' };
+  const spoof = { id: 'A', confirmedFullAccessFor: 'child-0' };
+  assert.equal((await call('create', spoof)).cancelled, true);
+  allow = true;
+  change = true;
+  assert.equal((await call('create', spoof)).ok, false);
+  assert.equal(rows.length, 0);
+  assert.deepEqual(commits, []);
+  change = false;
+  assert.equal((await call('create', spoof)).ok, true);
+  source.preferences.adapterId = 'pi';
+  assert.equal((await call('create', spoof)).ok, true);
+  assert.deepEqual(commits, ['freehand', 'pi']);
+  assert.equal(prompts, 4);
 });
 
 test('creation fails closed on source change or write failure and permits a clean retry', async t => {

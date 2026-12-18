@@ -971,7 +971,7 @@ function _bind(el) {
           if (kind?.readSnapshot && global.ChatTools.openSide(item)) return;
           const body = box?.querySelector('.ntool-body');
           if (body && !body.hasChildNodes()) {
-            if (kind?.body) body.innerHTML = kind.body;
+            if (kind?.body) body.append(global.ChatDomPatch.htmlFragment(kind.body));
             else body.textContent = item?.result || '这一步没有可显示的详细内容。';
           }
           box?.classList.toggle('open');

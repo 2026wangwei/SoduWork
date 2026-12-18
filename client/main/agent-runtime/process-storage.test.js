@@ -120,6 +120,16 @@ test('a fork is an immediately resumable native session without a new model turn
   assert.equal(abandon(f.app, f.planned).abandoned, true);
 });
 
+test('full access cannot be minted from a picker value or another fork confirmation', async t => {
+  for (const confirmedFullAccessFor of [undefined, 'other-child']) {
+    const f = await fixture(t);
+    await assert.rejects(commit(f.app, f.planned, [['first', 'done']],
+      { adapterId: 'freehand', mode: 'full', confirmedFullAccessFor }), { code: 'INVALID_ARCHIVE_PLAN' });
+    assert.equal(fs.existsSync(f.planned.file), false);
+    abandon(f.app, f.planned);
+  }
+});
+
 test('fork reopens with the exact provider and a fresh policy scoped to its own directory', async t => {
   const archive = require('../pi-session/session');
   const rules = require('../access-control/policy');
@@ -127,6 +137,7 @@ test('fork reopens with the exact provider and a fresh policy scoped to its own 
     const f = await fixture(t);
     const selection = { name: 'shared-name', providerId: 'second-provider', thinkingLevel: 'high' };
     const prefs = { ...selection, mode, grants: ['not-transferable'], workspaceRoot: f.root };
+    if (mode === 'full') prefs.confirmedFullAccessFor = f.planned.id;
     const result = await commit(f.app, f.planned, [['first', 'done']], prefs);
     const entries = fs.readFileSync(result.file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     const metadata = entries.filter(entry => entry.type === 'custom');

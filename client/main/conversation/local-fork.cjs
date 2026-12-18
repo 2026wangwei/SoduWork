@@ -17,7 +17,7 @@ function exposed({ id, parent, title, through, directory, tree, turns, draft, ve
     offset, sendFrom, skipHistory, inheritedLocal, title, commit: tree?.commit, names: origins?.map(item => item?.names) };
 }
 
-function install({ app, ipcMain, session, history, workRoot, newCwd, attachPreview }) {
+function install({ app, ipcMain, session, history, workRoot, newCwd, attachPreview, confirmForkAccess }) {
   const store = storage.create(app.getPath('userData'));
   const plans = new Map();
   const cursors = new Map();
@@ -281,6 +281,15 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
       if (draft.directory) workspace.deliveryWorkspaceKey = require('./delivery-workspace.cjs').allocate(cwd).key;
       plan = await worker.reserveArchive(app, cwd, draft.title, actor.owner);
       check();
+      // A native fork resumes an existing archive on first send. Obtain its own
+      // grant before publishing that archive, even for a shared directory.
+      const full = preferences?.mode === 'full';
+      if (full) {
+        if (await confirmForkAccess?.(event) !== true)
+          throw Object.assign(Error('已取消完全访问'), { code: 'FORK_CONSENT_CANCELLED' });
+        check();
+        files.check(workspace, cwd);
+      }
       const latest = await snapshot(actor, options);
       check();
       if (storage.digest(JSON.stringify(pick)) !== storage.digest(JSON.stringify(latest)) ||
@@ -295,7 +304,8 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
       linked = true;
       store.bind(owner, draft.id, token, id);
       bound = true;
-      await worker.commitArchive(app, plan, selected(draft), preferences);
+      await worker.commitArchive(app, plan, selected(draft),
+        full ? { ...preferences, confirmedFullAccessFor: id } : preferences);
       committed = true;
       check();
       label = require('./titles').save(app, id, draft.title, { automatic: true });
@@ -404,6 +414,7 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
       await readable(actor, data.id);
       current(actor);
       trusted(event);
+      if (!enabled()) return { id: row.id, child: row.child, turns: row.turns };
       return exposed(row);
     }
     if (!enabled()) disabled();
@@ -461,7 +472,8 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
   }
   ipcMain.handle('pi-local-fork', async (event, op, data) => {
     try { return { ok: true, value: await handle(event, op, data) }; }
-    catch {
+    catch (error) {
+      if (error?.code === 'FORK_CONSENT_CANCELLED') return { ok: false, cancelled: true, reason: '已取消完全访问' };
       return { ok: false, reason: '无法分叉，请核对账号、工作位置和本机聊天记录。' };
     }
   });
@@ -534,8 +546,9 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
     let owner;
     try {
       owner = runtime.connectionScope(identity);
-      if (edit) store.facts()?.edited(owner, edit.previous, edit.next);
-      else store.facts()?.reset(owner);
+      const index = store.facts(learning());
+      if (edit) index?.edited(owner, edit.previous, edit.next);
+      else index?.reset(owner);
     } catch {
       // Preserve the normal document deletion even if this optional index is unavailable.
       if (owner) disabledOwners.add(owner);
