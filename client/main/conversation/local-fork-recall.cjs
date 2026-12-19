@@ -9,6 +9,8 @@ function tier({ explicit, verified, reused, roots = [] }) {
 }
 
 const retrieval = require('./local-fork-retrieval.cjs');
+const { redact } = require('./import-redaction');
+const { releaseCallback } = require('../agent-runtime/process-rpc');
 const conditional = /暂时|仅这次|本次|这一次|如果|假如|可能|考虑|例如|举例|假设|不要记|忘记|撤销|试试看|[?？]|\b(?:if|maybe|example|this time)\b/i;
 function classify(text) {
   if (conditional.test(text) || /未确认|尚未决定|待讨论|再讨论|取消之前/.test(text)) return 'evidence';
@@ -54,7 +56,9 @@ function assess(rows, localId) {
 }
 
 function sensitive(text) {
-  return /密码|密钥|口令|验证码|私钥|访问令牌|(?:token|password|secret|api[_ -]?key|authorization)\s*[:=]|(?:bearer\s|sk-)\S+|-----BEGIN|https?:\/\/\S+@/i.test(text);
+  // Never derive a reusable statement from text the normal memory path redacts.
+  return redact(text) !== text ||
+    /密码|密钥|口令|验证码|私钥|访问令牌|(?:token|password|secret|api[_ -]?key|authorization|cookie)\s*[:=：]|(?:bearer\s|sk-)\S+|-----BEGIN|https?:\/\/\S+@/i.test(text);
 }
 
 function extract(text) {
@@ -132,10 +136,23 @@ function rank(query, documents) {
     (b.structure?.shared.length || 0) - (a.structure?.shared.length || 0) || b.score - a.score);
 }
 
+const negativeAction = /无关|忽略|忘记|撤销|(?:不(?:要|用|必|需|需要|再)?|别|禁止|勿|无需|拒绝)(?:查|使用|参考|引用|调用|检索|回忆|读取|依赖|回顾|关联|记住)/;
+const negativeMemory = /(?:不要|不用|禁止|勿|别|无需|关闭|禁用).{0,16}(?:记忆|历史|旧对话)/;
+const negativeEnglish = /\b(?:do not|don['’]t|never|without|no|ignore|skip|avoid|forget)\b.{0,48}\b(?:memory|memories|history|previous chats?|prior conversations?)\b/i;
 function canRecall(query) {
   return typeof query === 'string' && Boolean(query.trim()) && !sensitive(query) &&
     !/^(?:继续|你好|刚才那个|存放位置|保存路径|文件类型|保留期限|审批流程)[?？。 ]*$/.test(query.trim()) &&
-    !/无关|不用查|不要(?:查|使用|参考|引用)|忽略|忘记|撤销/.test(query);
+    !negativeAction.test(query.replace(/\s/g, '')) && !negativeMemory.test(query) && !negativeEnglish.test(query);
+}
+
+// Direct callers can supply synchronous local checks. A remote promise is
+// never evidence of permission. Pi awaits remote checks in authorized().
+function active(row) {
+  if (row.active === undefined) return true;
+  if (typeof row.active !== 'function') return false;
+  const result = row.active();
+  result?.catch?.(() => {});
+  return result === true;
 }
 
 function select(messages, query, present, budget) {
@@ -143,7 +160,7 @@ function select(messages, query, present, budget) {
   const candidates = new Map();
   for (const message of messages) {
     if (message.role !== 'user' || message.taskId || message.attachments?.length || typeof message.text !== 'string') continue;
-    if (message.incomplete || (message.active && !message.active())) continue;
+    if (message.incomplete || !active(message)) continue;
     for (const item of extract(message.text)) {
       if (present.includes(item.text) || conditional.test(item.text)) continue;
       if (message.tier === 'working' && message.text === item.text && item.tier === 'evidence') item.tier = 'working';
@@ -194,9 +211,9 @@ function supplement(context, model, messages) {
     for (const row of previous) {
       if (!row.report) continue;
       try {
-        if (row.active && !row.active()) continue;
-        if (included.includes(row.text)) row.report('used');
-        else row.report(serialized.includes(row.text) ? 'present' : reason);
+        if (!active(row)) continue;
+        const state = included.includes(row.text) ? 'used' : serialized.includes(row.text) ? 'present' : reason;
+        Promise.resolve(row.report(state)).catch(() => {});
       } catch { /* Diagnostics must never change the request. */ }
     }
     return output;
@@ -213,10 +230,41 @@ function supplement(context, model, messages) {
 }
 
 const staged = new WeakMap();
-async function lookup(resolve, query, history, snapshotOnly) {
+function releaseRows(rows) {
+  if (!Array.isArray(rows)) return;
+  for (const row of rows) {
+    try { releaseCallback(row?.active); releaseCallback(row?.report); }
+    catch { /* The runtime may have already closed its transport. */ }
+  }
+}
+
+// The host owns authorization. Revalidate on every model request, including
+// tool follow-ups, and never treat an IPC promise as a synchronous boolean.
+async function authorized(read) {
   let timer;
   try {
-    return await Promise.race([resolve(query, history, snapshotOnly), new Promise(done => { timer = setTimeout(() => done([]), 50); })]);
+    const rows = read();
+    if (!rows?.length) return;
+    // The final row is the current query, not a recalled statement.
+    const checks = Promise.all(rows.slice(0, -1).map(async row => (await row.active?.()) === true));
+    const valid = await Promise.race([checks, new Promise(done => { timer = setTimeout(done, 50); })]);
+    if (!valid || read() !== rows) return;
+    const previous = rows.filter((_, i) => valid[i]).map(({ active, ...row }) => row);
+    if (previous.length) return [...previous, rows.at(-1)];
+  } catch { return; }
+  finally { clearTimeout(timer); }
+}
+
+async function lookup(resolve, query, history, snapshotOnly) {
+  let timer, expired = false;
+  try {
+    const result = Promise.resolve(resolve(query, history, snapshotOnly)).then(rows => {
+      if (expired) releaseRows(rows);
+      return rows;
+    });
+    return await Promise.race([result, new Promise(done => {
+      timer = setTimeout(() => { expired = true; done([]); }, 50);
+    })]);
   } catch { return []; }
   finally { clearTimeout(timer); }
 }
@@ -241,13 +289,21 @@ async function runnerReference(resolve, state, turn, prompt, context) {
 }
 
 async function stage(session, query, resolve, history) {
-  staged.delete(session);
+  release(session);
+  if (!canRecall(query)) return;
+  const pending = [];
+  staged.set(session, pending);
   try {
     const rows = await lookup(resolve, query, history, false);
+    if (staged.get(session) !== pending) return releaseRows(rows);
     if (rows.length) staged.set(session, [...rows, query].map(row => typeof row === 'string'
       ? { role: 'user', text: row } : { ...row, role: 'user' }));
   } catch { /* Authorization and index failures leave the original prompt intact. */ }
+  finally { if (staged.get(session) === pending) staged.delete(session); }
 }
-const release = session => staged.delete(session);
+function release(session) {
+  releaseRows(staged.get(session));
+  staged.delete(session);
+}
 const material = session => staged.get(session);
-module.exports = { tier, classify, decision, assess, extract, terms, rank, sensitive, canRecall, select, supplement, runnerReference, stage, release, material };
+module.exports = { tier, classify, decision, assess, extract, terms, rank, sensitive, canRecall, select, supplement, runnerReference, stage, release, material, authorized };

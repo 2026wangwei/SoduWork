@@ -102,6 +102,7 @@ function publishFork(sdk, row, turns, preferences) {
   // Persist picker values only. Never transfer grants, provider credentials or the parent's workspace.
   if (preferences) {
     const { name, providerId, thinkingLevel, mode, adapterId } = preferences;
+    if (mode === 'full' && preferences.confirmedFullAccessFor !== row.id) throw denied();
     const runner = adapterId && adapterId !== 'pi';
     // The main process owns the live catalog, including user-installed Agents.
     // The archive worker only validates the identifier format.

@@ -19,7 +19,8 @@ test('never resolve a selected reference outside the repository', t => {
 
 test('an independent checkout uses the reviewed commit and preserves dirty and untracked parent files',
   { skip: process.env.SODUWORK_TEST_FORK_GIT !== '1' }, async t => {
-    const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'fork-worktree-'));
+    // macOS exposes its temporary directory via /var, a symlink to /private/var.
+    const root = fs.mkdtempSync(path.join(fs.realpathSync(require('node:os').tmpdir()), 'fork-worktree-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const repo = path.join(root, 'repository'), cwd = path.join(repo, 'web');
     fs.mkdirSync(cwd, { recursive: true });

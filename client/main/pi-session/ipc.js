@@ -417,6 +417,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   require('../workspace/recent-workspace').install({ app, ipcMain });
   const newChatAccess = require('../access-control/new-chat-consent').create({ BrowserWindow, confirmFullAccess });
   const localForks = require('../conversation/local-fork.cjs').install({ app, ipcMain, session,
+    confirmForkAccess: event => confirmFullAccess(BrowserWindow.fromWebContents(event.sender), { scope: 'fork' }),
     newCwd: () => _newSessionCwd(app, 'chat-' + require('node:crypto').randomUUID(), {}),
     attachPreview(view, actor, event) {
       const handle = session.attachView(view, { historyPreview: true });

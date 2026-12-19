@@ -65,7 +65,7 @@ function fixture(t, status = 'done', restored) {
   } };
   window.ChatComposerBindings.create(ctx)._bind(root);
   t.after(() => ctx._composerControls.destroy());
-  return { ctx, task, root, window,
+  return { ctx, task, root, window, options,
     state: () => options.state(),
     select(id) {
       const displayName = window.AgentBrand.LABELS[id];
@@ -105,6 +105,21 @@ test('a live policy or an actual approval channel determines the current chat pe
     f.ctx._snap.accessControl = control;
     f.ctx._paintBar();
     assert.equal(f.root.querySelector('#nchatModeName').textContent, label);
+  }
+});
+
+test('unsent fork selections keep the visible thinking level after a model change', t => {
+  const source = fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat.js'), 'utf8');
+  const method = source.slice(source.indexOf('    localForkSelection(id)'), source.indexOf('    readingPosition:'));
+  for (const adapterId of ['pi', 'codebuddy', 'copilot', 'mcode', 'codex']) {
+    const { ctx, options } = fixture(t, 'done', { adapterId, execution: { canContinueOnDevice: true },
+      modelSelection: { name: 'old' }, thinking: { level: 'low' } });
+    const preview = () => vm.runInNewContext('({' + method + '}).localForkSelection(_sessionId)', ctx);
+    options.modelSelected({ name: 'new-model', providerId: 'new-provider' });
+    assert.equal(preview().thinkingLevel, '', adapterId);
+    options.thinkingChanged({ level: 'high' });
+    assert.equal(preview().thinkingLevel, 'high', adapterId);
+    assert.equal(preview().providerId, 'new-provider', adapterId);
   }
 });
 

@@ -69,7 +69,7 @@
     action.type = 'button';
     action.dataset.forkReply = '';
     action.setAttribute('role', 'menuitem');
-    action.innerHTML = forkIcon + '<span>分支到新聊天</span>';
+    action.append(global.ChatDomPatch.htmlFragment(forkIcon), node('span', '分支到新聊天'));
     action.onclick = () => {
       menu.hidePopover();
       if (trigger.isConnected) void fork(options);
@@ -129,8 +129,9 @@
     return global.ChatWorkbench?.openPath(tool.args.path,
       { readSnapshot: { id: tool.id, text: text.slice(0, 240000), truncated: text.length > 240000 } });
   }
-  let active;
+  let active, historyVersion = 0;
   function closeHistory() {
+    historyVersion++;
     if (!active) return;
     active.observer.disconnect();
     active.header.remove();
@@ -166,7 +167,7 @@
       if (steps) global.ChatTools.appendTimeline(parts, steps, seenTools, anchor, false, ctx._toolHtml, view.groups);
     });
     const links = global.ChatOutputLinks;
-    page.innerHTML = links.decorate(parts.join(''), files, ref, snapshot);
+    page.replaceChildren(global.ChatDomPatch.htmlFragment(links.decorate(parts.join(''), files, ref, snapshot)));
     summaries.apply(page);
     for (const bubble of page.querySelectorAll('.nmsg.ai')) {
       const owner = Number(bubble.dataset.messageOwner);
@@ -190,6 +191,14 @@
     links.hydrateImages(page, files, options);
     links.hydrateVideos(page, files, options);
   }
+  function savedMessage(text, user) {
+    const message = node('div', '', user ? 'nmsg user' : 'nmsg ai');
+    const content = node('div', text, user ? 'nbubble' : 'ntext');
+    content.setAttribute('data-user-content', '');
+    if (!user) content.style.whiteSpace = 'pre-wrap';
+    message.append(content);
+    return message;
+  }
   function history(row, ctx) {
     const list = document.getElementById('nchatList');
     if (!list || active?.header.isConnected && active.id === row.id) return;
@@ -208,7 +217,13 @@
       const page = node('div', '', 'ws-fork-page');
       const end = to;
       let view;
-      try {
+      if (!available()) {
+        // The SDK still has this context when new forks are disabled.
+        // Display saved text only, without opening source views or actions.
+        to = Math.max(0, end - remaining);
+        for (const [question, answer] of row.turns.slice(to, end))
+          page.append(savedMessage(question, true), savedMessage(answer, false));
+      } else try {
         view = await request('materials', { id: row.id, to });
         if (!current()) { api().close(view.ref); return; }
         state.refs.add(view.ref);
@@ -248,10 +263,14 @@
     void load();
   }
   function reopen(id, ctx) {
-    if (!available() || !id) return;
+    if (!id || (!available() && !api()?.localForkHistory)) return;
     const list = document.getElementById('nchatList');
-    void request('child', { id }).then(row => {
-      if (row && list?.isConnected && global.NativeChat.sessionInfo().sessionId === id) history(row, ctx);
+    const version = ++historyVersion;
+    const child = available() ? request('child', { id }) :
+      api().localForkHistory(id).then(result => result?.ok && result.value);
+    void child.then(row => {
+      if (version !== historyVersion || !row || !list?.isConnected) return;
+      if (global.NativeChat.sessionInfo().sessionId === id) history(row, ctx);
     }).catch(() => {});
   }
   // Restore unsent drafts from previous releases only.

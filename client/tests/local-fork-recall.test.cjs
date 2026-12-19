@@ -55,3 +55,59 @@ test('do not surface arbitrary evidence for opaque or unrelated requests', () =>
   assert.equal(rank('#123', docs)[0].text, docs[1].text);
   assert.equal(rank('南区仓库到货时段', docs)[0].text, docs[0].text);
 });
+
+test('Pi rechecks remote recall before every request and releases per-turn callbacks', async t => {
+  const { MessageChannel } = require('node:worker_threads');
+  const { createRpcPeer } = require('../main/agent-runtime/process-rpc');
+  const { subscribe } = require('../main/pi-session/model-request-phase.cjs');
+  const { stage, release, material } = require('../main/conversation/local-fork-recall.cjs');
+  const { port1, port2 } = new MessageChannel();
+  const query = '图标授权', text = '个人约定：图标授权必须覆盖商用。';
+  const reports = [];
+  let current = true;
+  const lookup = () => [{ text, active: () => current, report: state => reports.push(state) }];
+  const host = createRpcPeer({ send: packet => port1.postMessage(packet), handlers: {
+    getLookup: () => lookup, flush() {},
+  } });
+  const worker = createRpcPeer({ send: packet => port2.postMessage(packet) });
+  port1.on('message', host.receive);
+  port2.on('message', worker.receive);
+  const session = { agent: { streamFunction: (_, context) => context }, subscribe: () => () => {} };
+  const off = subscribe(session, () => {}, undefined, undefined, () => material(session));
+  t.after(() => {
+    off();
+    host.close(); worker.close();
+    port1.close(); port2.close();
+  });
+  const remote = await worker.call('getLookup');
+  const model = { contextWindow: 4096, maxTokens: 512 };
+  const request = { messages: [{ role: 'user', content: query }] };
+  await stage(session, query, remote, []);
+  assert.ok(JSON.stringify(await session.agent.streamFunction(model, request)).includes(text));
+  current = false;
+  const followup = { messages: [...request.messages, { role: 'toolResult', content: [] }] };
+  assert.equal(await session.agent.streamFunction(model, followup), followup);
+  for (let i = 0; i < 16; i++) {
+    await stage(session, query, remote, []);
+    release(session);
+  }
+  await worker.call('flush');
+  assert.deepEqual(reports, ['used']);
+  assert.equal(host.stats().exported, 1);
+  assert.equal(worker.stats().functions, 1);
+});
+
+test('missing, failed, timed out or superseded checks cannot authorize Pi recall', async () => {
+  const { authorized, stage, release, material } = require('../main/conversation/local-fork-recall.cjs');
+  const session = {}, query = '图标授权', text = '个人约定：图标授权必须覆盖商用。';
+  const read = () => material(session);
+  for (const active of [undefined, async () => false, async () => { throw Error('offline'); },
+    () => new Promise(() => {})]) {
+    await stage(session, query, () => [{ text, active }], []);
+    assert.equal(await authorized(read), undefined);
+  }
+  await stage(session, query, () => [{ text, active: async () => true }], []);
+  const checking = authorized(read);
+  release(session);
+  assert.equal(await checking, undefined);
+});

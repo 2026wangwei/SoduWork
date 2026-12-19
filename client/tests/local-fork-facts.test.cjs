@@ -73,3 +73,31 @@ test('one thousand child sources cannot vote a new value into global context', a
   assert.deepEqual(await facts.recall('alice', '图标样式', read, 'branch-1'), []);
   assert.equal(db.prepare('SELECT count(*) AS n FROM facts').get().n, 999);
 });
+
+
+test('queued edits hide every protected memory form before delayed indexing', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const facts = create(db);
+  const previous = [
+    '长期要求：导出格式采用 CSV。',
+    '始终：图标授权必须覆盖商用。',
+    '务必长期：日志需要脱敏。',
+    '以后都必须使用英文提交信息。',
+    'remember that pull request 的说明要用英文。',
+    '最终决定：目录使用 src。',
+    '纠正一下：日志格式改为 JSON。',
+    '我确认：提交信息是英文。',
+    '已决定：以后都禁止使用 Cookie。',
+  ].join('\n');
+  const pending = facts.pending('alice');
+  assert.deepEqual(pending, []);
+  const id = facts.enqueue('alice', 'A', previous, false, 'queued-edit');
+  const job = facts.pending('alice')[0];
+  assert.equal(job.id, id);
+  facts.edited('alice', previous, '');
+  assert.equal(facts.resolve(job, [{ role: 'user', text: previous }]), true);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM facts').get().n, 0);
+  for (const query of ['导出格式', '图标授权', '日志脱敏', '英文提交', '目录', '日志格式', '提交信息'])
+    assert.deepEqual(await facts.recall('alice', query, async () => [{ role: 'user', text: previous }], 'A'), []);
+});

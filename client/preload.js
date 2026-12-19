@@ -76,7 +76,9 @@ const conversationSession = {
   open: (opts) => ipcRenderer.invoke('pi-session-open', opts || {}),
   ...(typeof process !== 'undefined' && process.env?.SODUWORK_LOCAL_FORK === '1' ? {
     localFork: (op, data) => ipcRenderer.invoke('pi-local-fork', op, data),
-  } : {}),
+  } : {
+    localForkHistory: id => ipcRenderer.invoke('pi-local-fork', 'child', { id }),
+  }),
   startFirstSend: input => ipcRenderer.invoke('pi-first-send-start', input),
   waitFirstSend: id => ipcRenderer.invoke('pi-first-send-wait', id),
   attachFirstSend: (id, attemptId) => ipcRenderer.invoke('pi-first-send-attach', id, attemptId),
