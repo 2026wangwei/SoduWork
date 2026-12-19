@@ -1865,15 +1865,17 @@
       }
       var readLocalSources = Boolean(localCatalog || localDefaults);
       localCatalog = localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} };
-      var r, managedCatalogUnavailable = false;
+      var r, managedCatalogUnavailable = false, managedCatalogStale = false;
       try {
         if (!sameDomainScope(scope)) throw staleTaskScope();
         // A saved choice can outlive a push snapshot. Verify its availability
         // against the current account before displaying it as removed.
         r = options?.refreshManaged ? await jfetch('/my-models', { cache: 'no-store' })
-        : await domainRead('models', '/my-models', options?.fresh === true);
+        : await domainRead('models', '/my-models', options?.allowStale === true
+          ? { fresh: options?.fresh === true, allowStale: true } : options?.fresh === true);
         if (r?.ok === false) throw new Error('Hub 模型目录暂时无法读取');
         if (!validModelCatalog(r) || !Array.isArray(r.usable)) throw invalidManagedModelCatalog();
+        if (r?.catalogStale === true) { managedCatalogUnavailable = true; managedCatalogStale = true; }
       }
       catch (error) {
         if (registrationBoundaryError(error) || forSelection && modelReadBoundaryError(error)) throw error;
@@ -1905,6 +1907,7 @@
         // Keep offline local access without representing an unreadable Hub
         // catalog as proof that a saved Hub model was deleted.
         managedCatalogUnavailable,
+        managedCatalogStale,
         ...(forSelection ? { localCatalogUnavailable, localDefaultsUnavailable } : {}),
         ...(historyChoice ? { historyChoiceName: localCatalog.historyChoiceName || '' } : {}),
         defaultModels, defaultModelErrors,

@@ -103,7 +103,9 @@ async send(text, turnAttachments, sendOptions) {
         }
         const ticket = await ctx.refreshModelTicketIfNeeded();
         if (!ticket.ok) {
-          return { ok: false, failureKind: 'model-auth', retrySafe: true, reason: ticket.reason,
+          return { ok: false, notSent: true, failureKind: 'model-auth', phase: 'ticket',
+              code: ticket.code || 'MODEL_TICKET_UNAVAILABLE', retrySafe: ticket.retryable !== false,
+              reason: ticket.reason,
               ...require('../../core/token-quota').fields(ticket) };
         }
         if (ctx.resourceActivation.required()) {
@@ -663,7 +665,8 @@ async send(text, turnAttachments, sendOptions) {
               ctx._setHarness('execute', 'paused', reason);
               ctx._checkpoint('run.paused', { reason, cause: 'model-unavailable' });
             }
-            return { ok: false, failureKind: 'model-unavailable', retrySafe: true,
+            return { ok: false, failureKind: 'model-unavailable', phase: 'request',
+              code: modelRequestError.code || 'MODEL_UNAVAILABLE', retrySafe: true,
               requiresModelChange: true, failedModelName: turn.modelName ?? ctx.modelSelection.capture(),
               reason, modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() };
           }

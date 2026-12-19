@@ -1075,10 +1075,16 @@
         if (accessEpoch === ctx._viewEpoch && sendScopeEpoch === ctx._draftScopeEpoch &&
             sendOwnerScope === ctx._draftOwnerScope()) {
           const reason = String(error?.message || '发送前检查失败，请重试');
+          const preflightFailure = error && typeof error === 'object' ? error : Error(reason);
+          preflightFailure.notSent = true;
+          preflightFailure.phase = preflightFailure.phase ||
+            (String(preflightFailure.code || '').startsWith('MODEL_CATALOG') ? 'catalog' : 'preflight');
+          if (!preflightFailure.failureKind && String(preflightFailure.code || '').startsWith('MODEL_CATALOG'))
+            preflightFailure.failureKind = 'model-catalog';
           sendOptions?.onRefusal?.(error?.detail);
           if (ctx._runtimeBusy()) global.petSay?.(reason);
           else ctx._fail('这一轮没发出去', reason, starter ? { text: starter.text, files: starter.files || [],
-            skills: sendOptions.skills || [], plugins: sendOptions.plugins || [] } : null);
+            skills: sendOptions.skills || [], plugins: sendOptions.plugins || [] } : null, preflightFailure);
         }
         return false;
       } finally {

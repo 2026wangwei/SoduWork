@@ -1141,6 +1141,8 @@
     const recovery = execution.modelRecovery;
     const canRecover = Boolean(ctx._ref && recovery?.available === true &&
       typeof recovery.id === 'string' && recovery.id.trim() && !execution.readOnly);
+    const modelCatalogFailure = String(ctx._snap?.code || '').startsWith('MODEL_CATALOG') ||
+      ctx._snap?.failureKind === 'model-catalog';
     const statusText = ctx._snap.statusText;
     // Retryable model errors can outlive the queue entry needed to resume them.
     const interrupted = !canRecover && st === 'unreachable' && typeof statusText === 'string' &&
@@ -1163,6 +1165,8 @@
       (sessionOpenFailure && ctx._snap.sessionOpenCode === 'HISTORY_TOO_LARGE' ?
         '<button type="button" data-new-chat-from-history>' + uiText('新建对话') + '</button>' : sessionOpenFailure ?
         '<button type="button" data-session-retry>' + uiText(ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED' ? '重新定位工作目录' : '重新打开会话') + '</button>' :
+       modelCatalogFailure && ctx._retryDraft && !pluginAuthorizationBlocked ?
+        '<button type="button" data-model-catalog-retry>' + uiText('刷新模型并恢复输入') + '</button>' :
        canRecover ?
         '<button type="button" data-model-retry="' + ctx.esc(recovery.id) + '">' + uiText(recovery.mode === 'text-summary' ? '切换模型并总结已有结果' : '恢复这一轮') + '</button>' :
         ctx._retryDraft && ctx._pluginAuthorization?.missing?.length

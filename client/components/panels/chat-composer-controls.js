@@ -374,6 +374,11 @@
       flight.promise = readModels(flight).finally(() => { flight.done = true; });
       return flight.promise;
     }
+    async function retryModelCatalog() {
+      if (lifecycle.signal.aborted) return false;
+      const result = await loadModels(true, true);
+      return result === true && modelCatalogState().blocked !== true;
+    }
     async function readModels(flight) {
       catalogLoads++;
       const current = options.state(), scope = flight.scope;
@@ -409,7 +414,8 @@
             const readVendor = () => global.soduWorkAPI.conversationSession.runtimeModels(adapter,
               current.devicePreview ? undefined : current.ref, adapter === 'codex', vendorRef(selectedAtStart)?.id);
             const readManaged = () => global.SoduWorkAPI.myModels({
-              forSelection: true, localDefaults: Boolean(current.devicePreview && !current.cloudHandoff && !historyChoice),
+              forSelection: true, allowStale: true,
+              localDefaults: Boolean(current.devicePreview && !current.cloudHandoff && !historyChoice),
               ...(historyLocal ? { historyChoice: selectedAtStart } : historyChoice ? { refreshManaged: true } : {}),
               ...(flight.retryManaged ? { refreshManaged: true, recoverManagedFailure: true } : {}),
             });
@@ -863,7 +869,7 @@
       }
       return false;
     }
-    return { render, positionContext, waitForAccess, modelCatalogState, destroy() { offModels?.(); global.clearInterval?.(modelTimer); effortEpoch++; pendingEffort = null; options.draft?.destroy(); runtimePicker?.destroy(); sessionControls?.destroy(); close(); closeContext(); lifecycle.abort(); supersedeCatalog(); drag = null; }, isDragging: () => Boolean(drag), reset() { runtimePicker?.reset(); sessionControls?.reset(); close(); closeContext(); drag = null; render(); } };
+    return { render, positionContext, waitForAccess, retryModelCatalog, modelCatalogState, destroy() { offModels?.(); global.clearInterval?.(modelTimer); effortEpoch++; pendingEffort = null; options.draft?.destroy(); runtimePicker?.destroy(); sessionControls?.destroy(); close(); closeContext(); lifecycle.abort(); supersedeCatalog(); drag = null; }, isDragging: () => Boolean(drag), reset() { runtimePicker?.reset(); sessionControls?.reset(); close(); closeContext(); drag = null; render(); } };
   }
   global.ChatComposerControls = { create };
 })(window);

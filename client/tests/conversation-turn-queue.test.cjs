@@ -146,6 +146,18 @@ test('a failed turn names the item and the reason instead of an anonymous pause'
   assert.match(state.reason, /output-incomplete|尚未完成/);
 });
 
+test('a paused turn preserves the control-plane phase and delivery status', async () => {
+  const queue = createTurnQueue(() => 1);
+  queue.add({ text: 'catalog preflight' });
+  await queue.run(queue.take(), async () => ({ ok: false, notSent: true,
+    failureKind: 'model-ticket', phase: 'ticket', code: 'MODEL_TICKET_REJECTED', retrySafe: true,
+    reason: 'ticket unavailable' }));
+  assert.deepEqual(queue.state().failure, {
+    queueId: 'turn-1-1', reason: 'ticket unavailable', failureKind: 'model-ticket', phase: 'ticket',
+    code: 'MODEL_TICKET_REJECTED', retrySafe: true, notSent: true,
+  });
+});
+
 test('task turns surface their title in the pause banner', async () => {
   let tick = 0;
   const queue = createTurnQueue(() => ++tick);

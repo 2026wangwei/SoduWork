@@ -667,9 +667,18 @@
     _pendingAttachmentNames = [];
     _retryDraft = draft;
     _pluginAuthorization = failure && failure.pluginAuthorization ? failure.pluginAuthorization : null;
+    const failureKind = failure?.failureKind || '';
+    const failurePhase = failure?.phase || '';
+    const failureCode = failure?.code || quota?.code || '';
+    const diagnosticId = failure?.diagnosticId || '';
     _snap = { ...(_snap || {}), status: quota ? 'quota' : 'unreachable',
               statusText: quota ? '' : text + (detail ? '（' + detail + '）' : ''),
-              code: quota?.code || '', quota: quota?.quota || null,
+              code: failureCode, quota: quota?.quota || null,
+              ...(failureKind ? { failureKind } : {}),
+              ...(failurePhase ? { failurePhase } : {}),
+              ...(failure?.retrySafe !== undefined ? { retrySafe: failure.retrySafe === true } : {}),
+              ...(failure?.notSent !== undefined ? { notSent: failure.notSent === true } : {}),
+              ...(diagnosticId ? { diagnosticId } : {}),
               messages: keep, tools, usage: (_snap && _snap.usage) || null, pendingUi: null };
     _render();
     _restoreFailedDraft(draft);
