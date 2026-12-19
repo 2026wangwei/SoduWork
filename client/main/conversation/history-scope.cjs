@@ -42,7 +42,8 @@ function create({ app, store, identityOf, actorOf = () => access.actor(app, iden
   function guard(captured) {
     const current = actor();
     if (current.historyEpoch !== captured.historyEpoch || current.readScope !== captured.readScope ||
-        current.epoch !== captured.epoch) throw Error('账号或服务已切换，请重新读取会话');
+        current.epoch !== captured.epoch)
+      throw Object.assign(Error('账号或服务已切换，请重新读取会话'), { code: 'HISTORY_SCOPE_CHANGED' });
     return current;
   }
   // Protected reads continue to use guard(). A device-owned write may finish

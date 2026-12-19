@@ -4,7 +4,7 @@ const fs = require('node:fs'), vm = require('node:vm'), path = require('node:pat
 const source = fs.readFileSync(path.join(__dirname, '../main/work-preview.js'), 'utf8');
 const deferred = () => { let resolve, reject; const promise = new Promise((r, j) => { resolve = r; reject = j; }); return { promise, resolve, reject }; };
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
-function fixture({ artifact, input, cleanup, location, app } = {}) {
+function fixture({ artifact, recoverPreview, input, cleanup, location, app } = {}) {
   let onViewMessage = () => {};
   const handlers = {}, views = [], states = [], immediates = [], windows = [], external = [], sender = new EventEmitter();
   sender.id = 11; sender.isDestroyed = () => !!sender.dead; sender.send = (...args) => states.push(args);
@@ -54,7 +54,7 @@ function fixture({ artifact, input, cleanup, location, app } = {}) {
   const requireModule = require('node:module').createRequire(path.join(__dirname, '../main/work-preview.js'));
   vm.runInNewContext(source, { module, exports: module.exports, URL, setTimeout, clearTimeout, setImmediate: fn => immediates.push(fn),
     require: name => name === './agent-runtime/pi-session-bridge' ? { get: () => session }
-      : name === './conversation/artifact-runtime' ? { preview: (...args) => typeof artifact === 'function' ? artifact(...args) : artifact.promise, previewInput: () => input.promise, previewLocation: (ref, url) => location?.(ref, url) || '' }
+      : name === './conversation/artifact-runtime' ? { recoverPreview, preview: (...args) => typeof artifact === 'function' ? artifact(...args) : artifact.promise, previewInput: () => input.promise, previewLocation: (ref, url) => location?.(ref, url) || '' }
       : requireModule(name) });
   module.exports.install({ app, ipcMain: { handle: (name, fn) => { handlers[name] = fn; },
     on: (name, fn) => { handlers[name] = (event, payload) => { fn(event, payload); return event.returnValue; }; } }, WebContentsView: View,
@@ -236,6 +236,48 @@ test('a closed item cannot publish state into a replacement with the same tab id
   await flush(); assert.equal(f.states.length, 0);
   f.views[1].originalContents.emit('page-title-updated'); assert.equal(f.states.length, 1);
 });
+test('restored website tabs own separate readers and discard stale recovery results', async () => {
+  const artifactId = 'version:' + 'a'.repeat(64);
+  for (const event of ['reload', 'reopen', 'close', 'replace', 'switch', 'denied', 'ordinary']) {
+    const pending = deferred();
+    let reads = 0, closes = 0;
+    const f = fixture({
+      artifact: async () => {
+        if (event === 'denied') throw Error('Denied');
+        if (event === 'reopen') throw Object.assign(Error('Expired'), { code: 'HISTORY_SCOPE_CHANGED' });
+        return { ok: true, url: 'https://fixture.test/expired' };
+      },
+      recoverPreview: async (_source, ref, version) => {
+        assert.equal(ref, 'session-a');
+        assert.equal(version, artifactId);
+        reads++;
+        return pending.promise;
+      },
+    });
+    const opening = f.show({ kind: 'artifact', artifactId, url: undefined });
+    const reopen = ['reopen', 'denied'].includes(event);
+    if (!reopen) assert.equal((await opening).ok, true);
+    const wc = f.views[0].originalContents;
+    let reloads = 0;
+    wc.reload = () => { reloads++; };
+    if (event === 'ordinary') wc.url = 'https://fixture.test/other';
+    const result = reopen ? opening : f.call('command', { tabId: 'tab', action: 'reload' });
+    await flush();
+    if (event === 'close') f.call('destroy', 'tab');
+    if (event === 'replace') f.replaceSession({});
+    if (event === 'switch') await f.show({ tabId: 'other' });
+    pending.resolve({ url: 'https://fixture.test/restored', close: () => { closes++; } });
+    const ok = ['reload', 'reopen', 'ordinary'].includes(event);
+    assert.equal((await result).ok, ok, event);
+    assert.equal(reads, ['ordinary', 'denied'].includes(event) ? 0 : 1);
+    assert.equal(reloads, event === 'ordinary' ? 1 : 0);
+    assert.equal(wc.url === 'https://fixture.test/restored', ['reload', 'reopen'].includes(event));
+    assert.equal(closes, ok ? 0 : reads);
+    f.call('destroy', '');
+    assert.equal(closes, reads);
+  }
+});
+
 test('a changing artifact source retries one read in the original session while its tab is still selected', async () => {
   const changed = () => Object.assign(Error('Source changed'), { code: 'ARTIFACT_SOURCE_CHANGED' });
   for (const interrupt of ['none', 'hide', 'replace', 'replace-before-success', 'denied']) {

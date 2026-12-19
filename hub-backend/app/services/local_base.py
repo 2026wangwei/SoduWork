@@ -185,6 +185,11 @@ def _bundled_pi_node() -> str | None:
     p = str(os.environ.get("SODUWORK_BUNDLED_NODE") or "").strip()
     return os.path.abspath(p) if p and os.path.isfile(p) else None
 
+def _pi_runtime_issue() -> str:
+    from .agent_setup_runtime import bundled_pi_issue
+    return bundled_pi_issue()
+
+
 def _pi_cli_js() -> str | None:
     """Locate Pi's dist/cli.js in @earendil-works/pi-coding-agent and run it directly with Node. Pi
     has no native executable; similarly named npm packages are unrelated.
@@ -416,6 +421,8 @@ _NATIVE_PROFILES = {
     "pi": {
         "name": "Pi",
         "bin": _pi_bin,
+        "runtime_issue": _pi_runtime_issue,
+        "runtime_probe": _pi_runtime_issue,
         "needs_llm": True,          # Use execution-scoped managed Pi model configuration.
         "own_session": True,
         "start": lambda sid, mode, ws, cfg=None: _pi_args(sid, mode, cfg),
