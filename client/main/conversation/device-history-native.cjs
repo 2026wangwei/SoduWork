@@ -131,6 +131,19 @@ function extendsPiArchive(bytes, revision, previous) {
   return false;
 }
 async function readPiArchive(app, session, id, guard, previous, knownOversizedPath) {
+  // A reader can observe the final JSONL record mid-append. Reopen the file
+  // for each attempt, preserving all identity, ownership and prefix checks.
+  const backoff = [60, 180];
+  for (let attempt = 0; ; attempt++) {
+    try { return await readPiSnapshot(app, session, id, guard, previous, knownOversizedPath); }
+    catch (error) {
+      if (!error.incompletePiTail || attempt >= backoff.length) throw error;
+      await new Promise(resolve => setTimeout(resolve, backoff[attempt]));
+      guard();
+    }
+  }
+}
+async function readPiSnapshot(app, session, id, guard, previous, knownOversizedPath) {
   const found = await session.historyEntry(app, id, { strict: true, ...(knownOversizedPath ? { knownOversizedPath } : {}) });
   guard(found?.entry);
   if (!found?.ok || !found.entry?.path) {
@@ -155,10 +168,16 @@ async function readPiArchive(app, session, id, guard, previous, knownOversizedPa
   // These bytes stay private until the final guard checks their own bindings.
   // Keep yielding on fast parses without re-reading all ownership metadata on every yield.
   let nextGuardAt = performance.now() + PARSE_GUARD_INTERVAL_MS;
-  for (const line of bytes.toString('utf8').split('\n')) {
+  const lines = bytes.toString('utf8').split('\n');
+  for (const [index, line] of lines.entries()) {
     if (!line.trim()) continue;
     try { entries.push(JSON.parse(line)); }
-    catch (_) { throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案尚未完整写入，请稍后重试'); }
+    catch (_) {
+      const error = failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案尚未完整写入，请稍后重试');
+      if (index === lines.length - 1 && entries[0]?.type === 'session' && entries[0]?.id === id)
+        error.incompletePiTail = true;
+      throw error;
+    }
     if (entries.length % 500 === 0) {
       await new Promise(resolve => setImmediate(resolve));
       if (performance.now() >= nextGuardAt) {

@@ -309,6 +309,11 @@ async send(text, turnAttachments, sendOptions) {
           checkingImageInput = false;
           const ordinaryChat = !effectivePluginIds.length && !turn.controlled && !turn.internal && !turn.taskId && !ctx.handle.taskRef &&
             !ctx.handle.taskIds?.length && !runAsGoal && !ctx.goalVisible && turn.source !== 'automation';
+          if (ordinaryChat && ctx.opts.recallPersonal && !files.length && !selectedSkills.skills.length) {
+            await require('../conversation/local-fork-recall.cjs').stage(ctx.piSession, inputPrepText,
+              ctx.opts.recallPersonal, ctx.acc.state.messages);
+            if (stopped()) return { ok: true, cancelled: true, manualStop: true };
+          }
           releaseImageTool = require('./image-generation-tool.cjs').prepare(ctx, ordinaryChat,
             turn.submissionId || ctx.desktopControlScope);
           releaseSetupTool = require('./agent-setup-tool.cjs').prepare(ctx.piSession, ordinaryChat);
@@ -703,6 +708,7 @@ async send(text, turnAttachments, sendOptions) {
             modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() };
         } finally {
           pluginGate?.dispose();
+          if (ctx.opts.recallPersonal) require('../conversation/local-fork-recall.cjs').release(ctx.piSession);
           runControl.finishTurn(ctx.run);
           releaseReminder?.();
           releaseImageTool();

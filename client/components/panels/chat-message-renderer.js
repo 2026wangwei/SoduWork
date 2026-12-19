@@ -58,6 +58,7 @@
   }
   function create(ctx) {
   const uiText = value => global.SoduWorkI18n?.translateText?.(value) || value;
+  const actionLabel = text => global.SoduWorkI18n?.html?.(text, text) || ctx.esc(uiText(text));
   const pluginBadges = global.ChatMessagePlugins?.create(ctx, () => { liveStreamShape = null; _render(); });
   const turnSummary = global.ChatTurnSummary?.create(ctx);
   const modelFailure = global.ChatModelFailure?.create(ctx, _render);
@@ -172,7 +173,11 @@
     const speech = !user && message.done !== false && String(text || '').trim()
       ? global.SoduWorkReadAloud?.button(text, ctx._ref, messageIndex, ctx.esc) || '' : '';
     const delivery = user && message.deliveryUnconfirmed ? '<span data-delivery-unconfirmed>' + ctx.esc(uiText('发送未确认')) + '</span>' : '';
-    const branch = !user && message.done !== false && ctx._snap?.execution?.canBranch ? _branchButton() : '';
+    let branch = '';
+    if (!user && message.done !== false) {
+      branch = ctx._snap?.execution?.canBranch ? _branchButton() :
+        global.LocalChatFork?.replyButton(ctx, message, messageIndex) || '';
+    }
     return time || copy || speech || delivery || branch ? '<div class="nmessage-footer">' + delivery + time + speech + copy + branch + '</div>' : '';
   }
 
@@ -689,11 +694,13 @@
     }
     if (input) {
       const disabled = remoteWorkflow ? !remoteRetry : remoteReadOnly || (viewOnly && !historyContinuation);
-      const placeholder = uiText(remoteWorkflow || remoteReadOnly
+      const source = remoteWorkflow || remoteReadOnly
         ? remoteRetry ? '补充说明后重试远程执行…' : '可在需求详情查看远程执行状态'
         : disabled ? '' : historyContinuation
           ? ctx._snap.historyRecovery?.reasonCode === 'HISTORY_CACHED_TASK_COPY' ? '发送后将新建对话…' : '发送后将在新对话中继续…'
-          : localWorkflowContinuation ? '发送「继续」接着执行…' : '接着说…');
+          : localWorkflowContinuation ? '发送「继续」接着执行…' : '接着说…';
+      const placeholder = uiText(source);
+      if (input.dataset && input.dataset.placeholderSource !== source) input.dataset.placeholderSource = source;
       if (input.disabled !== disabled) input.disabled = disabled;
       if (input.placeholder !== placeholder) input.placeholder = placeholder;
     }
@@ -1163,16 +1170,16 @@
       '<span class="nbad-copy"><span translate="no" data-runtime-notice="' + ctx.esc(runtimeNotice || '') + '">' +
       ctx.esc((global.ChatStatus?.notice || uiText)(runtimeNotice)) + '</span>' + usageNote + '</span>' +
       (sessionOpenFailure && ctx._snap.sessionOpenCode === 'HISTORY_TOO_LARGE' ?
-        '<button type="button" data-new-chat-from-history>' + uiText('新建对话') + '</button>' : sessionOpenFailure ?
-        '<button type="button" data-session-retry>' + uiText(ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED' ? '重新定位工作目录' : '重新打开会话') + '</button>' :
+        '<button type="button" data-new-chat-from-history>' + actionLabel('新建对话') + '</button>' : sessionOpenFailure ?
+        '<button type="button" data-session-retry>' + actionLabel(ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED' ? '重新定位工作目录' : '重新打开会话') + '</button>' :
        modelCatalogFailure && ctx._retryDraft && !pluginAuthorizationBlocked ?
-        '<button type="button" data-model-catalog-retry>' + uiText('刷新模型并恢复输入') + '</button>' :
+        '<button type="button" data-model-catalog-retry>' + actionLabel('刷新模型并恢复输入') + '</button>' :
        canRecover ?
-        '<button type="button" data-model-retry="' + ctx.esc(recovery.id) + '">' + uiText(recovery.mode === 'text-summary' ? '切换模型并总结已有结果' : '恢复这一轮') + '</button>' :
+        '<button type="button" data-model-retry="' + ctx.esc(recovery.id) + '">' + actionLabel(recovery.mode === 'text-summary' ? '切换模型并总结已有结果' : '恢复这一轮') + '</button>' :
         ctx._retryDraft && ctx._pluginAuthorization?.missing?.length
-          ? '<button type="button" data-plugin-new-session>' + uiText('新建会话并继续') + '</button>'
+          ? '<button type="button" data-plugin-new-session>' + actionLabel('新建会话并继续') + '</button>'
           : ctx._retryDraft && !pluginAuthorizationBlocked
-            ? '<button type="button" data-plugin-retry>' + uiText('恢复这一轮') + '</button>' : '') + '</div>');
+            ? '<button type="button" data-plugin-retry>' + actionLabel('恢复这一轮') + '</button>' : '') + '</div>');
     if (!busy && !paused && !budgetStopped && !quotaBlocked && !sessionOpenFailure && !pluginAuthorizationBlocked &&
         !ctx._pending && !ctx._snap.pendingUi && !ctx._snap.pendingPermissions?.length &&
         ((failed && ['incomplete', 'unreachable'].includes(st)) || (st === 'idle' && ctx._snap.localReplica)) &&

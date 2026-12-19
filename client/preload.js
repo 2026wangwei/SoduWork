@@ -74,6 +74,9 @@ const conversationSession = {
   recentPluginDraft: () => ipcRenderer.invoke('pi-session-recent-plugin-draft'),
   pluginDraft: (ref, target, revision) => ipcRenderer.invoke('pi-session-plugin-draft', ref, target, revision),
   open: (opts) => ipcRenderer.invoke('pi-session-open', opts || {}),
+  ...(typeof process !== 'undefined' && process.env?.SODUWORK_LOCAL_FORK === '1' ? {
+    localFork: (op, data) => ipcRenderer.invoke('pi-local-fork', op, data),
+  } : {}),
   startFirstSend: input => ipcRenderer.invoke('pi-first-send-start', input),
   waitFirstSend: id => ipcRenderer.invoke('pi-first-send-wait', id),
   attachFirstSend: (id, attemptId) => ipcRenderer.invoke('pi-first-send-attach', id, attemptId),
@@ -154,7 +157,8 @@ const conversationSession = {
   pickCwd: (options) => ipcRenderer.invoke('pi-session-pick-cwd', options || {}),
   openWorkdir: () => ipcRenderer.invoke('pi-session-open-workdir'),
   openSessionWorkdir: (ref) => ipcRenderer.invoke('pi-session-open-session-workdir', ref),
-  newChatWorkdir: (ref) => ipcRenderer.invoke('pi-session-open-session-workdir', ref, 'new-chat'),
+  newChatWorkdir: (ref, dialogueOnly = false) => ipcRenderer.invoke('pi-session-open-session-workdir', ref,
+    dialogueOnly === true ? 'device-dialogue' : 'new-chat'),
   settledHistoryCopy: (ref) => ipcRenderer.invoke('pi-session-open-session-workdir', ref, 'settled-history'),
   setMode: (m) => ipcRenderer.invoke('pi-session-mode', m),
   // Return a stop receipt so the renderer can enter a pending state once and

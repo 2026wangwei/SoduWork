@@ -114,12 +114,12 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     allowsArtifacts: ordinaryDeviceChat, usesDeviceDialogue: ordinaryDeviceChat, allowsReplyFiles,
     authorize: row => access.assertOwner(app, row.id, scoped.actor(), row),
     authorizeContinuation: row => {
-      const captured = scoped.actor();
-      if (access.classifyLocal(app, row.id, row).kind === 'ordinary')
-        access.assertDeviceReadable(app, row.id, captured, row);
+      const captured = scoped.actor(), local = access.classifyLocal(app, row.id, row);
+      if (access.isDeviceChat(row, local)) access.assertDeviceReadable(app, row.id, captured, row, local);
       else access.assertOwner(app, row.id, captured, row);
     },
-    requiresNativeEvidence: row => access.assertDeviceReadable(app, row.id, scoped.actor(), row)?.sharedOnDevice === true,
+    requiresNativeEvidence: row => !row.deviceTransferId &&
+      access.assertDeviceReadable(app, row.id, scoped.actor(), row)?.sharedOnDevice === true,
     guard(row, capturingTurn) {
       const captured = scoped.actor();
       let evidence = row;
@@ -272,7 +272,6 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     return { row: { id, adapterId: row.adapterId, title: row.title }, prefix, savedCopy: row.source, savedCopyRunRef: runRef };
   }
   async function resolve(id, captured = scoped.actor()) {
-    await require('./legacy-history-devices.cjs').prepare(app, captured, store);
     const row = await resolveRaw(id);
     const current = currentActor(captured);
     if (!row || !scoped.readable(row, current)) return null;
@@ -290,6 +289,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     if (!row) return null;
     if (!isLocalIdentity(row, id)) return null;
     access.assertLocalCurrent(app, captured, row, identityOf());
+    if (!options?.desktop) access.assertReadable(app, row.id, captured, row);
     access.assertLocalMutation(app, row.id, captured, row);
     for (const alias of [row.id, ...row.historyAliasIds]) {
       if (session.findBySessionId(alias)?.inFlight?.()) throw Error('这条会话还在执行，完成或停止后再操作');
@@ -459,8 +459,8 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       nextCursor: next != null ? segment * span + next : segment + 1 < parts.length ? (segment + 1) * span : null };
   }
   async function previewChoice(row, actor, shared) {
-    const record = require('./runtime-segments').read(app, row.id);
-    if (record?.deviceShared ? record.executionOwner !== actor.owner : shared) return null;
+    const segments = require('./runtime-segments'), record = segments.read(app, row.id);
+    if (record?.deviceShared ? !segments.matchesExecution(record, actor.owner, actor.identity?.hub) : shared) return null;
     const { historyModel } = require('../local-model-store.cjs');
     const live = session.findBySessionId?.(row.id);
     if (live && !live.localReplica && live.usageIdentity?.accountScope === actor.owner) {
@@ -475,8 +475,12 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     const adapterId = active?.adapterId || row.adapterId || 'pi';
     const nativeId = active?.sessionId || row.id;
     if (adapterId === 'pi') {
-      const name = active?.modelName || await require('../pi-session/session').archivedModelName(app, nativeId);
-      return { adapterId, name, label: name, ...historyModel(name) };
+      const choice = active?.modelName ? { name: active.modelName } :
+        await require('../pi-session/session').archivedModelSelection(app, nativeId, { preview: true });
+      const name = choice?.name || '';
+      return { adapterId: !shared && choice?.adapterId || adapterId, name, label: name, ...historyModel(name),
+        ...(!shared && choice?.thinkingLevel ? { reasoningEffort: choice.thinkingLevel } : {}),
+        ...(!shared && choice?.providerId ? { providerId: choice.providerId } : {}) };
     }
     const selection = require('./model-selection').savedRunnerChoice(app, nativeId, active);
     return { adapterId, ...selection, label: selection.name, ...historyModel(selection.name) };
@@ -900,13 +904,17 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
           return require('./oversized-pi-preview.cjs').open({ app, session, row, cause: error,
             resolve: () => resolve(row.id, captured), actor: () => currentActor(captured),
             cache: useTailIndex ? previewCache : undefined });
-        if (error.code !== 'NATIVE_HISTORY_MISSING') throw error;
+        // A torn final record may be all that survived. Never parse an
+        // unverified prefix as a complete transcript or overwrite the archive.
+        if (error.code !== 'NATIVE_HISTORY_MISSING' &&
+            !(historyPreview && error.incompletePiTail && !error.historyAccessFailure)) throw error;
         bodyMissing = true;
       }
     }
     const nativeUnavailable = content?.nativeReadError && content.nativeReadError.code !== 'NATIVE_HISTORY_MISSING';
     const actor = currentActor(captured);
-    const shared = access.assertDeviceReadable(app, row.id, actor, row)?.sharedOnDevice;
+    const local = access.classifyLocal(app, row.id, row);
+    const shared = access.assertDeviceReadable(app, row.id, actor, row, local)?.sharedOnDevice;
     let openingBody = content && !row.cached && !content.historyProtection && !shared ? content : null;
     const localArtifacts = content?.localArtifactHistory;
     let retired, busyReason;
@@ -927,9 +935,12 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
         require('./tool-terminal-receipts.cjs').hasUnresolvedTools(content)
           ? (retired ? 'available' : 'unresolved-tools') : 'available' } : {}),
       ...(bodyMissing ? { historyContentState: 'missing' } : {}) };
-    const canContinue = allowContinuation && Boolean(actor.readScope) && previewRow.historyContentState === 'available' &&
-      !row.cached && !content?.historyProtection && !nativeUnavailable &&
-      access.usesDeviceChatContext(app, { chatId: row.id }, row);
+    // A shared continuation starts with the current actor's execution context.
+    // The transcript can include earlier work without restoring those bindings.
+    const canContinue = allowContinuation && actor.authenticated && previewRow.historyContentState === 'available' &&
+      !row.cached && !nativeUnavailable && access.isDeviceChat(row, local) &&
+      (shared || (!content?.historyProtection && ordinaryDeviceChat(row)) ||
+        require('./runtime-segments').read(app, row.id, true)?.deviceShared === true);
     const choice = canContinueCopy ? { adapterId: row.adapterId, accessMode: 'standard',
       ...savedCloudModelChoice({ name: row.modelName, providerId: row.modelProviderId, model: { label: row.modelLabel } }) }
       : historyPreview && canContinue ? await previewChoice(row, actor, shared) : null;
@@ -1056,6 +1067,10 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     } else if (unresolvedPiDraft) {
       previewReasonCode = 'HISTORY_UNRESOLVED_TOOLS';
       reason = '部分工具的结果未确认。可以在新对话中编辑草稿，原记录保留在这里。';
+    } else if (mayStartDraft && allowContinuation && !previewReason &&
+        ['NATIVE_HISTORY_UNAVAILABLE', 'NATIVE_HISTORY_CHANGED'].includes(nativeCode) && access.isDeviceChat(row, local)) {
+      previewReasonCode = 'HISTORY_INCOMPLETE';
+      reason = content.nativeReadError.reason;
     } else if (incomplete) {
       previewReasonCode = 'HISTORY_INCOMPLETE';
       reason = incompleteReason(content);
@@ -1071,6 +1086,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       historyOutputTaskIds,
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
+      canForkOnDevice: access.isDeviceChat(row, local),
       previewReasonCode, previewReason: reason,
       row: previewRow, readWindow,
       read: bodyMissing ? async () => ({ items: [], nextCursor: null }) :
@@ -1645,7 +1661,6 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     captureScope: () => scoped.actor(), guardScope: captured => scoped.guard(captured),
     async indexedRow(id) {
       const captured = scoped.actor();
-      await require('./legacy-history-devices.cjs').prepare(app, captured, store);
       const row = await store.get(id);
       scoped.guard(captured); return row && scoped.readable(row, captured) ? row : null;
     },

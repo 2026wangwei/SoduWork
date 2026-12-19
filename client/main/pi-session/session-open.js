@@ -410,6 +410,8 @@ async function open(opts) {
     goalQuality.deliveryProfile(goal).kind !== 'conversation'
   );
   const acc = stream.create();
+  const recallMessages = opts.recallPersonal
+    ? () => require('../conversation/local-fork-recall.cjs').material(piSession) : undefined;
   const seeded = opts.resumePath
     ? _seed(acc, piSession, { goal, internalGoal: internalGoalHistory, maxMessages: 240, archivePages: true, nativeAgentId: 'pi' }) : 0;
   const lastStoredScope = [...sessionEntries].reverse().find((item) => item &&
@@ -483,7 +485,7 @@ async function open(opts) {
       piSession = next.session; access = next.access; accessPolicy = next.policy;
       resources = next.resources; opts.readOnly = accessPolicy.mode === 'readonly';
       opts.accessPolicy = accessPolicy;
-      unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget);
+      unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget, opts.forkReference, recallMessages);
       _rawPromptComplete = outputContinuation.bind(piSession, acc, () => Boolean(run.stopReason) || liveAccess.changing() || turnQueue.active()?.stopRequested || closed, _emit);
     },
   });
@@ -724,7 +726,7 @@ async function open(opts) {
 
 
   // Contain subscription exceptions because they propagate through the runtime event loop.
-  let unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget);
+  let unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget, opts.forkReference, recallMessages);
 
   let _rawPromptComplete = outputContinuation.bind(
     piSession, acc, () => Boolean(run.stopReason) || liveAccess.changing() || turnQueue.active()?.stopRequested || closed, _emit);
@@ -760,7 +762,7 @@ async function open(opts) {
     commit(next) {
       unsub(); piSession = next.session; access = next.access; resources = next.resources;
       opts.noExtensions = false;
-      unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget);
+      unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget, opts.forkReference, recallMessages);
       _rawPromptComplete = outputContinuation.bind(piSession, acc, () => Boolean(run.stopReason) || liveAccess.changing() || turnQueue.active()?.stopRequested || closed, _emit);
     },
   });

@@ -417,6 +417,8 @@
               forSelection: true, allowStale: true,
               localDefaults: Boolean(current.devicePreview && !current.cloudHandoff && !historyChoice),
               ...(historyLocal ? { historyChoice: selectedAtStart } : historyChoice ? { refreshManaged: true } : {}),
+              retryManagedRead: Boolean(current.ref && selectedAtStart && !current.cloudHandoff &&
+                !localChoice(current) && !vendorRef(selectedAtStart)),
               ...(flight.retryManaged ? { refreshManaged: true, recoverManagedFailure: true } : {}),
             });
             if (native) response = current.cloudHandoff ? { models: [] } : await read(readVendor());

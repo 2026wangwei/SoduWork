@@ -229,7 +229,11 @@ def _verified_cli_issue(key: str, reported: str, *, expected: str = "") -> str:
     return ""
 
 
-def _cli_command(key: str, executable: str) -> list[str]:
+class _SelectedRuntimeError(RuntimeError):
+    """A user-facing runtime issue for the selected command, before activation."""
+
+
+def _cli_command(key: str, executable: str, *, require_runtime: bool = False) -> list[str]:
     if not executable:
         return []
     prefix = list(((_PROFILES.get(key) or {}).get("argv_prefix") or (lambda: []))())
@@ -237,7 +241,9 @@ def _cli_command(key: str, executable: str) -> list[str]:
         from .acp_agents import executable_command
         try:
             command = executable_command(key, executable)
-        except RuntimeError:
+        except RuntimeError as exc:
+            if require_runtime:
+                raise _SelectedRuntimeError(str(exc)) from exc
             return []
         executable, prefix = command[0], [*command[1:], *prefix]
     return [executable, *prefix]
@@ -271,7 +277,7 @@ def _install_commands(key: str, node: str) -> _InstallCommands:
     root = Path(agent_npm_runtime.private_root(key=key))
     manifest = root.joinpath(*package.split("/"), "package.json")
     selected = _bin_of(key)
-    current = _cli_command(key, selected)
+    current = _cli_command(key, selected, require_runtime=True)
     if not current or (key == "pi" and not all(current[1:])):
         raise RuntimeError("找不到当前选中的执行程序，请检查底座路径配置。")
     if key == "pi":
@@ -1466,7 +1472,11 @@ def _run_npm(jid: str, key: str, action: str, *, publish=None, external: str = "
             publish()
 
     if publish and (verified or key == "pi"):
-        checked = _install_commands(key, env["nodePath"])
+        try:
+            checked = _install_commands(key, env["nodePath"])
+        except _SelectedRuntimeError as exc:
+            _done(jid, False, str(exc), 2)
+            return
         if key == "pi" and _pkg_version(pkg, root=agent_npm_runtime.private_root(key=key)) != version:
             _done(jid, False, "本次安装的 Pi 版本与指定版本不一致。", 2)
             return

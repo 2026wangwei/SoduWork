@@ -49,6 +49,50 @@ test('compact notes skip empty exchanges but retain explicit choices, caveats an
   assert.doesNotMatch(note, /核对了第一项|收到/);
 });
 
+test('personal context keeps subsequent corrections and literal identifiers in completed replies', t => {
+  const f = fixture(t);
+  for (const [key, goal, outcomes] of [
+    ['release', '确认版本', '新版已上线。随后因异常回滚，当前仍为旧版。'],
+    ['backup', '检查备份', '备份已完成。校验失败，备份不可用。'],
+    ['code', '检查 __init__.py', '已调整 `__init__.py` 和 foo__bar。'],
+    ['english', 'Check deployment', 'Published. Verification failed. Reverted to the previous version.'],
+  ]) {
+    const digest = sessions.digestSnapshot({ status: 'idle', messages: [
+      { role: 'user', content: goal }, { role: 'assistant', content: outcomes },
+    ] }, key, { deviceChatContext: true });
+    f.save(key, '', digest);
+    const prompt = local.context(f.options).prompt;
+    assert.ok(prompt.includes(goal));
+    assert.ok(prompt.includes(outcomes.replaceAll('`', '')), prompt);
+  }
+  f.save('long', '最初校验通过。' + '记录诊断信息。'.repeat(60) + '最终检查失败，已回滚。');
+  assert.match(f.read().editableContent, /最终检查失败，已回滚/);
+  f.save('caveat', '初步检查通过。仍缺三月数据。' + '中间过程'.repeat(50) + '。已生成草稿。');
+  assert.match(f.read().editableContent, /仍缺三月数据.*已生成草稿/);
+});
+
+test('upgrade repairs only untouched compact notes backed by the same signed session', t => {
+  const f = fixture(t), hash = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
+  const root = local.userMemoryRoot(f.app, f.owner);
+  const stateFile = path.join(root, '.personal-learning.json'), blocks = [], sources = {};
+  for (const key of ['auto', 'edited', 'unsigned', 'forgotten', 'changed']) {
+    const id = hash(key), outcomes = '备份已完成。校验失败，备份不可用。';
+    f.save(key, key === 'changed' ? '另一项工作。' : outcomes, { completed: undefined });
+    const block = '<!-- soduwork-work-memory:' + id + ' -->\n- **Build ' + key + '** · 备份已完成。\n<!-- /soduwork-work-memory -->';
+    sources[id] = { at: 42, hash: hash(block) };
+    if (key !== 'forgotten') blocks.push(key === 'edited' ? block.replace('备份已完成', '用户修改') : block);
+    if (key === 'unsigned') fs.appendFileSync(path.join(root, 'sessions', id + '.md'), 'changed');
+  }
+  fs.writeFileSync(stateFile, JSON.stringify({ version: 1, scanned: true, compacted: true, sources }));
+  fs.writeFileSync(path.join(root, 'personal.md'), ['# Notes', ...blocks].join('\n\n'));
+  const note = f.read();
+  assert.match(note.editableContent, /Build auto.*校验失败，备份不可用/);
+  assert.equal(note.editableContent.match(/校验失败/g).length, 1);
+  assert.match(note.editableContent, /用户修改/);
+  assert.doesNotMatch(note.editableContent, /forgotten|另一项工作/);
+  assert.equal(f.read().revision, note.revision);
+});
+
 test('identical short results share one note, while later changes and manual suffixes survive', t => {
   const f = fixture(t);
   const log = (key, outcomes) => f.save(key, '', { fields: { goal: '核对周报', outcomes } });

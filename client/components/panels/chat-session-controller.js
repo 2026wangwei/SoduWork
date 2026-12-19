@@ -274,7 +274,14 @@
           ctx._historyDraftModel = { chatId, epoch, owner: ownerScope, adapterId: ctx._sessionOptions.adapterId,
             selection: previewSnapshot.modelSelection };
         }
-        if (staleHistory(failure?.code))
+        if (previewSnapshot.execution?.canForkOnDevice && !previewSnapshot.cloudHandoff &&
+            ['NATIVE_HISTORY_UNAVAILABLE', 'NATIVE_HISTORY_CHANGED', 'NATIVE_HISTORY_DIVERGED',
+              'HISTORY_UNRESOLVED_TOOLS', 'HISTORY_INCOMPLETE', 'HISTORY_TOO_LARGE'].includes(failure?.code)) {
+          // Preserve the attached preview and draft. Only another explicit
+          // send may start a fresh chat after the native continuation failed.
+          ctx._snap = { ...previewSnapshot, execution: { ...previewSnapshot.execution, canContinueOnDevice: false },
+            historyRecovery: { mode: 'device-history', incomplete: true, reasonCode: 'HISTORY_INCOMPLETE', reason } };
+        } else if (staleHistory(failure?.code))
           retirePendingHistory(previewRef, api, reason, failure.code);
       } else if (chatId) {
         const previousSnapshot = ctx._snap || {};
@@ -378,6 +385,7 @@
       ctx._ref = openedRef;
       attachedRef = openedRef;
       ctx._sessionId = openedSessionId;
+      if (chatId) global.LocalChatFork?.reopen(openedSessionId, ctx);
       if (ctx._draftKey === 'new' || ctx._draftKey === 'file-input' || !ctx._draftKey) ctx._draftKey = openedSessionId;
       if (!chatId) {
         const draftIds = Array.isArray(ctx._pendingLibraryIds) ? ctx._pendingLibraryIds.slice() : [];
@@ -399,7 +407,10 @@
       // A user clicking “重新打开会话” asked to continue the transcript as an
       // ordinary chat; do not silently reactivate those bindings on this retry.
       const expectedTaskId = resumeAsOrdinary ? '' : String(ctx._sessionOptions.taskRef || '').trim();
-      const serverTaskRows = resumeAsOrdinary ? [] : (Array.isArray(got.taskBindings) ? got.taskBindings :
+      // A task badge on a shared transcript describes past work. It must not
+      // restore a cached queue or an earlier user's review when the chat opens.
+      const ordinaryHistory = resumeAsOrdinary || got.sharedOnDevice === true;
+      const serverTaskRows = ordinaryHistory ? [] : (Array.isArray(got.taskBindings) ? got.taskBindings :
         (Array.isArray(got.taskIds) ? got.taskIds.map((taskId) => ({ taskId })) :
           (got.taskId ? [{ taskId: got.taskId, title: got.taskTitle }] : [])));
       const serverTaskIds = new Set(serverTaskRows.map((row) =>
@@ -476,7 +487,7 @@
           modelProviderId: modelSelection?.providerId || modelSelection?.model?.providerId || '',
           ...(effort && ctx._sessionOptions.adapterId === 'codex' ? { reasoningEffort: effort } : {}) };
       }
-      if (resumeAsOrdinary) {
+      if (ordinaryHistory) {
         // The marker is renderer-only and must never leak into the persisted
         // goal/task session options after the ordinary archive is reopened.
         const ordinaryOptions = { ...ctx._sessionOptions };
@@ -485,6 +496,10 @@
         delete ordinaryOptions.taskRef;
         delete ordinaryOptions.taskTitle;
         delete ordinaryOptions.requireTaskBinding;
+        if (got.sharedOnDevice) {
+          for (const field of ['projectId', 'repoId', 'task', 'acceptanceSession', 'acceptanceExecutionSession',
+            'approvalId', 'acceptanceAttachmentIds', 'acceptanceMode']) delete ordinaryOptions[field];
+        }
         ctx._sessionOptions = ordinaryOptions;
       }
       ctx._wd = { dir: got.cwd || '', name: got.workspaceName || ctx._sessionOptions.workspaceLabel || '工作区' };
@@ -503,9 +518,9 @@
         ctx._bindCollaborationTask(id, label, { persist: false, passive: true,
           ...(taskPreview ? {preview:true, queueRemoved:removedIds.has(id), taskMeta:{...cached, ...row, taskId:id}} : {}) });
       });
-      const serverActive = resumeAsOrdinary ? '' : String(got.activeTaskId || expectedTaskId || got.taskId || '').trim();
+      const serverActive = ordinaryHistory ? '' : String(got.activeTaskId || expectedTaskId || got.taskId || '').trim();
       if (serverActive && ctx._collabTasks.has(serverActive)) ctx._selectCollabTask(serverActive, { keepPicker: true, preview:taskPreview });
-      const shouldRestoreCollaboration = !resumeAsOrdinary && Boolean(
+      const shouldRestoreCollaboration = !ordinaryHistory && Boolean(
         ctx._sessionOptions.taskSession || expectedTaskId || serverTaskIds.size || serverActive,
       );
       if (shouldRestoreCollaboration && !openedSnapshot.localReplica)
@@ -762,7 +777,8 @@
     const snapshot = ctx._snap;
     const reason = snapshot?.historyRecovery?.reasonCode;
     const textContinuation = global.ChatStatus?.canSendHistoryDraft?.(snapshot) === true;
-    const replicaDraft = textContinuation || snapshot?.localReplica && reason === 'NATIVE_SEGMENT_UNAVAILABLE';
+    const replicaDraft = textContinuation && (submit || reason !== 'HISTORY_TOO_LARGE') ||
+      snapshot?.localReplica && reason === 'NATIVE_SEGMENT_UNAVAILABLE';
     if (snapshot?.sessionOpenCode !== 'HISTORY_TOO_LARGE' &&
         !(snapshot?.localReplica && reason === 'HISTORY_TOO_LARGE') && !replicaDraft) return false;
     if (button?.disabled || (submit && ctx._sendState === 'sending')) return false;
@@ -779,12 +795,19 @@
     const token = submit ? ctx._beginSendState?.() : null;
     if (button) button.disabled = true;
     try {
-      const folder = ref ? await ctx._api()?.newChatWorkdir?.(ref) : null;
+      // Keep explicit workspace drafts and verified Pi references on their
+      // existing path. Other device chats only carry displayed dialogue.
+      const dialogueOnly = submit && textContinuation && !snapshot.cloudHandoff &&
+        snapshot.execution?.canForkOnDevice === true && reason !== 'HISTORY_UNRESOLVED_TOOLS';
+      const folder = ref ? await ctx._api()?.newChatWorkdir?.(ref, dialogueOnly) : null;
       if (submit ? !currentDraft() : !current()) return false;
       if ((ref || replicaDraft) && !folder?.ok) throw Error(folder?.reason || '会话已变化，请重新打开');
 
       const draft = { newSession: true, tab: 'chat' };
-      if (reason === 'HISTORY_CACHED_TASK_COPY') {
+      if (dialogueOnly) {
+        draft.historyDraftText = text;
+        if (folder.contextPrompt) draft.contextPrompts = [folder.contextPrompt];
+      } else if (reason === 'HISTORY_CACHED_TASK_COPY') {
         const continuation = folder?.continuation;
         if (!continuation?.adapterId || !continuation.contextPrompt?.trim()) throw Error('这条需求记录已变化，请重新打开会话');
         draft.historyAdapterId = continuation.adapterId;
@@ -805,7 +828,7 @@
         draft.historyDraftText = [text, lines.join('\n')].filter(Boolean).join('\n\n');
       } else if (replicaDraft) draft.historyDraftText = text;
       else if (!ref) draft.historyDraftText = '';
-      if (reason !== 'HISTORY_CACHED_TASK_COPY' && folder?.cwd) draft.cwd = folder.cwd;
+      if (!dialogueOnly && reason !== 'HISTORY_CACHED_TASK_COPY' && folder?.cwd) draft.cwd = folder.cwd;
 
       const opened = submit
         ? typeof global.submitHistoryContinuation === 'function' && await global.submitHistoryContinuation(draft, currentDraft)
@@ -1005,6 +1028,7 @@
     const accessEpoch = ctx._viewEpoch, sendScopeEpoch = ctx._draftScopeEpoch, sendOwnerScope = ctx._draftOwnerScope();
     const previousPreflight = ctx._sendPreflight;
     const ordinaryFirst = global.ChatSessionController?.ordinaryFirstSend?.(ctx, sendOptions);
+    if (ctx._sessionOptions.localForkId && !ctx._sessionId && !ordinaryFirst) return false;
     const composerPreflight = textOverride == null || ordinaryFirst ? { view: accessEpoch, scope: sendScopeEpoch, owner: sendOwnerScope } : null;
     if (composerPreflight && previousPreflight?.view === accessEpoch &&
         previousPreflight.scope === sendScopeEpoch && previousPreflight.owner === sendOwnerScope) return false;
@@ -1387,6 +1411,7 @@
         refusedBeforeOpen = admission?.row?.status === 'failed' && !admission.row.sessionId && admission.row.attemptId === attemptId;
         if (!admission?.ok) throw Error(admission?.reason || '首条消息未保存');
         saved = true;
+        if (open.localForkId) global.LocalChatFork?.finish(open.localForkId);
         if (currentSendView()) {
           composerPreflight.firstStage = 'opening';
           if (admission.attachmentWarnings?.length) global.petSay?.(admission.attachmentWarnings[0]);

@@ -111,6 +111,37 @@ class AgentPlatformInstallationTests(unittest.TestCase):
             self.assertTrue(profile["runtime_probe"]())
             self.assertEqual(run.call_count, 4)
 
+    def test_bundled_pi_keeps_timeout_reason_until_expiry_and_honors_refresh(self):
+        from app.services import agent_setup_runtime as runtime
+        cli, node = self.root / "dist" / "cli.js", self.root / "electron"
+        cli.parent.mkdir()
+        cli.touch()
+        node.touch()
+        (self.root / "package.json").write_text(
+            '{"name":"@earendil-works/pi-coding-agent","version":"1.10.0"}')
+
+        def timeout(*_args, on_timeout, **_kwargs):
+            on_timeout()
+            return ""
+
+        with (patch.dict(os.environ, SODUWORK_BUNDLED_NODE=str(node), SODUWORK_BUNDLED_PI_CLI=str(cli)),
+              patch.object(runtime.agent_version_probe, "time") as clock,
+              patch.object(runtime, "_short", side_effect=timeout) as run):
+            clock.monotonic.return_value = 0
+            issue = runtime.bundled_pi_issue(refresh=True)
+            self.assertIn("超时", issue)
+            clock.monotonic.return_value = 14
+            self.assertEqual(agent_setup.detect("pi", probes={})["runtimeIssue"], issue)
+            self.assertEqual(local_base._PROFILES["pi"]["runtime_probe"](), issue)
+            self.assertEqual(run.call_count, 1)
+            run.side_effect = ["", "1.10.0"]
+            clock.monotonic.return_value = 15
+            self.assertIn("重新安装", runtime.bundled_pi_issue())
+            self.assertIn("重新安装", runtime.bundled_pi_issue())
+            self.assertEqual(runtime.bundled_pi_issue(refresh=True), "")
+            self.assertTrue(agent_setup.detect("pi", probes={})["installed"])
+            self.assertEqual(run.call_count, 3)
+
     def test_pi_with_a_partial_desktop_bundle_uses_its_installed_runtime(self):
         entry = str(self.root / 'cli.js')
         with patch.object(local_base, '_bundled_pi_node', return_value='desktop-electron'), \

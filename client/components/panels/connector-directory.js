@@ -186,6 +186,41 @@
     };
     input.focus();
   }
+  function editName(ctx, model) {
+    const original = String(model.item.name || '').trim();
+    const layer = ctx.openModal('编辑连接名称', '',
+      '<label class="cap-field"><span>连接名称</span><input class="cap-input" data-connection-name maxlength="60" autocomplete="off"></label>' +
+      '<p role="status" data-name-error></p>',
+      '<button class="btn-mini" data-name-cancel>取消</button><button class="btn-mini primary" data-name-save>保存名称</button>');
+    layer.classList.add('cap-hub-drawer');
+    const input = layer.querySelector('[data-connection-name]');
+    const save = layer.querySelector('[data-name-save]');
+    const cancel = layer.querySelector('[data-name-cancel]');
+    const error = layer.querySelector('[data-name-error]');
+    input.value = original;
+    const live = () => ctx.isCurrent?.() !== false && !layer.hidden && layer.querySelector('[data-connection-name]') === input;
+    cancel.onclick = () => ctx.closeModal();
+    save.onclick = async () => {
+      if (!live() || save.disabled) return;
+      const name = input.value.trim();
+      if (!name || name.length > 60) { error.textContent = '连接名称不能为空，且最多 60 个字符。'; return; }
+      const current = findModel(ctx, model.key);
+      if (!current || current.kind !== 'personal' || current.item.name !== original) {
+        error.textContent = '连接列表已变化，请刷新后重试。'; return;
+      }
+      save.disabled = input.disabled = true;
+      try {
+        const result = await ctx.editorContext().api.renameMyMcpServer(current.item.id, name, original);
+        const saved = result?.personal?.find(row => row.id === current.item.id);
+        if (!result?.ok || !saved || saved.name !== name) throw Error();
+        if (ctx.isCurrent()) ctx.onNameSaved(current.item.id, saved.name);
+        if (live()) ctx.closeModal();
+      } catch {
+        if (live()) { error.textContent = '名称未保存，请刷新连接列表后重试。'; save.disabled = input.disabled = false; }
+      }
+    };
+    input.focus(); input.select();
+  }
   function menu(label='更多操作') {
     const el=text('details','connector-row-menu');const summary=text('summary');summary.setAttribute('aria-label',label);summary.append(global.SoduWorkMcpManagement.moreIcon());
     const body=text('div','connector-menu-body');el.append(summary,body);
@@ -233,6 +268,7 @@
       const native = model.kind === 'native';
       const personal = model.kind === 'personal' && !model.item.builtIn && model.item.canEdit !== false;
       if(editable) action('编辑标签', now=>editTags(ctx,now)).dataset.editConnectionTags=model.key;
+      if(personal) action('编辑名称', now=>editName(ctx,now)).dataset.editConnectionName=model.key;
       const system = model.kind === 'personal' && tags()?.isSystem(model.item.templateKey);
       if(guided() && (managed(model.item) || personal || system || native && global.soduWorkAPI?.platformConnections?.create))
         action(system ? '新增连接' : '连接其他账号', now=>{

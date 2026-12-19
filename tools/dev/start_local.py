@@ -596,6 +596,11 @@ def launch_desktop(state: Path, client: Path, env: dict, base: str, output, *,
         legacy = state / 'home/.codex'
         desktop_env['CODEX_HOME'] = str(legacy if (legacy / 'auth.json').is_file() else Path.home() / '.codex')
     # Explicit diagnostic output is desktop-only; do not broaden the Hub environment allowlist.
+    if os.environ.get('SODUWORK_LOCAL_FORK') == '1':
+        for key in ('SODUWORK_LOCAL_FORK', 'SODUWORK_FORK_SHARED', 'SODUWORK_FORK_WORKTREE',
+                    'SODUWORK_FORK_MEMORY', 'SODUWORK_FORK_RECALL'):
+            if os.environ.get(key) == '1':
+                desktop_env[key] = '1'
     if os.environ.get('SODUWORK_REQUIREMENT_DIAGNOSTICS_DIR'):
         desktop_env['SODUWORK_REQUIREMENT_DIAGNOSTICS_DIR'] = os.environ['SODUWORK_REQUIREMENT_DIAGNOSTICS_DIR']
     if sys.platform == 'win32':

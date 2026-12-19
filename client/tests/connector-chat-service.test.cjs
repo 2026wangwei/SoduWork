@@ -289,6 +289,27 @@ test('only explicit write consent grants a write tool and it cannot widen the au
   await assert.rejects(mysql.probe({ MYSQL_HOST: 'localhost', MYSQL_PORT: '99999' }), { field: 'MYSQL_PORT' });
 });
 
+test('database write setup hides resource lists and offers an explicit all-resource grant', async () => {
+  const f = databaseGuide();
+  await f.start('连接 MySQL');
+  await f.choose('write');
+  const scopeKeys = ['MYSQL_INSERT_TABLES', 'DATA_WRITE_SCOPE', 'SCHEMA_WRITE_SCOPE'];
+  assert.deepEqual(Array.from(f.prompt.fields, field => field.key),
+    ['MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_DATABASE', 'MYSQL_USER']);
+  assert.equal(scopeKeys.some(key => f.prompt.fields.some(field => field.key === key)), false);
+  await f.submit({ MYSQL_HOST: 'db.example.invalid', MYSQL_DATABASE: 'orders', MYSQL_USER: 'writer' });
+  assert.deepEqual([...f.prompt.ids], ['all-resources', 'limited-resources']);
+  await f.choose('all-resources');
+  await f.choose('tls-off');
+  const saved = await f.save();
+  assert.equal(saved.env.ALLOW_WRITES, 'true');
+  assert.equal(saved.env.MYSQL_INSERT_TABLES, '*');
+  assert.equal(saved.env.DATA_WRITE_SCOPE, '*');
+  assert.equal(saved.env.SCHEMA_WRITE_SCOPE, '*');
+  assert.ok(saved.enabledTools.includes('database_change'));
+  assert.ok(saved.enabledTools.includes('insert_row'));
+});
+
 test('existing connections are selected by target and scope, never overwritten or silently enabled', async () => {
   const f = fixture();
   const row = { name: 'Gmail', templateKey: 'connector-gmail', enabled: true, id: 'personal', env: { ALLOW_WRITES: 'false' } };
