@@ -9,7 +9,7 @@ from .connector_database_extra import (
     InputError,
     _identifier,
     _sqlite_connection,
-    _write_scope,
+    write_scope,
 )
 from .connector_insert_schema import INSERT_LIST, insert_tables
 
@@ -30,17 +30,18 @@ TYPES = {
 
 def _insert_scope(kind, env):
     field = {"redis": "REDIS_INSERT_PREFIXES", "mongodb": "MONGO_INSERT_COLLECTIONS"}.get(kind)
-    return _write_scope(field, env) if field else set()
+    return write_scope(kind, field, env) if field else set()
 
 
 def enabled(kind, env):
-    return kind in TARGET and bool(_write_scope(DATA, env) or _write_scope(STRUCTURE, env) or _insert_scope(kind, env))
+    return kind in TARGET and bool(write_scope(kind, DATA, env) or write_scope(kind, STRUCTURE, env)
+                                  or _insert_scope(kind, env))
 
 
 def advertised(kind, env, operations):
     """Only advertise actions with an active grant. Never publish private target lists."""
-    data = bool(_write_scope(DATA, env))
-    structure = bool(_write_scope(STRUCTURE, env))
+    data = bool(write_scope(kind, DATA, env))
+    structure = bool(write_scope(kind, STRUCTURE, env))
     insert = data or bool(_insert_scope(kind, env)) or bool(insert_tables(kind, env))
     allowed = {"insert": insert, "update": data, "delete": data}
     return [op for op in operations if allowed.get(op, structure)]
@@ -100,15 +101,17 @@ def authorize(kind, env, args):
     if kind == "sqlite" and target.lower().startswith("sqlite_"):
         raise InputError("不能修改系统表")
     data = op in ("insert", "update", "delete")
-    scope = _write_scope(DATA if data else STRUCTURE, env)
-    if kind == "postgres":
+    scope = write_scope(kind, DATA if data else STRUCTURE, env)
+    if kind == "postgres" and "*" not in scope:
         scope = {s if "." in s else "public." + s for s in scope}
+    if kind == "postgres":
         target = schema + "." + target
     if op == "insert":
         scope |= _insert_scope(kind, env)
     if op == "insert" and kind in INSERT_LIST:
         scope |= insert_tables(kind, env)
-    if not (target.startswith(tuple(scope)) if kind == "redis" else target in scope):
+    allowed = "*" in scope or (target.startswith(tuple(scope)) if kind == "redis" else target in scope)
+    if not allowed:
         raise InputError("目标不在本次操作的授权范围内，请核对记录和结构权限")
     required = {"operation", key}
     if "schema" in args and kind == "postgres":

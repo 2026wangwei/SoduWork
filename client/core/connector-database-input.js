@@ -136,12 +136,14 @@
     const selected = String(templateKey || '').replace(/^connector-/, '');
     let provider = selected;
     let tags = [];
+    const compactPattern = /^([\w.-]+):(?!\/\/)([^\s\r\n]+)@([a-zA-Z0-9_.-]+|\[::1\])(?::(\d+))?(?:\/([\w.-]+))?$/;
     if (command) {
       provider = tagsApi.service(command[1] || command[2]);
       if (!names[provider] || selected && selected !== provider) return;
       lines.shift();
       const suffix = command[3].trim();
       if (/^(?:jdbc:)?[a-z][\w.+-]*:\/\//i.test(suffix)) lines.unshift(suffix);
+      else if (compactPattern.test(suffix)) lines.unshift(suffix);
       else if (suffix) {
         tags = tagsApi.safe(tagsApi.hashtags(suffix));
         if (tagsApi.format(tags) !== suffix) return;
@@ -154,6 +156,19 @@
       if (secret) {
         if (password) return;
         password = secret[1];
+        continue;
+      }
+      // Accept the compact user:password@host:port form used by common
+      // database consoles, while keeping the password in the one-time local
+      // callback instead of reconstructing it in a public connection string.
+      const compact = compactPattern.exec(line);
+      if (compact) {
+        if (password || address || fields.size) return;
+        password = compact[2];
+        fields.set('user', compact[1]);
+        fields.set('host', compact[3] === '[::1]' ? '::1' : compact[3]);
+        if (compact[4]) fields.set('port', compact[4]);
+        if (compact[5]) fields.set('database', compact[5]);
         continue;
       }
       const url = /^(?:url\s*[:：=]\s*|(?:连接|接入|连上|connect(?: to)?)\s+)?((?:jdbc:)?[a-z][\w.+-]*:\/\/)([^\s?#]+)(?:\?([^\s#]+))?$/i.exec(line);

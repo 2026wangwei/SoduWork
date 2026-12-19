@@ -236,7 +236,9 @@
       }
       next.addEventListener('click', complete);
       for (const field of fields) {
-        const label = node('label', '', t(field.label) + (!field.required && !field.default ? t('（可选）') : ''));
+        const labelText = t(field.label);
+        const alreadyOptional = /(?:（|\()可选(?:[，,][^）)]*)?(?:）|\))|\boptional\b/i.test(labelText);
+        const label = node('label', '', labelText + (!field.required && !field.default && !alreadyOptional ? t('（可选）') : ''));
         const bool = field.type === 'boolean' && !field.secret;
         const input = node(bool ? 'select' : 'input', 'connector-field');
         if (bool) {

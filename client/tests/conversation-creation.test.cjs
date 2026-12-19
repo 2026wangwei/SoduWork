@@ -207,6 +207,12 @@ test('a private database paste projects only the provider and explicit header ta
     ['mongodb', 'mongodb+srv://fixture_user:test%2Fonly@db.invalid/fixture_db?authSource=admin',
       '连接「MongoDB」', 'test/only'],
     ['redis', 'redis://:test%26only@db.invalid:6379/0', '连接「Redis」', 'test&only'],
+    ['postgres', '连接「PostgreSQL」\ntaihang:fixture-pass@db.invalid:5432',
+      '连接「PostgreSQL」', 'fixture-pass'],
+    ['postgres', '连接「PostgreSQL」\ntaihang:fixture@pass@db.invalid:5432',
+      '连接「PostgreSQL」', 'fixture@pass'],
+    ['postgres', '连接「PostgreSQL」 taihang:fixture@pass@db.invalid:5432/fixture_db',
+      '连接「PostgreSQL」', 'fixture@pass'],
     ['mysql', '连接 mysql://fixture_user:test%23only@db.invalid/fixture_db', '连接「MySQL」', 'test#only'],
     ['redis', '连接「Redis」\nlocalhost:6379\npassword: example', '连接「Redis」', 'example'],
   ]) {
@@ -293,6 +299,7 @@ test('ambiguous password fields cannot become message text, public tags or persi
   const drafts = window.ChatDraftRecovery.create({
     _sessionId: 'live', _conversationDrafts: new Map(), _draftStorageKey: 'drafts',
   });
+  assert.equal(credentials.sensitiveSubmission('taihang:fixture-pass@db.invalid:5432'), true);
   drafts._rememberConversationText('ordinary', 'ordinary draft');
   f.api.start(f.ctx, 'connector');
   for (const raw of [
