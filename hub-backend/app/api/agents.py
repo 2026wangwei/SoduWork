@@ -173,7 +173,7 @@ async def _machines(session: AsyncSession, client: Client, has_model: bool,
             data = await _runner_call(r, "agent.setup", {"hasModel": has_model or local_available})
         except Exception as e:  # noqa: BLE001  A failed probe must not hide other machines.
             detail = e.detail if isinstance(e, HTTPException) else None
-            structured = detail if isinstance(detail, dict) else {}
+            structured: dict[str, object] = detail if isinstance(detail, dict) else {}
             reason = str(structured.get("message") or (detail if isinstance(detail, str) else "这台执行机没有应答（%s）" % type(e).__name__))
             out.append({"runnerId": r.id, "machineKey": mkey,
                         "scope": scope_for(client, r),
