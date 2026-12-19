@@ -241,9 +241,14 @@
     const source = node.getAttribute('data-i18n') || '内容由 AI 生成，请核实重要信息';
     node.textContent = global.SoduWorkI18n?.translateText?.(source) || source;
   }
-  function _bindDisclaimerLocale(root) {
+  function _bindComposerLocale(root) {
     if (!root || root.dataset.disclaimerLocaleBound === 'true') return;
-    const refresh = () => _refreshDisclaimer(root);
+    const refresh = () => {
+      _refreshDisclaimer(root);
+      const input = root.querySelector('#nchatInput');
+      const source = input?.dataset?.placeholderSource;
+      if (source) input.placeholder = global.SoduWorkI18n?.translateText?.(source) || source;
+    };
     root.dataset.disclaimerLocaleBound = 'true';
     global.addEventListener('soduwork-locale-change', refresh);
     refresh();
@@ -256,7 +261,7 @@ function _mount() {
     const host = document.getElementById('cpChat');
     if (!host) return null;
     let el = host.querySelector('.nchat');
-    if (el) { ctx._ensureCollabView(el); _bindDisclaimerLocale(el); return el; }
+    if (el) { ctx._ensureCollabView(el); _bindComposerLocale(el); return el; }
     host.innerHTML =
       '<div class="nchat">' +
         '<div class="nchat-stage"><div class="nchat-main">' +
@@ -320,7 +325,7 @@ function _mount() {
       dock.insertBefore(rail, dock.firstChild);
     }
     el = host.querySelector('.nchat');
-    _bindDisclaimerLocale(el);
+    _bindComposerLocale(el);
     ctx._ensureCollabView(el);
     // Binding annotations emits input synchronously; seed the saved draft first.
     el.querySelector('#nchatInput').value = ctx._conversationDraftText();

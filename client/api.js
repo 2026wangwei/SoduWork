@@ -1026,7 +1026,10 @@
         if (result.status !== 401) handleAuthError(error, auth);
         throw error;
       }
-      throw Object.assign(new Error(result?.reason || '同步暂时不可用'), {status: result?.status, code: result?.code, connectivityHandled: true});
+      throw Object.assign(new Error(result?.reason || '同步暂时不可用'), {
+        status: result?.status, code: result?.code, connectivityHandled: true,
+        networkFailure: result?.networkFailure === true || result?.online === false,
+      });
     }
     return result.value;
   }
@@ -1866,12 +1869,25 @@
       var readLocalSources = Boolean(localCatalog || localDefaults);
       localCatalog = localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} };
       var r, managedCatalogUnavailable = false;
+      let recoverRead = options?.refreshManaged && options?.recoverManagedFailure;
       try {
         if (!sameDomainScope(scope)) throw staleTaskScope();
         // A saved choice can outlive a push snapshot. Verify its availability
         // against the current account before displaying it as removed.
-        r = options?.refreshManaged ? await jfetch('/my-models', { cache: 'no-store' })
-        : await domainRead('models', '/my-models', options?.fresh === true);
+        try {
+          r = options?.refreshManaged ? await jfetch('/my-models', { cache: 'no-store' })
+            : await domainRead('models', '/my-models', options?.fresh === true);
+        } catch (error) {
+          // A cached transport failure can outlive a brief Hub outage. Only
+          // retry a read, never model selection or the user's submission.
+          const transient = [408, 502, 503, 504].includes(error?.status) ||
+            error?.networkFailure === true && !error.status;
+          if (!forSelection || !options?.retryManagedRead || options.refreshManaged ||
+              !transient || modelReadBoundaryError(error)) throw error;
+          assertModelScope();
+          r = await jfetch('/my-models', { cache: 'no-store' });
+          recoverRead = true;
+        }
         if (r?.ok === false) throw new Error('Hub 模型目录暂时无法读取');
         if (!validModelCatalog(r) || !Array.isArray(r.usable)) throw invalidManagedModelCatalog();
       }
@@ -1883,7 +1899,7 @@
         r = { providers: [], usable: [], myModels: [], mediaUsable: {}, defaultModels: {} };
       }
       if (forSelection || options?.refreshManaged || readLocalSources) assertModelScope();
-      if (options?.refreshManaged && options?.recoverManagedFailure && !managedCatalogUnavailable &&
+      if (recoverRead && !managedCatalogUnavailable &&
           global.soduWorkAPI?.clientDomainRecoverModels) {
         try { await global.soduWorkAPI.clientDomainRecoverModels(scope); }
         catch (_) { /* A validated directory is usable even if clearing the prior backoff fails. */ }
