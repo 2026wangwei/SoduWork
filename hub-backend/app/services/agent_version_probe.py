@@ -79,10 +79,12 @@ def probe_result(executable: str, args: list[str], *, run: Callable[..., ProbeRe
             return cached[1]
         _values.pop(key, None)
         future = _pending.get(key)
-        owner = future is None
-        if owner:
+        if future is None:
             future = Future()
             _pending[key] = future
+            owner = True
+        else:
+            owner = False
     if not owner:
         return future.result()
 
