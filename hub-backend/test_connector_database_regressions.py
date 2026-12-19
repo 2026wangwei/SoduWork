@@ -103,6 +103,30 @@ class DatabaseReadScope(unittest.TestCase):
 
 
 class DatabaseRegressions(unittest.TestCase):
+    def test_explicit_wildcard_scope_grants_all_database_write_operations(self):
+        import copy
+        from app.services import conversation_reads
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "all-writes.db"
+            with closing(sqlite3.connect(file)) as connection:
+                connection.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, label TEXT)")
+            writer = spec("sqlite", SQLITE_PATH=str(file), ALLOW_WRITES="true",
+                          SQLITE_INSERT_TABLES="*", DATA_WRITE_SCOPE="*", SCHEMA_WRITE_SCOPE="*")
+            writer.update(templateKey="connector-sqlite", type="stdio", enabled=True)
+            base_names = {item["name"] for item in json.loads(db.execute(writer, "list"))["tools"]}
+            self.assertIn("insert_row", base_names)
+            preview = copy.deepcopy(writer)
+            conversation_reads.restrict(preview, writer, "database_change")
+            preview["_databaseApproved"] = True
+            names = {item["name"] for item in json.loads(db.execute(preview, "list"))["tools"]}
+            self.assertIn("database_change", names)
+            result(writer, "insert_row", {"table": "orders", "values": {"label": "first"}})
+            result(preview, "database_change", {"operation": "update", "table": "orders",
+                                                "where": {"id": 1}, "values": {"label": "updated"}})
+            result(preview, "database_change", {"operation": "create_table", "table": "scratch",
+                                                "columns": {"id": "integer"}, "primary_key": "id"})
+            self.assertEqual(result(preview, "read_rows", {"table": "orders"})["rows"], [[1, "updated"]])
+
     def test_sqlite_table_listing_preserves_names_without_the_reserved_underscore(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "catalog.db"

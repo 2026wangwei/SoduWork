@@ -37,7 +37,7 @@
       "label": "仅新增的表（可选）",
       "secret": false,
       "required": false,
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62})*$",
+      "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62})*)$",
       "example": "city, product"
     },
     {
@@ -61,7 +61,7 @@
       "label": "允许增删改记录的表（可选，逗号分隔）",
       "secret": false,
       "required": false,
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63}$",
+      "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
       "example": "orders,products"
     },
     {
@@ -69,7 +69,7 @@
       "label": "允许创建、修改和删除的表（可选，逗号分隔）",
       "secret": false,
       "required": false,
-      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63}$",
+      "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
       "example": "orders,products"
     }
   ],

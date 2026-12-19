@@ -167,6 +167,23 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cleared.status_code, 200)
         self.assertEqual((await self.stored())[0][0]["tags"], [])
 
+    async def test_name_patch_preserves_private_configuration_and_rejects_stale_or_duplicate_names(self):
+        await self.seed([row(headers={"Authorization": "Bearer private-name-secret"}), row("other")])
+        response = await self.req("PATCH", "/mcp-servers/one/name",
+                                  json={"name": "Orders production", "originalName": "one"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("private-name-secret", response.text)
+        stored, selected = await self.stored()
+        self.assertEqual(stored[0]["name"], "Orders production")
+        self.assertEqual(stored[0]["headers"], {"Authorization": "Bearer private-name-secret"})
+        self.assertEqual(selected, ["unrelated-company"])
+        for payload, code in (({"name": "other", "originalName": "Orders production"}, 409),
+                              ({"name": "stale", "originalName": "one"}, 409),
+                              ({"name": "", "originalName": "Orders production"}, 400),
+                              ({"name": "new", "originalName": "Orders production", "env": {}}, 400)):
+            failed = await self.req("PATCH", "/mcp-servers/one/name", json=payload)
+            self.assertEqual(failed.status_code, code, failed.text)
+
     async def test_tags_reject_stale_edits_cross_device_writes_and_unrelated_fields(self):
         await self.seed([row(tags=["old"])])
         for who, payload, code in (("bob", {"tags": ["foreign"]}, 404),

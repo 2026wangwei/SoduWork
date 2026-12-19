@@ -111,18 +111,23 @@ def _write_scope(key, values):
     return {item.strip() for item in values.get(key, "").split(",") if item.strip()}
 
 
+def write_scope(kind, key, values):
+    """Return the explicitly configured resource scope."""
+    return _write_scope(key, values)
+
+
 def _redis_scope(values):
-    return _write_scope("REDIS_INSERT_PREFIXES", values)
+    return write_scope("redis", "REDIS_INSERT_PREFIXES", values)
 
 
 def _mongo_scope(values):
-    return _write_scope("MONGO_INSERT_COLLECTIONS", values)
+    return write_scope("mongodb", "MONGO_INSERT_COLLECTIONS", values)
 
 
 def _validate_redis(values):
     _number(int(values["REDIS_PORT"]), 1, 65535)
-    for item in _redis_scope(values):
-        if len(item) > 256 or any(char in item for char in "*?[]"):
+    for item in _write_scope("REDIS_INSERT_PREFIXES", values):
+        if item != "*" and (len(item) > 256 or any(char in item for char in "*?[]")):
             raise InputError("可新增的键前缀请填写字面前缀，例如 handoff:")
     _number(int(values["REDIS_DB"]), 0, 15)
     if values["REDIS_USER"] and not values["REDIS_PASSWORD"]:
@@ -131,8 +136,9 @@ def _validate_redis(values):
 
 def _validate_mongo(values):
     _number(int(values["MONGO_PORT"]), 1, 65535)
-    for item in _mongo_scope(values):
-        _identifier(item)
+    for item in _write_scope("MONGO_INSERT_COLLECTIONS", values):
+        if item != "*":
+            _identifier(item)
     if bool(values["MONGO_USER"]) != bool(values["MONGO_PASSWORD"]):
         raise InputError("MongoDB 用户名和密码需要同时配置")
     if values["MONGO_SRV"] == "true" and (values["MONGO_HOST"].lower() in LOCAL_HOSTS
@@ -298,7 +304,8 @@ def _redis_connection(values, timeout):
 
 
 def _redis(values, name, args, timeout):
-    if name == "create_text" and not args["key"].startswith(tuple(_redis_scope(values))):
+    scope = _redis_scope(values)
+    if name == "create_text" and "*" not in scope and not args["key"].startswith(tuple(scope)):
         raise InputError("此连接未授权向该键前缀新增文本")
     with _redis_connection(values, timeout) as conn:
         if name == "create_text":
@@ -398,7 +405,8 @@ def _mongo_connection(values, timeout):
 
 def _mongo(values, name, args, timeout):
     from bson import ObjectId, json_util
-    if name == "insert_document" and args["collection"] not in _mongo_scope(values):
+    scope = _mongo_scope(values)
+    if name == "insert_document" and "*" not in scope and args["collection"] not in scope:
         raise InputError("此连接未授权向该集合新增文档")
     with _mongo_connection(values, timeout) as client:
         db = client[values["MONGO_DATABASE"]]

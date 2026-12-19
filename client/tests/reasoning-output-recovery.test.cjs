@@ -92,6 +92,40 @@ async function nativeFixture(t, opts = {}, thinkingLevel = 'medium') {
   await f.open({ thinkingLevel });
   return f;
 }
+for (const withTool of [false, true]) {
+  test('native Pi pauses on an empty final reply' + (withTool ? ' after a tool' : ' with billed tokens'), { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t);
+    f.reply((body, count) => withTool && count === 1
+      ? { tool: 'web_search', args: { query: 'once-before-empty' } }
+      : { text: withTool ? '' : '  ' });
+    const first = f.handle.submit('Check the isolated fixture.');
+    const result = await first.completion;
+    assert.equal(resultState(result), 'failed');
+    assert.equal(result.failureKind, 'output-incomplete');
+    assert.equal(f.handle.snapshot().completion.incompleteReason, 'missing-answer');
+    assert.equal(f.requests.length, withTool ? 2 : 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.handle.snapshot().execution.modelRecovery.id, first.queueId);
+    f.reply(() => ({ text: 'Finished from the previous checkpoint.' }));
+    assert.equal(resultState(await f.handle.submit('Continue.').completion), 'completed');
+    assert.equal(f.requests.length, withTool ? 3 : 2);
+    if (withTool) {
+      assert.ok(f.requests.at(-1).messages.some(row => row.role === 'tool'));
+      assert.equal(fs.readFileSync(f.executed, 'utf8'), 'once-before-empty\n');
+    }
+  });
+}
+
+test('an empty terminal payload preserves text already delivered for the same message', () => {
+  const acc = stream.create();
+  acc.push({ type: 'agent_start' });
+  acc.push({ type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex: 0, content: 'Already delivered.' } });
+  acc.push({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: '  ' } });
+  acc.push({ type: 'agent_settled' });
+  assert.equal(acc.status(), 'idle');
+  assert.equal(continuation.lastAssistantText(acc), 'Already delivered.');
+});
+
 function reasoningLength(response, outputTokens) {
   response.writeHead(200, { 'content-type': 'text/event-stream' });
   for (const [delta, finish_reason] of [[{ role: 'assistant', reasoning_content: 'Preserved reasoning checkpoint.' }, null], [{}, 'length']]) {

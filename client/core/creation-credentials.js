@@ -8,6 +8,9 @@
   const passwordField = /^(?:(?:[\w-]+[_-])?(?:pgpassword|password|passwd|pass|pwd)\b|密码|口令)/i;
   const setupContext = /连接|接入|连上|授权|配置|插件|技能|\b(?:connect|connector|jdbc|mcp|plugin|skill)\b/i;
   const databaseAddress = /\b(?:jdbc:[a-z][\w.+-]{0,63}:(?:\/\/)?|[a-z][\w.+-]{0,63}:\/\/)([^\s<>`，。！？、]+)/gi;
+  // Some database consoles copy credentials as user:password@host:port
+  // without a URI scheme. Treat that form as private only in setup context.
+  const compactDatabaseCredential = /\b[\w.-]+:(?!\/\/)[^\s\r\n]+@[a-zA-Z0-9_.-]+(?::\d{1,5})?(?:\/[\w.-]+)?(?=$|[\s,，。；;！!])/;
   const databaseSecret = /^(?:pass(?:word[123]?|wd)?|pwd|(?:ssl|sslkey|keystore|truststore)password|(?:(?:access|auth|refresh|id)[_-]?)?token|(?:api|private)[_-]?key|(?:client[_-]?)?secret|authorization)=./is;
   // Decode ASCII option names and delimiters even if another escape is malformed.
   const unescapeAscii = text => text.replace(/%([0-7][\da-f])/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
@@ -62,6 +65,7 @@
   function detect(value, ordinary, html = false) {
     if (typeof value !== 'string' || !value) return false;
     if (credential.test(value) || /\b(?:ya29\.[\w.-]{16,}|GOCSPX-[\w-]{16,}|xox[baprs]-[\w-]{12,})/.test(value)) return true;
+    if (setupContext.test(value) && compactDatabaseCredential.test(value)) return true;
     let blocked = false;
     const prose = value.replace(databaseAddress, (uri, address) => {
       if (hasDatabaseCredential(address)) blocked = true;
@@ -100,7 +104,8 @@
   // A password on its own line is private even if it looks like a placeholder
   // or starts with punctuation. Apply this to drafts as well as to sends.
   const sensitiveSubmission = value => detect(value, true) || typeof value === 'string' &&
-    /^[^\S\r\n]*(?:password|passwd|pwd|密码)[^\S\r\n]*[:=：][^\S\r\n]*\S/im.test(value);
+    (compactDatabaseCredential.test(value) ||
+      /^[^\S\r\n]*(?:password|passwd|pwd|密码)[^\S\r\n]*[:=：][^\S\r\n]*\S/im.test(value));
   function sensitiveFile(name) {
     return /(?:^|[\\/])(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.pgpass|id_(?:rsa|ed25519|ecdsa)|credentials\.json|[^\\/]+\.(?:pem|p12|pfx|key))$/i.test(String(name || ''));
   }
