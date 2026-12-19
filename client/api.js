@@ -4040,21 +4040,23 @@
       try {
         var patch = Object.assign({}, cfg);
         var initial = activeConfigSnapshot(scope);
+        var supportedKeys = initial?.keys;
         if (!initial) {
           var snapshot = await jfetch('/config?withRevision=true', { taskScope });
           if (!sameDomainScope(scope)) return false;
-          // Without an editing base, only a new or unchanged field can be written unconditionally.
-          if (Array.isArray(snapshot?._configKeys)) {
-            for (var key of Object.keys(patch)) if (!snapshot._configKeys.includes(key)) delete patch[key];
-          }
+          supportedKeys = snapshot?._configKeys;
         }
-        if (initial) {
-          for (var key of Object.keys(patch)) {
-            if ((Array.isArray(initial.keys) && !initial.keys.includes(key)) ||
-                JSON.stringify(patch[key]) === JSON.stringify(initial.cfg[key])) delete patch[key];
-          }
-          patch._configRevision = initial.revision;
+        // Pre-discovery Hubs may reject unknown fields. Keep the companion
+        // locally unless this Hub advertises the independent preference.
+        if (!Array.isArray(supportedKeys)) {
+          delete patch.petStyleId;
+          delete patch.petBehavior;
         }
+        for (var key of Object.keys(patch)) {
+          if ((Array.isArray(supportedKeys) && !supportedKeys.includes(key)) ||
+              (initial && JSON.stringify(patch[key]) === JSON.stringify(initial.cfg[key]))) delete patch[key];
+        }
+        if (initial) patch._configRevision = initial.revision;
         var saved = await jfetch('/config?withRevision=true', { method: 'PUT', taskScope, body: JSON.stringify(patch) });
         configWriteGeneration++;
         rememberConfig(scope, saved, Object.assign({}, cfg));

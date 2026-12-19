@@ -572,7 +572,7 @@ function _trayMenu() {
       label: _nativeText('桌面显示'),
       submenu: [
         { label: _nativeText('快捷竖条'), type: 'checkbox', checked: f.dock, click: flip('dock') },
-        { label: _nativeText('桌面小球'), type: 'checkbox', checked: f.pet, click: flip('pet') },
+        { label: _nativeText('桌面伙伴'), type: 'checkbox', checked: f.pet, click: flip('pet') },
         { type: 'separator' },
         { label: _nativeText('托盘图标（这一个）'), type: 'checkbox', checked: f.tray, click: flip('tray') },
         { label: _nativeText('　└ 关掉后从主窗口的「我的 → 设置」里找回来'), enabled: false },

@@ -132,6 +132,7 @@
     library: ['资料库', '保存和整理个人笔记、图片与文档'],
     usage: ['我的用量', '查看个人 AI 消耗、工作场景与 Agent 分布'],
     notices: ['通知', '回看需求与审批提醒'], skin: ['外观', '选择皮肤与界面风格'],
+    companions: ['桌面伙伴', '选择悬浮球或动态助手'],
     account: ['个人信息', '管理个人资料、账号安全与登录设备', '个人信息'],
     settings: ['设置', '管理客户端与工作目录'], shortcuts: ['快捷键', '编辑高频动作的按键组合'], detail: ['需求详情', '查看完整过程、证据与下一步'],
     archive: ['归档会话', '查看、恢复或彻底删除归档的会话和项目'],
@@ -159,7 +160,7 @@
     ['个人账户', ['account', 'usage'], 'personalAccount'],
     ['AI 与执行', ['models', 'agents', 'cloud', 'codeacct'], 'aiExecution'],
     ['记忆与数据', ['memory', 'archive'], 'memoryData'],
-    ['偏好设置', ['settings', 'skin', 'shortcuts'], 'settingsPreferences'],
+    ['偏好设置', ['settings', 'skin', 'companions', 'shortcuts'], 'settingsPreferences'],
   ];
   const SETTINGS_KEYS = new Set(SETTINGS_GROUPS.reduce((a, g) => a.concat(g[1]), []));
   /* Primary destinations stay in one predictable order. Keep the rail flat so
@@ -239,6 +240,11 @@
       '<circle cx="12" cy="12" r="5"/>' +
       '<path d="M12 7a5 5 0 0 1 0 10Z" stroke="none" fill="var(--nav-detail)" opacity=".7"/>' +
       '<path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"/>'
+    ),
+    companions: navArt('companions',
+      '<rect x="4.5" y="6.5" width="15" height="13" rx="5"/>' +
+      '<path d="M12 3v3.5M2 11v3m20-3v3"/>' +
+      '<path d="M9 11v2m6-2v2m-4.5 3q1.5 1 3 0" stroke="var(--nav-detail)" stroke-width="1.8"/>'
     ),
     shortcuts: navArt('shortcuts',
       '<path fill="none" stroke-width="1.65" d="M8.75 8.75H6a2.75 2.75 0 1 1 2.75-2.75v12A2.75 2.75 0 1 1 6 15.25h12A2.75 2.75 0 1 1 15.25 18V6A2.75 2.75 0 1 1 18 8.75Z"/>'
