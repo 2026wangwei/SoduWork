@@ -464,3 +464,27 @@ test('quota domain wake-ups preserve renderer account boundaries and carry no qu
   assert.deepEqual(Object.keys(events[0].detail), ['domain']);
   assert.equal(events[0].detail.domain, 'quota');
 });
+
+test('a live chat bypasses a transient domain failure once without replaying authentication or catalog errors', async () => {
+  for (const [failure, transient] of [
+    [{ status: 503 }, true], [{ online: false }, true], [{ networkFailure: true }, true],
+    [{ status: 401 }, false], [{ status: 403 }, false], [{ status: 429 }, false], [{ status: 400 }, false],
+    [{ code: 'MODEL_CATALOG_INVALID' }, false], [{}, false],
+  ]) {
+    let recovered = 0;
+    const f = await fixture({ clientDomainRead: async () => ({ ok: false, ...failure, body: { detail: 'Unavailable' } }),
+      clientDomainRecoverModels: async () => { recovered++; } });
+    const pending = f.api.myModels({ forSelection: true, retryManagedRead: true });
+    if (transient) {
+      assert.equal((await pending).managedCatalogUnavailable, false);
+      assert.equal(f.requests.length, 1);
+      assert.equal(f.requests[0].options.cache, 'no-store');
+      assert.ok(f.requests[0].url.endsWith('/my-models'));
+      assert.equal(recovered, 1);
+    } else {
+      await assert.rejects(pending);
+      assert.equal(f.requests.filter(row => row.url.endsWith('/my-models')).length, 0);
+      assert.equal(recovered, 0);
+    }
+  }
+});

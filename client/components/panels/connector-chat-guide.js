@@ -461,7 +461,7 @@
     function changeTls(done = confirmTest) {
       return setTls ? [action('change-tls', '修改 TLS', () => chooseTls(done))] : [];
     }
-    function collect() {
+    function collect(showScopes = false) {
       const { setup } = plan;
       const { tls, host, port, user, authDb, srv } = setup;
       const portField = plan.fields.find(item => item.key === port);
@@ -470,7 +470,7 @@
         const key = item.key;
         if (item.secret || tls && (key === tls.local || tls.mode !== 'scheme' && key === tls.key)) return false;
         if (plan.database && ['VERIFY_TABLE', 'READ_TABLES'].includes(key)) return false;
-        if (supplied && values[key]) return false;
+        if ((supplied || showScopes) && values[key]) return false;
         if (supplied && input.uri && key === port && item.default && !Object.hasOwn(input.values, key)) {
           values[key] = item.default;
           return false;
@@ -480,6 +480,9 @@
             /^(?:localhost|[0-9.]+|::1)$/i.test(values[host]))) return false;
         return true;
       });
+      const scopedField = field => /(?:_WRITE_SCOPE$|_INSERT_(?:TABLES|COLLECTIONS|PREFIXES)$)/.test(field.key);
+      const scopedFields = fields.filter(scopedField);
+      const visibleFields = showScopes ? fields : fields.filter(field => !scopedField(field));
       function proceed() {
         setTls = transport(plan, values);
         return setTls ? chooseTls(authentication) : authentication();
@@ -513,7 +516,7 @@
             filled[port] = pair[2];
           }
         }
-        for (const field of fields) {
+        for (const field of visibleFields) {
           const key = field.key;
           const raw = data[key] || field.default || '';
           if (key !== host && filled[key] && raw && raw !== field.default && raw !== filled[key])
@@ -523,20 +526,29 @@
             key === host ? '请检查主机地址，连接串中不能包含密码。' : invalid } };
           filled[key] = value;
         }
-        const scopes = fields.filter(field => /_WRITE_SCOPE$|_INSERT_/.test(field.key));
-        if (plan.database && plan.allowWrites && scopes.some(field => field.key === 'DATA_WRITE_SCOPE') &&
-            !scopes.some(field => filled[field.key] || values[field.key]))
-          return { problem: { key: scopes[0].key, message: '请至少填写一项授权范围，不需要写入时请选择只读。' } };
+        if (plan.database && plan.allowWrites && showScopes && scopedFields.length &&
+            !scopedFields.some(field => filled[field.key] || values[field.key]))
+          return { problem: { key: scopedFields[0].key, message: '请填写至少一个授权范围，或返回选择全部资源。' } };
         if (authDb && !(filled[user] || values[user])) delete filled[authDb];
         if (srv && filled[srv] === 'true' && ((filled[port] || values[port]) !== portField?.default ||
             /^(?:localhost|[0-9.]+|::1)$/i.test(filled[host] || values[host])))
           return { problem: { key: srv, message: invalid } };
         return { filled, source };
       }
-      const card = fields.map(field => field.key === host ? {
+      const card = visibleFields.map(field => field.key === host ? {
         ...field, label: '主机地址', joinLines: true,
         example: 'db.example.com' + (portField?.default ? ':' + portField.default : ''),
       } : field);
+      function chooseWriteScope() {
+        if (!scopedFields.length) return proceed();
+        flow.ask(join(plan.name, '写入范围'), '默认允许当前数据库中的全部资源。需要收窄权限时再按名称填写。', [
+          action('all-resources', '全部资源', () => {
+            for (const field of scopedFields) values[field.key] = '*';
+            return proceed();
+          }, ['全部表', '所有表', '全部数据库'], true),
+          action('limited-resources', '按资源限制权限', () => collect(true)),
+        ]);
+      }
       flow.form(join(plan.name, t('连接信息')), join(t('填写内容不会进入对话。'),
         plan.allowWrites && setup.writeHint && t(setup.writeHint),
         canPaste && t('填写主机地址，或粘贴不含密码的数据库连接串。')), {
@@ -547,7 +559,7 @@
           if (source) input = source;
           if (mismatch) return selectDatabase(plan.database);
           Object.assign(values, filled);
-          return proceed();
+          return plan.database && plan.allowWrites && !showScopes ? chooseWriteScope() : proceed();
         },
       });
     }

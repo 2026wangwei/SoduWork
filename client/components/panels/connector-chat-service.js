@@ -189,7 +189,7 @@
       const secret = privateKeys.has(key) || field.secret !== false || /(?:_PEM|_PRIVATE_KEY|_ACCESS_KEY(?:_ID)?|_SECRET_ID|_TOKEN|_PASSWORD|_API_KEY|^TRELLO_KEY)$/.test(key);
       const boolean = field.type === 'boolean' || field.pattern === '^(true|false)$';
       fields.push(Object.freeze({
-        key, label: text(field.label) || key, secret, type: boolean ? 'boolean' : 'text',
+        key, label: (text(field.label) || key).replace(/[ \t]*（可选(?:，[^）]*)?）$/, ''), secret, type: boolean ? 'boolean' : 'text',
         required: field.required === true || key === token ||
           insertScope.test(key) && !source.some(field => changeScope.test(field.key)),
         default: secret ? '' : text(field.default) || (boolean ? 'false' : ''),
