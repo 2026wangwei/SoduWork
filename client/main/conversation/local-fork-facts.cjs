@@ -9,10 +9,15 @@ const key = (owner, word) => hash([owner, word]);
 
 // Deferring to whichever repository is active is portable. Concrete values
 // or additional conditions scoped to a particular workspace remain local.
-function portable(text) {
+function workspaceScoped(text) {
   const scope = /(?:本|这个|当前|此|该)(?:项目|工程|仓库|对话|会话|分支|工作区|工作空间|工作目录|目录|文件夹)|\b(?:this|current)\s+(?:project|repo(?:sitory)?|chat|conversation|workspace|working directory|folder|branch)\b/i;
   const subject = text.replace(/(?:遵守|遵循|参照|服从)(?:本|当前)(?:项目|仓库)(?:约定|规范|规则|要求)[。.]?$/, '');
-  return !scope.test(subject) && /^(?:个人约定|请记住|记住|长期要求|始终|务必长期|以后(?:都|一律|禁止|必须)|最终决定|确认采用|纠正一下|我确认|已决定|remember that\b|always\b)/i.test(text);
+  return scope.test(subject);
+}
+
+// Protecting a decision from compaction does not make it a cross-chat instruction.
+function portable(text) {
+  return !workspaceScoped(text) && /^(?:个人约定|(?:请)?记住.{0,10}(?:全局|所有项目|所有对话)|always\b)/i.test(text);
 }
 
 // Keep source coordinates and scoped hashes, not a second transcript.
@@ -152,11 +157,13 @@ function create(db) {
     // Record removed statements even if their source receipt is still waiting
     // for the archive. A late write checks the same owner-scoped fingerprint.
     const statements = content => {
-      const values = extract(content).map(item => item.text);
+      // A whole-line Markdown emphasis edit preserves the original fingerprint.
+      const plain = String(content || '').replace(/^[ \t]*\*\*([^*\r\n]+)\*\*[ \t]*$/gm, '$1');
+      const values = extract(plain).map(item => item.text);
       const prefix = '(?:个人约定|请记住|记住|长期要求|始终|务必长期|以后(?:都|一律|禁止|必须)|最终决定|确认采用|纠正一下|我确认|已决定|remember that\\b|always\\b)';
       const embedded = new RegExp('(?:^|[^\\p{L}\\d])(' + prefix + '[^。！？!?；\\r\\n]{0,1200}[。！？!?；]?)', 'giu');
-      for (const match of String(content || '').matchAll(embedded)) values.push(match[1].trim());
-      return new Set(values.filter(value => classify(value) === 'protected' && portable(value)).map(value => key(owner, value)));
+      for (const match of plain.matchAll(embedded)) values.push(match[1].trim());
+      return new Set(values.filter(value => classify(value) === 'protected' && !workspaceScoped(value)).map(value => key(owner, value)));
     };
     const removed = statements(previous);
     if (!removed.size) return;

@@ -151,17 +151,19 @@ test('a portable instruction to defer to repository policy never exports project
   const rules = ['个人约定：中文注释规范遵守当前仓库约定。', '个人约定：导出路径遵循本项目规范。',
     '个人约定：本项目导出路径是 internal.csv。', '个人约定：这个仓库的图片格式采用 JPG。',
     '个人约定：当前仓库代码必须按当前仓库约定。', '个人约定：测试要求参照当前仓库规范，内部编号是 #772。',
-    '个人约定：当前工作区单据编号 #848。', 'Always use #849 in this workspace.'];
+    '个人约定：当前工作区单据编号 #848。', 'Always use #849 in this workspace.', '我确认：部署目录是 staging。'];
   const messages = rules.map(text => ({ role: 'user', text }));
   messages.forEach(({ text }, i) => facts.record('a', 'A', i, text, false));
   const read = async () => messages;
   const query = async term => (await facts.recall('a', term, read)).map(row => row.text);
   assert.deepEqual(await query('中文注释规范'), [rules[0]]);
   assert.deepEqual(await query('导出路径'), [rules[1]]);
-  for (const term of ['internal.csv', '图片格式', '仓库代码', '#772', '#848', '#849']) assert.deepEqual(await query(term), []);
+  for (const term of ['internal.csv', '图片格式', '仓库代码', '#772', '#848', '#849', '部署目录']) assert.deepEqual(await query(term), []);
   assert.equal((await facts.recall('a', '图片格式', read, 'A'))[0].text, rules[3]);
   assert.equal((await facts.recall('a', '#848', read, 'A'))[0].text, rules[6]);
-  db.exec('UPDATE facts SET globalRule=1 WHERE position=6');
+  assert.equal((await facts.recall('a', '部署目录', read, 'A'))[0].text, rules[8]);
+  db.exec('UPDATE facts SET globalRule=1 WHERE position IN (6, 8)');
+  assert.deepEqual(await query('部署目录'), []);
   assert.deepEqual(await query('#848'), [], 'revalidate the scope of previously indexed statements');
 });
 
@@ -192,6 +194,15 @@ test('editing personal Markdown disables only removed explicit global statements
   assert.equal(facts.visible('a', text), false);
   facts.record('a', 'new', 0, text, false);
   assert.deepEqual(await facts.recall('a', '图标授权', async () => rows), []);
+});
+
+test('bold formatting preserves a memory until the statement is removed', t => {
+  const { facts } = setup(t);
+  const rule = '个人约定：发票归档必须提供原件';
+  facts.edited('a', rule, '**' + rule + '**');
+  assert.ok(facts.visible('a', rule));
+  facts.edited('a', '**' + rule + '**', '');
+  assert.equal(facts.visible('a', rule), false);
 });
 
 test('repeated text binds to an unclaimed position only and never guesses between two new turns', t => {
