@@ -954,7 +954,7 @@
     const p = _panel();
     p.classList.add('show');
     const q = payload || {};
-    if (!q.chatId) {
+    if (!q.chatId && !q.localFork) {
       try { refreshComposeRecommendations(p); } catch (_) { /* Starter recommendations are optional. */ }
     }
     // Settings only hides the composer. Reveal the same draft or running task
@@ -964,6 +964,13 @@
       return true;
     }
     const chatOpenSeq = ++_chatOpenSeq;
+    if (q.localFork) {
+      _rememberComposeDraft();
+      _leaveStarterForHistory();
+      p.dataset.stage = 'chat'; setTab();
+      global.WorkspaceShell?.setActiveChat?.('');
+      return global.NativeChat?.openLocalFork(q.localFork) === true;
+    }
     if (q.firstSendDraft) {
       _rememberComposeDraft();
       _leaveStarterForHistory();

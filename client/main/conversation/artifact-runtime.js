@@ -957,7 +957,7 @@ async function action(session, ref, artifactId, rawAction, deps) {
   const actionName = String(rawAction || '');
   if (session?.historyArtifacts) {
     await session.historyArtifacts.authorize();
-    if (!['preview', 'status', 'stop', 'read', 'image', 'image-full', 'svg-source', 'open', 'location'].includes(actionName))
+    if (!['preview', 'status', 'stop', 'read', 'image', 'image-full', 'svg-source', 'open', 'open-media-copy', 'location'].includes(actionName))
       return { ok: false, reason: '历史成果仅支持查看已核验的文件' };
   }
   if (actionName === 'preview') return preview(session, ref, artifactId);
@@ -977,7 +977,12 @@ async function action(session, ref, artifactId, rawAction, deps) {
   const svgSource = actionName === 'svg-source';
   const found = await resolveView(session, artifactId, svgSource ? 'image-full' : actionName);
   if (!found.ok) return found;
-  if (actionName === 'open' && found.historyArtifacts && !MIME[path.extname(found.path).toLowerCase()]) {
+  const mediaCopy = actionName === 'open-media-copy';
+  if (mediaCopy && (!archiveReaders.has(found.item) || !found.historyArtifacts || !found.item.versionId ||
+      !/\.(?:png|jpe?g|gif|webp|bmp|avif|mp4|m4v|webm|mov|ogv)$/i.test(found.path))) {
+    return { ok: false, reason: '仅支持打开已核验的图片或视频副本' };
+  }
+  if (mediaCopy || (actionName === 'open' && found.historyArtifacts && !MIME[path.extname(found.path).toLowerCase()])) {
     if (needsArchiveDownload(found)) {
       const opened = await preview(session, ref, artifactId);
       if (opened.ok) {

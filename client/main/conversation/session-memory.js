@@ -378,7 +378,8 @@ async function decompressRollout(bytes) {
   return output ? output.subarray(0, total) : Buffer.alloc(0);
 }
 
-function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = request, dimensionRequestFn = dimensionRequest }) {
+function install({ app, ipcMain, dialog, BrowserWindow, identityOf, resetPersonal,
+    requestFn = request, dimensionRequestFn = dimensionRequest }) {
   const drafts = new Map();
   const identity = () => identityOf(app);
   const local = localMemory.install(app, async () => scope(await identity()));
@@ -528,16 +529,26 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
   dimensionWrap('update', async (_event, raw, body = {}) => {
     const cwd = raw?.cwd || '';
     const id = dimensionId(raw);
-    const current = (await local.get({ cwd, id })).item;
+    const auth = await identity();
+    const owner = scope(auth);
+    const current = localMemory.get({ app, owner, cwd, id }).item;
     if (current.scope !== 'personal') throw Error('Only personal Markdown can be edited here');
     if (typeof body.content !== 'string') throw Error('Markdown content is required');
-    return local.update({ cwd, id, content: body.content, revision: body.revision });
+    const result = localMemory.update({ app, owner, cwd, id, content: body.content, revision: body.revision });
+    resetPersonal?.(auth, { previous: current.editableContent, next: result.item.editableContent });
+    return result;
   });
   for (const name of ['archive', 'restore', 'delete']) dimensionWrap(name, async (_event, raw) => {
     const cwd = raw?.cwd || '', id = dimensionId(raw);
     const current = (await local.get({ cwd, id })).item;
     if (current.scope !== 'personal') throw Error('Only personal Markdown can be changed here');
-    if (name === 'delete') return local.delete({ cwd, id });
+    if (name === 'delete') {
+      if (!resetPersonal) return local.delete({ cwd, id });
+      const auth = await identity();
+      const result = localMemory.remove({ app, owner: scope(auth), cwd, id });
+      resetPersonal(auth);
+      return result;
+    }
     return local.archive({ cwd, id });
   });
   dimensionWrap('context', async (_event, body = {}) => local.context({ cwd: body.cwd || '', scopes: cleanScopes(body.scopes) }));
@@ -583,7 +594,7 @@ function install({ app, ipcMain, dialog, BrowserWindow, identityOf, requestFn = 
     if (owner) {
       if (!options.deviceChatContext) autoScopes = dimensionSpecs(options, session.sessionId);
       // New device chats contribute only a session summary. Never backfill shared history.
-      else if (!options.resumed) autoScopes = dimensionSpecs({}, session.sessionId);
+      else if (!options.resumed && !options.forkContext) autoScopes = dimensionSpecs({}, session.sessionId);
     }
     const scopes = [...(memoryContext.scopes || []), ...autoScopes].filter((item, index, all) => all.findIndex(other => other.scope === item.scope && other.key === item.key) === index);
     session.ui.memoryScopes = scopes;

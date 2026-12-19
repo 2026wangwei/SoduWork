@@ -216,7 +216,7 @@
   async function openExternalFile(file) {
     const current = previewOwner();
     try {
-      const reply = await artifactRequest(sessionApi(), context().ref, file, 'open');
+      const reply = await artifactRequest(sessionApi(), global.LocalChatFork?.fileRef?.(file) || context().ref, file, 'open');
       if (reply?.ok === false) throw Error(reply.reason || '文件暂时不可用');
     } catch (error) { if (current()) global.petSay?.(error.message || '文件暂时不可用'); }
   }
@@ -301,7 +301,7 @@
       // directly in CodeMirror. Existing edits still open in Diff by default.
       view: editorFile ? (change && change.action !== 'created' ? 'diff' : 'code') : 'preview' }, activate);
   }
-  function openReplyFile(file, pending) {
+  function openReplyFile(file, pending, ref = context().ref) {
     const owner = previewOwner(), key = 'reply:' + file.token;
     const tab = pending || addTab({ key, kind: 'pending-output', label: baseName(file.relative), autoPreview: false }, true);
     delete tab.pendingOutput;
@@ -310,7 +310,7 @@
     const request = tab.replyRequest = {};
     const current = () => owner() && WB.tabs.includes(tab) && tab.replyRequest === request;
     paint();
-    void sessionApi().readReplyFile(context().ref, file.token).then(result => {
+    void sessionApi().readReplyFile(ref, file.token).then(result => {
       if (!current()) return;
       if (!result?.ok || result.relative !== file.relative || typeof result.text !== 'string') throw Error();
       if (!WB.open || WB.manualClosed) { closeTab(tab.id); return; }
@@ -330,6 +330,17 @@
   function openOutput(target, { source } = {}) {
     const value = String(target || '');
     if (!value) return false;
+    const page = global.LocalChatFork?.pageFor?.(source);
+    if (page) {
+      const owner = source.closest('[data-message-owner]')?.dataset.messageOwner;
+      const reply = page.snapshot.replyFiles.find(f => String(f.messageIndex) === owner && 'reply:' + f.token === value);
+      if (reply?.write) return global.LocalChatFork.openWrite(reply.write);
+      if (reply) return openReplyFile(reply, null, page.ref);
+      const file = page.files.find(f => f.artifactId === value);
+      if (file) return openIndexedOutput(file);
+      global.petSay?.('找不到可核验的历史原件，无法还原当时的版本');
+      return false;
+    }
     if (value.startsWith('reply:')) {
       const message = outputReply(source)?.dataset.messageOwner;
       const file = WB.replyFiles?.find(row => String(row.messageIndex) === message && 'reply:' + row.token === value);
@@ -948,7 +959,7 @@
       const rect = slot.getBoundingClientRect();
       if (rect.width < 32 || rect.height < 32) { hideNative(); return; }
       const payload = {
-        tabId: tab.id, ref: context().ref, label: tab.label,
+        tabId: tab.id, ref: global.LocalChatFork?.fileRef?.(tab.file) || context().ref, label: tab.label,
         bounds: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) },
       };
       if (tab.connectorPreview) payload.connectorPreview = true;
@@ -1190,7 +1201,7 @@
     ]; WB.services = nextServices;
     WB.tabs.forEach((tab) => {
       if (tab.pendingOutput) restoreArchivedOutput(tab);
-      if (tab.file && !tab.file.readSnapshot) {
+      if (tab.file && !tab.file.readSnapshot && !global.LocalChatFork?.fileRef?.(tab.file)) {
         const next = WB.files.find((item) => artifactKey(item) === artifactKey(tab.file) ||
           (tab.inputFile && matchesInput(item, tab.inputFile))) || promoteFileTab(tab, WB.files);
         if (next) {

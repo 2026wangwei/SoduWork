@@ -79,6 +79,13 @@ async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd, { pr
     const snap = live.snapshot();
     return rules.normalize(workspaces.rebasePolicy(snap.nextAccessPolicy || snap.accessPolicy, binding), cwd);
   }
+  // A new fork has a local archive before its selected Runner's first dispatch.
+  if (!record && (row.adapterId || 'pi') === 'pi' && adapterId !== 'pi') {
+    const archive = require('../pi-session/session');
+    const choice = await archive.archivedModelSelection(app, row.id, { preview: true });
+    if (choice?.adapterId !== adapterId) return null;
+    return archive.archivedAccessPolicy(app, row.id, cwd, binding);
+  }
   if ((record?.active.adapterId || row.adapterId || 'pi') !== adapterId) return null;
   if (adapterId === 'pi') return require('../pi-session/session').archivedAccessPolicy(app, record?.active.sessionId || row.id, cwd, binding);
   if (record?.accessPolicy) return rules.normalize(workspaces.rebasePolicy(record.accessPolicy, binding), cwd);
