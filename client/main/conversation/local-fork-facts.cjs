@@ -151,14 +151,9 @@ function create(db) {
     if (previous === next) return;
     // Record removed statements even if their source receipt is still waiting
     // for the archive. A late write checks the same owner-scoped fingerprint.
-    const statements = content => {
-      const result = new Set();
-      for (const match of content.matchAll(/(?:个人约定|请记住|记住|always\b)[^。！？!?；\r\n]{0,1200}[。！？!?；]?/giu)) {
-        const value = match[0].trim();
-        if (value.length <= 1200 && portable(value) && classify(value) === 'protected') result.add(key(owner, value));
-      }
-      return result;
-    };
+    const statements = content => new Set(extract(content)
+      .filter(item => item.tier === 'protected')
+      .map(item => key(owner, item.text)));
     const removed = statements(previous);
     if (!removed.size) return;
     for (const kept of statements(next)) removed.delete(kept);
