@@ -30,8 +30,7 @@ const SKINS = new Proxy({}, {
 });
 
 function currentVisualStyle() {
-  if (cfg.visualStyle === 'flow' || cfg.visualStyle === 'minimal') return cfg.visualStyle;
-  return currentSkinId() === 'soduwork-logo' ? 'minimal' : 'flow';
+  return cfg.visualStyle === 'minimal' ? 'minimal' : 'flow';
 }
 
 /* Current skin ID. */
@@ -43,18 +42,17 @@ function currentSkinId() {
  * Apply the skin locally and broadcast saved configuration through WinSync so the other
  * window refreshes its own theme and pet.
  */
-function applySkin(skinId) {
+function applySkin(skinId, { remote = false } = {}) {
   const s = SkinRegistry ? SkinRegistry.getSkin(skinId) : _getSkins().find(x => x.id === skinId);
   if (!s || s.legacy) return;
   const previousSkinId = cfg._lastSkinId;
-  // Resolve the pre-upgrade default once, before changing the skin it came from.
-  cfg.visualStyle ??= currentVisualStyle();
   cfg.character = s.character;
   cfg.theme = s.palette;
   cfg.tube = s.tube;
   cfg._lastSkinId = s.id;
   cfg._defaultLogoVersion = 1;
-  saveCfg();
+  if (remote) saveCfg();
+  else saveCfg('_lastSkinId', 'character', 'theme', 'tube');
   refreshSkinAppearance(previousSkinId);
 }
 

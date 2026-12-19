@@ -787,17 +787,20 @@
     const creation = creators?.prepare(context, originalText, submittedFiles,
       !_entryContextPrompts.length && chatMode && originalText === submittedInput);
     if (creation === false) return;
+    const creatorCurrent = creators?.guard?.(creation);
     if (creation?.kind && !chatMode) {
       global.petSay?.('请先退出创建再切换对话模式');
       return;
     }
     const sameHomeDraft = () => {
       const files = _attachments?.files?.() || [];
-      return (!creators || creators.current(context) === creation) && input?.value === submittedInput &&
+      return (!creatorCurrent || creatorCurrent()) && (!creators || creators.current(context) === creation) && input?.value === submittedInput &&
         files.length === submittedIdentities.length && files.every((file, i) => fileIdentity(file) === submittedIdentities[i]) &&
         JSON.stringify(_skillPicker?.selected() || []) === JSON.stringify(submittedSkills);
     };
-    const typed = global.ComposeSkills?.submission?.(originalText, _skillPicker?.selected())?.text || originalText;
+    const message = creators?.submission?.(creation, originalText) ?? originalText;
+    if (message === false) return;
+    const typed = global.ComposeSkills?.submission?.(message, _skillPicker?.selected())?.text || message;
     const hasAttachments = Boolean(_attachments && _attachments.has());
     if (!typed.trim() && !hasAttachments) return;
     if (!await _readyDirectoryPreferences() || !sameHomeDraft()) return;
@@ -899,8 +902,10 @@
         ...(intent.mode === 'goal' ? {
         intent: 'goal', goal: intent.goal, acceptance: intent.acceptance,
         } : {}),
-      }, { text: originalText, files: submittedFiles, isCurrent: sameHomeDraft,
-        ...(creation ? { creation: creation.kind ? creation : undefined, key: creators.draftKey(context) } : {}) });
+      }, { text: message, files: submittedFiles, isCurrent: sameHomeDraft,
+        // Compare the original locally without copying private settings into a retry draft.
+        ...(message !== originalText ? { matchesInput: value => value === submittedInput } : {}),
+        ...(creation ? { creation: creation.kind ? creation : undefined, creatorCurrent, key: creators.draftKey(context) } : {}) });
       if (accepted && _intent) _intent.reset();
     }
     if (!accepted || !currentWorkEntry()) return;

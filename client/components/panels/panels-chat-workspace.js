@@ -626,6 +626,54 @@
     paint();
     return true;
   }
+  function openConnectorWebsite(website, onIssuer) {
+    if (!nativeApi() || !WB.root || typeof onIssuer !== 'function') return;
+    WB.manualClosed = false;
+    const tab = addTab({ key: 'connector-site:' + workScope(), kind: 'browser', label: '原网站登录页',
+      url: website, connectorPreview: true, onIssuer, autoPreview: false }, true);
+    paint();
+    return () => { if (WB.tabs.includes(tab)) closeTab(tab.id); };
+  }
+  function openConnectorPreview({ target, issuer, scopes, redirect, header, register, title, next, onLogin, onSettings }) {
+    if (!WB.root) return;
+    const content = global.document.createElement('section');
+    content.className = 'connector-login-preview';
+    const add = (tag, text) => {
+      const node = global.document.createElement(tag);
+      node.textContent = text;
+      content.append(node);
+      return node;
+    };
+    add('h3', tr('核对登录授权'));
+    for (const [label, value] of [['MCP 服务地址', target], ['Issuer', issuer], ['Scopes', scopes.join(' ')],
+      ['回调地址', redirect]]) {
+      add('small', tr(label));
+      add('div', value).dir = 'ltr';
+    }
+    if (header) {
+      add('small', tr('额外密钥请求头'));
+      add('div', header).dir = 'ltr';
+    }
+    if (register) add('p', tr('继续后将在登录服务注册公开客户端。'));
+    add('p', tr(next));
+    const actions = add('div', '');
+    actions.className = 'connector-login-actions';
+    for (const [label, run, style] of [[title, onLogin, 'sw-btn sw-btn-primary'], ['授权设置', onSettings, 'sw-btn']]) {
+      const button = global.document.createElement('button');
+      button.textContent = tr(label);
+      button.type = 'button';
+      button.className = style;
+      button.addEventListener('click', () => {
+        if (content.isConnected && tab.content === content && WB.active === tab.id) run();
+      });
+      actions.append(button);
+    }
+    WB.manualClosed = false;
+    const tab = addTab({ key: 'connector:' + workScope(), kind: 'connector', label: '网页登录',
+      content, autoPreview: false }, true);
+    paint();
+    return () => { if (tab.content === content && WB.tabs.includes(tab)) closeTab(tab.id); };
+  }
   function openSavedDelivery(id, options = {}) {
     if (!id || !WB.root || !global.LibraryDelivery?.open) return false;
     WB.manualClosed = false;
@@ -914,6 +962,7 @@
         tabId: tab.id, ref: global.LocalChatFork?.fileRef?.(tab.file) || context().ref, label: tab.label,
         bounds: { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) },
       };
+      if (tab.connectorPreview) payload.connectorPreview = true;
       slot.setAttribute('data-native-preview-tab', tab.id);
       if (!tab.nativeReady) {
         if (tab.reloadNative) payload.reload = true;
@@ -963,6 +1012,12 @@
     // Tab IDs remain unique across resets; never cache an unknown owner's data.
     const tab = state && tabById(state.tabId);
     if (!tab || tab.mediaType) return;
+    if (tab.connectorPreview && state.loginIssuer && tab.onIssuer) {
+      const accept = tab.onIssuer;
+      tab.onIssuer = null;
+      accept(state.loginIssuer);
+      return;
+    }
     if (state && state.downloadBlocked) {
       // When the main process blocks direct attachment navigation, direct the user to the delivery card without adding canvas state.
       if (typeof global.petSay === 'function') global.petSay(state.downloadBlocked);
@@ -1312,7 +1367,7 @@
   global.ChatWorkbench = { bind: bindWorkbench, render: renderWorkbench, reset: resetWorkbench,
                            restoreConversation: (snapshot, continuingHistory) => autoTurns.restore(snapshot, continuingHistory),
                            toggle: toggleWorkbench, maximize: maximizeWorkbench,
-                           openOutput, openInput, openLink, openPath, openSavedDelivery, state: workbenchState, syncAnnotations };
+                           openOutput, openInput, openLink, openPath, openSavedDelivery, openConnectorPreview, openConnectorWebsite, state: workbenchState, syncAnnotations };
   global.addEventListener?.('soduwork-data-scope-changed', resetWorkbench);
   global.addEventListener?.('soduwork-client-auth-required', () => {
     for (const tab of WB.tabs) if (tab.replyRequest) closeTab(tab.id);

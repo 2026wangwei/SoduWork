@@ -310,7 +310,7 @@
       cfg.dockY = Math.round(Math.max(limits.top, Math.min(pendingTop, limits.maxY)));
       const x = Math.max(limits.left, Math.min(pendingLeft, limits.maxX));
       cfg.dockX = x >= limits.maxX - DOCK_SNAP ? null : Math.round(x);
-      if (typeof saveCfg === 'function') saveCfg();
+      if (typeof saveCfg === 'function') saveCfg('dockX', 'dockY');
     }
     if (dock) placeDock(dock);
     if (typeof shrinkFromOverlay === 'function') shrinkFromOverlay();

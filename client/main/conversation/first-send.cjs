@@ -19,7 +19,7 @@ const isProvenRefusal = value => value?.notSent === true || (value?.retrySafe ==
 
 // Only the ordinary new-chat entry uses this journal. The runtime still owns
 // permission prompts, model resolution, plugin preparation and turn admission.
-function create({ root, actor, assertCurrent, open, send, received, notify, releaseFork }) {
+function create({ root, actor, assertCurrent, open, send, received, notify, interruptedConnection, releaseFork }) {
   const flights = new Map(), probes = new Map(), admitted = new Set();
   function paths(owner, id) {
     if (!/^[a-f0-9]{32}$/.test(owner) || !idPattern.test(id)) throw Error('首条消息标识无效');
@@ -228,7 +228,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify, rele
       const pluginInputs = require('../pi-session/plugin-context').inputSelections(turn.plugins, ids);
       const invalid = creation.check(ids, { ...turn, pluginInputs }, text, options);
       if (invalid) return { ...invalid, notSent: true };
-      try { checkedItems = await require('../pi-session/creation-inputs.cjs').prepare(items); }
+      try { checkedItems = await require('../pi-session/creation-inputs.cjs').prepare(items, ids[0] === creation.MCP_STUDIO_ID); }
       catch (error) { return { ok: false, notSent: true, reason: error.message }; }
       await assertCurrent(context);
     }
@@ -295,6 +295,11 @@ function create({ root, actor, assertCurrent, open, send, received, notify, rele
     return { ok: true, row: publicRow(row), ...(attachmentWarnings?.length ? { attachmentWarnings } : {}) };
   }
   function recover(files, row, context) {
+    if (!row.confirmed && !flights.has(files.key) && ['sending', 'accepted', 'uncertain'].includes(row.status) &&
+        interruptedConnection?.(context.owner, row)) {
+      update(files, row, { status: 'failed', refusedAt: Date.now(), reason: '连接已暂停，恢复消息后可继续。' });
+      return;
+    }
     if (!flights.has(files.key) && (row.status === 'opening' || row.status === 'sending')) {
       update(files, row, row.status === 'opening' ? { status: 'failed', reason: interrupted } :
         { status: 'uncertain', reason: uncertain });

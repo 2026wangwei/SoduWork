@@ -94,6 +94,12 @@
 .rq-menu button:hover{background:var(--action-subtle,var(--accent-soft));color:var(--rq-emphasis)}
 .rq-menu label{display:block;padding:7px 10px;color:var(--ink-2);font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px))}
 .rq-menu label[hidden]{display:none}
+.rq-menu [data-rq-view="gantt"][hidden]{display:none}
+.rq-menu:has(#rqGanttDensity:not([hidden])){width:250px}
+#rqGanttDensity{padding:7px 10px 12px;color:var(--ink-2);font-size:max(var(--font-min-readable,14.5px),var(--ui-font-13,13px))}
+.rq-density-options{display:flex;gap:3px;margin-top:6px;padding:3px;border-radius:9px;background:var(--bg-1)}
+.rq-density-options .sw-btn{flex:1 1 auto;width:auto;min-width:0;min-height:30px;padding:4px;border-radius:6px;text-align:center;overflow-wrap:anywhere}
+.rq-density-options .sw-btn[aria-pressed="true"]{background:var(--bg-0);color:var(--accent);font-weight:650;box-shadow:0 1px 4px color-mix(in srgb,var(--ink) 16%,transparent)}
 .rq-menu .rq-archive-compact{display:none}
 .rq-menu select{display:block;width:100%;max-width:none;margin-top:6px;padding:6px 8px;background:var(--bg-0);color:var(--ink);border:1px solid var(--line);border-radius:7px}
 .history-board.requirements-board .hb-body{display:block;flex:1 1 auto;min-height:0;width:100%;height:auto;background:var(--bg-0);padding:20px 24px 28px;overflow:auto;overscroll-behavior:contain}

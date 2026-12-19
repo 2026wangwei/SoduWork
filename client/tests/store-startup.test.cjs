@@ -20,6 +20,49 @@ test('fresh and partial configurations hide desktop widgets without rewriting ex
   }
 });
 
+test('config retries only notify when the merge replaces a choice made in this window', async () => {
+  for (const overlap of [false, true]) {
+    const messages = [], writes = [];
+    const f = fixture({ syncConfig: async cfg => {
+      writes.push([cfg.theme, cfg.fontScale]);
+      if (writes.length > 1) return true;
+      return { conflict: true, current: { theme: 'green' },
+        conflictingKeys: ['theme'], accept() {} };
+    } });
+    f.context.petSay = message => messages.push(message);
+    Object.assign(f.Store.cfg, { theme: 'blue', fontScale: 'large' });
+    if (overlap) f.Store.saveCfg('theme');
+    f.Store.saveCfg('fontScale');
+    f.timers.filter(timer => timer.ms === 400).at(-1).fn();
+    await settle();
+    assert.deepEqual(writes, [['blue', 'large'], ['green', 'large']]);
+    assert.deepEqual(messages, overlap ? ['设置已在其他窗口更新，请核对后重新保存。'] : []);
+  }
+});
+
+test('opening preferences silently reconciles a stale pending theme and retries the merged settings', async () => {
+  const writes = [], messages = [];
+  const f = fixture({
+    online: true, getConfig: async () => ({}),
+    getTasksSnapshot: async () => ({ online: true, items: [] }),
+    syncConfig: async cfg => {
+      writes.push([cfg.theme, cfg.fontScale]);
+      if (writes.length > 1) return true;
+      return { conflict: true, current: { theme: 'green' }, conflictingKeys: ['theme'], accept() {} };
+    }
+  }, {
+    soduwork_work_cfg_v5: JSON.stringify({ theme: 'blue', fontScale: 'large' }),
+    soduwork_work_cfg_v5_sync_pending: '1'
+  });
+  f.context.__deskPanel = 'preferences';
+  f.context.petSay = message => messages.push(message);
+  await f.Store.init();
+  await settle();
+  assert.deepEqual(writes, [['blue', 'large'], ['green', 'large']]);
+  assert.equal(f.values.has('soduwork_work_cfg_v5_sync_pending'), false);
+  assert.deepEqual(messages, []);
+});
+
 test('a remote skin patch wins over an older config fetch and refreshes the originating window', async () => {
   const config = deferred(), calls = [];
   const f = fixture({ online: true, getConfig: () => config.promise,
@@ -27,8 +70,11 @@ test('a remote skin patch wins over an older config fetch and refreshes the orig
   f.context.refreshSkinAppearance = previous => calls.push(previous);
   const previous = f.Store.cfg._lastSkinId;
   await f.Store.init();
+  const messages = [];
+  f.context.petSay = message => messages.push(message);
   f.Store.applyServerEvent({ type: 'config.patch', patch: { character: 'diamond', theme: 'vivid',
     tube: 'glass', _lastSkinId: 'diamond-ice', _defaultLogoVersion: 1 } });
+  assert.deepEqual(messages, ['管理员更新了设置～']);
   config.resolve({ character: 'box', _lastSkinId: 'box-biz' }); await settle();
   assert.equal(f.Store.cfg.character, 'diamond');
   assert.deepEqual(calls, [previous]);

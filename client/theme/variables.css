@@ -469,6 +469,39 @@ html[data-theme="signature"][data-character="soduwork"]{
   --ws-main-bg:var(--workspace-surface,var(--bg-1));
 }
 
+/* Minimal captions follow the skin. Flow artwork fades into its original blue edge. */
+html[data-theme="vivid"]:is([data-skin="glass"],[data-skin="diamond"]){
+  --titlebar-base:var(--accent-soft);
+  --titlebar-ink:var(--ink);
+  &[data-flow-skin]{
+    --titlebar-base:color-mix(in srgb,var(--box-c2-hi) 28%,white);
+    --titlebar-ink:#16334a;
+  }
+}
+html[data-theme="signature"]{
+  --titlebar-base:#edf9f8; /* A subtle tint of the cyan in the partner's flow artwork. */
+  --titlebar-ink:var(--ink);
+  &[data-flow-skin]{
+    --titlebar-base:color-mix(in srgb,var(--soduwork-pet-blue,var(--accent)) 16%,white);
+    --titlebar-ink:var(--box-ink);
+  }
+}
+
+/* The logo and gift box use distinct category colors. Other skins use their
+   accent for the same glyphs, independently of title bar effects. */
+html[data-character="soduwork"]:is([data-theme="vivid"],[data-theme="signature"]){
+  --purpose-development:var(--soduwork-pet-blue,var(--accent));
+  --purpose-documents:#8052cf;
+  --purpose-data:#00987d;
+  --purpose-research:#c5750c;
+}
+html[data-theme="vivid"][data-character="box"]{
+  --purpose-development:var(--box-blue);
+  --purpose-documents:var(--box-pink);
+  --purpose-data:var(--box-green);
+  --purpose-research:var(--box-orange);
+}
+
 /* Brand swatches sampled from the seven featured skin illustrations. */
 :root[data-flow-skin="soduwork-logo"]{--flow-ribbon:linear-gradient(110deg, #69baff, #74e5d1, #bea2ff, #ffb561)}
 :root[data-flow-skin="bear-vivid"]{--flow-ribbon:linear-gradient(110deg, #439cff, #54e5f8, #83caff, #a4eaf1)}

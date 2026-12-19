@@ -78,6 +78,7 @@
     '管理员尚未配置或启用邮件服务，请联系管理员，或使用密码登录。': 'The administrator has not configured or enabled mail service. Ask an administrator, or use password sign-in.',
     '暂时无法读取邮件服务状态，请重新检查。': 'Mail service status is unavailable. Check again.',
     '验证邮箱后即可使用，无需等待审核': 'Verify your email to start using SoduWork right away', '找回密码': 'Reset password',
+    '你的 AI 协作工作台': 'Your AI collaboration workspace',
     '验证邮箱后，设置新的登录密码': 'Verify your email, then set a new sign-in password', '创建你的账号': 'Create your account',
     '邮件服务已发送验证码，请查看邮箱（包括垃圾邮件）。': 'The mail service sent the code. Check your inbox, including spam.',
     '验证码已过期，请重新获取。': 'The code expired. Request a new one.', '邮件服务暂不可用，请联系管理员检查邮件配置。': 'Mail service is unavailable. Ask an administrator to check the mail configuration.',

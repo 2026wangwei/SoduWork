@@ -62,12 +62,11 @@ function _syncLocaleSelect(value) {
   if (root) globalThis.ForwardSelect?.enhance?.(root);
 }
 
-/* Window scale (--ui-scale) and font scale (--font-scale) are independent preferences.
-   Apply font tokens in both windows without changing the window's footprint. */
+/* Desktop widgets and text scale independently without resizing windows. */
 function applyScale(v) {
   const s = { small: 0.85, medium: 1, large: 1.22 }[v || cfg.uiScale || 'medium'] || 1;
   document.documentElement.style.setProperty('--ui-scale', s);
-  /* After scaling, clamp the pet and reposition task views and the sidebar when those desktop-only components exist. */
+  /* Keep the resized pet and dock on screen. */
   if (typeof restorePetPos === 'function') restorePetPos();
   if (typeof _syncSidebar === 'function') _syncSidebar();
 }
@@ -266,20 +265,20 @@ function applyTitlebarMotion() {
 function _bindSettingsEvents() {
   _bindAppSeg('visualStyleSeg', 'style', value => {
     cfg.visualStyle = value;
-    applyTitlebarMotion();
-    saveCfg();
+    globalThis.SkinFlow?.styleChosen();
+    saveCfg('visualStyle');
   });
   document.getElementById('titlebarMotion')?.addEventListener('change', event => {
     cfg.titlebarMotion = event.target.checked;
     applyTitlebarMotion();
-    saveCfg();
+    saveCfg('titlebarMotion');
   });
   _bindAppSeg('scaleSeg', 'scale', v => {
-    cfg.uiScale = v; saveCfg();
+    cfg.uiScale = v; saveCfg('uiScale');
     applyScale(v);
   });
   _bindAppSeg('fontSeg', 'font', v => {
-    cfg.fontScale = v; saveCfg();
+    cfg.fontScale = v; saveCfg('fontScale');
     applyFontScale(v);
   });
   const localeSelect = document.getElementById('localeSelect');
@@ -297,7 +296,7 @@ function _bindSettingsEvents() {
   if (pv) {
     pv.checked = cfg.petVisible === true;
     pv.addEventListener('change', () => {
-      cfg.petVisible = pv.checked; saveCfg();
+      cfg.petVisible = pv.checked; saveCfg('petVisible');
       applyPetVisible();
     });
   }
@@ -305,7 +304,7 @@ function _bindSettingsEvents() {
   if (dv) {
     dv.checked = cfg.dockVisible === true && cfg.tasksOn !== false;
     dv.addEventListener('change', () => {
-      cfg.dockVisible = dv.checked; cfg.tasksOn = true; saveCfg();
+      cfg.dockVisible = dv.checked; cfg.tasksOn = true; saveCfg('dockVisible', 'tasksOn');
       applyDockVisible();
     });
   }
@@ -315,7 +314,7 @@ function _bindSettingsEvents() {
   if (tv) {
     tv.checked = cfg.trayVisible !== false;
     tv.addEventListener('change', () => {
-      cfg.trayVisible = tv.checked; saveCfg();
+      cfg.trayVisible = tv.checked; saveCfg('trayVisible');
     });
   }
 }
@@ -508,7 +507,7 @@ function _initSettings() {
   _bindSettingsEvents();
   _bindClientUpdateStatus();
   applyTitlebarMotion();
-  applyScale();        /* 应用保存的任务视图大小 */
+  applyScale();        /* 应用保存的桌面组件大小 */
   applyFontScale();    /* 字体大小是独立一档（用户定） */
   applyPetVisible();   /* 桌宠显隐（设置项） */
   // Late saved preferences must refresh the originating renderer as well as

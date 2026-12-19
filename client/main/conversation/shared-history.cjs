@@ -567,7 +567,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     };
     return { guard, authorize, currentArtifacts, deliveryLink: !replyOnly && require('./delivery-workspace.cjs').historyLinks(row, content.localArtifactHistory) };
   }
-  function bindTurnArtifacts(handle, getId, captured, current, { replyOnly = false, previewRevision } = {}) {
+  function bindTurnArtifacts(handle, getId, captured, current, { replyOnly = false, previewRevision, disposed } = {}) {
     const runtime = require('./artifact-runtime');
     let generation;
     async function load(id, version) {
@@ -636,6 +636,30 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       selection.check();
       return result;
     });
+    if (!replyOnly && captured.authenticated && captured.readScope) {
+      runtime.bindPreviewRecovery(handle, async () => {
+        const id = getId(), restored = scoped.actor();
+        if (!id || generation?.id !== id || closed || disposed() || !restored.authenticated ||
+            restored.historyEpoch === captured.historyEpoch || restored.deviceEpoch !== captured.deviceEpoch) return;
+        access.assertSameActor(captured, restored);
+        // Never renew the old reader. Reopen only the original device transcript
+        // under the current authorization, without enabling continuation.
+        const row = await resolve(id, restored);
+        if (!row || row.id !== id || !ordinaryDeviceChat(row)) return;
+        currentActor(restored);
+        const fresh = await open(id, { historyPreview: true, allowContinuation: false }, false);
+        if (!fresh) return;
+        try {
+          currentActor(restored);
+          if (closed || disposed() || getId() !== id || !fresh.historyPreview || fresh.sessionId !== id)
+            throw Error('会话已关闭，请重新打开成果');
+          return fresh;
+        } catch (error) {
+          await fresh.close();
+          throw error;
+        }
+      });
+    }
     runtime.bindReplyFiles(handle, async token => {
       const selection = await select();
       if (!selection?.receipts) return [];
@@ -1130,7 +1154,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       function bindArtifacts(nextRow, nextContent) {
         const guards = artifactGuards(nextRow, nextContent, captured, current);
         if (!guards) return false;
-        bindTurnArtifacts(view, () => row.id, captured, guards.guard, { previewRevision: messageRevision });
+        bindTurnArtifacts(view, () => row.id, captured, guards.guard, { previewRevision: messageRevision, disposed: () => disposed });
         view.historyArtifacts = require('./device-history-artifacts.cjs').archivedView(
           app.getPath('userData'), row.id, nextRow.cwd, nextContent.localArtifactHistory, guards.guard, guards.authorize);
         const history = view.historyArtifacts;
@@ -1489,7 +1513,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       if (disposed || closed) throw Error('会话已关闭，请重新打开成果');
       scoped.guard(captured);
     };
-    bindTurnArtifacts(handle, () => dialogueId || handle.sessionId, captured, current);
+    bindTurnArtifacts(handle, () => dialogueId || handle.sessionId, captured, current, { disposed: () => disposed });
 
     handle.captureArtifactTurn = async journal => {
       if (disposed || closed) throw Error('会话已关闭，请重新打开成果');

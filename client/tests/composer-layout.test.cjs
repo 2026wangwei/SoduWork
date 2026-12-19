@@ -13,12 +13,11 @@ const css = read('components/panels/work-composer.css');
 const chatCss = read('components/panels/panels-chat.css');
 const intentCss = read('components/panels/work-intent.css');
 
-test('workspace and titlebar styles read the compose stage without searching the document', () => {
-  for (const file of ['workspace/workspace-navigation.css', 'skin-manager/skin-flow.css']) {
-    const styles = read('components/' + file);
-    assert.doesNotMatch(styles, /:has\([^)]*#composePanel/, file);
-    assert.match(styles, /\[data-compose-stage=["']compose["']\]/, file);
-  }
+test('workspace navigation reads the compose stage while titlebar flow stays independent', () => {
+  const navigation = read('components/workspace/workspace-navigation.css');
+  assert.doesNotMatch(navigation, /:has\([^)]*#composePanel/);
+  assert.match(navigation, /\[data-compose-stage=["']compose["']\]/);
+  assert.doesNotMatch(read('components/skin-manager/skin-flow.css'), /#composePanel|data-compose-stage|data-workspace-view/);
 });
 
 test('new composer groups add/access/workspace separately from compact model and Agent controls', () => {
