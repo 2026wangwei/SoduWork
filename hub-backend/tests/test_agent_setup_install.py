@@ -203,6 +203,59 @@ class AgentSetupInstallTests(unittest.TestCase):
                     stage.assert_not_called()
                     self.assertFalse(agent_setup.agent_environments.owns_npm(key))
 
+    def test_external_qwen_needs_its_own_node_before_publishing_a_managed_update(self):
+        environments = agent_setup.agent_environments
+        runtime = agent_setup.agent_npm_runtime
+        spec = agent_setup._SPECS["qwen"]
+
+        def package(directory):
+            directory.mkdir(parents=True)
+            (directory / "package.json").write_text(json.dumps({
+                "name": spec["pkg"], "version": spec["version"], "bin": {"qwen": "cli.js"}}))
+            entry = directory / "cli.js"
+            entry.write_text("#!/usr/bin/env node\n")
+            entry.chmod(0o755)
+            return entry
+
+        def install(*_args, **_kwargs):
+            entry = package(Path(runtime.private_root()) / spec["pkg"])
+            command = Path(runtime.private_bin_dir()) / ("qwen.cmd" if os.name == "nt" else "qwen")
+            command.parent.mkdir(parents=True, exist_ok=True)
+            if os.name == "nt":
+                template = json.loads((Path(__file__).parent / "fixtures/npm-node-shims.json").read_text())["cmd"]
+                command.write_text(template.replace("@fixture\\agent", spec["pkg"].replace("/", "\\")))
+            else:
+                command.symlink_to(entry)
+            return 0, ""
+
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.dict(os.environ, SODUWORK_DATA_ROOT=folder, SODUWORK_AGENT_QWEN_BIN=str(
+                  package(Path(folder).resolve() / "external"))),
+              patch.object(environments, "ensure"),
+              patch.object(runtime, "_probe", return_value="11.0.0"),
+              patch.object(runtime, "resolve", return_value={}) as resolve,
+              patch.object(agent_setup, "_stream", side_effect=install),
+              patch.object(agent_setup, "_short", return_value=spec["version"]) as version):
+            node, npm = environments.interpreter("qwen")
+            for path in (node, npm):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            with environments.staging_npm("qwen") as publish:
+                previous = environments.prefix("qwen")
+                publish()
+            jid = agent_setup._new_job("qwen", "update")
+            agent_setup._run_npm_installation(jid, "qwen", "update")
+            self.assertFalse(agent_setup.job(jid)["ok"])
+            self.assertIn("Node.js", agent_setup.job(jid)["detail"])
+            self.assertEqual(environments.prefix("qwen"), previous)
+            resolve.return_value = {"nodePath": "system-node", "node": "v24.18.0", "npm": "11.0.0"}
+            jid = agent_setup._new_job("qwen", "update")
+            agent_setup._run_npm_installation(jid, "qwen", "update")
+            self.assertTrue(agent_setup.job(jid)["ok"], agent_setup.job(jid)["detail"])
+            self.assertNotEqual(environments.prefix("qwen"), previous)
+            self.assertEqual([call.args[0] for call in version.call_args_list], ["system-node", str(node)])
+            self.assertTrue(agent_setup.detect("qwen", probes={})["installed"])
+
     def test_staged_pi_never_reuses_a_fallback_script_or_publishes_over_a_working_binding(self):
         environments = agent_setup.agent_environments
         with (tempfile.TemporaryDirectory() as folder,
@@ -645,6 +698,37 @@ class DshUninstallTests(unittest.TestCase):
         self.assertFalse(self.host.exists())
         self.assertFalse(self.environments.owns_npm("dsh"))
         self.assertEqual(sibling.read_text(), "keep")
+
+    @unittest.skipIf(os.name == "nt", "Creating directory symlinks may require elevation on Windows")
+    def test_data_root_alias_allows_owned_host_cleanup(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        with (patch("app.services.local_base._data_root", return_value=str(alias)),
+              patch.object(agent_setup, "_data_root", return_value=str(alias))):
+            self.assertIn("已清理", self.uninstall())
+        self.assertFalse(self.host.exists())
+        self.assertFalse(self.environments.owns_npm("dsh"))
+        self.assertTrue(alias.is_symlink())
+
+    @unittest.skipIf(os.name == "nt", "Creating directory symlinks may require elevation on Windows")
+    def test_data_root_alias_does_not_authorize_links_below_it(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        for path in (self.host.parent, self.host, self.host / "node_modules", self.marker):
+            with self.subTest(path=path):
+                original = self.root / "preserved"
+                path.rename(original)
+                try:
+                    path.symlink_to(original, target_is_directory=original.is_dir())
+                    if path == self.host.parent:
+                        with self.assertRaisesRegex(RuntimeError, "unsafe"):
+                            self.runtime.remove_host(str(alias))
+                    else:
+                        self.assertIn("保留", self.runtime.remove_host(str(alias)))
+                    self.assertTrue(self.marker.is_file())
+                finally:
+                    path.unlink()
+                    original.rename(path)
 
     def test_shared_copy_and_external_launcher_each_retain_the_host(self):
         self.legacy.mkdir(parents=True)

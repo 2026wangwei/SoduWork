@@ -51,11 +51,13 @@ def default_data_root() -> str:
     )
 
 
+def _data_directory(data_root: str | None) -> Path:
+    # Match agent_environments._base. Only the configured root may be an alias.
+    return Path(os.path.abspath(os.path.expanduser(data_root or default_data_root()))).resolve()
+
+
 def host_root(data_root: str | None = None) -> str:
-    return os.path.join(
-        os.path.abspath(os.path.expanduser(data_root or default_data_root())),
-        *_HOST_PARTS,
-    )
+    return str(_data_directory(data_root).joinpath(*_HOST_PARTS))
 
 
 def _package_file(root: str, package: str) -> str:
@@ -653,7 +655,7 @@ def _owned_host(root: Path) -> bool:
 
 def remove_host(data_root: str | None = None) -> str:
     """Remove only the verified host while the caller holds the exclusive lease."""
-    parent = Path(os.path.abspath(os.path.expanduser(data_root or default_data_root()))) / _HOST_PARTS[0]
+    parent = _data_directory(data_root) / _HOST_PARTS[0]
     target = Path(host_root(data_root))
     if target != parent / _HOST_PARTS[1] or parent.resolve(strict=True) != parent:
         raise RuntimeError("refusing to remove an unsafe DSH runtime path")

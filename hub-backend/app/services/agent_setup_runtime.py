@@ -47,23 +47,25 @@ def bundled_pi_issue(*, refresh: bool = False) -> str:
     files = [package / "package.json", package / "dist", package / "node_modules"]
     if package.parent.parent.name == "node_modules":
         files.extend([package.parent.parent, package.parent])
-    timed_out = False
-
-    def record_timeout():
-        nonlocal timed_out
-        timed_out = True
 
     def run(executable, args, *, timeout):
-        return _short(executable, args, timeout=timeout, on_timeout=record_timeout)
+        timed_out = False
+
+        def record_timeout():
+            nonlocal timed_out
+            timed_out = True
+
+        version = _short(executable, args, timeout=timeout, on_timeout=record_timeout)
+        return agent_version_probe.ProbeResult(version, timed_out)
 
     # Inventory refreshes every five minutes. Recheck changes immediately and
     # bound the lifetime of evidence for edits deep inside the dependency tree.
-    version = agent_version_probe.probe(node, [cli, "--version"], run=run,
-                                       files=map(str, files), timeout=12, ttl=900, refresh=refresh,
-                                       failure_ttl=15)
-    if version:
+    result = agent_version_probe.probe_result(
+        node, [cli, "--version"], run=run, files=map(str, files), timeout=12,
+        ttl=900, refresh=refresh, failure_ttl=15)
+    if result.version:
         return ""
-    if timed_out:
+    if result.timed_out:
         return "内置 Pi 启动检查超时，请重新检查。"
     return "内置 Pi 启动检查未通过，请更新或重新安装 SoduWork 后重新检查。"
 

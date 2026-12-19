@@ -92,7 +92,7 @@ function opening(confirmFullAccess) {
   require('../main/conversation/requirement-context').cachedIdentity = () => identity;
   const context = vm.createContext({
     _cloudHandoff:{observe(){}}, skillTurn:require('../main/pi-session/skill-turn'), sendIdentityOf:null,
-    app, path, identityOf: async () => identity, _sessionOwners: null, firstTurnTitle: { enroll() {} },
+    app, path, identityOf: async () => identity, _sessionOwners: null, _sharedHistory: null, firstTurnTitle: { enroll() {} },
     memories: { context: async () => ({}), attach: async () => {} }, updateWorkloads: { guard: () => ({ ok: true }) },
     session: { open: async value => { calls.push(value); return { ok: true, session: {sessionId:'consent-fixture',cwd,close:async()=>{}} }; } },
     capabilities: { resolve: async () => ({ catalog: {}, selectedSkills: [], capabilityIds: [] }) },
