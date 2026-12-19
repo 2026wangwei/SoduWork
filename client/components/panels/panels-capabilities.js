@@ -844,6 +844,10 @@
         connectorEditRevision++;
         connectorController().applyTags(kind, id, tags);
       },
+      onNameSaved: (id, name) => {
+        connectorEditRevision++;
+        connectorController().applyName(id, name);
+      },
       openMcpEditor, createConnection, capabilityEditors, editorContext, openModal, closeModal,
       getMcp: () => mcp, toggle: (kind, id) => { connectorEditRevision++; connectorController().toggle(kind, id); },
       retry: () => connectorController().flush(), state: () => connectorController().state(), onPlatformChanged: syncHead, onPlatformConnectionChanged: syncPlatformSelection,

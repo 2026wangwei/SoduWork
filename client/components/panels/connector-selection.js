@@ -32,6 +32,10 @@
       tagsDuringSave?.set(key(edit), edit);
       emit();
     }
+    function applyName(id, name) {
+      base = {...base, personal: (base.personal || []).map(row => row.id === id ? {...row, name} : row)};
+      emit();
+    }
     function reset(value) {
       tagsDuringSave = null;
       epoch++; pending.clear(); running = null; error = ''; base = value || {company: [], personal: [], enabledCompany: []}; emit();
@@ -71,7 +75,7 @@
       });
       emit(); return running;
     }
-    return {view, state, replace, reset, toggle, flush, applyTags};
+    return {view, state, replace, reset, toggle, flush, applyTags, applyName};
   }
   global.SoduWorkConnectorSelection = {create};
 })(typeof window === 'undefined' ? globalThis : window);

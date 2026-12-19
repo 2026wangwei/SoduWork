@@ -44,11 +44,52 @@ async def _edit_tags(session, client, server_id, body, *, company):
     return {"ok": True, **await mcp_servers.client_view(session, client)}
 
 
+async def _edit_name(session, client, server_id, body):
+    if set(body) - {"name", "originalName"} or not isinstance(body.get("name"), str):
+        raise HTTPException(400, "此操作只能修改连接名称")
+    name = body["name"].strip()
+    if not name or len(name) > 60 or any(ord(char) < 32 for char in name):
+        raise HTTPException(400, "连接名称不能为空，且最多 60 个字符")
+    expected = body.get("originalName")
+    if expected is not None and (not isinstance(expected, str) or len(expected) > 60):
+        raise HTTPException(400, "原连接名称格式不正确")
+    await lock_client(session, client)
+    rows = list(client.mcp_servers or [])
+    matches = [i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("id") == server_id]
+    if not matches:
+        raise HTTPException(404, "连接不存在或无权修改")
+    if len(matches) > 1:
+        raise HTTPException(409, "连接标识重复，请先刷新目录")
+    index = matches[0]
+    current = rows[index]
+    if mcp_servers.is_builtin(current) or current.get("canEdit") is False:
+        raise HTTPException(403, "系统维护的连接器名称不能修改")
+    if expected is not None and current.get("name") != expected:
+        raise HTTPException(409, "连接名称已在其他位置修改，请刷新后重试")
+    if any(isinstance(row, dict) and row.get("id") != server_id
+           and str(row.get("name") or "").casefold() == name.casefold() for row in rows):
+        raise HTTPException(409, "个人连接名称重复，请使用其他名称")
+    company = {row["name"].casefold() for row in await mcp_servers.load(session)}
+    if name.casefold() in company:
+        raise HTTPException(409, "公司已有同名连接，请使用其他名称")
+    rows[index] = {**current, "name": name}
+    client.mcp_servers = rows
+    await session.commit()
+    return {"ok": True, **await mcp_servers.client_view(session, client)}
+
+
 @router.patch("/mcp-servers/{server_id}/tags")
 async def edit_mcp_tags(server_id: str, body: dict = Body(default_factory=dict),
                         client: Client = Depends(current_client),
                         session: AsyncSession = Depends(get_session)):
     return await _edit_tags(session, client, server_id, body, company=False)
+
+
+@router.patch("/mcp-servers/{server_id}/name")
+async def edit_mcp_name(server_id: str, body: dict = Body(default_factory=dict),
+                        client: Client = Depends(current_client),
+                        session: AsyncSession = Depends(get_session)):
+    return await _edit_name(session, client, server_id, body)
 
 
 @router.patch("/mcp-servers/company/{server_id}/tags")

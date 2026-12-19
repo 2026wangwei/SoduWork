@@ -51,6 +51,7 @@ Object.assign(SoduWorkAPI,{
  preflightMyMcpServer:async spec=>{requests.push({action:'preflight',spec});return{ok:true}},
  probeMyMcpServer:async spec=>{requests.push({action:'probe',spec});if(window.holdProbe)await new Promise(resolve=>window.finishProbe=resolve);return failProbe?{ok:false,error:'授权已失效'}:{ok:true,authenticationTested:true,tools:['read']}},
  saveMyMcpServer:async spec=>{requests.push({action:'save',spec});saved.push(spec);const index=connectionData.personal.findIndex(row=>row.id===spec.id);const row={...spec,canEdit:true,canDelete:true};if(index<0)connectionData.personal.push(row);else connectionData.personal[index]=row;return structuredClone(connectionData)},
+ renameMyMcpServer:async(id,name,originalName)=>{const row=connectionData.personal.find(item=>item.id===id);if(!row||row.name!==originalName)throw Error('stale');row.name=name;return {ok:true,...structuredClone(connectionData)}},
  capabilityCatalog:async()=>structuredClone(catalog)
 });
 catalog.mcpTemplates.push({key:'connector-google-drive',name:'Google Drive',configurable:true,description:'搜索与读取云端文件',connectionFields:[{key:'GOOGLE_ACCESS_TOKEN',label:'访问令牌',required:true,secret:true},{key:'ALLOW_WRITES',label:'允许写入',type:'boolean'}]});

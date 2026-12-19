@@ -2658,6 +2658,12 @@
         method: 'PATCH', taskScope: taskStorageKey('ops'), body: JSON.stringify({tags, originalTags})
       });
     },
+    async renameMyMcpServer(id, name, originalName) {
+      return jfetch('/mcp-servers/' + encodeURIComponent(id) + '/name', {
+        method: 'PATCH', taskScope: taskStorageKey('ops'),
+        body: JSON.stringify({name, originalName})
+      });
+    },
     async selectMcpServers(changes) {
       var scope = taskStorageKey('ops');
       return jfetch('/mcp-servers/selection', {

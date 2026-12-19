@@ -112,6 +112,15 @@ async function checkConnectionTags() {
  assert.deepEqual(await chips('personal:figma-1'),['#设计','#产品']);
  assert.deepEqual(await js('tagWrites'),[{id:'figma-1',tags:['设计','产品'],originalTags:[]}]);
  assert.deepEqual(await js('secondary.tags'),['运营','华东']);
+ // Personal connector names can be changed from the directory without exposing credentials.
+ await click('[data-connection-key="personal:figma-1"] summary');
+ await click('[data-connection-key="personal:figma-1"] [data-edit-connection-name]');
+ await wait('document.querySelector("[data-connection-name]")?.value === "Figma 工作账号"');
+ await fill('[data-connection-name]','Figma 设计账号');
+ await click('[data-name-save]');
+ await wait('document.querySelector("#capModalLayer").hidden');
+ assert.equal(await js('connectionData.personal.find(row=>row.id==="figma-1").name'),'Figma 设计账号');
+ report.checks.push('Personal connector names can be edited after connection');
  // A successful tag PATCH already includes the saved values. A failed re-read must not undo it.
  await page(()=>{
    window.restoreCatalog = SoduWorkAPI.myMcpServers;
