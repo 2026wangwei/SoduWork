@@ -1081,10 +1081,24 @@ function _bind(el) {
       const pluginNewSession = e.target.closest('[data-plugin-new-session]');
       const sessionRetry = e.target.closest('[data-session-retry]');
       const modelRetry = e.target.closest('[data-model-retry]');
+      const modelCatalogRetry = e.target.closest('[data-model-catalog-retry]');
       if (sessionRetry) { sessionRetry.disabled = true; void Promise.resolve(ctx._retryOpenChat?.()).finally(() => {
         if (sessionRetry.isConnected) sessionRetry.disabled = false;
       }); return; }
       if (modelRetry) { void ctx._queueAction('retry-model', modelRetry.dataset.modelRetry); return; }
+      if (modelCatalogRetry) {
+        modelCatalogRetry.disabled = true;
+        void Promise.resolve(ctx._composerControls?.retryModelCatalog?.()).then(ok => {
+          if (ok) ctx._restoreRetryDraft();
+          else ctx._render();
+        }).catch(error => {
+          global.petSay?.(String(error?.message || error));
+          ctx._render();
+        }).finally(() => {
+          if (modelCatalogRetry.isConnected) modelCatalogRetry.disabled = false;
+        });
+        return;
+      }
       if (pluginNewSession) { void ctx._openPluginAuthRecovery(); return; }
       if (pluginRetry) {
         ctx._restoreRetryDraft();

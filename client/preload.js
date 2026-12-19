@@ -403,7 +403,7 @@ const soduWorkBridge = {
   deviceAuthBootstrap: (payload) => timedPageInvoke('device-auth-bootstrap', payload || {}),
   copyDevicePairingToken: scope => ipcRenderer.invoke('device-auth-copy-pairing', scope),
   deviceAuthMigrateLegacy: payload => timedPageInvoke('device-auth-migrate-legacy', payload),
-  clientDomainRead: (domain, scope, fresh) => timedPageInvoke('client-domain-read', domain, scope, fresh === true),
+  clientDomainRead: (domain, scope, options) => timedPageInvoke('client-domain-read', domain, scope, options),
   clientDomainInvalidate: (domain, scope) => ipcRenderer.invoke('client-domain-invalidate', domain, scope),
   clientDomainRecoverModels: scope => ipcRenderer.invoke('client-domain-invalidate', 'models', scope, { recoverFailure: true }),
   onClientDomainChanged: callback => {
