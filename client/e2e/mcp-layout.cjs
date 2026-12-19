@@ -20,13 +20,15 @@ app.whenReady().then(async()=>{
   win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(details,callback)=>{network.push(details.url);callback({cancel:true})});
   await win.loadFile(path.join(__dirname,'fixtures/mcp-layout.html'));
   assert.equal(await js('window.fixtureReady'),true);
+  const catalogWidth = await js("parseFloat(getComputedStyle(document.querySelector('.cap-content')).getPropertyValue('--cap-catalog-width'))");
+  assert.ok(catalogWidth > 0);
   for(const width of [1920,1440,1160,760,680,390,320]){
     win.setSize(width,860);await delay(100);
     const g=await js(`(()=>{const r=s=>{const b=document.querySelector(s).getBoundingClientRect();return{x:b.x,right:b.right,top:b.top,bottom:b.bottom,width:b.width,height:b.height}};const c=document.querySelector('.cap-content');return{viewport:innerWidth,narrow:matchMedia('(max-width:680px)').matches,bar:r('.cap-mcp-manage-bar'),title:r('.cap-mcp-manage-bar>div'),section:r('.cap-section'),sectionTitle:r('.cap-section-head'),importButton:r('[data-mcp-import]'),exportButton:r('[data-mcp-export]'),overflow:document.documentElement.scrollWidth>innerWidth||c.scrollWidth>c.clientWidth}})()`);
     report.geometry.push({width,...g});
     assert.ok(Math.abs(g.bar.x-g.section.x)<1&&Math.abs(g.bar.right-g.section.right)<1,JSON.stringify(g));
     assert.ok(Math.abs(g.title.x-g.sectionTitle.x)<1,JSON.stringify(g));
-    assert.ok(g.bar.width<=1280&&g.bar.bottom<=g.section.top,JSON.stringify(g));
+    assert.ok(g.bar.width<=catalogWidth&&g.bar.bottom<=g.section.top,JSON.stringify(g));
     assert.ok(g.exportButton.right<=g.bar.right&&g.importButton.x>=g.bar.x,JSON.stringify(g));
     assert.ok(g.importButton.right<=g.exportButton.x&&!g.overflow,JSON.stringify(g));
     assert.ok(g.importButton.height>=34&&g.exportButton.height>=34);

@@ -89,7 +89,7 @@ function databaseRequest(text) {
       explain.test(text) || negative.test(text) || configure.test(text.trim()) || credentials.contains(text)) return false;
   const request = tableText.trim().replace(/^(?:please\s+|(?:请|麻烦)?(?:帮我|给我|为我)?(?:再|继续)?\s*)/i, '');
   if (!/^(?:查|看一下|看看|找出|列出|显示|读取|统计|获取|更新|修改|删除|插入|新增|创建|建表|删表|改表|加列|删列|添加|(?:show|list|query|read|count|update|insert|delete|create|drop|alter)\b)/i.test(request)) return false;
-  const schema = /表结构|表清单|表列表|库列表|有哪些表|所有表|数据表|建表|删表|改表|加列|删列|添加字段|列出表|\b(?:tables?|rows?|columns?|schemas?|databases?)\b/i;
+  const schema = /表结构|表清单|表列表|库列表|有哪些表|(?:所有|全部)的?表(?!单|情|现|达|演|述|示)|数据表|建表|删表|改表|加列|删列|添加字段|列出表|\b(?:tables?|rows?|columns?|schemas?|databases?)\b/i;
   const rows = /(?:前|后|最新|最近)\s*\d+\s*(?:条(?:数据|记录)|行(?:数据|记录)?)/;
   const identifier = /(?:^|[^a-z0-9_])[a-z_][a-z0-9_.]*\s*(?:表|的?记录|的?字段|的?数据|的?列)|(?:查询|查一下|查看|读取)\s*[a-z][a-z0-9]*_[a-z0-9_]+[。？?]?$/i;
   return schema.test(request) || rows.test(request) || identifier.test(request);

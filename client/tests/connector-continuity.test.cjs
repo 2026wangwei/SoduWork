@@ -74,7 +74,9 @@ test('quick setup pins only a digest and reissues an isolated database grant on 
   assert.match(fs.readFileSync(path.join(folder, file), 'utf8'), /^[0-9a-f]{64}$/);
   assert.equal(f.requests.length, 0);
   const files = new Set();
-  for (const text of [tableQuery, '查询`mes_production_plan`前10条数据', '再查前5条数据', '查一下有哪些表']) {
+  const requests = [tableQuery, '查询`mes_production_plan`前10条数据', '再查前5条数据', '查一下有哪些表',
+    '获取所有的表', '列出所有的表', '查询全部表', '帮我获取全部的表'];
+  for (const text of requests) {
     const grant = await f.start(text, { submissionId: 'turn-' + files.size });
     assert.deepEqual(grant.servers, ['PostgreSQL']);
     assert.doesNotMatch(grant.guide, /wecom|Other|secret-value|id-PostgreSQL/i);
@@ -85,8 +87,8 @@ test('quick setup pins only a digest and reissues an isolated database grant on 
     grant.cleanup();
     assert.ok(!fs.existsSync(leaseFiles.location(file)));
   }
-  assert.equal(f.requests.length, 4);
-  assert.deepEqual(f.probes, Array(4).fill('PostgreSQL'));
+  assert.equal(f.requests.length, requests.length);
+  assert.deepEqual(f.probes, requests.map(() => 'PostgreSQL'));
   assert.deepEqual(f.questions, []);
 });
 
@@ -171,7 +173,8 @@ test('an interactive setup receipt survives cleanup but never overrides explicit
   f.data.personal.push(entry('warehouse', []));
   f.answer(setup, 'connected', { id: 'id-warehouse' });
   assert.deepEqual((await pending).servers, []);
-  for (const text of ['继续', '查一下明天的天气', '如何查询表结构', '查询文件前10条数据', '查询示例\n' + tableQuery]) {
+  for (const text of ['继续', '查一下明天的天气', '如何查询表结构', '获取所有的表格', '列出全部的表单',
+    '查询全部报表', '查询所有图表', '获取所有的表情', '查询文件前10条数据', '查询示例\n' + tableQuery]) {
     const grant = await f.start(text);
     assert.deepEqual(grant.servers, [], text);
     grant.cleanup();

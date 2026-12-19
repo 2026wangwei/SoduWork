@@ -361,6 +361,7 @@
       badge.textContent = state.label;
       badge.className = 'connector-state '+state.tone;
       row.querySelector('.connector-row-name').textContent = model.name;
+      row.querySelector('.connector-row-menu summary')?.setAttribute('aria-label', model.name+'的更多操作');
       row.querySelector('.connector-row-description').textContent = model.service === model.name ? model.source : model.service;
       const labels = tags()?.safe(item.tags) || [];
       const chips = row.querySelector('.connector-row-tags');

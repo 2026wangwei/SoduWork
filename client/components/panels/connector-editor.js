@@ -308,7 +308,10 @@
         const canFinish=()=>sameOwner() && layer.isConnected!==false && layer._mcpEditorView===marker &&
           layer.querySelector('#capMcpSave')===save && (!ctx.viewRevision || ctx.viewRevision()===after);
         const state=global.SoduWorkConnectorConfig.status(lastResult,commercial);
-        const status = saveDraft?'配置已保存，暂未启用':state.state==='ok'?'已连接，可直接使用':'配置已保存并启用，业务授权待验证';
+        const available = !saveDraft && !result.warning;
+        let status = state.state === 'ok' ? '已连接，可直接使用' : '配置已保存并启用，业务授权待验证';
+        if (saveDraft) status = '配置已保存，暂未启用';
+        else if (result.warning) status = '管理员尚未开放 mcp-tools，当前暂不可用。';
         say(status);
         try {
           const catalog=await api.capabilityCatalog();
@@ -316,7 +319,7 @@
           ctx.setState(result,catalog);ctx.render();
         } catch(e) { if (canFinish()) say('连接已经保存；目录暂未更新，可稍后刷新'); }
         if (canFinish() && typeof options.onSaved==='function') {
-          try {await options.onSaved(result,status,!saveDraft);} catch(e) {if(canFinish()) say('连接已保存；'+errorText(e,'后续操作暂未完成'));}
+          try {await options.onSaved(result,status,available);} catch(e) {if(canFinish()) say('连接已保存；'+errorText(e,'后续操作暂未完成'));}
         }
       } catch(e) {
         if (current() && id===ticket) show('bad','连接未完成',errorText(e,'请检查授权或执行设备后重试'));

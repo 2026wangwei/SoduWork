@@ -155,10 +155,10 @@
           }
           return global.SoduWorkConnectorEditor.open(editor, row, template || null, {
             isCurrent: current, draft: { name, ...spec },
-            onSaved: (_result, status, enabled) => {
+            onSaved: (_result, status, available) => {
               if (!current()) return;
               notice(status, false);
-              if (enabled) completed?.();
+              if (available) completed?.();
             },
           });
         },
@@ -270,7 +270,7 @@
             // command, args and policies are carried into the editor while
             // secret values remain write-only on the server.
             openMcpEditor(importedRows[0], null, {
-              onSaved: options.onSaved || function () { say('连接器配置已保存，可在任务中启用'); },
+              onSaved: options.onSaved,
             });
             say(importedRows.length === 1
               ? '已导入连接，配置已带入编辑页'

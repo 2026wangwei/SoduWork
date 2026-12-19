@@ -2,6 +2,7 @@
 (function (global) {
   const rows = {
     '连接地址无效，请检查后重试': ['Invalid connection URL. Check the address and try again.', '接続先 URL が無効です。確認してからもう一度お試しください。', '연결 주소가 올바르지 않습니다. 확인 후 다시 시도하세요.'],
+    '授权范围适用于当前数据库。每次变更仍需确认。': ['Access applies to this database. Each change still requires confirmation.', '権限は現在のデータベースに適用されます。変更のたびに確認が必要です。', '권한은 현재 데이터베이스에 적용됩니다. 변경할 때마다 확인이 필요합니다.'],
     '卸载连接器': ['Uninstall connector', 'コネクタをアンインストール', '커넥터 제거'],
     '确认卸载': ['Uninstall', 'アンインストール', '제거 확인'],
     '将移除此连接的配置、凭据和标签，其他账号不受影响。第三方平台上的授权请在对应平台管理。': ['This removes this connection’s settings, credentials and tags. Other accounts are unaffected. Manage third-party permissions on the provider’s site.', 'この接続の設定、認証情報、タグを削除します。他のアカウントには影響しません。外部サービスの権限は各サービスで管理してください。', '이 연결의 설정, 인증 정보, 태그를 삭제합니다. 다른 계정에는 영향이 없습니다. 외부 서비스 권한은 해당 서비스에서 관리하세요.'],

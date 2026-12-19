@@ -105,10 +105,15 @@ def _url(value):
     return parts
 
 
-def _write_scope(key, values):
+def _write_scope(key, values, *, validate=False):
     if values.get("ALLOW_WRITES") != "true":
         return set()
-    return {item.strip() for item in values.get(key, "").split(",") if item.strip()}
+    raw = values.get(key, "").strip()
+    if "*" in raw and raw != "*":
+        if validate:
+            raise InputError("全部资源请单独填写 *，不能和指定名称混用")
+        return set()
+    return {item.strip() for item in raw.split(",") if item.strip()}
 
 
 def write_scope(kind, key, values):
@@ -126,7 +131,7 @@ def _mongo_scope(values):
 
 def _validate_redis(values):
     _number(int(values["REDIS_PORT"]), 1, 65535)
-    for item in _write_scope("REDIS_INSERT_PREFIXES", values):
+    for item in _write_scope("REDIS_INSERT_PREFIXES", values, validate=True):
         if item != "*" and (len(item) > 256 or any(char in item for char in "*?[]")):
             raise InputError("可新增的键前缀请填写字面前缀，例如 handoff:")
     _number(int(values["REDIS_DB"]), 0, 15)
@@ -136,7 +141,7 @@ def _validate_redis(values):
 
 def _validate_mongo(values):
     _number(int(values["MONGO_PORT"]), 1, 65535)
-    for item in _write_scope("MONGO_INSERT_COLLECTIONS", values):
+    for item in _write_scope("MONGO_INSERT_COLLECTIONS", values, validate=True):
         if item != "*":
             _identifier(item)
     if bool(values["MONGO_USER"]) != bool(values["MONGO_PASSWORD"]):

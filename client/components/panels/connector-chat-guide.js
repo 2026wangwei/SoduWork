@@ -480,15 +480,16 @@
             /^(?:localhost|[0-9.]+|::1)$/i.test(values[host]))) return false;
         return true;
       });
-      const scopedField = field => /(?:_WRITE_SCOPE$|_INSERT_(?:TABLES|COLLECTIONS|PREFIXES)$)/.test(field.key);
+      const scopedField = field => plan.database && plan.allowWrites &&
+        /^(?:DATA|SCHEMA)_WRITE_SCOPE$|_INSERT_(?:TABLES|COLLECTIONS|PREFIXES)$/.test(field.key);
       const scopedFields = fields.filter(scopedField);
-      const visibleFields = showScopes ? fields : fields.filter(field => !scopedField(field));
+      const visibleFields = showScopes ? scopedFields : fields.filter(field => !scopedField(field));
       function proceed() {
         setTls = transport(plan, values);
         return setTls ? chooseTls(authentication) : authentication();
       }
-      if (!fields.length) return proceed();
-      const canPaste = !options.runtime && !options.dependency && fields.some(item => item.key === host);
+      if (!visibleFields.length) return chooseWriteScope();
+      const canPaste = !options.runtime && !options.dependency && visibleFields.some(item => item.key === host);
       const portError = '端口应为 1 到 65535 之间的整数。';
       const invalid = '输入无效，请按要求重新填写。';
       // Resolve a pasted address before checking missing fields. Only declared
@@ -541,7 +542,7 @@
       } : field);
       function chooseWriteScope() {
         if (!scopedFields.length) return proceed();
-        flow.ask(join(plan.name, '写入范围'), '默认允许当前数据库中的全部资源。需要收窄权限时再按名称填写。', [
+        flow.ask(join(plan.name, t('写入范围')), t('授权范围适用于当前数据库。每次变更仍需确认。'), [
           action('all-resources', '全部资源', () => {
             for (const field of scopedFields) values[field.key] = '*';
             return proceed();
@@ -559,7 +560,7 @@
           if (source) input = source;
           if (mismatch) return selectDatabase(plan.database);
           Object.assign(values, filled);
-          return plan.database && plan.allowWrites && !showScopes ? chooseWriteScope() : proceed();
+          return showScopes ? proceed() : chooseWriteScope();
         },
       });
     }
