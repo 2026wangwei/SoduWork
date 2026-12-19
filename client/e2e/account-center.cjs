@@ -107,7 +107,101 @@ if (typeof electron === 'string') {
     assert.equal(await js('calls.at(-1).operation'), 'legacyLogin');
     record('old Hub email-shaped password login uses its existing login endpoint'); await fresh();
     await js("document.documentElement.style.setProperty('--accent','#7955b8');document.documentElement.style.setProperty('--accent-hover','#6745a3');document.documentElement.style.setProperty('--accent-soft','#f1ecf8');");
-    await shot('password-login-blue');
+    await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+    const settle = async selector => {
+      await frames();
+      await js(`Promise.all(document.querySelector(${JSON.stringify(selector)}).getAnimations({subtree:true}).map(a=>a.finished)).then(()=>true)`);
+    };
+    await settle('.soduwork-auth-submit');
+    const primary = "getComputedStyle(document.querySelector('.soduwork-auth-submit'))";
+    assert.equal(await js(primary + '.backgroundColor'), 'rgb(121, 85, 184)');
+    await shot('password-login-purple');
+    // Reuse the existing native-theme dark compatibility palette, not a new
+    // product theme. Built-in skins currently have no standalone dark preset.
+    const darkTokens = { '--bg-0':'#20242a','--bg-1':'#272c33','--bg-2':'#343b44','--bg-3':'#404955',
+      '--ink':'#eff3f8','--ink-2':'#dce3ed','--ink-3':'#aebdcc','--ink-4':'#aebdcc','--line':'rgba(220,230,245,.12)',
+      '--line-3':'rgba(220,230,245,.2)','--accent':'#75b4f6','--accent-hover':'#8bc6ff','--accent-soft':'rgba(117,180,246,.12)',
+      '--accent-soft-2':'rgba(117,180,246,.2)' };
+    const applyDark = () => js(`Object.entries(${JSON.stringify(darkTokens)}).forEach(([key,value])=>document.documentElement.style.setProperty(key,value));document.documentElement.dataset.theme='custom-night';void 0;`);
+    await applyDark();
+    await settle('#soduWorkAuthPassword');
+    assert.equal(await js("getComputedStyle(document.querySelector('#soduWorkAuthPassword')).backgroundColor"), 'rgb(32, 36, 42)');
+    assert.equal(await js(primary + '.color'), 'rgb(32, 36, 42)');
+    await shot('password-login-dark');
+    await js("document.documentElement.style.cssText='';Object.assign(document.documentElement.dataset,{theme:'vivid',character:'box'});void 0");
+    await frames();
+    assert.match(await js(primary + '.backgroundImage'), /linear-gradient/);
+    assert.equal(await js(primary + '.color'), 'rgb(53, 71, 102)');
+    await shot('password-login-multicolor');
+    await click('#soduWorkAuthPassword');
+    const eye = "getComputedStyle(document.querySelector('.ac-mark i'),'::after').transform";
+    await settle('.ac-mark');
+    assert.equal(await js(eye), 'none');
+    await fill('#soduWorkAuthPassword', 'fixture-password');
+    await settle('.ac-mark');
+    const closed = await js(eye);
+    assert.notEqual(closed, 'none');
+    await fill('#soduWorkAuthAccount', 'fixture-user');
+    await settle('.ac-mark');
+    assert.equal(await js(eye), 'none', 'editing the account reopens the eyes');
+    await click('#soduWorkAuthPassword');
+    await settle('.ac-mark');
+    assert.equal(await js(eye), closed);
+    await click('[data-password-toggle]');
+    await settle('.ac-mark');
+    assert.equal(await js(eye), 'none', 'visible passwords keep the eyes open');
+    await click('#soduWorkAuthPassword');
+    await settle('.ac-mark');
+    assert.equal(await js(eye), 'none');
+    await click('[data-password-toggle]');
+    await settle('.ac-mark');
+    assert.equal(await js(eye), closed);
+    await js("document.querySelector('[type=submit]').focus();void 0");
+    await settle('.ac-mark');
+    assert.equal(await js(eye), closed);
+    await js("view.setBusy(true);document.querySelector('#soduWorkAuthPassword').value='';void 0");
+    await settle('.ac-mark');
+    assert.equal(await js(eye), closed);
+    await js("view.setBusy(false)");
+    await settle('.ac-mark');
+    assert.equal(await js(eye), 'none');
+    await click('#soduWorkAuthPassword');
+    for (const type of ['keyDown', 'keyUp']) {
+      await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    }
+    await frames();
+    assert.equal(await js("document.activeElement.matches('[data-password-toggle]:focus-visible') && getComputedStyle(document.activeElement).outlineStyle !== 'none'"), true);
+    await js("document.documentElement.dataset.windowTitlebar='overlay';gate.style.setProperty('--auth-caption-height','34px')");
+    for (const [width, height] of [[1460, 900], [1366, 768], [1280, 720]]) {
+      win.setContentSize(width, height);
+      await frames();
+      for (const mode of ['register', 'resetPassword']) {
+        await fresh(mode, { mailReady: false });
+        await frames();
+        assert.equal(await js("document.querySelector('[data-mail-availability]').hidden"), false);
+        await shot(mode + '-' + height);
+        assert.equal(await js('gate.scrollHeight - gate.clientHeight'), 0, mode + ' overflow at ' + height);
+      }
+    }
+    await js("delete document.documentElement.dataset.windowTitlebar;gate.style.removeProperty('--auth-caption-height')");
+    record('registration and recovery fit desktop windows with the native caption and mail warning');
+    win.setContentSize(390, 620);
+    await frames();
+    for (const mode of ['password', 'register', 'resetPassword']) {
+      await fresh(mode);
+      assert.equal(await js("gate.scrollWidth <= gate.clientWidth"), true, mode + ' should fit a narrow window');
+      await shot(mode + '-narrow');
+      if (mode !== 'password') {
+        await click('.ac-auth-back');
+        assert.equal(await js("document.querySelector('.ac-auth-back').hidden"), true);
+      }
+    }
+    win.setContentSize(1180, 880);
+    await frames();
+    await js("delete document.documentElement.dataset.theme;delete document.documentElement.dataset.character");
+    record('keyboard focus is visible and narrow authentication forms fit the viewport');
+    record('sign-in follows accent and multicolor skins and keeps eyes closed through submission');
+    await fresh();
     await click('.ac-auth-footer [data-legal="privacy"]'); await wait("document.querySelector('.ac-legal-copy')?.textContent.includes('隐私政策内容')");
     assert.equal(await js("getComputedStyle(document.querySelector('.ac-legal')).visibility"), 'visible');
     await shot('legal-dialog'); await click('.ac-legal [data-legal-back]'); record('privacy document is visible and operable inside auth gate');
@@ -165,14 +259,8 @@ if (typeof electron === 'string') {
     assert.equal(await js('user.displayName'), '新的昵称'); record('personal nickname saves through the profile editor modal');
     assert.equal(await js("calls.find(x=>x.operation==='profile').payload.avatarDataUrl.startsWith('data:image/png;base64,')"), true); record('profile editor center-crops and submits a normalized circular avatar asset');
     await shot('account-profile-purple');
-    // Reuse the existing native-theme dark compatibility palette, not a new
-    // product theme. Built-in skins currently have no standalone dark preset.
-    const darkTokens = { '--bg-0':'#20242a','--bg-1':'#272c33','--bg-2':'#343b44','--bg-3':'#404955',
-      '--ink':'#eff3f8','--ink-2':'#dce3ed','--ink-3':'#aebdcc','--ink-4':'#aebdcc','--line':'rgba(220,230,245,.12)',
-      '--line-3':'rgba(220,230,245,.2)','--accent':'#75b4f6','--accent-hover':'#8bc6ff','--accent-soft':'rgba(117,180,246,.12)',
-      '--accent-soft-2':'rgba(117,180,246,.2)' };
     const originalStyle = await js('document.documentElement.style.cssText');
-    await js(`Object.entries(${JSON.stringify(darkTokens)}).forEach(([key,value])=>document.documentElement.style.setProperty(key,value));document.documentElement.dataset.theme='custom-night';void 0;`);
+    await applyDark();
     assert.equal(await js("getComputedStyle(document.querySelector('.ac-center .ac-dialog')).backgroundColor"), 'rgb(32, 36, 42)');
     await js('AccountCenter.openProfileEditor();void 0;'); await frames();
     assert.equal(await js("getComputedStyle(document.querySelector('.ac-profile-editor [name=displayName]')).color"), 'rgb(239, 243, 248)');

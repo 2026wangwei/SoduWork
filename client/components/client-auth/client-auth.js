@@ -1134,6 +1134,7 @@
 
   document.documentElement.classList.add('soduwork-auth-pending');
   global.ClientAuth = {
+    isLoginReloadPending: function () { return loginReload !== null; },
     bindDevicePairing: bindDevicePairing,
     logout: logout,
     confirmLogout: confirmLogout,

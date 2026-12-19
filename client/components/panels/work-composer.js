@@ -188,9 +188,10 @@
     return { body, range: range.cloneRange() };
   }
 
-  function bindCreation(button, popup, close, { onCreate, scope, isConnecting } = {}) {
+  function bindCreation(button, popup, close, { onCreate, scope, activeCreator } = {}) {
     if (!button || !popup || !onCreate || !global.SoduWorkCreation) return;
-    const items = [['plugin', '制作插件', '将选中内容做成插件'], ['skill', '创建技能', '将选中内容做成技能'], ['connector', '添加连接']];
+    const registry = global.SoduWorkCreatorRegistry;
+    const available = entry => registry.get(entry.kind) === entry && global.SoduWorkCreation.enabled(entry.kind);
     let selection;
     if (scope) button.addEventListener('pointerdown', () => {
       selection = popup.hidden ? messageSelection() : null;
@@ -201,7 +202,7 @@
       selection = null;
       if (!popup.hidden) return;
       const owner = scope?.();
-      const rows = items.filter(([kind]) => global.SoduWorkCreation.enabled(kind));
+      const rows = registry.all().filter(available);
       if (!rows.length) return;
       const section = document.createElement('section');
       section.className = 'wc-more-section';
@@ -213,13 +214,14 @@
         return group;
       }
       const group = row();
-      for (const [kind, title, withSelection] of rows) {
+      for (const entry of rows) {
+        const { kind, title, selectionTitle: withSelection } = entry;
         const action = document.createElement('button');
         action.type = 'button';
         action.dataset.createKind = kind;
         action.textContent = tx(quote && withSelection ? withSelection : title);
         action.addEventListener('click', () => {
-          if (popup.hidden || scope?.() !== owner || !global.SoduWorkCreation.enabled(kind)) return close();
+          if (popup.hidden || scope?.() !== owner || !available(entry)) return close();
           if (quote && withSelection && (!quote.body.isConnected || !quote.body.contains(quote.range.commonAncestorContainer))) return close();
           const brief = quote && withSelection ? quote.range.toString().trim() : '';
           close();
@@ -227,20 +229,26 @@
         });
         group.append(action);
       }
-      if (isConnecting?.() && global.SoduWorkCapabilities?.openPlatform) {
-        const auth = row();
-        for (const [provider, label] of [['feishu', '飞书扫码'], ['wecom', '企业微信扫码'], ['dingtalk', '钉钉授权']]) {
+      const current = rows.find(entry => entry.kind === activeCreator?.());
+      const shortcuts = registry.read(() => current?.shortcuts?.());
+      if (Array.isArray(shortcuts) && shortcuts.length && shortcuts.every(item =>
+          typeof item?.id === 'string' && item.id && typeof item.label === 'string' && item.label)) {
+        const group = row();
+        for (const item of shortcuts) {
           const action = document.createElement('button');
           action.type = 'button';
-          action.dataset.creationPlatform = provider;
-          action.textContent = tx(label);
+          action.dataset.creationPlatform = item.id;
+          action.textContent = tx(item.label);
           action.addEventListener('click', () => {
-            if (popup.hidden || scope() !== owner || !isConnecting()) return close();
+            if (popup.hidden || scope?.() !== owner || !available(current) || activeCreator() !== current.kind) return close();
             close();
-            if (provider === 'dingtalk') onCreate('connector', tx('连接「钉钉」'));
-            else global.SoduWorkCapabilities.openPlatform(provider);
+            const create = (kind, brief) => {
+              if (kind === current.kind && scope?.() === owner && available(current) && activeCreator() === kind)
+                onCreate(kind, brief);
+            };
+            registry.read(() => current.shortcut(item, create));
           });
-          auth.append(action);
+          group.append(action);
         }
       }
       popup.insertBefore(section, popup.querySelector('.wc-more-section'));

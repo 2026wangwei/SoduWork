@@ -12,10 +12,13 @@ function fixture({ artifact, recoverPreview, input, cleanup, location, app } = {
     contentView: { addChildView() {}, removeChildView() {} },
     focus: () => { host.hostFocused = true; host.focusOrder.push('host'); } };
   class View {
-    constructor() {
+    constructor(options) {
+      this.preferences = options.webPreferences;
       const wc = new EventEmitter(); this.originalContents = this.webContents = wc; views.push(this);
       Object.assign(wc, { navigationHistory: { canGoBack: () => false, canGoForward: () => false },
-        session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
+        session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {},
+          webRequest: { onBeforeRequest(handler) { wc.request = handler; } },
+          async closeAllConnections() {}, async clearAuthCache() {}, async clearData() { wc.cleaned = true; } },
         isDestroyed: () => !!wc.dead, getURL: () => wc.url || '', getTitle: () => 'Fixture', isLoading: () => false,
         focus: () => { host.webViewFocused = true; host.focusOrder.push('child'); },
         close: () => { wc.dead = true; this.webContents = undefined; wc.emit('destroyed'); },
@@ -687,4 +690,40 @@ test('explicitly opening an upgraded app replaces old UI; reopening the same ver
  assert.equal((await f.detached('versioned',{appVersion:'1.0.0'})).ok,true);const first=f.windows.at(-1);
  assert.equal((await f.detached('versioned',{appVersion:'1.0.0'})).reused,true);assert.equal(f.windows.at(-1),first);
  assert.equal((await f.detached('versioned',{appVersion:'1.0.1'})).reused,undefined);assert.equal(first.dead,true);assert.notEqual(f.windows.at(-1),first);
+});
+
+test('a website preview stops at the issuer and never publishes navigation parameters or website state', async t => {
+  const f = fixture();
+  t.after(() => f.call('destroy', ''));
+  const url = 'https://fixture.test/login';
+  assert.equal((await f.show({ connectorPreview: true, url: url + '?code=private' })).ok, false);
+  const result = await f.show({ connectorPreview: true, url });
+  assert.equal(result.ok, true);
+  const { webContents: wc, preferences } = f.views.at(-1);
+  assert.match(preferences.partition, /^connector-preview-/);
+  assert.equal(preferences.sandbox, true);
+  assert.equal(preferences.preload, undefined);
+  assert.equal(preferences.nodeIntegration, false);
+  const cancel = (url, method = 'GET', resourceType = 'mainFrame') => {
+    let result;
+    wc.request({ url, method, resourceType }, decision => { result = decision.cancel; });
+    return result;
+  };
+  assert.equal(cancel(url), false);
+  assert.equal(cancel(url, 'POST'), true);
+  assert.equal(cancel('https://third.test/'), true);
+  const target = 'https://login.fixture.test/realms/staff/protocol/openid-connect/auth?client_id=private-client&state=private';
+  assert.equal(cancel(target, 'GET', 'subFrame'), true);
+  assert.equal(f.states.some(([, state]) => state.loginIssuer), false);
+  assert.equal(cancel(target), true);
+  assert.equal(f.states.at(-1)[1].loginIssuer, 'https://login.fixture.test/realms/staff');
+  wc.url = target;
+  wc.emit('did-stop-loading');
+  assert.doesNotMatch(JSON.stringify(f.states), /private|protocol\/openid-connect|client_id/);
+  for (const action of ['inspect', 'external', 'load']) {
+    assert.equal((await f.call('command', { tabId: 'tab', action, url })).ok, false);
+  }
+  f.call('destroy', 'tab');
+  assert.equal(wc.cleaned, true);
+  assert.equal(wc.request, null);
 });

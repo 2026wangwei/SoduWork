@@ -76,6 +76,7 @@
     /* Guard window-specific helpers so each renderer applies only its own effects. */
     if (typeof applyTheme === 'function') applyTheme();
     if (typeof applyScale === 'function') applyScale(c.uiScale);
+    global.RequirementsBoard?.syncGanttDensity();
     if (typeof applyFontScale === 'function') applyFontScale(c.fontScale);
     if (typeof applyPetVisible === 'function') applyPetVisible();
     if (typeof applyDockVisible === 'function') applyDockVisible();

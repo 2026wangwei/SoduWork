@@ -60,7 +60,7 @@ function _skillDirs(app) {
  * is unavailable instead of enabling bundled capabilities implicitly.
  */
 function _contextSnapshot(handle, snapshot) {
-  const { usageReceipts, ...display } = snapshot || {};
+  const { usageReceipts, ...display } = require('../conversation/connector-checkpoint.cjs').project(handle, snapshot || {});
   const canBranch = !handle.localReplica && typeof _accountSync !== 'undefined' &&
     _accountSync?.canBranch?.(handle.sessionId, () => require('../conversation/requirement-context').cachedIdentity(_app));
   const skillFailure = require('./skill-failure-context.cjs').summary(handle, display);
@@ -1246,6 +1246,15 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           skillDirs: () => _skillDirs(app),
           onResolved: (submissionId, items) => require('./skill-failure-context.cjs').prepared(session.get(ref), submissionId, items) }),
         resolveConnectors: require('../conversation-connectors.cjs').resolver({ app, identity, identityOf: sendIdentityOf || identityOf,
+          sessionId: () => session.get(ref)?.sessionId,
+          activeHandle: () => {
+            const handle = session.get(ref);
+            return handle && _isActive(handle) ? handle : null;
+          },
+          interact: require('../conversation/connector-checkpoint.cjs').create({
+            app, openingConnection, identityOf: sendIdentityOf || identityOf, getHandle: () => session.get(ref),
+            publish: handle => _publish(BrowserWindow, handle, { kind: 'changed' }, _uiWindow.snapshot(handle)),
+          }),
           ref, allowed: liveSkills.allowsConnectors, explicitlySelected: spec.selectedSkills.includes('mcp-tools') }),
         taskRef: spec.taskRef, taskTitle: spec.taskTitle,
         ...(resume?.title || opts.sessionTitle ? { sessionTitle: String(resume?.title || opts.sessionTitle).replace(/\s+/g, ' ').trim().slice(0, 240) } : {}),
@@ -1626,7 +1635,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       if (s.taskRef || s.taskIds?.length || rawOptions?.taskId || rawOptions?.workflowContinuation ||
           s.usageSourceType === 'automation' || require('./app-mcp-grant.cjs').nativePluginId(s) || _cloudHandoff.guard(s))
         return { ok: false, accepted: false, notSent: true, reason: '请另开普通对话进行创建。' };
-      try { rawAttachments = await require('./creation-inputs.cjs').prepare(rawAttachments); }
+      try { rawAttachments = await require('./creation-inputs.cjs').prepare(rawAttachments, effectiveIds[0] === creation.MCP_STUDIO_ID); }
       catch (error) { return { ok: false, accepted: false, notSent: true, reason: error.message }; }
     }
     try {
@@ -1736,6 +1745,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     const clearPluginSelection = clearing || (taskLifecycle && assignmentPluginId === '' && !pluginIds.length);
     const sendOptions = {
       ...(automationTurn ? { source: 'automation' } : {}),
+      ...(!automationTurn && !appRequest && !taskTurn && !taskId && !s.taskRef && !s.taskIds?.length &&
+        !s.requirementBotStart && !ownAppId && !rawOptions?.nativeRelayGuard &&
+        (guardFirstSend || ordinaryWorkflowSend(rawOptions))
+        ? { interactiveConnectors: true } : {}),
       ...(taskTurn?.acceptanceOnly ? { beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn,
         promptText: taskTurn.text } : {}),
       ...(nativeRework ? { promptText: staged.promptText } : {}),
@@ -1959,6 +1972,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     resolveSession: handle => _cloudHandoff.artifactSession(handle) });
 
   ipcMain.handle('pi-session-answer-ui', require('../access-control/ipc').answerHandler(session));
+  ipcMain.handle('pi-session-remember-connector', require('../conversation-connectors.cjs').rememberHandler({
+    app, session, identityOf: sendIdentityOf || identityOf,
+  }));
   ipcMain.handle('pi-session-grants', require('../access-control/ipc').grantsHandler(session));
   ipcMain.handle('pi-session-set-access-mode', require('../access-control/ipc').changeHandler({ session, BrowserWindow, confirmFullAccess }));
   const goalAction = require('./goal-actions').create({

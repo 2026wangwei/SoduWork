@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { create, valid } = require('./agent-setup-service.cjs');
 const { definitions, name, prepare, currentTurn } = require('../pi-session/agent-setup-tool.cjs');
 const policies = require('../access-control/policy');
+const progress = require('../pi-session/tool-progress');
 
 const identity = { hub: 'https://hub.example', clientId: 'device', session: 'fixture-session' };
 const target = { runnerId: 'office-1', agentKey: 'copilot' };
@@ -154,6 +155,41 @@ test('only completion retries a stale inventory once and checks ownership after 
   assert.notEqual((await f.run('status')).ok, true);
   assert.equal(f.submitted, 1);
 });
+
+for (const action of ['install', 'update']) {
+  test(action + ' can wait through repeated status results without disabling loop protection', async t => {
+    const f = fixture({ agent: action === 'update' ? { installed: true, setupState: 'ready', canUpdate: true,
+      version: '1.0.0', catalogVersion: '1.0.1' } : {}, job: { action } });
+    const state = progress.create();
+    let count = 0;
+    async function call(action) {
+      const args = { ...target, action }, toolCallId = String(++count);
+      const event = { toolCallId, toolName: name, args };
+      progress.observe(state, { ...event, type: 'tool_execution_start' });
+      // Check one poll at a time without the tool's automatic follow loop.
+      const details = await f.service.run(args);
+      const result = { content: [{ type: 'text', text: JSON.stringify(details) }], details };
+      progress.observe(state, { ...event, type: 'tool_execution_end', result, isError: false });
+      return result.details;
+    }
+    const start = Date.now();
+    t.mock.method(Date, 'now', () => start);
+    assert.equal((await call(action)).operation, action);
+    for (let i = 0; i < 80; i++) {
+      assert.equal((await call('status')).state, 'running');
+      assert.equal(progress.blocked(state), false);
+    }
+    Date.now.mock.mockImplementation(() => start + 30 * 60 * 1000);
+    for (let i = 0; i <= progress.MAX_NO_PROGRESS; i++) {
+      assert.equal((await call('status')).state, 'wait-timeout');
+    }
+    assert.ok(progress.blocked(state));
+    Object.assign(f.job, { state: 'done', ok: true });
+    Object.assign(f.agent, { installed: true, setupState: 'ready', version: '1.0.1', canUpdate: false });
+    assert.equal((await f.run('status')).ok, true, 'a later check still sees completion');
+    assert.equal(f.submitted, 1);
+  });
+}
 
 test('update targets the owned installation and is idempotent for an ordinary turn', async () => {
   const f = fixture({ agent: { installed: true, setupState: 'ready', canUpdate: true, version: '1.0.0', catalogVersion: '1.0.1' },

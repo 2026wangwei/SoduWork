@@ -170,6 +170,7 @@ const conversationSession = {
     return { ok: true, accepted: true, stopped: false, legacy: true };
   }),
   answerUi: (ref, res) => ipcRenderer.invoke('pi-session-answer-ui', ref, res),
+  rememberConnector: (ref, id) => ipcRenderer.invoke('pi-session-remember-connector', ref, id),
   goalAction: (ref, action) => ipcRenderer.invoke('pi-session-goal-action', ref, action),
   release: (ref) => ipcRenderer.invoke('pi-session-release', ref),
   close: (ref) => ipcRenderer.send('pi-session-close', ref),
@@ -357,10 +358,8 @@ const soduWorkBridge = {
   automationPreflight: payload => ipcRenderer.invoke('automation-preflight', payload || {}),
   automationConversationsWake: payload => ipcRenderer.invoke('automation-conversations-wake', payload || {}),
   platformConnections: Object.fromEntries(['status','refresh','prepare','connect','cancel','disconnect','openAuth',
-    'list','create','update','discard'].map(action =>
+    'list','create','update','discard','uninstall'].map(action =>
     [action, (provider, payload) => ipcRenderer.invoke('platform-connection-' + action, provider, payload || {})])),
-  connectorSecrets: Object.fromEntries(['open', 'read', 'cancel', 'reopen'].map(action =>
-    [action, payload => ipcRenderer.invoke('connector-secrets-' + action, payload)])),
   closeWindow: () => ipcRenderer.send('window-close'),
   minimizeWindow: () => ipcRenderer.send('window-minimize'),
   setAlwaysOnTop: (flag) => ipcRenderer.send('window-set-always-on-top', flag),
@@ -457,7 +456,8 @@ const soduWorkBridge = {
   openWindowMenu: (name) => ipcRenderer.invoke('window-menu-open', name),
   onWorkspaceMotion: (callback) => {
     const listener = (_event, state) => callback({
-      active: !!state.active, limited: !!state.limited, previewFlow: state.previewFlow === true
+      active: !!state.active, limited: !!state.limited, previewFlow: state.previewFlow === true,
+      previewOnboarding: state.previewOnboarding === true
     });
     ipcRenderer.on('workspace-motion-state', listener);
     return () => ipcRenderer.removeListener('workspace-motion-state', listener);

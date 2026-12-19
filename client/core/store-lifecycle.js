@@ -104,6 +104,10 @@
     };
     const scope = () => api()?.taskStorageKey?.('ops') || '';
     const current = (epoch, key) => epoch === store._taskEpoch && key === scope();
+    // Only this window's explicit choices can require a review. Startup recovery
+    // and migration also write complete snapshots, including stale preferences.
+    const localEdits = new Map();
+    let editScope = '';
     const clone = value => JSON.parse(JSON.stringify(value));
     Object.defineProperties(store, {
       tasks: { get() { return this._tasks; } }, cfg: { get() { return this._cfg; } },
@@ -141,6 +145,7 @@
         hooks.render();
       },
       beginEnvironmentSwitch() {
+        localEdits.clear();
         clearTimeout(this._syncC); this._syncC = null;
         this._taskEpoch++; this._remoteReady = false; this._hasTaskSnapshot = false;
         this._waitingHeartbeat = false; this._hydratePromise = null; this._configPromise = null;
@@ -174,10 +179,13 @@
         this._snapshotEvents?.push({ type: 'task.deleted', id });
         delete this._shadow[id]; this._writeShadow();
       },
-      saveCfg() {
+      saveCfg(...editedFields) {
         if (this._initializing) return;
         const key = scope(), epoch = this._taskEpoch;
         preserveExplicitLocale(this._cfg);
+        if (editScope !== key) localEdits.clear();
+        editScope = key;
+        for (const field of editedFields) localEdits.set(field, JSON.stringify(this._cfg[field]));
         this._cfgRevision++; global.localStorage.setItem(LS_CFG, JSON.stringify(this._cfg)); markConfig(key, this._cfg);
         global.WinSync?.pushCfg();
         clearTimeout(this._syncC);
@@ -193,6 +201,7 @@
         const done = ok => {
           if (!current(epoch, key) || revision !== this._cfgRevision) return;
           if (ok) {
+            if (editScope === key) localEdits.clear();
             if (sameDraft()) clearPendingConfig(key);
             if (this._cfgSyncWarned) { this._cfgSyncWarned = false; global.petSay?.('设置已同步到后台'); }
           }
@@ -205,10 +214,17 @@
           Promise.resolve(api().syncConfig(stripServerOwned(Object.assign({}, this._cfg)))).then(value => {
             if (!value?.conflict) return done(value !== false);
             if (!current(epoch, key) || revision !== this._cfgRevision || !sameDraft()) return;
-            this._applyConfigPatch(value.current);
+            const edits = value.conflictingKeys.filter(field => editScope === key &&
+              localEdits.has(field) && localEdits.get(field) === JSON.stringify(this._cfg[field]));
+            this._mergeConfigPatch(value.current);
             value.accept(this._cfg);
             markConfig(key, this._cfg);
-            global.petSay?.('设置已在其他窗口更新，请核对后重新保存。');
+            // A device-local preference can survive even a same-field conflict.
+            const replaced = edits.filter(field => JSON.stringify(this._cfg[field]) !== localEdits.get(field));
+            for (const field of replaced) localEdits.delete(field);
+            if (replaced.length) {
+              global.petSay?.('设置已在其他窗口更新，请核对后重新保存。');
+            }
             this._syncCfgToHub();
           }, () => done(false));
         }
@@ -216,6 +232,10 @@
       },
       _applyConfigPatch(patch) {
         if (!patch || typeof patch !== 'object') return;
+        this._mergeConfigPatch(patch);
+        global.petSay?.('管理员更新了设置～');
+      },
+      _mergeConfigPatch(patch) {
         const previous = { ...this._cfg };
         // An earlier config GET must not overwrite a newer administrator action.
         ++this._cfgRevision;
@@ -231,7 +251,7 @@
         }
         if (incoming.locale) global.SoduWorkI18n?.setLocale(incoming.locale, { persist: false });
         global.localStorage.setItem(LS_CFG, JSON.stringify(this._cfg)); global.WinSync?.pushCfg();
-        hooks.configEffects(incoming, previous); global.petSay?.('管理员更新了设置～');
+        hooks.configEffects(incoming, previous);
       },
       initLocal() {
         if (!this._localReady) {

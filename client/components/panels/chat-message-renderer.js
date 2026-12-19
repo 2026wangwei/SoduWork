@@ -1328,6 +1328,7 @@
 
   function _uiHtml(req, st) {
     if (!req || st !== 'waiting-user') return '<div class="nask-ui"></div>';
+    if (global.SoduWorkCreatorRegistry?.handles(req.method)) return '';
     if (req.method === 'permission') return ''; // Permission requests live above the composer.
     const title = ctx.esc(req.title || '需要你确认一下');
     const msg = ctx.esc(req.message || '');

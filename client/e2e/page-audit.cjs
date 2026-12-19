@@ -175,6 +175,20 @@ if (typeof electron === 'string') {
                   await click('#firstRunEdit');
                   await until('document.querySelector("#soduworkFirstRun[open]")');
                   await shot('personalization-settings');
+                  await click('.sw-intro-editor-title button');
+                  await until('document.querySelector(".sw-intro-steps [aria-current=step]")');
+                  await shot('onboarding-profile');
+                  await click('.sw-intro-actions .sw-btn-primary');
+                  await click('.sw-intro-uses button');
+                  await until('document.querySelector(".sw-intro-sample")');
+                  await js('document.querySelector(".sw-intro-uses button").focus()');
+                  for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Tab'});
+                  await until('document.activeElement.matches(".sw-intro-uses button:nth-child(2):focus-visible")');
+                  assert.equal(await js('getComputedStyle(document.activeElement).outlineStyle'), 'solid');
+                  await shot('onboarding-purposes');
+                  for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Escape'});
+                  await until('document.querySelector(".sw-intro.is-editing .sw-intro-editor-title")');
+                  assert.equal(await js('document.querySelectorAll(".sw-intro-preview details").length'), 0);
                   for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({type, keyCode:'Escape'});
                   await until('!document.querySelector("#soduworkFirstRun")');
                   await js("applySkin('box-biz')");
@@ -188,10 +202,11 @@ if (typeof electron === 'string') {
                   await click('#firstRunEdit');
                   await until('document.querySelector("#soduworkFirstRun[open]")');
                   assert.match(await js('getComputedStyle(document.querySelector(".sw-intro .sw-btn-primary")).backgroundImage'), /linear-gradient/);
-                  await click('.sw-intro-actions .sw-btn-primary');
-                  await click('.sw-intro-options button');
+                  await click('.sw-intro-uses button');
+                  await until('document.querySelector(".sw-intro-preview details")');
                   await shot('personalization-gradient');
-                  await click('.sw-intro-top .sw-intro-quiet');
+                  await click('.sw-intro-actions .sw-intro-quiet');
+                  await click('.sw-intro-top button:last-child');
                   await until('!document.querySelector("#soduworkFirstRun")');
                 } finally {
                   win.webContents.debugger.detach();

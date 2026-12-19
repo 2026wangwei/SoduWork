@@ -317,30 +317,7 @@ def _codex_args(sid: str, mode: str, ws: str | None, cfg: dict | None = None,
         p = str(img or "").strip()
         if p and os.path.isfile(p):
             args.append("--image=" + p)
-    servers = (cfg or {}).get("mcpConfig")
-    if isinstance(servers, dict):
-        for name, spec in servers.items():
-            if not isinstance(spec, dict) or not spec.get("command"):
-                continue
-            # SoduWork's MCP bridge enforces plugin tool allowlists.
-            # Directly configuring raw servers would bypass allowedTools, so controlled calls use the shared bridge.
-            if ("allowedTools" in spec or spec.get("enabledTools")
-                    or spec.get("disabledTools")):
-                continue
-            # Restrict TOML dotted-path keys to supported ASCII characters.
-            safe = "".join(c for c in str(name)
-                           if c.isascii() and (c.isalnum() or c in "-_"))[:48]
-            if not safe:
-                continue
-            args += ["-c", "mcp_servers.%s.command=%s" % (
-                safe, json.dumps(str(spec["command"]), ensure_ascii=False))]
-            argv_list = [str(x) for x in (spec.get("args") or [])]
-            args += ["-c", "mcp_servers.%s.args=%s" % (
-                safe, json.dumps(argv_list, ensure_ascii=False))]
-            args += ["-c", "mcp_servers.%s.startup_timeout_sec=%d" % (
-                safe, min(120, max(3, int(spec.get("startupTimeoutSeconds") or 10))))]
-            args += ["-c", "mcp_servers.%s.tool_timeout_sec=%d" % (
-                safe, min(300, max(3, int(spec.get("toolTimeoutSeconds") or 60))))]
+    # Native command-line MCP overrides would expose args and bypass the Runner lease.
     return args
 
 
@@ -1279,15 +1256,14 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
         # Preserve native journal bindings while keeping all CLI writes under Runner control.
         codex_home = _codex_runtime_home.prepare(env, runtime_root or _data_root(), runtime_ref)
         codex_temp = env["TMPDIR"]
-    # Pass the out-of-repository MCP configuration path to the bridge.
-    if (cfg or {}).get("mcpServers"):
-        env["SODUWORK_MCP_SERVERS"] = str(cfg["mcpServers"])
-    if isinstance((cfg or {}).get("mcpConfig"), dict):
-        # Inject this dispatch's configuration into the subprocess without persisting credentials on the device.
-        env["SODUWORK_MCP_SERVERS_JSON"] = json.dumps(cfg["mcpConfig"], ensure_ascii=False)
+    # Only a finalized task launch can attach a short-lived connector lease.
+    from .connector_model_policy import private_env
+    for key in list(env):
+        if private_env(key):
+            del env[key]
     # Resolve plugin secrets only on the execution machine; plaintext enters only that subprocess environment.
     for target, source in dict((cfg or {}).get("runtimeSecrets") or {}).items():
-        if any(str(key).upper().startswith("SODUWORK_MUSEAPP_") for key in (target, source)):
+        if any(private_env(key) or str(key).upper().startswith("SODUWORK_MUSEAPP_") for key in (target, source)):
             continue
         if str(target).upper() != "SODUWORK_HUB_ORIGIN" and source in os.environ:
             env[str(target)] = os.environ[str(source)]

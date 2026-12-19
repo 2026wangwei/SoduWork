@@ -91,6 +91,31 @@ function bootClientUpdateCard(initialCfg = { uiScale: 'medium', fontScale: 'medi
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+test('resizing desktop widgets never initializes or changes Gantt density or font scale', () => {
+  for (const initial of [{}, {uiScale:'small'}, {uiScale:'large'}, {uiScale:'large', ganttDensity:'medium'}]) {
+    const sandbox = bootClientUpdateCard({...initial, fontScale:'medium'});
+    const group = sandbox.document.getElementById('scaleSeg');
+    let click, saved;
+    group.querySelectorAll = () => [{...stubElement(), getAttribute:() => 'small',
+      addEventListener(type, listener) { if (type === 'click') click = listener; }}];
+    sandbox.saveCfg = () => { saved = {...sandbox.cfg}; };
+    sandbox._bindSettingsEvents();
+    click();
+    assert.equal(saved.ganttDensity, initial.ganttDensity);
+    assert.equal(saved.uiScale, 'small');
+    assert.equal(saved.fontScale, 'medium');
+    assert.equal(sandbox.document.documentElement.style['--ui-scale'], '0.85');
+  }
+});
+
+test('the standard density label uses its display context in each locale', () => {
+  const {SoduWorkI18n: i18n} = bootClientUpdateCard();
+  for (const [locale, label] of Object.entries({'zh-CN':'标准', 'en-US':'Standard', 'ko-KR':'표준', 'ja-JP':'標準'})) {
+    i18n.setLocale(locale, {persist:false, broadcast:false});
+    assert.equal(i18n.t('gantt.density.standard', '标准'), label);
+  }
+});
+
 test('settings defaults leave desktop widgets unchecked and late saved preferences remain effective', () => {
   const sandbox = bootClientUpdateCard({});
   const checkbox = id => sandbox.document.getElementById(id);

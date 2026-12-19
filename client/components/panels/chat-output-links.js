@@ -990,7 +990,8 @@
     const summary = [translate(draft.type === 'template' ? '内置连接器' : draft.type === 'api' ? '接口连接器' : '远程 MCP')];
     if (draft.type !== 'http') summary.push('Runner');
     if (draft.authentication === 'oauth') summary.push('OAuth');
-    if (draft.requiredFields) summary.push(translate(draft.authentication === 'headers' ? '鉴权头' : '待补字段') + ' ' + draft.requiredFields);
+    if (draft.authHint === 'login') summary.push(translate('授权登录'));
+    else if (draft.requiredFields) summary.push(translate(draft.authentication === 'headers' ? '鉴权头' : '待补字段') + ' ' + draft.requiredFields);
     if (draft.reads) summary.push(translate('只读工具') + ' ' + draft.reads);
     if (draft.writes) summary.push(translate('写入默认关闭'));
     hint.textContent = summary.join(' · ');

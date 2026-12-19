@@ -518,8 +518,10 @@ function createPiSessionBridge(options) {
     // A remote receipt may contain the renderer's local replay cache path.
     // Keep that path private to the passive view; history consumers must not
     // use it as a local project/workspace directory.
-    return { ...value, cwd: '', workDir: '', workspaceDir: '', workspaceName: '云端环境', workspaceLabel: '云端环境',
-      locationMode: 'remote', location: 'cloud', cloud: true };
+    const label = value.location === 'work-computer' && typeof value.workspaceLabel === 'string' &&
+      !/[\\/\r\n]/.test(value.workspaceLabel) ? value.workspaceLabel.trim() : '';
+    const place = require('../conversation/remote-history.cjs').locationFields({ runnerKind: value.location, runnerName: label });
+    return { ...value, ...place, workDir: '', workspaceDir: '' };
   }
   function historyPriority(row) {
     if (normalizeHistoryRow(row).cloud) return 4;

@@ -1167,7 +1167,7 @@
     const selectedSkills = useComposer ? ctx._skillPicker?.selected() || [] : sendOptions?.skills || [];
     const skillSubmission = global.ComposeSkills?.submission?.(typed, selectedSkills) || { text: typed, skills: selectedSkills };
     typed = skillSubmission.text;
-    const composerText = typed;
+    let composerText = typed;
     const annotations = sendOptions && sendOptions.annotationBatch && sendOptions.annotationBatch.notes || [];
     if (annotations.length) typed = [typed, ChatWorkbenchAnnotations.format(annotations)].filter(Boolean).join('\n\n');
     const fromComposer = useComposer && ctx._messageAttachments, wasRunning = ctx._runtimeBusy();
@@ -1176,9 +1176,26 @@
     const attachmentNames = fromComposer ? ctx._messageAttachments.names() : appAttachments.length ? appAttachments.map(file => file.name) : ctx._pendingAttachmentNames.slice();
     if (!typed.trim() && !attachmentNames.length) return false;
     const creators = global.SoduWorkCreation;
-    const creation = fromComposer && !requestedTaskId && !annotations.length
-      ? creators?.prepare(ctx, originalText, ctx._messageAttachments.files(), !draftRework && originalText === composerInput) : undefined;
+    const checkCreation = fromComposer && !requestedTaskId && !annotations.length && creators;
+    // Annotations and task replies bypass creator selection but still carry user input.
+    const sensitive = global.CreationCredentials?.sensitiveSubmission;
+    if (sensitive && ((!checkCreation && useComposer && sensitive(originalText)) || annotations.some(note => sensitive(note?.text)))) {
+      global.petSay?.('请先移除凭据或敏感文件，授权时再安全填写');
+      return false;
+    }
+    const creation = checkCreation
+      ? creators?.prepare(ctx, originalText, ctx._messageAttachments.files(),
+        !draftRework && originalText === composerInput && !sendOptions?.inputPreparation && !sendOptions?.plugins?.length) : undefined;
     if (creation === false) return false;
+    if (checkCreation) {
+      const message = creators.submission?.(creation, typed) ?? typed;
+      if (message === false) return false;
+      typed = composerText = message;
+    }
+    const creatorCurrent = homeDraft?.creatorCurrent || creators?.guard?.(creation);
+    const checkCreator = () => {
+      if (creatorCurrent && !creatorCurrent()) throw Error('创建助手不可用，内容已保留，请重试');
+    };
     if (fromComposer && !draftRework && !annotations.length && global.ChatWorkActions && typeof ChatWorkActions.route === 'function') {
       const routed = await ChatWorkActions.route({
         text: typed, requestedAt:sendOptions?.requestedAt, attachmentNames, attachments: ctx._messageAttachments,
@@ -1338,7 +1355,8 @@
         userText: composerText, ...(!composerText.trim() && attachmentNames.length ? { fallback: true } : {}) },
         plugins: resolvedPlugins, skills: skillSubmission.skills, sentAt, requestedAt: sendOptions?.requestedAt, projectId: sendProjectId };
       const token = ctx._beginSendState?.();
-      const submittedInput = useComposer ? composerInput : homeDraft?.text;
+      const submittedInput = useComposer ? composerInput : entryInput;
+      const submitted = useComposer || entryInput === homeDraft?.text || homeDraft?.matchesInput?.(entryInput);
       const inputRevision = useComposer ? composerRevision : entryRevision;
       const recoveryKey = 'first-send-draft:' + intentId;
       let saved = false, refusedBeforeOpen = false;
@@ -1353,7 +1371,7 @@
       composerPreflight.releaseStarterDraft = releaseStarterDraft;
       // The original draft stays in its starter slot until saved or the user explicitly
       // leaves. The visible controls now own the next turn, including edits made in flight.
-      if (input && (useComposer || entryInput === submittedInput) &&
+      if (input && submitted &&
           input.value === submittedInput && input.dataset?.editRevision === inputRevision) {
         input.value = ''; input.style.height = 'auto';
       }
@@ -1376,6 +1394,8 @@
       try {
         const files = await attachmentRefsPromise;
         if (!currentSendScope()) return false;
+        checkCreator();
+        creators?.bindSubmission?.(creation || homeDraft?.creation, attemptId, sentAt);
         const admission = await api.startFirstSend({ intentId, open, turn, text, attachments: files,
           sidebarProjectId: open.sidebarProjectId, ...(retrySource ? { retryAttempt: { expected: retrySource.attemptId, next: attemptId } } : {}) });
         if (admission?.ok || admission?.row?.attemptId === attemptId) failedDraft.firstSendRetry = { intentId, attemptId };
@@ -1561,6 +1581,8 @@
         retry: Boolean(sendOptions && sendOptions.retry),
         skills: skillSubmission.skills.slice(),
       };
+      checkCreator();
+      creators?.bindSubmission?.(creation || homeDraft?.creation, submissionId, sentAt);
       const r = retrySource
         ? await api.retryFirstSendInPlace(retrySource.intentId, retrySource.attemptId, submissionRef, text, attachmentRefs, turnOptions)
         : await api.send(submissionRef, text, attachmentRefs, turnOptions);

@@ -6,6 +6,7 @@ const { receipt } = require('./agent-setup-receipt.cjs');
 const RUNNER = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,159}$/;
 const KEY = /^[a-z][a-z0-9-]{0,39}$/;
 const JOB = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/;
+const SETUP_WAIT_MS = 30 * 60 * 1000;
 const actions = ['list', 'inspect', 'install', 'update', 'configure', 'probe', 'status'];
 const scopes = ['current-instance', 'bound-runner', 'personal-cloud'];
 const states = ['ready', 'ok', 'missing', 'broken', 'bad', 'nollm', 'needmodel', 'unknown', 'unauthed', 'disabled', 'setup'];
@@ -217,6 +218,9 @@ function create({ identity, current, app, sessionId, request = deviceAuth.fetchW
           !['running', 'done'].includes(raw.state)) {
         return job.result = problem('lost', '执行机返回了不匹配的作业，请重新检查安装状态。');
       }
+      // Limit automatic polling, not the Runner job. A later check can still see completion.
+      if (raw.state === 'running' && action === 'status' && job.waitUntil && Date.now() >= job.waitUntil)
+        return problem('wait-timeout', '已等待 30 分钟，作业仍在执行。请停止轮询，告知用户稍后在底座详情中查看进度，无需重新提交。');
       if (job.action !== 'probe') {
         if (raw.state === 'running') {
           const progress = installationProgress(job.action, raw);
@@ -362,7 +366,8 @@ function create({ identity, current, app, sessionId, request = deviceAuth.fetchW
           ...(agentKey === 'codex' && op !== action ? { repair: true } : {}) });
       const parts = typeof started.jobId === 'string' ? started.jobId.split('|') : [];
       if (parts.length !== 3 || parts[0] !== 'runner' || parts[1] !== runnerId || !JOB.test(parts[2])) throw Error('job');
-      const job = { id: started.jobId, action: op, requested: action, turnId, context, scope: scopeOf(machine) };
+      const job = { id: started.jobId, action: op, requested: action, turnId, context, scope: scopeOf(machine),
+        waitUntil: op === 'install' || op === 'update' ? Date.now() + SETUP_WAIT_MS : undefined };
       jobs.set(target, job);
       posting = false;
       if (op !== 'probe' && saved) {

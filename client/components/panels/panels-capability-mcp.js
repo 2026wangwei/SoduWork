@@ -22,7 +22,7 @@
     bar.querySelector('[data-mcp-import]').onclick = () => openImport(ctx);
     bar.querySelector('[data-mcp-submissions]').onclick = history;
     const exportButton=bar.querySelector('[data-mcp-export]');
-    exportButton.disabled=!(mcp.personal||[]).length;
+    exportButton.disabled=!(mcp.personal||[]).some(item=>!global.SoduWorkConnectorTags?.isManaged?.(item.templateKey));
     exportButton.onclick=()=>global.SoduWorkConnectorExport.open(ctx);
     if(!ctx.compactConnections) content.querySelectorAll('[data-toggle-mcp]').forEach(button=>{
       const row=(mcp.personal||[]).find(x=>x.id===button.dataset.toggleMcp);if(!row)return;
@@ -158,6 +158,7 @@
     button.disabled = true;
     try {
       const draft = await read();
+      if (draft.authHint === 'login') return notice('请在对话中继续登录授权。');
       const { name } = draft, text = global.SoduWorkPluginMcpGate.cleanTemplate(draft.text, name);
       const spec = JSON.parse(draft.text).mcpServers[name];
       const [mcp, data] = await Promise.all([api.myMcpServers(), api.capabilityCatalog()]);

@@ -1,12 +1,12 @@
 """Apply connector selection intent without replacing connection configuration."""
 from fastapi import APIRouter, Body, Depends, HTTPException
-from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_session
 from ..deps import current_client
 from ..models import Client
 from ..services import mcp_servers, mcp_tags, skill_preferences, skills
+from ..services.mcp_personal_write import lock_client
 
 router = APIRouter()
 
@@ -19,14 +19,7 @@ async def _edit_tags(session, client, server_id, body, *, company):
         expected = mcp_tags.normalize(body["originalTags"]) if "originalTags" in body else None
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    # A no-op update also acquires the write lock on SQLite. Recheck device
-    # ownership before merging a private label into the latest settings.
-    lock = await session.execute(update(Client).where(
-        Client.id == client.id, Client.user_ref == client.user_ref, Client.auth_version == client.auth_version,
-        Client.auth_state == "active").values(id=Client.id).execution_options(synchronize_session=False))
-    if lock.rowcount != 1:
-        raise HTTPException(401, "设备授权已变化，请重新登录")
-    await session.refresh(client)
+    await lock_client(session, client)
     rows = (mcp_tags.company_view(client, await mcp_servers.load(session))
             if company else list(client.mcp_servers or []))
     matches = [i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("id") == server_id]
@@ -77,7 +70,7 @@ async def select_mcp_servers(body: dict = Body(default_factory=dict),
                 or not isinstance(item.get("id"), str) or not item["id"]
                 or len(item["id"]) > 200 or type(item.get("enabled")) is not bool):
             raise HTTPException(400, "连接器选择格式不正确")
-    await session.refresh(client, with_for_update=True)
+    await lock_client(session, client)
     view = await mcp_servers.client_view(session, client)
     personal_ids = {row["id"] for row in view["personal"]}
     company_names = {row["name"] for row in view["company"]}
@@ -86,6 +79,14 @@ async def select_mcp_servers(body: dict = Body(default_factory=dict),
         available = personal_ids if item["kind"] == "personal" else company_names
         if item["id"] not in available:
             raise HTTPException(409, "连接器已变更或不可用，请刷新目录后重试")
+        if item["kind"] == "personal" and item["enabled"]:
+            row = next(row for row in view["personal"] if row["id"] == item["id"])
+            if mcp_servers.is_managed(row):
+                from ..services import connector_oauth
+                try:
+                    await connector_oauth.validate_binding(session, client, row)
+                except ValueError as exc:
+                    raise HTTPException(409, "企业授权已变更，请在对话中重新连接") from exc
     rows = list(client.mcp_servers or [])
     selected = set(client.mcp_enabled or [])
     for item in changes:

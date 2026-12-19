@@ -110,7 +110,13 @@ test('a stale editor preserves independent edits and exposes the conflicting Hub
   const result = await f.api.syncConfig({theme: 'blue', locale: 'ja-JP'});
   assert.equal(writes, 1);
   assert.equal(result.conflict, true);
+  assert.deepEqual([...result.conflictingKeys], ['theme']);
   assert.deepEqual(JSON.parse(JSON.stringify(result.current)), {theme: 'green'});
+  for (const theme of ['dark', 'green']) {
+    const merged = await f.api.syncConfig({theme, locale: 'ja-JP'});
+    assert.deepEqual([...merged.conflictingKeys], []);
+    assert.deepEqual({...merged.current}, {theme: 'green'});
+  }
   // A later edit can invalidate the response in the store while the conflict GET is pending.
   // Until accepted, even a follow-up write must still use the previous baseline.
   const versions = [];
