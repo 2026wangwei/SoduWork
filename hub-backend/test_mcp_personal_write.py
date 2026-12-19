@@ -199,17 +199,17 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
         denied = await self.req("PATCH", "/mcp-servers/company/tags", json={"tags": ["personal"]})
         self.assertEqual(denied.status_code, 404)
 
-    async def test_tags_are_normalized_on_creation_and_never_exported_or_shared(self):
+    async def test_tags_are_normalized_on_creation_and_never_exported(self):
         value = "𐐀" * 24
         created = await self.save(row("third", tags=["个人标记", value, "Ａ", "a"]))
         self.assertEqual(created.status_code, 200, created.text)
         self.assertEqual(created.json()["personal"][-1]["tags"], ["个人标记", value, "A"])
-        for method, path, payload in (("POST", "/mcp-servers/export", {"ids": ["third"]}),
-                                      ("POST", "/mcp-servers/third/share", {"confirmed": True})):
-            result = await self.req(method, path, json=payload)
-            self.assertEqual(result.status_code, 200, result.text)
-            self.assertNotIn("个人标记", result.text)
-            self.assertNotIn("tags", result.text)
+        result = await self.req("POST", "/mcp-servers/export", json={"ids": ["third"]})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertNotIn("个人标记", result.text)
+        self.assertNotIn("tags", result.text)
+        removed = await self.req("POST", "/mcp-servers/third/share", json={"confirmed": True})
+        self.assertEqual(removed.status_code, 404, removed.text)
         for tags in (None, {}, "one", [""], [1], ["-start"], ["end."], ["a\nb"], ["a#b"], ["a\u200bb"],
                      ["password"], ["密钥"], ["sk-test"], [value + "a"], list("abcdefghijk")):
             with self.subTest(tags=tags):

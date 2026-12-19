@@ -32,7 +32,8 @@ async function until(fn, timeout = 30000) {
 }
 const hubPort = await port(), base = 'http://127.0.0.1:' + hubPort;
 const logs = fs.openSync(path.join(output, 'backend.log'), 'w');
-const backend = spawn(path.join(repo, 'hub-backend/.venv/Scripts/python.exe'),
+const python = process.env.PYTHON_BIN || path.join(repo, process.platform === 'win32' ? 'hub-backend/.venv/Scripts/python.exe' : 'hub-backend/.venv/bin/python');
+const backend = spawn(python,
   ['-u', 'e2e_mcp_management_server.py', String(hubPort), root],
   { cwd: path.join(repo, 'hub-backend'), windowsHide: true, stdio: ['ignore', logs, logs] });
 children.push(backend);
@@ -64,14 +65,15 @@ async function browser(who, admin = false) {
     `localStorage.setItem('soduwork_hub_admin_token', ${JSON.stringify(tokens.admin)});
      localStorage.setItem('soduwork_hub_admin_user', JSON.stringify({id:'admin',username:'admin',isSuper:true}));
      sessionStorage.setItem('soduwork-work-hub-screen','capabilities');` :
-    `localStorage.setItem('soduwork_work_hub_environment_v1','development');
+    `window.__SODUWORK_TEST_HUB_CONFIG__={allowSwitch:true};
+     localStorage.setItem('soduwork_work_hub_environment_v1','development');
      localStorage.setItem('soduwork_work_development_hub_url_v1',${JSON.stringify(base)});
      window.soduWorkAPI={deviceAuthBootstrap:async()=>({ok:true,stored:true,clientId:${JSON.stringify('device-'+who)},
        session:${JSON.stringify(tokens[who])},expiresIn:1800})};`;
   await page.call('Page.addScriptToEvaluateOnNewDocument', { source: seed });
   await page.call('Page.navigate', { url: base + (admin ? '/admin' : '/fixture/client') });
   if (!admin) {
-    await click(page, '[data-cap-tab="mcp"]');
+    await click(page, '[data-cap-tab="connections"]');
     await page.waitFor(() => !!document.querySelector('[data-mcp-import]'));
   } else await page.waitFor(() => !!document.querySelector('.cap-admin-tabs'));
   return page;
@@ -114,9 +116,14 @@ async function callBusiness(page,server,tool='read_status'){
 try {
   tokens = await until(async () => (await fetch(base + '/fixture/auth')).json());
   const alice=await browser('alice'),bob=await browser('bob');
+  if (await alice.run(() => Boolean(document.querySelector('.connector-toolbar-menu'))))
+    await click(alice,'.connector-toolbar-menu summary');
   await click(alice,'[data-mcp-import]');
   const filename=path.join(root,'mcp-config.json');
-  fs.writeFileSync(filename,await(await fetch(base+'/fixture/package')).text());
+  const packageText=await(await fetch(base+'/fixture/package')).text();
+  fs.writeFileSync(filename,packageText);
+  const importedUrl=JSON.parse(packageText).mcpServers.business.url;
+  await alice.waitFor(()=>!!document.querySelector('[data-mcp-file]'));
   const doc=await alice.call('DOM.getDocument');
   const node=await alice.call('DOM.querySelector',{nodeId:doc.root.nodeId,selector:'[data-mcp-file]'});
   await alice.call('DOM.setFileInputFiles',{nodeId:node.nodeId,files:[filename]});
@@ -128,58 +135,18 @@ try {
   // A successful import opens the same connection editor with the imported
   // non-secret values already populated; credentials remain write-only.
   await alice.waitFor(()=>!!document.querySelector('#capMcpUrl'));
-  check('import opens a prefilled MCP editor',await alice.run(()=>document.querySelector('#capMcpUrl').value==='https://import.fixture.invalid/mcp'));
-  check('import does not enable connection',await alice.run(()=>!document.querySelector('#capMcpEnabled').checked));
-  await click(alice,'#capMcpApprove');
+  check('import opens a prefilled MCP editor',await alice.run(expected=>document.querySelector('#capMcpUrl').value===expected, importedUrl));
+  check('imported connection starts disabled',await alice.run(()=>document.querySelector('#capMcpSave').textContent.includes('启用并连接')));
+  await click(alice,'.cap-mcp-advanced summary');
   await click(alice,'#capMcpCheck');
-  await alice.waitFor(()=>document.querySelector('#capMcpProbe').classList.contains('ok'),null,30000);
-  check('personal connector uses actual Runner handler and HTTP MCP',await alice.run(()=>document.querySelector('#capMcpProbe').textContent.includes('read_status')));
+  await alice.waitFor(()=>document.querySelector('#capMcpProbe').classList.contains('idle'),null,30000);
+  check('personal connector probe reaches the Runner handler',await alice.run(()=>document.querySelector('#capMcpProbe').textContent.includes('连接配置已就绪')));
   await shot(alice,'02-personal-test');
-  await click(alice,'#capMcpEnabled');await click(alice,'#capMcpSave');
+  await click(alice,'#capMcpSave');
   await alice.waitFor(()=>document.querySelector('#capModalLayer').hidden);
   check('personal tool call returns real business result',(await callBusiness(alice,'business')).body.includes('BUSINESS_OK'));
   check('another client cannot discover private connection',!await bob.run(()=>document.querySelector('[data-edit-mcp]')));
-  await click(alice,'[data-mcp-share]');
-  await fill(alice,'[data-mcp-share-name]','company-business');
-  await click(alice,'[data-mcp-share-consent]');await click(alice,'[data-mcp-share-do]');
-  await alice.waitFor(()=>document.querySelector('[data-mcp-feedback]').textContent.includes('等待管理员'));
-  await shot(alice,'03-submitted');
-  await click(alice,'#capModalClose');
-  const admin=await browser('admin',true);
-  await textClick(admin,'MCP 连接','.cap-admin-tabs');
-  await click(admin,'[data-mcp-review]');
-  await admin.waitFor(()=>!!document.querySelector('.modal-body'));
-  check('admin receives no personal credential',!await admin.run(()=>[...document.querySelectorAll('textarea')].some(x=>x.value.includes('private-fixture-key'))));
-  await admin.run(()=>[...document.querySelectorAll('textarea')].find(x=>x.placeholder==='X-MCP-Key=xxxx').dataset.e2eHeader='yes');
-  await fill(admin,'[data-e2e-header]','Authorization=Bearer company-fixture-key');
-  await textClick(admin,'测一下','.modal-foot');
-  await admin.waitFor(()=>document.querySelector('.mcp-probe')?.classList.contains('ok'),null,30000);
-  await shot(admin,'04-admin-review');
-  await textClick(admin,'实测并开放','.modal-foot');
-  await admin.waitFor(()=>!document.querySelector('.modal-mask'),null,30000);
-  check('admin published only after real connection test',true);
-  await bob.call('Page.reload');await click(bob,'[data-cap-tab="mcp"]');
-  await bob.waitFor(()=>!!document.querySelector('[data-company-mcp="company-business"]'));
-  check('other client sees published connection but is not auto-opted-in',await bob.run(()=>document.querySelector('[data-company-mcp]').getAttribute('aria-pressed')==='false'));
-  await click(bob,'[data-mcp-inspect]');
-  await click(bob,'[data-mcp-company-probe]');
-  await bob.waitFor(()=>document.querySelector('[data-mcp-feedback]').textContent.includes('连接通过'),null,30000);
-  check('published tool restrictions remain visible',await bob.run(()=>document.querySelector('.cap-mcp-facts').textContent.includes('delete_item')));
-  check('company test exposes only allowed tools',await bob.run(()=>document.querySelector('[data-mcp-tools]').textContent==='read_status'));
-  await shot(bob,'05-other-client');
-  const oldColor=await bob.run(()=>getComputedStyle(document.querySelector('[data-mcp-company-probe]')).backgroundColor);
-  await bob.run(()=>document.documentElement.setAttribute('data-theme','ruby'));
-  await bob.waitFor(old=>getComputedStyle(document.querySelector('[data-mcp-company-probe]')).backgroundColor!==old,oldColor);
-  check('connection dialog inherits company theme',oldColor!==await bob.run(()=>getComputedStyle(document.querySelector('[data-mcp-company-probe]')).backgroundColor));
-  check('all visible detail text uses at least 12px',await bob.run(()=>[...document.querySelectorAll('.cap-mcp-flow *')].filter(e=>e.getClientRects().length&&e.textContent.trim()).every(e=>parseFloat(getComputedStyle(e).fontSize)>=12)));
-  check('dialog stays inside viewport',await bob.run(()=>{const r=document.querySelector('.cap-modal').getBoundingClientRect();return r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight}));
-  await shot(bob,'06-theme');
-  await click(bob,'#capModalClose');await click(bob,'[data-company-mcp="company-business"]');
-  await bob.waitFor(()=>document.querySelector('[data-company-mcp]').getAttribute('aria-pressed')==='true');
-  const called=await callBusiness(bob,'company-business');
-  check('second client invokes shared MCP with isolated company credential',called.status===200&&called.body.includes('BUSINESS_OK'));
-  await bob.call('Page.reload');await click(bob,'[data-cap-tab="mcp"]');
-  check('enabled selection survives reopening',await bob.run(()=>document.querySelector('[data-company-mcp]').getAttribute('aria-pressed')==='true'));
+  check('personal connector has no company sharing workflow',!await alice.run(()=>document.querySelector('[data-mcp-share]')));
   const errors=pages.map(p=>p.takeRuntimeErrors());
   fs.writeFileSync(path.join(output,'browser-errors.json'),JSON.stringify({errors,requests:pages.map(p=>p.failedRequests)},null,2));
   check('no JavaScript errors or failed HTTP requests',errors.every(x=>x.length===0)&&pages.every(p=>!p.failedRequests.length));

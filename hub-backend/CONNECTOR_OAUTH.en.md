@@ -2,7 +2,7 @@
 
 [简体中文](CONNECTOR_OAUTH.md) · **English** · [Backend guide](README.md)
 
-Personal built-in OAuth supports Google Drive, OneDrive, Outlook, SharePoint, and Microsoft Teams. Existing native WeCom, Feishu, and DingTalk flows are separate. Shared organization connections must not bind an administrator's personal OAuth account; users authorize their own connections through platform login.
+Personal built-in OAuth supports Google Drive, OneDrive, Outlook, SharePoint, and Microsoft Teams. Existing native WeCom, Feishu, and DingTalk flows are separate. Organization-managed connections must not bind an administrator's personal OAuth account; users authorize their own connections through platform login.
 
 ## Storage and upgrades
 
@@ -101,11 +101,11 @@ Encrypted grants bind the Hub, device, signed-in user, connector, and connection
 
 The five built-in providers use read-only scopes and force `ALLOW_WRITES=false`. Successful identity checks do not grant access to every organizational resource. Providers enforce resource permissions. Some Microsoft scopes require administrator consent; Google app publication may require review. Configuration alone does not prove an integration works.
 
-Authorization references never propagate through export, import, or sharing. The target user must sign in again. Deleting/replacing a binding removes its local token in the same transaction. Cancelling an unsaved grant cleans up; a late close cannot revoke a successfully saved connection. Removing local grants does not revoke provider-wide application authorization; use provider account settings for that.
+Authorization references never propagate through export or import. The target user must sign in again. Deleting/replacing a binding removes its local token in the same transaction. Cancelling an unsaved grant cleans up; a late close cannot revoke a successfully saved connection. Removing local grants does not revoke provider-wide application authorization; use provider account settings for that.
 
 ## Multiple personal connections
 
-Use a distinct ID and name for each instance of a provider. Each OAuth login belongs to its own connection. Personal connections accept up to ten `tags` of 1–24 Unicode characters each. Use descriptive labels such as `finance` and `staging`, and keep credentials out of labels. To edit just the labels, send `PATCH /api/v1/mcp-servers/{id}/tags` with `{"tags":["finance"],"originalTags":[]}`. The optional `originalTags` prevents conflicting edits. An empty list clears the labels. Omitting `tags` when updating the connection preserves them. Sharing and export omit personal labels.
+Use a distinct ID and name for each instance of a provider. Each OAuth login belongs to its own connection. Personal connections accept up to ten `tags` of 1–24 Unicode characters each. Use descriptive labels such as `finance` and `staging`, and keep credentials out of labels. To edit just the labels, send `PATCH /api/v1/mcp-servers/{id}/tags` with `{"tags":["finance"],"originalTags":[]}`. The optional `originalTags` prevents conflicting edits. An empty list clears the labels. Omitting `tags` when updating the connection preserves them. Export omits personal labels.
 
 For a company connection you have enabled, use `PATCH /api/v1/mcp-servers/company/{id}/tags` with the same request body. Labels are private to the current account and device, separate from the company configuration and from personal connections with the same ID. Changing labels on a built-in personal connection leaves its protected settings intact.
 
@@ -160,7 +160,7 @@ Authorization code supports PKCE S256, `client_secret_basic`, `client_secret_pos
 
 Generic OAuth reuses attempt/binding storage, encryption, and refresh transactions. It needs `CONNECTOR_OAUTH_KEY` and a valid `HUB_PUBLIC_URL`; new systems do not each require new server environment variables. Production endpoints must use HTTPS, with loopback HTTP allowed only for local development. Unencrypted internal OAuth endpoints are rejected.
 
-Target, authentication scheme, application credentials, and callback remain bound to the original authorization. Tool scope may narrow; broadening scope or changing target/application identity requires new login. Writes are disabled by default and request scope only after explicit enabling. Shared organization connections should use organizational API keys or Client Credentials instead of personal OAuth.
+Target, authentication scheme, application credentials, and callback remain bound to the original authorization. Tool scope may narrow; broadening scope or changing target/application identity requires new login. Writes are disabled by default and request scope only after explicit enabling. Organization-managed connections should use organizational API keys or Client Credentials instead of personal OAuth.
 
 Client Credentials obtains short-lived tokens on the execution worker; configuration does not store access tokens. Export clears credentials, removes personal authorization references, disables writes, and retains definitions/tool scope. Generic API requests reject redirects, bound response size, validate actual destination addresses, and block metadata endpoints. Unknown write outcomes are not automatically retried.
 

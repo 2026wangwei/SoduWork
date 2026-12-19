@@ -300,7 +300,7 @@
           remove.classList.add('danger');
         }
       }else if(model.kind==='personal'){
-        const toggle=action('停用',now=>ctx.toggle('personal',now.item.id));toggle.dataset.toggleMcp=model.item.id;
+        const toggle=action(model.item.enabled?'停用':'启用',now=>ctx.toggle('personal',now.item.id));toggle.dataset.toggleMcp=model.item.id;
         if(guided()&&managed(model.item)&&model.item.enabled)action('重新授权',now=>openManaged(ctx,now.item,now.item.id));
         if(guided()&&!managed(model.item)&&model.item.canEdit&&!model.item.builtIn)action('用对话改进',now=>{
           if(!now.item.canEdit||now.item.builtIn||!guided())return;
@@ -310,7 +310,6 @@
           global.SoduWorkCreation.open('connector',{operation:'improve',assetId:now.item.id,brief,templateKey:template?.key});
         });
         if(!managed(model.item))action('导出配置',now=>global.SoduWorkConnectorExport?.open(ctx.editorContext(),{ids:[now.item.id]}));
-        if(!managed(model.item)&&model.item.canEdit&&!model.item.builtIn)action('共享到公司',now=>actions.share(now.item));
         if(model.item.canDelete === true)action('卸载连接器',now=>ctx.capabilityEditors().openDeleteMcp(now.item,ctx.isCurrent)).classList.add('danger');
       }else action('移出我的连接器',now=>ctx.toggle('company',now.item.name));
       if(!more.body.children.length)more.el.remove();

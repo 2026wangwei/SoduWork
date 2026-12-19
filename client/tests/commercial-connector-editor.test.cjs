@@ -111,6 +111,11 @@ test('editing rehydrates the catalog and preserves masked credential and write p
  assert.equal(f.nodes.get('field:TOKEN').value,'••••••••');assert.equal(f.nodes.get('field:ALLOW_WRITES').checked,true);
  await f.click('#capMcpSave');assert.equal(f.saved[0].env.ALLOW_WRITES,'true');assert.equal(f.saved[0].env.TENANT,'company');assert.equal(f.calls.original.id,'one');assert.equal(f.calls.original.env.TOKEN,'••••••••');
 });
+test('connector editor labels the primary action as enable for a disabled saved connection',()=>{
+ const f=setup({id:'disabled',name:'saved',type:'stdio',templateKey:'connector-test',canEdit:true,
+   env:{TOKEN:'••••••••',TENANT:'company'},enabled:false});
+ assert.match(f.html,/启用并连接/);
+});
 test('tool list validation does not claim vendor authorization or successful business use',async()=>{
  const f=setup(null,{probe:async()=>({ok:true,tools:['read'],authenticationTested:false})});await f.click('#capMcpCheck');assert.match(f.nodes.get('#capMcpProbe').innerHTML,/业务授权尚未验证/);
  await f.click('#capMcpSave');assert.match(f.notice,/业务授权待验证/);

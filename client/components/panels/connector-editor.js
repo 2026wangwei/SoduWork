@@ -76,7 +76,7 @@
       (template?.limitations?.length?'<p class="connector-inline-note">'+template.limitations.map(h).join('；')+'</p>':'')+
       '</div></details><div class="cap-probe-result" id="capMcpProbe" role="status" aria-live="polite" hidden></div>'+
       '<p class="connector-consent">点击连接即允许 SoduWork 检查此连接并按你的指令使用；检查不会发送或修改业务内容。</p>',
-      '<button class="btn-mini" id="capModalCancel" type="button">取消</button><span class="push"></span><button class="btn-mini primary" id="capMcpSave" type="button">'+(initial?'保存并连接':'连接')+'</button>');
+      '<button class="btn-mini" id="capModalCancel" type="button">取消</button><span class="push"></span><button class="btn-mini primary" id="capMcpSave" type="button">'+(initial && !value.enabled?'启用并连接':initial?'保存并连接':'连接并启用')+'</button>');
     layer.querySelector('.cap-modal')?.classList.add('cap-connector-editor');
     const marker = {}, owner = api.taskStorageKey?.('ops'), revision = ctx.viewRevision?.();
     layer._mcpEditorView = marker;
@@ -141,7 +141,7 @@
       probe.replaceChildren(doc.createElement('i'),body);
     }
     function idleButtons() { if (!current()) return; save.disabled=false;check.disabled=false;draft.disabled=false;
-      save.textContent=initial?'保存并连接':'连接';check.textContent='仅检查连接'; }
+      save.textContent=initial && !value.enabled?'启用并连接':initial?'保存并连接':'连接并启用';check.textContent='仅检查连接'; }
     function invalidate() {
       if (!current() || saving) return;
       if ((pending && started!==fingerprint(compose())) || (verified && verified!==fingerprint(compose()))) {
