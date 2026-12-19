@@ -30,6 +30,7 @@ function preview(choice, input) {
   const json = JSON.stringify(input, null, 2);
   if (json.length > 16384 || unsafe.test(json) || credentials.contains(json)) return;
   if (choice.writeTool === 'database_change') {
+    if (choice.updateOnly && input.operation !== 'update') return;
     if (typeof input.operation !== 'string' || !Object.hasOwn(operations, input.operation)) return;
     const warning = choice.provider === 'clickhouse' && ['update', 'delete'].includes(input.operation)
       ? '排序键不保证唯一，可能影响所有匹配行。'

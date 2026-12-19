@@ -9,6 +9,7 @@ const definitions = new Map();
 const labels = { 'google-drive': 'Google Drive', postgres: 'PostgreSQL', mysql: 'MySQL', gmail: 'Gmail',
   feishu: '飞书', outlook: 'Outlook', onedrive: 'OneDrive', 'microsoft-teams': 'Microsoft Teams' };
 const { actions, supported } = require('./connector-write.cjs');
+const softDelete = /(?:逻辑|软)\s*删|(?:标记|设置|设|改)(?:为|成)\s*已删除|\bsoft[ -]delete\b/i;
 const read = /查|找|搜索|列出|评审|审阅|审核|看看|看一下|读取|统计|获取|汇总|整理|总结|检索|显示|有哪些|多少|\b(?:find|show|read|list|check|search|query|count|review|summarize|look up)\b/i;
 const write = /发送|发给|发邮件|发信|寄给|写入|发一封|删除|删掉|建表|改表|删表|加列|删列|加字段|改为|改成|添加(?=.{0,16}(?:字段|列|记录|文档|索引|一条数据|一行数据))|清空|新增|新建|创建|更新|修改|上传|转发|插入|导出|同步|复制|付款|\b(?:send|write|delete|create|update|alter|drop|add|remove|upload|insert|export|forward|sync|copy|pay)\b/i;
 const explain = /如何|怎么|为什么|什么是|介绍|教程|示例|样例|模拟|代码|文档说明|\b(?:how to|what is|explain|example|tutorial|mock)\b/i;
@@ -88,6 +89,16 @@ function databaseRequest(text) {
   if (text.length > 800 || /[\r\n@#`]|:\/\/|邮件|网盘|文件|聊天|消息|网页|链接|表格|报表|图表|Excel|CSV/i.test(tableText) ||
       explain.test(text) || negative.test(text) || configure.test(text.trim()) || credentials.contains(text)) return false;
   const request = tableText.trim().replace(/^(?:please\s+|(?:请|麻烦)?(?:帮我|给我|为我)?(?:再|继续)?\s*)/i, '');
+  // An ordinal refers to a result row, never to its primary key or to an approval.
+  const ordinal = /第\s*(?:[1-9]\d*|[一二两三四五六七八九十百千]+)\s*(?:条|行)(?:数据|记录)/.exec(request);
+  if (ordinal) {
+    if (/^(?:更新|修改|删除|删掉|(?:逻辑|软)\s*删)/.test(request)) return true;
+    if (/^(?:将|把)/.test(request)) {
+      const action = request.slice(ordinal.index + ordinal[0].length).trim();
+      return /^(?:进行|做)?(?:(?:逻辑|软)\s*)?删(?:除|掉)?(?:了|吧)?(?:$|[，。！,\s])/.test(action) ||
+        /^(?:的?[\p{L}\d_]{0,32})(?:改为|改成|修改为|更新为|设为|设置为|标记为)/u.test(action);
+    }
+  }
   if (!/^(?:查|看一下|看看|找出|列出|显示|读取|统计|获取|更新|修改|删除|插入|新增|创建|建表|删表|改表|加列|删列|添加|(?:show|list|query|read|count|update|insert|delete|create|drop|alter)\b)/i.test(request)) return false;
   const schema = /表结构|表清单|表列表|库列表|有哪些表|(?:所有|全部)的?表(?!单|情|现|达|演|述|示)|数据表|建表|删表|改表|加列|删列|添加字段|列出表|\b(?:tables?|rows?|columns?|schemas?|databases?)\b/i;
   const rows = /(?:前|后|最新|最近)\s*\d+\s*(?:条(?:数据|记录)|行(?:数据|记录)?)/;
@@ -104,7 +115,9 @@ function intent(text, catalog, recall) {
   if (explain.test(line) || (line !== plain || text.length > 2000) && !write.test(line)) return;
   const normalized = line.normalize('NFKC');
   const prose = normalized.replace(/#(?:\[[^\]\n]+\]|[\p{L}\p{N}_.-]+)/gu, ' ');
-  const writing = write.test(prose);
+  const action = prose.replace(/(?:逻辑|软)\s*删(?:除|掉)的(?=数据|记录|行)/g, '');
+  const updateOnly = softDelete.test(action);
+  const writing = write.test(action) || updateOnly;
   const setupOnly = configure.test(prose.trim()) && !writing && !read.test(prose) && !negative.test(prose);
   const targeted = tags.hashtags(normalized).length || /^(?:请)?(?:用|使用|选择|use )/i.test(prose.trim());
   if (!setupOnly && !writing && !read.test(prose) && !targeted) return;
@@ -168,7 +181,8 @@ function intent(text, catalog, recall) {
   const rows = uncertain ? candidates : qualified;
   const managedRows = rows.filter(row => tags.isManaged(kind(row)));
   if (managedRows.length && (writing || managedRows.some(row => !binding(catalog, kind(row))))) return { unavailable: true };
-  return { provider, rows, writing, explicit, ask: confirmTarget || uncertain || rows.length !== 1 || matched.status === 'ambiguous' ||
+  return { provider, rows, writing, explicit, updateOnly,
+    ask: confirmTarget || uncertain || rows.length !== 1 || matched.status === 'ambiguous' ||
     managed.ids.length > 1 || managedRows.some(row => {
       const info = binding(catalog, kind(row));
       return info.actor !== 'user' || /^(生产(?:环境)?|正式|线上|prod(?:uction)?)$/i.test(info.environment);
@@ -301,13 +315,18 @@ async function resolve({ text, catalog, permitted, ask, refresh, verify, recall,
     }
     const row = locate(catalog, selected, permitted);
     if (!row) return stop;
+    const db = database(row);
     if (target.writing && process.env.SODUWORK_CHAT_CONNECTOR_WRITES !== '0' &&
         supported(provider, row.writeTool)) {
       selected.mode = 'confirm';
       selected.writeTool = row.writeTool;
     }
+    if (db && target.updateOnly) {
+      if (selected.writeTool !== 'database_change')
+        return { stop: '已选中数据库连接，但本轮未获修改记录的权限。请提示用户检查记录增删改授权，不要改用其他连接或直连数据库。' };
+      selected.updateOnly = true;
+    }
     if (!selected.mode) return stop;
-    const db = database(row);
     if (!info && !db && !['google-drive', 'feishu'].includes(selected.provider) && row.oauth?.provider !== 'linear') return selected;
     const state = await verify(row, selected);
     if (state === 'verified' || state === 'file' && db?.setup?.auth?.mode === 'file') return selected;

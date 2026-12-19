@@ -999,8 +999,9 @@ if (typeof electron === 'string') {
     await click('#nchatSend');
     const select = id => click('[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]');
     await select('write');
+    await select('limited-resources');
     await select('next');
-    await until('document.querySelector("[data-creation-dialogue=connector]")?.innerText.includes("至少填写一项授权范围")');
+    await until('document.querySelector("[data-creation-dialogue=connector]")?.innerText.includes("请填写至少一个授权范围")');
     await type('[data-creation-field=DATA_WRITE_SCOPE]', 'private_orders');
     await type('[data-creation-field=SCHEMA_WRITE_SCOPE]', 'private_drafts');
     await select('next');
