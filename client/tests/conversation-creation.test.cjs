@@ -202,16 +202,18 @@ test('a private database paste projects only the provider and explicit header ta
       '连接「MySQL」', 'test#only@db'],
     ['postgres', '连接「PostgreSQL」\nurl: jdbc:postgresql://db.invalid:5432/fixture_db?currentSchema=public\n用户名：fixture_user\n密码：test #private',
       '连接「PostgreSQL」', 'test #private'],
+    ['postgres', '连接 PostgreSQL\nurl:jdbc:postgresql://fixture_user:test%23only@db.invalid:5432/fixture_db',
+      '连接「PostgreSQL」', 'test#only'],
     ['postgres', 'jdbc:postgresql://db.invalid/fixture_db?user=fixture_user&password=test%23only',
       '连接「PostgreSQL」', 'test#only'],
     ['mongodb', 'mongodb+srv://fixture_user:test%2Fonly@db.invalid/fixture_db?authSource=admin',
       '连接「MongoDB」', 'test/only'],
     ['redis', 'redis://:test%26only@db.invalid:6379/0', '连接「Redis」', 'test&only'],
-    ['postgres', '连接「PostgreSQL」\ntaihang:fixture-pass@db.invalid:5432',
+    ['postgres', '连接「PostgreSQL」\nfixture_user:fixture-pass@db.invalid:5432',
       '连接「PostgreSQL」', 'fixture-pass'],
-    ['postgres', '连接「PostgreSQL」\ntaihang:fixture@pass@db.invalid:5432',
+    ['postgres', '连接「PostgreSQL」\nfixture_user:fixture@pass@db.invalid:5432',
       '连接「PostgreSQL」', 'fixture@pass'],
-    ['postgres', '连接「PostgreSQL」 taihang:fixture@pass@db.invalid:5432/fixture_db',
+    ['postgres', '连接「PostgreSQL」 fixture_user:fixture@pass@db.invalid:5432/fixture_db',
       '连接「PostgreSQL」', 'fixture@pass'],
     ['mysql', '连接 mysql://fixture_user:test%23only@db.invalid/fixture_db', '连接「MySQL」', 'test#only'],
     ['redis', '连接「Redis」\nlocalhost:6379\npassword: example', '连接「Redis」', 'example'],
@@ -299,10 +301,16 @@ test('ambiguous password fields cannot become message text, public tags or persi
   const drafts = window.ChatDraftRecovery.create({
     _sessionId: 'live', _conversationDrafts: new Map(), _draftStorageKey: 'drafts',
   });
-  assert.equal(credentials.sensitiveSubmission('taihang:fixture-pass@db.invalid:5432'), true);
+  for (const address of ['fixture_user:fixture-pass@db.invalid:5432', 'fixture_user:fixture-pass@internal',
+    'fixture_user:fixture-pass@', 'fixture_user:fixture-pass@[::1]:5432']) {
+    assert.equal(credentials.sensitiveSubmission(address), true);
+    assert.equal(check(['local:mcp-studio'], {}, address, {})?.ok, false);
+  }
   drafts._rememberConversationText('ordinary', 'ordinary draft');
   f.api.start(f.ctx, 'connector');
   for (const raw of [
+    '连接 PostgreSQL\nfixture_user:privateFragment@[2001:db8::1]:5432',
+    '连接 PostgreSQL\nfixture_user:privateFragment@db.invalid:5432/orders?sslmode=require',
     '连接 MySQL host=db.invalid password=;#privateFragment',
     '连接 MySQL，密码：;#privateFragment', '连接 MySQL，密码：<privateFragment>',
     '连接 MySQL\ndb.invalid:3306\nMYSQL_PASSWORD=;#privateFragment',
@@ -321,6 +329,16 @@ test('ambiguous password fields cannot become message text, public tags or persi
     assert.deepEqual(JSON.parse(storage.get('drafts')).map(row => row.key), ['ordinary']);
   }
   assert.doesNotMatch(JSON.stringify([f.notices, ...f.cache.values()]), /privateFragment|db\.invalid/);
+});
+
+test('connector attachments distinguish compact credentials from public HTML contact links', async () => {
+  const { prepare } = require('../main/pi-session/creation-inputs.cjs');
+  const inspect = text => prepare([{ name: 'guide.html', data: Buffer.from(text) }], true);
+  const html = '<h1>MCP</h1><a href="mailto:help@example.invalid">Contact</a>' +
+    '<p style="color:blue">help@example.invalid</p>';
+  assert.equal((await inspect(html)).length, 1);
+  await assert.rejects(inspect(html + '<pre>fixture_user:fixture-pass@[::1]:5432</pre>'), /凭据/);
+  await assert.rejects(inspect('<pre>fixture_user:fixture-pass@internal</pre>'), /凭据/);
 });
 
 test('only standalone tags on the command line are public when projecting connection settings', () => {
@@ -511,6 +529,7 @@ test('database creator blocks inline credentials before submission and accepts p
     assert.equal(f.notices.at(-1).includes(address), false);
   }
   for (const address of [jdbc, jdbc + '&user=reader', jdbc + '&password=&user=reader', 'postgresql://reader@db.example.invalid:5432/orders',
+    'jdbc:postgresql://reader@db.example.invalid:5432/orders',
     'mysql://reader:@db.example.invalid/orders', 'redis://cache.example.invalid:6379/0',
     'mongodb+srv://reader@db.example.invalid/orders?authSource=admin', 'jdbc:mysql://db.example.invalid/orders?password=']) {
     assert.equal(f.api.prepare(f.ctx, '连接数据库，地址：' + address, []).kind, 'connector');

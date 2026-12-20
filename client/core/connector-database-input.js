@@ -158,19 +158,6 @@
         password = secret[1];
         continue;
       }
-      // Accept the compact user:password@host:port form used by common
-      // database consoles, while keeping the password in the one-time local
-      // callback instead of reconstructing it in a public connection string.
-      const compact = compactPattern.exec(line);
-      if (compact) {
-        if (password || address || fields.size) return;
-        password = compact[2];
-        fields.set('user', compact[1]);
-        fields.set('host', compact[3] === '[::1]' ? '::1' : compact[3]);
-        if (compact[4]) fields.set('port', compact[4]);
-        if (compact[5]) fields.set('database', compact[5]);
-        continue;
-      }
       const url = /^(?:url\s*[:：=]\s*|(?:连接|接入|连上|connect(?: to)?)\s+)?((?:jdbc:)?[a-z][\w.+-]*:\/\/)([^\s?#]+)(?:\?([^\s#]+))?$/i.exec(line);
       if (url) {
         if (address || fields.has('host') || fields.has('port')) return;
@@ -191,6 +178,19 @@
         }
         address = url[1] + (parts[1] ? parts[1] + '@' : '') + parts[3] + (parts[4] ? ':' + parts[4] : '') +
           (parts[5] ? '/' + parts[5] : '') + (params.size ? '?' + params : '');
+        continue;
+      }
+      // Accept the compact user:password@host:port form used by common
+      // database consoles, while keeping the password in the one-time local
+      // callback instead of reconstructing it in a public connection string.
+      const compact = compactPattern.exec(line);
+      if (compact) {
+        if (password || address || fields.size) return;
+        password = compact[2];
+        fields.set('user', compact[1]);
+        fields.set('host', compact[3] === '[::1]' ? '::1' : compact[3]);
+        if (compact[4]) fields.set('port', compact[4]);
+        if (compact[5]) fields.set('database', compact[5]);
         continue;
       }
       if (global.CreationCredentials.sensitiveSubmission(line)) return;

@@ -11,7 +11,7 @@ from .connector_database_extra import (
     _sqlite_connection,
     write_scope,
 )
-from .connector_insert_schema import INSERT_LIST, insert_tables
+from .connector_insert_schema import INSERT_LIST, check_postgres_scope, insert_tables
 
 SQL = {"postgres", "mysql", "sqlite", "clickhouse"}
 TARGET = {"redis": "key", "mongodb": "collection", "elasticsearch": "index",
@@ -110,6 +110,8 @@ def authorize(kind, env, args):
         scope |= _insert_scope(kind, env)
     if op == "insert" and kind in INSERT_LIST:
         scope |= insert_tables(kind, env)
+    if kind == "postgres":
+        check_postgres_scope(target, scope)
     allowed = "*" in scope or (target.startswith(tuple(scope)) if kind == "redis" else target in scope)
     if not allowed:
         raise InputError("目标不在本次操作的授权范围内，请核对记录和结构权限")

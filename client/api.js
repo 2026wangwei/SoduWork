@@ -2643,12 +2643,6 @@
     async exportMyMcp(ids) { return jfetch('/mcp-servers/export', {method:'POST', taskScope:taskStorageKey('ops'), body:JSON.stringify({ids:ids})}); },
     async previewMyMcpImport(file) { return uploadFile('/mcp-servers/import/preview', file, false, null, taskStorageKey('ops')); },
     async importMyMcp(file) { return uploadFile('/mcp-servers/import?confirmed=true', file, false, null, taskStorageKey('ops')); },
-    async myMcpSubmissions() { return jfetch('/mcp-servers/submissions'); },
-    async shareMyMcp(id, name) {
-      return jfetch('/mcp-servers/' + encodeURIComponent(id) + '/share', {
-        method: 'POST', taskScope: taskStorageKey('ops'), body: JSON.stringify({name: name, confirmed: true})
-      });
-    },
     async probeCompanyMcp(id) {
       return jfetch('/mcp-servers/company/' + encodeURIComponent(id) + '/probe', {method:'POST', taskScope:taskStorageKey('ops'), signal:_abortSignal(150000)});
     },

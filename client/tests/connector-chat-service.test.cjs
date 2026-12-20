@@ -310,6 +310,23 @@ test('database write setup hides resource lists and offers an explicit all-resou
   assert.ok(saved.enabledTools.includes('insert_row'));
 });
 
+test('complete database input skips the empty form and still requires an explicit write scope', async () => {
+  const f = databaseGuide();
+  await f.start('连接 PostgreSQL postgres://reader@db.invalid:5432/orders');
+  await f.choose('write');
+  assert.deepEqual([...f.prompt.ids], ['all-resources', 'limited-resources']);
+  await f.choose('limited-resources');
+  assert.deepEqual(Array.from(f.prompt.fields, field => field.key),
+    ['PG_INSERT_TABLES', 'DATA_WRITE_SCOPE', 'SCHEMA_WRITE_SCOPE']);
+  assert.throws(() => f.submit({}), /至少一个授权范围/);
+  await f.submit({ DATA_WRITE_SCOPE: 'orders' });
+  await f.choose('tls-off');
+  const saved = await f.save();
+  assert.equal(saved.env.DATA_WRITE_SCOPE, 'orders');
+  assert.ok(!saved.env.SCHEMA_WRITE_SCOPE);
+  assert.ok(!saved.env.PG_INSERT_TABLES);
+});
+
 test('existing connections are selected by target and scope, never overwritten or silently enabled', async () => {
   const f = fixture();
   const row = { name: 'Gmail', templateKey: 'connector-gmail', enabled: true, id: 'personal', env: { ALLOW_WRITES: 'false' } };

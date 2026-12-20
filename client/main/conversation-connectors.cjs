@@ -363,6 +363,8 @@ function resolver(options) {
           if (confirming && choice.writeTool === 'database_change')
             guide += '\n先列出已授权工具。使用 database_change 的 operation 枚举，按表结构核对主键和列。每轮只变更一个目标，禁止猜测主键、执行脚本、自动重试或改用其他连接。';
           else if (!confirming && managed) guide += '\n本轮仅授权读取所选连接。按用户原始请求继续查询，答复中注明连接名称。不要发送、写入或改用其他账号。';
+          if (choice?.updateOnly)
+            guide += '\n逻辑删除只允许 update。按上次查询结果核对目标主键、删除标记字段和取值，不能将行号当作主键。不确定时先询问。没有 update 权限时提示检查记录增删改授权，禁止物理删除或直连数据库。';
         } catch (_) { cleanup(); guide = choice ? NO_TARGET : UNAVAILABLE; }
       }
       await check();

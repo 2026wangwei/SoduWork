@@ -76,7 +76,7 @@
       (template?.limitations?.length?'<p class="connector-inline-note">'+template.limitations.map(h).join('；')+'</p>':'')+
       '</div></details><div class="cap-probe-result" id="capMcpProbe" role="status" aria-live="polite" hidden></div>'+
       '<p class="connector-consent">点击连接即允许 SoduWork 检查此连接并按你的指令使用；检查不会发送或修改业务内容。</p>',
-      '<button class="btn-mini" id="capModalCancel" type="button">取消</button><span class="push"></span><button class="btn-mini primary" id="capMcpSave" type="button">'+(initial?'保存并连接':'连接')+'</button>');
+      '<button class="btn-mini" id="capModalCancel" type="button">取消</button><span class="push"></span><button class="btn-mini primary" id="capMcpSave" type="button">'+(initial && !value.enabled?'启用并连接':initial?'保存并连接':'连接并启用')+'</button>');
     layer.querySelector('.cap-modal')?.classList.add('cap-connector-editor');
     const marker = {}, owner = api.taskStorageKey?.('ops'), revision = ctx.viewRevision?.();
     layer._mcpEditorView = marker;
@@ -141,7 +141,7 @@
       probe.replaceChildren(doc.createElement('i'),body);
     }
     function idleButtons() { if (!current()) return; save.disabled=false;check.disabled=false;draft.disabled=false;
-      save.textContent=initial?'保存并连接':'连接';check.textContent='仅检查连接'; }
+      save.textContent=initial && !value.enabled?'启用并连接':initial?'保存并连接':'连接并启用';check.textContent='仅检查连接'; }
     function invalidate() {
       if (!current() || saving) return;
       if ((pending && started!==fingerprint(compose())) || (verified && verified!==fingerprint(compose()))) {
@@ -308,7 +308,10 @@
         const canFinish=()=>sameOwner() && layer.isConnected!==false && layer._mcpEditorView===marker &&
           layer.querySelector('#capMcpSave')===save && (!ctx.viewRevision || ctx.viewRevision()===after);
         const state=global.SoduWorkConnectorConfig.status(lastResult,commercial);
-        const status = saveDraft?'配置已保存，暂未启用':state.state==='ok'?'已连接，可直接使用':'配置已保存并启用，业务授权待验证';
+        const available = !saveDraft && !result.warning;
+        let status = state.state === 'ok' ? '已连接，可直接使用' : '配置已保存并启用，业务授权待验证';
+        if (saveDraft) status = '配置已保存，暂未启用';
+        else if (result.warning) status = '管理员尚未开放 mcp-tools，当前暂不可用。';
         say(status);
         try {
           const catalog=await api.capabilityCatalog();
@@ -316,7 +319,7 @@
           ctx.setState(result,catalog);ctx.render();
         } catch(e) { if (canFinish()) say('连接已经保存；目录暂未更新，可稍后刷新'); }
         if (canFinish() && typeof options.onSaved==='function') {
-          try {await options.onSaved(result,status,!saveDraft);} catch(e) {if(canFinish()) say('连接已保存；'+errorText(e,'后续操作暂未完成'));}
+          try {await options.onSaved(result,status,available);} catch(e) {if(canFinish()) say('连接已保存；'+errorText(e,'后续操作暂未完成'));}
         }
       } catch(e) {
         if (current() && id===ticket) show('bad','连接未完成',errorText(e,'请检查授权或执行设备后重试'));

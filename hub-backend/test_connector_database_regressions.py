@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from app.services import connector_database as db
+from app.services import connector_database_change as changes
 from app.services import connector_database_extra as extra
 from app.services.connector_mysql_auth import CachingSha2Authentication
 from test_connector_database_extra import health, http_server, result, spec, sql_spec
@@ -126,6 +127,50 @@ class DatabaseRegressions(unittest.TestCase):
             result(preview, "database_change", {"operation": "create_table", "table": "scratch",
                                                 "columns": {"id": "integer"}, "primary_key": "id"})
             self.assertEqual(result(preview, "read_rows", {"table": "orders"})["rows"], [[1, "updated"]])
+
+    def test_document_insert_wildcards_must_be_standalone_and_never_grant_updates(self):
+        cases = [
+            ("redis", {"REDIS_HOST": "localhost"}, "REDIS_INSERT_PREFIXES", "notes:",
+             {"key": "other:demo", "text": "ok"}),
+            ("mongodb", {"MONGO_HOST": "localhost", "MONGO_DATABASE": "fixture"}, "MONGO_INSERT_COLLECTIONS",
+             "notes", {"collection": "archive", "values": {"name": "demo"}}),
+        ]
+        for kind, env, key, named, args in cases:
+            target = spec(kind, **env, ALLOW_WRITES="true", **{key: "*"})
+            target["_databasePreview"] = True
+            insert = {"operation": "insert", **args}
+            with self.subTest(kind=kind):
+                db.config(target)
+                changes.validate_proposal(target, insert)
+                with self.assertRaisesRegex(ValueError, "授权范围"):
+                    changes.validate_proposal(target, {**args, "operation": "update"})
+                target["env"][key] = named + ", *"
+                self.assertFalse(changes.enabled(kind, target["env"]))
+                with self.assertRaisesRegex(ValueError, "授权范围"):
+                    changes.validate_proposal(target, insert)
+                with self.assertRaisesRegex(ValueError, "单独填写"):
+                    db.config(target)
+
+    def test_postgres_wildcard_does_not_grant_system_catalog_writes(self):
+        target = sql_spec("postgres", ALLOW_WRITES="true", PG_INSERT_TABLES="*",
+                          DATA_WRITE_SCOPE="*", SCHEMA_WRITE_SCOPE="*")
+        target.update(_databasePreview=True, _databaseApproved=True)
+        row = {"table": "orders", "values": {"label": "test"}}
+        changes.validate_proposal(target, {**row, "operation": "insert", "schema": "reporting"})
+        with patch.object(db, "connect") as dial:
+            for schema in ("pg_catalog", "pg_toast", "information_schema"):
+                with self.subTest(schema=schema):
+                    with self.assertRaisesRegex(ValueError, "系统表"):
+                        result(target, "insert_row", {**row, "schema": schema})
+                    for args in ({**row, "operation": "insert", "schema": schema},
+                                 {"table": "orders", "operation": "drop_table", "schema": schema}):
+                        with self.assertRaisesRegex(ValueError, "系统表"):
+                            changes.validate_proposal(target, args)
+                        with self.assertRaisesRegex(ValueError, "系统表"):
+                            result(target, "database_change", args)
+            dial.assert_not_called()
+        target["env"]["PG_INSERT_TABLES"] = "pg_catalog.orders"
+        changes.validate_proposal(target, {**row, "operation": "insert", "schema": "pg_catalog"})
 
     def test_sqlite_table_listing_preserves_names_without_the_reserved_underscore(self):
         with tempfile.TemporaryDirectory() as folder:

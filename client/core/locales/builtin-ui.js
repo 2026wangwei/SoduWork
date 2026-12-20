@@ -2,6 +2,7 @@
 (function (global) {
   const rows = {
     '连接地址无效，请检查后重试': ['Invalid connection URL. Check the address and try again.', '接続先 URL が無効です。確認してからもう一度お試しください。', '연결 주소가 올바르지 않습니다. 확인 후 다시 시도하세요.'],
+    '授权范围适用于当前数据库。每次变更仍需确认。': ['Access applies to this database. Each change still requires confirmation.', '権限は現在のデータベースに適用されます。変更のたびに確認が必要です。', '권한은 현재 데이터베이스에 적용됩니다. 변경할 때마다 확인이 필요합니다.'],
     '卸载连接器': ['Uninstall connector', 'コネクタをアンインストール', '커넥터 제거'],
     '确认卸载': ['Uninstall', 'アンインストール', '제거 확인'],
     '将移除此连接的配置、凭据和标签，其他账号不受影响。第三方平台上的授权请在对应平台管理。': ['This removes this connection’s settings, credentials and tags. Other accounts are unaffected. Manage third-party permissions on the provider’s site.', 'この接続の設定、認証情報、タグを削除します。他のアカウントには影響しません。外部サービスの権限は各サービスで管理してください。', '이 연결의 설정, 인증 정보, 태그를 삭제합니다. 다른 계정에는 영향이 없습니다. 외부 서비스 권한은 해당 서비스에서 관리하세요.'],
@@ -393,7 +394,7 @@
     '继续配置': ['Continue setup', '設定を続ける', '계속 설정'],
     '在对话中连接常用服务或自定义系统，逐步确认用途、权限和授权方式。': ['Connect a service or custom system in chat. Confirm how you’ll use it, the permissions it needs and how to authorize it.', 'チャットで利用目的、権限、認証方法を順に確認し、よく使うサービスや独自のシステムに接続します。', '채팅에서 용도, 권한, 인증 방법을 차례로 확인하고 자주 쓰는 서비스나 맞춤 시스템에 연결하세요.'],
     '说说想连接的服务和用途，请勿提供密码或令牌。': ['Which service do you want to connect, and what will you use it for? Don’t include passwords or tokens.', '接続したいサービスと利用目的を教えてください。パスワードやトークンは入力しないでください。', '연결하려는 서비스와 용도를 알려 주세요. 비밀번호나 토큰은 입력하지 마세요.'],
-    '描述业务系统或提供配置，生成可导入的连接器配置，检查权限并指导测试与公司共享。': ['Describe a business system or provide configuration to generate importable connectors, review permissions and guide testing and sharing.', '業務システムの説明や既存設定からインポート可能な接続設定を作成し、権限確認、テスト、社内共有を支援します。', '업무 시스템 설명이나 기존 설정으로 가져올 수 있는 연결 설정을 만들고 권한 검토, 테스트, 회사 공유를 안내합니다.'],
+    '描述业务系统或提供配置，生成可导入的连接器配置，检查权限并指导客户端测试和本机使用。': ['Describe a business system or provide configuration to generate importable connectors, review permissions, and guide client testing and local use.', '業務システムの説明や既存設定からインポート可能な接続設定を作成し、権限確認、テスト、ローカル利用を支援します。', '업무 시스템 설명이나 기존 설정으로 가져올 수 있는 연결 설정을 만들고 권한 검토, 클라이언트 테스트와 로컬 사용을 안내합니다.'],
     '产品孵化': ['Product Incubator', '製品開発支援', '제품 개발 지원'],
     '从产品想法持续推进到可运行、可验收、可发布的完整产品；包含真实开发、测试修复、商业运营准备和断点续作。': ['Develop an idea into a working, verifiable and releasable product, including implementation, testing, fixes, operational preparation and resumable progress.', 'アイデアから動作・受入確認・公開が可能な製品まで、実装、テスト、修正、運用準備、中断後の再開を含めて進めます。', '아이디어를 실행, 검수, 출시 가능한 제품으로 발전시키며 구현, 테스트, 수정, 운영 준비, 중단 후 재개를 지원합니다.'],
     '本次工作': ['Work to do', '今回の作業', '이번 작업'],

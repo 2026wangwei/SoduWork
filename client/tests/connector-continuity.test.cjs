@@ -74,7 +74,9 @@ test('quick setup pins only a digest and reissues an isolated database grant on 
   assert.match(fs.readFileSync(path.join(folder, file), 'utf8'), /^[0-9a-f]{64}$/);
   assert.equal(f.requests.length, 0);
   const files = new Set();
-  for (const text of [tableQuery, '查询`mes_production_plan`前10条数据', '再查前5条数据', '查一下有哪些表']) {
+  const requests = [tableQuery, '查询`mes_production_plan`前10条数据', '再查前5条数据', '查一下有哪些表',
+    '获取所有的表', '列出所有的表', '查询全部表', '帮我获取全部的表'];
+  for (const text of requests) {
     const grant = await f.start(text, { submissionId: 'turn-' + files.size });
     assert.deepEqual(grant.servers, ['PostgreSQL']);
     assert.doesNotMatch(grant.guide, /wecom|Other|secret-value|id-PostgreSQL/i);
@@ -85,8 +87,8 @@ test('quick setup pins only a digest and reissues an isolated database grant on 
     grant.cleanup();
     assert.ok(!fs.existsSync(leaseFiles.location(file)));
   }
-  assert.equal(f.requests.length, 4);
-  assert.deepEqual(f.probes, Array(4).fill('PostgreSQL'));
+  assert.equal(f.requests.length, requests.length);
+  assert.deepEqual(f.probes, requests.map(() => 'PostgreSQL'));
   assert.deepEqual(f.questions, []);
 });
 
@@ -144,6 +146,90 @@ test('a stale creator cannot pin a replacement window or a different signed-in u
   }
 });
 
+test('a row follow-up renews the queried MySQL connection and only previews an update for soft deletion', async t => {
+  const row = entry('Orders', [], 'mysql', { writeTool: 'database_change' });
+  const dispatched = [];
+  const f = fixture(t, catalog(row, entry('Other', [])), {
+    platformGuidance: async () => 'unrelated-wecom',
+    request: async (_, body) => {
+      const selection = { ...body.connectorSelection };
+      if (selection.mode === 'confirm') selection.writeTool = row.writeTool;
+      return { mcpGrant: { ticket: 'fixture', servers: body.personalMcpServers, writeConfirmation: 1,
+        connectorSelection: selection } };
+    },
+    fetchImpl: async (url, init) => {
+      dispatched.push(JSON.parse(init.body));
+      return { ok: true, json: async () => url.endsWith('/confirm-connector-write') ? { ticket: 'approved' } :
+        { jsonrpc: '2.0', id: 7, result: { isError: false, content: [{ type: 'text', text: 'updated' }] } } };
+    },
+  });
+  for (const text of ['获取mysql所有的表', '获取sample_orders前10条数据']) {
+    const read = await f.start(text, { submissionId: text });
+    assert.deepEqual(read.servers, ['Orders']);
+    assert.doesNotMatch(read.guide, /database_change|wecom/);
+    read.cleanup();
+  }
+  const grant = await f.start('将第一条数据逻辑删除');
+  t.after(grant.cleanup);
+  assert.deepEqual(grant.servers, ['Orders']);
+  assert.deepEqual(f.probes, ['Orders', 'Orders', 'Orders']);
+  assert.doesNotMatch(grant.guide, /wecom|secret-value/);
+  assert.match(grant.guide, /逻辑删除.*update/);
+  const file = grant.guide.match(/--config "([^"]+)"/)[1];
+  const [server] = Object.values(leaseFiles.load(file).servers);
+  const change = { table: 'sample_orders', where: { id: 42 }, operation: 'update', values: { del_flag: 1 } };
+  async function send(input) {
+    const response = await fetch(server.url, { method: 'POST', headers: server.headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'plugin_mcp_call',
+        arguments: { server: 'Orders', tool: 'database_change', arguments: input } } }) });
+    return (await response.json()).result;
+  }
+  assert.equal((await send({ operation: 'delete', table: change.table, where: change.where })).isError, true);
+  assert.deepEqual(f.questions, []);
+  const pending = send(change);
+  const question = await f.wait();
+  assert.equal(question.kind, 'confirm');
+  assert.match(question.title, /修改记录/);
+  assert.match(question.preview, /"id": 42/);
+  assert.deepEqual(dispatched, []);
+  f.answer(question, 'approve');
+  assert.equal((await pending).isError, false);
+  assert.deepEqual(dispatched[0].arguments, change);
+  assert.deepEqual(dispatched[1].params.arguments.arguments, change);
+  assert.equal((await send(change)).isError, true);
+  assert.equal(dispatched.length, 2);
+  grant.cleanup();
+  const reply = await f.start('1', { submissionId: 'follow-up' });
+  assert.deepEqual(reply.servers, []);
+  assert.equal(f.probes.length, 3);
+  reply.cleanup();
+});
+
+test('ordinal mutations require a concrete row and do not turn a chat reply into approval', async t => {
+  const db = entry('Orders', [], 'mysql', { writeTool: 'database_change' });
+  const intent = text => routing.intent(text, catalog(db), () => db);
+  for (const text of ['请把第 2 条记录软删除', '逻辑删除第一条记录', '把第一条记录逻辑 删除',
+    '把刚才查到的第一条记录逻辑删除', '将第一条数据标记为已删除']) {
+    assert.ok(intent(text)?.updateOnly, text);
+  }
+  assert.equal(intent('查询 MySQL 中已逻辑删除的记录').writing, false);
+  assert.equal(intent('将第三行数据的状态改为已完成').writing, true);
+  assert.equal(intent('删除第十条记录').updateOnly, false);
+  for (const text of ['1', '确认', '将第一条消息逻辑删除', '删除第一条聊天记录', '如何逻辑删除第一条数据',
+    '将第一条记录的修改历史发给我', '将第一条数据的删除时间显示出来',
+    '不要把第一条记录删除', '将第一条数据发送给同事', '把第一条记录导出', '将表格第一行数据删除']) {
+    assert.equal(routing.databaseRequest(text), false, text);
+  }
+  for (const writeTool of [undefined, 'insert_row']) {
+    const row = entry('Orders', [], 'mysql', { writeTool });
+    const f = fixture(t, catalog(row));
+    assert.ok((await creator(f)(row.id)).ok);
+    const result = await f.start('将第一条数据逻辑删除');
+    assert.match(result.guide, /修改记录/);
+    assert.deepEqual(f.requests, []);
+  }
+});
+
 test('a remembered database does not bypass production selection or inherit write access', async t => {
   const row = entry('warehouse', ['生产'], 'postgres', { writeTool: 'database_change' });
   const f = fixture(t, catalog(row));
@@ -171,7 +257,8 @@ test('an interactive setup receipt survives cleanup but never overrides explicit
   f.data.personal.push(entry('warehouse', []));
   f.answer(setup, 'connected', { id: 'id-warehouse' });
   assert.deepEqual((await pending).servers, []);
-  for (const text of ['继续', '查一下明天的天气', '如何查询表结构', '查询文件前10条数据', '查询示例\n' + tableQuery]) {
+  for (const text of ['继续', '查一下明天的天气', '如何查询表结构', '获取所有的表格', '列出全部的表单',
+    '查询全部报表', '查询所有图表', '获取所有的表情', '查询文件前10条数据', '查询示例\n' + tableQuery]) {
     const grant = await f.start(text);
     assert.deepEqual(grant.servers, [], text);
     grant.cleanup();
