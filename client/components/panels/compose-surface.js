@@ -292,6 +292,11 @@
           global.FirstChatReadiness?.paint();
           const previousKey = ctx._capabilityKey();
           ctx._pickedModel = String(selection && selection.modelName || '');
+          // A fresh Pi draft clears its model while checking the directory.
+          // Probing that placeholder queues the real probe behind it. Native
+          // Agents can legitimately use a nameless default.
+          if (!ctx._pickedModel && global.ComposeRuntime?.value?.() === 'pi' &&
+              ComposeModelPicker.modelReadiness?.() === 'checking') return;
           // The model picker also notifies when it repaints a cached
           // catalogue.  Re-probe only when the effective capability key
           // changed; otherwise every paint can start another probe forever.

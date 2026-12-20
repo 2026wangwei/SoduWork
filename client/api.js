@@ -1848,23 +1848,29 @@
       }
       var historyChoice = isLocalModelChoice(options?.historyChoice) ? options.historyChoice : '';
       var localCatalog, localDefaults, localCatalogUnavailable = false, localDefaultsUnavailable = false;
-      try { localCatalog = await localModelCatalog(historyChoice); }
-      catch (error) {
+      // Overlap independent desktop IPC reads in the signed-in picker. Keep
+      // settings reads ordered and check both identities before any Hub read.
+      const catalogRead = localModelCatalog(historyChoice);
+      const defaultsRead = async () => {
         assertModelScope();
-        if (!forSelection || error?.code !== 'LOCAL_MODEL_CATALOG_UNAVAILABLE') throw error;
-        localCatalogUnavailable = true;
-      }
+        return localAgentDefaults(scope);
+      };
+      const [catalog, defaults] = await Promise.allSettled([
+        catalogRead,
+        options?.localDefaults === false ? null :
+          forSelection && scope.userId ? defaultsRead() : catalogRead.then(defaultsRead, () => null),
+      ]);
       assertModelScope();
-      // A choice list can include independently verified Hub models. An unreadable
-      // device catalog cannot prove a saved local choice has been removed.
-      if (options?.localDefaults !== false && !localCatalogUnavailable) {
-        try { localDefaults = await localAgentDefaults(scope); }
-        catch (error) {
-          assertModelScope();
-          if (!forSelection || error?.code !== 'LOCAL_AGENT_DEFAULTS_UNAVAILABLE') throw error;
-          localDefaultsUnavailable = true;
-        }
-        assertModelScope();
+      if (catalog.status === 'rejected') {
+        if (!forSelection || catalog.reason?.code !== 'LOCAL_MODEL_CATALOG_UNAVAILABLE') throw catalog.reason;
+        localCatalogUnavailable = true;
+      } else localCatalog = catalog.value;
+      if (defaults.status === 'rejected') {
+        if (!forSelection || defaults.reason?.code !== 'LOCAL_AGENT_DEFAULTS_UNAVAILABLE') throw defaults.reason;
+        localDefaultsUnavailable = true;
+      } else if (!localCatalogUnavailable) {
+        // An unreadable device catalog cannot verify a saved local choice.
+        localDefaults = defaults.value;
       }
       var readLocalSources = Boolean(localCatalog || localDefaults);
       localCatalog = localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} };

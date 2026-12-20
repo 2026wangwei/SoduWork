@@ -120,7 +120,7 @@
   };
   const META = {
     aidesk: ['AI 团队', '实时查看 AI 员工、需求进展与交付'],
-    create: ['新对话', '交给它做一件事，或者先聊一聊'],
+    create: ['新任务', '交给它做一件事，或者先聊一聊'],
     pichat: ['新建对话', '直接问它，不用先建需求'],
     history: ['需求池', '收集需求，安排执行，跟进交付'], add: ['创建需求', '把目标交给团队或 AI'],
     briefs: ['简报', '查看个人日报、周报与团队概况'],
@@ -554,7 +554,7 @@
     });
     const chatNav = root.querySelector('.ws-new-chat');
     if (chatNav) {
-      chatNav.setAttribute('aria-label', wsT('newChat', '新对话'));
+      chatNav.setAttribute('aria-label', navLabel('create'));
       const label = chatNav.querySelector('[data-view="create"] > span');
       if (label) label.textContent = navLabel('create');
     }
@@ -585,7 +585,7 @@
           '<span>返回主页</span></button>' +
         '<div id="wsHubState" role="status" hidden><span>服务连接已中断</span>' +
           '<button type="button" id="wsRetry" class="sw-btn sw-btn-subtle">重试</button></div>' +
-        '<nav class="ws-new-chat" aria-label="新对话">' + navHtml([['', ['create']]]) + '</nav>' +
+        '<nav class="ws-new-chat" aria-label="' + navLabel('create') + '">' + navHtml([['', ['create']]]) + '</nav>' +
         '<div class="ws-side-scroll" id="wsSideScroll" tabindex="0" aria-label="工作区导航与会话">' +
         '<nav class="ws-nav" id="wsNav"></nav>' +
         '<section class="ws-list ws-pinned ws-chat-group" id="wsPinnedBox" hidden>' +

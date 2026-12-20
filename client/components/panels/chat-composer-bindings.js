@@ -57,14 +57,15 @@
       });
       return read.promise;
     }
-    async function load(force = false) {
+    async function load(force = false, residentOnly = false) {
       // A blank view can acquire a draft id during discovery. A new picker
       // must not cache the empty result of an obsolete view's request.
-      if (loading && !force && matches(loading.scope)) return loading.promise;
+      if (loading && !force && matches(loading.scope) && (residentOnly || !loading.residentOnly)) return loading.promise;
       if (force) { loaded = false; error = ''; }
       const generation = ++loadGeneration;
       const requested = scope();
-      const job = Promise.all([api()?.runtimes?.(force ? { force: true } : undefined), loadPreference(requested, force)]).then(([runtimes]) => {
+      const query = residentOnly ? { catalogOnly: true } : force ? { force: true } : undefined;
+      const job = Promise.all([api()?.runtimes?.(query), loadPreference(requested, force)]).then(([runtimes]) => {
         if (generation !== loadGeneration || !matches(requested)) return;
         if (!runtimes?.ok) throw Error(runtimes?.reason || 'Agent 列表暂不可用，请重新打开选择器');
         const declared = Array.isArray(runtimes.runtimes) ? runtimes.runtimes : [];
@@ -82,7 +83,7 @@
         loaded = true; error = '';
       }).catch(reason => { if (generation === loadGeneration && matches(requested)) { error = String(reason.message || reason); loaded = true; } })
         .finally(() => { if (loading?.promise === job) { loading = null; paint(); } });
-      loading = {scope:requested, promise:job};
+      loading = {scope:requested, promise:job, residentOnly};
       return job;
     }
     const offRuntimes = api()?.onRuntimesChanged?.(() => { void load(true); });
@@ -96,8 +97,10 @@
     function state() {
       discardStaleChoice();
       if (!active()) return {};
-      if (!loaded && (!loading || !matches(loading.scope))) void load();
       const previewAdapter = devicePreview() && ctx._snap.adapterId;
+      // Pi is built in. Its permission contract is in the catalog, independent
+      // of Runner health. Opening the Agent picker still requires discovery.
+      if (!loaded && (!loading || !matches(loading.scope))) void load(false, previewAdapter === 'pi');
       // Discovery can temporarily return only Pi while the Runner starts.
       // A history snapshot or an explicit switch already identifies the selected runtime.
       if (devicePreview() && !previewAdapter && loaded && !error && catalog.some(item => item.id === 'pi') &&
@@ -707,6 +710,7 @@ function _bind(el) {
         readOnlyHistory: !!ctx._snap?.localReplica && !ctx._snap.execution?.canContinueOnDevice,
         adapterId: ctx._snap?.adapterId || ctx._sessionOptions.adapterId || 'pi', displayName: ctx._snap?.displayName || ctx._sessionOptions.displayName, model: ctx._model,
         mode: ctx._mode, accessPolicy: ctx._snap?.accessPolicy, nextAccessPolicy: ctx._snap?.nextAccessPolicy, accessControl: ctx._snap?.accessControl,
+        previewAccessMode: !ctx._ref && ctx._sessionId ? ctx._snap?.previewAccessMode : undefined,
         selection: ctx._snap && ctx._snap.modelSelection, thinking: ctx._snap && ctx._snap.thinking,
         taskRuntime: ctx._activeCollabTaskId && !(ctx._sessionOptions.acceptanceSession || ctx._sessionOptions.acceptanceExecutionSession) &&
           global.RequirementSessionContext?.executionRuntime(ctx._collabTasks?.get(ctx._activeCollabTaskId)?.task ||

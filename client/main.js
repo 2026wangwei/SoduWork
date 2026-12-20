@@ -43,7 +43,9 @@ const _piSessionIpc = require('./main/pi-session/ipc');
 require('./main/native-theme.cjs').install({ BrowserWindow, ipcMain });
 require('./main/screenshot-service.cjs').install({ getRendererRoot: rendererRoot });
 const _piSessions = require('./main/agent-runtime/pi-session-bridge');
+let _conversationWarmup;
 function _pauseRunnerForIdentityChange() {
+  _conversationWarmup?.reset();
   _piSessions.invalidateRuntimes();
   _runnerRuntime.pauseForHubChange();
 }
@@ -52,6 +54,7 @@ const _catalogChanges = require('./main/agent-runtime/catalog-changes.cjs').crea
   invalidateModels: () => {
     require('./main/pi-session/model-config').invalidate();
     require('./main/agent-runtime/process-session').invalidateModels();
+    _conversationWarmup?.refresh();
   },
 });
 require('./main/agent-runtime/process-session').installLifecycle(app, powerMonitor);
@@ -728,46 +731,21 @@ if (!gotTheLock) {
     if (_linuxModelStorage) _linuxModelStorage.bindVault(credentials);
     _deviceAuth.install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable: _pauseRunnerForIdentityChange });
     _runnerRuntime.install({ app, ipcMain, identityOf: _deviceAuth.identity, sessionOf: _deviceAuth.session,
-      canConnect: _deviceAuth.canConnect, localOwnerOf: _deviceAuth.localOwner, onSessionIssued: _deviceAuth.onSessionIssued });
+      canConnect: _deviceAuth.canConnect, localOwnerOf: _deviceAuth.localOwner, onSessionIssued: _deviceAuth.onSessionIssued,
+      onStarted: () => _conversationWarmup?.runnerStarted() });
     /*
      * Adopt the Runner-managed office engine so client probes and child processes use the same
      * installation. Missing engines must not block startup.
      */
     try { _officeEngine.syncManagedOfficeCliEnv(); }
     catch (e) { console.warn('[office] managed engine adoption skipped:', e && e.message); }
-    // Warm the device session, Pi SDK, and default model before the first
-    // composer interaction.  The renderer can appear immediately, but a cold
-    // install must never make the first Send wait for enrollment plus a large
-    // ESM import.  All calls are coalesced with the normal renderer bootstrap
-    // and failures remain observable through the regular send path.
-    void (async () => {
-      try {
-        const pi = require('./main/agent-runtime/process-session');
-        const skillRoots = require('./main/conversation/skill-roots');
-        const skillDirs = await skillRoots.discoverAsync(app);
-        // Start the expensive package/extension cache before device enrollment;
-        // enrollment may take several seconds on a freshly installed client.
-        const resourceWarmup = typeof pi.prewarmResources === 'function'
-          ? pi.prewarmResources(app, { skillDirs,
-            cwd: typeof _piSessionIpc._defaultCwd === 'function'
-              ? _piSessionIpc._defaultCwd(app) : undefined }) : Promise.resolve();
-        const stored = _deviceAuth.identity(app);
-        if (!stored) { await resourceWarmup; return; }
-        const session = await _deviceAuth.ensureSession(app, stored);
-        const identity = { ...stored, session };
-        // Share discovery with both pickers without delaying the desktop or Pi.
-        void _piSessions.availableRuntimes(app).catch(() => {});
-        await Promise.all([
-          resourceWarmup,
-          typeof pi.loadSdk === 'function' ? pi.loadSdk(app) : Promise.resolve(),
-          typeof pi.prewarm === 'function' ? pi.prewarm(app, identity, '') : Promise.resolve(),
-        ]);
-      } catch (error) {
-        // Offline starts and pending device activation must still open the UI;
-        // the authoritative conversation open reports the actionable reason.
-        console.warn('[startup] conversation warmup deferred:', error && error.message || error);
-      }
-    })();
+    _conversationWarmup = require('./main/agent-runtime/conversation-warmup.cjs').install({
+      app, auth: _deviceAuth, pi: require('./main/agent-runtime/process-session'), session: _piSessions,
+      resources: async () => ({
+        skillDirs: await require('./main/conversation/skill-roots').discoverAsync(app),
+        cwd: _piSessionIpc._defaultCwd(app),
+      }),
+    });
     _workspaceTitlebar.installMenu();
     _desktopOverlay.start();
     ensureAutostartDefault();
