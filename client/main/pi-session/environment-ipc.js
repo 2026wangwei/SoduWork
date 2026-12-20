@@ -93,6 +93,15 @@ function install({ app, ipcMain, session, sharedHistory, isRemote, identityOf, c
         if (session.prewarm) void Promise.resolve(session.prewarm(app, identity, String(options.modelName || ''), String(options.modelProviderId || ''))).catch(() => {});
         else if (session.loadSdk) void Promise.resolve(session.loadSdk(app)).catch(() => {});
         if (session.prewarmResources) void Promise.resolve(session.prewarmResources(app, { cwd: workDir(app) })).catch(() => {});
+      } else if (options?.modelName && (!options.executionLocation || options.executionLocation === 'local')) {
+        // Selecting a non-default model changes the config cache key used by Runner open().
+        const spec = require('../agent-runtime/runtime-catalog').runtime(options.adapterId);
+        const name = String(options.modelName).trim();
+        if (spec?.transport === 'runner' && spec.modelMode === 'managed' &&
+            !name.startsWith(require('../../core/model-choice').VENDOR_PREFIX)) {
+          void require('./model-config').fetchModel(identity, name, undefined, undefined, false, spec.id,
+            { app, allowLocal: true, providerId: String(options.modelProviderId || '') }).catch(() => {});
+        }
       }
       const skillDirs = typeof _skillDirs === 'function' ? _skillDirs(app) : [];
       const viewPromise = capabilities.inspect({

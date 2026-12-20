@@ -270,9 +270,14 @@
     // A passive history must be admitted again before showing its transcript
     // or enabling its controls. Only its badge is needed for that first paint.
     const preview = snapshot.localReplica && snapshot.execution?.readOnly;
-    const badge = preview && owner && snapshot.execution.canContinueOnDevice && selection?.name ? {
-      adapterId: snapshot.adapterId, modelSelection: { name: selection.name,
-        model: { id: selection.name, label: snapshot.modelSelection.model?.label || selection.name } },
+    const saved = snapshot.execution?.continuationAccess;
+    const previewAccessMode = saved && saved.adapterId === snapshot.adapterId &&
+      ['standard', 'readonly', 'full'].includes(saved.mode) ? saved.mode : undefined;
+    const badge = preview && owner && snapshot.execution.canContinueOnDevice && (selection?.name || previewAccessMode) ? {
+      // Display only. Never copy a grant, a policy or a continuation handle into the opening state.
+      adapterId: snapshot.adapterId, previewAccessMode,
+      modelSelection: selection?.name ? { name: selection.name,
+        model: { id: selection.name, label: selection.model?.label || selection.name } } : null,
       messages: [], tools: []
     } : null;
     _conversationSnapshots.set(key, { owner, adapterId: snapshot.adapterId, modelName: selection?.name, providerId,

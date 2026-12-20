@@ -57,7 +57,7 @@ async send(text, turnAttachments, sendOptions) {
           catch (error) { return { ok: false, retrySafe: true, reason: '权限变更未生效：' + String(error?.message || error) }; }
         }
         if (interrupted() || ctx.closed) return { ok: true, cancelled: true, manualStop: true };
-        if (inheritedPlugins && turn.clearPluginSelection !== true &&
+        if (inheritedPlugins && effectivePluginIds.length && turn.clearPluginSelection !== true &&
             !turn.internal && !turn.controlled && !turn.taskId && !ctx.handle.taskRef && !ctx.handle.taskIds?.length &&
             !turn.goalMode && !ctx.goalEnabled && !ctx.goalVisible && ctx.opts.intent !== 'goal' &&
             turn.source !== 'automation' && !ctx.handle.appPluginId && !ctx.opts.appContext) {
