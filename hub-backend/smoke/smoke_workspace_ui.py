@@ -111,7 +111,7 @@ navigation_groups = [
 ]
 home_groups, settings_groups = navigation_groups[:2]
 chk("左侧菜单使用高频优先的信息架构与克制字重",
-    all(label in shell_js for label in ("新对话", "自动化", "插件", "通知", "需求池", "团队", "AI 团队", "简报"))
+    all(label in shell_js for label in ("新任务", "自动化", "插件", "通知", "需求池", "团队", "AI 团队", "简报"))
     and "['', ['schedules', 'skills', 'library', 'notices']]" in home_groups
     and 'wsSideScroll' in shell_js and 'ws-new-chat' in shell_js
     and "['协作', ['history'], 'collaboration']" in home_groups
