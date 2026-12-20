@@ -93,6 +93,30 @@ test('config writes send edited public fields and the revision seen by this edit
   assert.equal(f.values.get(taskKey), JSON.stringify([{id: 'saved-task'}]));
 });
 
+test('independent companions sync only when advertised, with and without a config baseline', async () => {
+  for (const preload of [false, true]) {
+    for (const keys of [undefined, ['theme'], ['theme', 'petStyleId'], ['theme', 'petStyleId', 'petBehavior']]) {
+      const base = {theme: 'jade', _configRevision: 'old', _configKeys: keys};
+      const f = await fixture({clientDomainRead: async () => ({ok: true, value: base})});
+      if (preload) await f.api.getConfig();
+      const writes = [];
+      f.context.fetch = async (_url, opts) => {
+        if (opts.method === 'PUT') writes.push(JSON.parse(opts.body));
+        return {ok: true, status: 200, text: async () => JSON.stringify(base)};
+      };
+      const cfg = {theme: 'ruby', petStyleId: 'red-panda',
+        petBehavior: {enabled: true, click: false, idle: true, idleMinutes: 5, follow: 'fixed'}};
+      assert.equal(await f.api.syncConfig(cfg), true);
+      const expected = {theme: 'ruby'};
+      if (keys?.includes('petStyleId')) expected.petStyleId = 'red-panda';
+      if (keys?.includes('petBehavior')) expected.petBehavior = cfg.petBehavior;
+      if (preload) expected._configRevision = 'old';
+      assert.deepEqual(writes, [expected]);
+      assert.equal(cfg.petStyleId, 'red-panda');
+    }
+  }
+});
+
 test('a stale editor preserves independent edits and exposes the conflicting Hub preference', async () => {
   const f = await fixture({clientDomainRead: async () => ({ok: true, value: {
     theme: 'dark', locale: 'en-US', _configRevision: 'old', _configKeys: ['theme', 'locale']

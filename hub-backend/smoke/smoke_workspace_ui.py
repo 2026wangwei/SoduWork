@@ -158,7 +158,7 @@ chk("设置按个人账户、AI 与执行、记忆与数据、偏好设置分组
     and "['个人账户', ['account', 'usage'], 'personalAccount']" in settings_groups
     and "['AI 与执行', ['models', 'agents', 'cloud', 'codeacct'], 'aiExecution']" in settings_groups
     and "['记忆与数据', ['memory', 'archive'], 'memoryData']" in settings_groups
-    and "['偏好设置', ['settings', 'skin', 'shortcuts'], 'settingsPreferences']" in settings_groups
+    and "['偏好设置', ['settings', 'skin', 'companions', 'shortcuts'], 'settingsPreferences']" in settings_groups
     and "agents: '引擎管理'" in shell_file)
 chk("工作区不再额外叠一层重复页头",
     "ws-context" not in shell_js and "top:68px!important" not in shell_css
@@ -171,7 +171,7 @@ chk("首屏装好后才显示工作窗口",
     "deskContentReady" in preload and "desk-content-ready" in main
     and "_deskContentReady" in main and "contentReady();" in boot)
 chk("工作区面板首帧即铺满且不挂旧拖动抓手",
-    "#aiDeskPanel,#historyBoard,#settingsPanel,#shortcutsPanel,#skinManager" in shell_css
+    "#aiDeskPanel,#historyBoard,#settingsPanel,#shortcutsPanel,#companionsPanel,#skinManager" in shell_css
     and "#apPanel" not in shell_css
     and "--window-main:1" in shell_css
     and "global.__deskPanel === 'workspace'" in drag)

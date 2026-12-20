@@ -83,31 +83,11 @@ function renderSkinGrid() {
   });
 }
 
-/* start/end bracket the baked-in pet horizontally in the 1303 × 306 banner.
-   crop is the SVG viewBox of the visible pixels in the separate pet image. */
-const SKIN_HERO_ART = {
-  'soduwork-logo':      { start:854, end:1154, crop:'151 135 825 804', src:'icon.png' },
-  'bear-vivid':         { start:927, end:1199, crop:'3 7 266 258', round:true },
-  'box-biz':            { start:875, end:1155, crop:'6 7 275 260' },
-  'diamond-ice':        { start:901, end:1165, crop:'7 6 259 258' },
-  'bear-ruby':          { start:936, end:1144, crop:'3 2 201 203', round:true },
-  'jade-orb':           { start:851, end:1088, crop:'2 3 230 229', round:true },
-  'soduwork-signature': { start:961, end:1258, crop:'128 139 994 1001', src:'assets/pet-skins/soduwork-actions/working/frame-01.png' },
-};
-
-function skinScene(s, kind = 'card') {
-  const src = SkinArt.source(s.id, kind);
-  if (!src) return '';
-  const scene = '<img class="skin-scene" src="' + src + '" alt="" draggable="false">';
-  const art = kind === 'hero' && SKIN_HERO_ART[s.id];
-  if (!art) return scene;
-  const pet = art.src || SkinArt.source(s.id, 'pet');
-  return '<div class="skin-hero-art" aria-hidden="true">' +
-    '<div class="skin-backdrop" style="background-image:url(' + src +
-    ');--start:' + art.start + ';--end:' + art.end + '">' + scene + '</div>' +
-    '<div class="skin-hero-pet"><svg viewBox="' + art.crop + '" preserveAspectRatio="' +
-    (art.round ? 'none' : 'xMaxYMax meet') + '">' +
-    '<image href="' + pet + '"/></svg></div></div>';
+/* Theme samples show interface colors only. The old flattened banners contain
+   a pet that no longer changes when a different theme is selected. */
+function skinScene() {
+  return '<span class="skin-scene" aria-hidden="true"><span class="skin-sample">' +
+    '<i></i><i></i><i></i></span></span>';
 }
 
 function skinSwatches() {
@@ -116,7 +96,7 @@ function skinSwatches() {
 
 function skinHero(s) {
   const featured = !s._remote && !s.legacy;
-  const scene = featured ? skinScene(s, 'hero') : !s._remote && s.shotFile
+  const scene = featured ? skinScene() : !s._remote && s.shotFile
     ? '<img class="skin-legacy" alt="" src="components/skin-manager/previews/' + esc(s.shotFile) + '.png">'
     : '';
   const prefix = featured && s.id === 'soduwork-signature' ? '<span class="skin-brand">SoduWork · </span>' : '';
@@ -134,7 +114,7 @@ function renderSkinCard(s, curId) {
   const active = s.id === curId;
   if (!s._remote && !s.legacy) {
     return '<button type="button" class="skin-card skin-choice' + (active ? ' active' : '') +
-      '" aria-pressed="' + active + '" data-id="' + esc(s.id) + '">' + skinScene(s) +
+      '" aria-pressed="' + active + '" data-id="' + esc(s.id) + '">' + skinScene() +
       '<span class="skin-caption"><span class="skin-label">' + esc(s.name) + '</span>' + skinSwatches() + '</span></button>';
   }
   const tubeStyles = (typeof SkinRegistry !== 'undefined') ? SkinRegistry.getTubeStyles() : TUBE_STYLES;

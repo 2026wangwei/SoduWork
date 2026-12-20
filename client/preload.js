@@ -685,5 +685,23 @@ const soduWorkBridge = {
   })
 };
 
+// The main process checks the exact overlay window, frame and local file again.
+if (typeof process !== 'undefined' && process.isMainFrame &&
+    globalThis.location?.protocol === 'file:' && globalThis.location.pathname.endsWith('/index.html')) {
+  soduWorkBridge.getCompanionInput = async () => {
+    try { return await ipcRenderer.invoke('window-get-companion-input'); }
+    catch { return null; }
+  };
+  soduWorkBridge.onCompanionVisibility = callback => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, visible) => {
+      if (typeof visible !== 'boolean') return;
+      try { callback(visible); } catch { /* Keep visibility listeners isolated. */ }
+    };
+    ipcRenderer.on('overlay-companion-visibility', handler);
+    return () => ipcRenderer.removeListener('overlay-companion-visibility', handler);
+  };
+}
+
 // Expose the single canonical SoduWork bridge.
 contextBridge.exposeInMainWorld('soduWorkAPI', soduWorkBridge);
