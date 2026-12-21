@@ -24,6 +24,7 @@
   const loadErrors = new Map();
   let skillEditRevision = 0, connectorEditRevision = 0;
   let connectorScope = 0;
+  let awaitingConnectorAccount = false;
   const ICON = {
     plugins: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h5a3 3 0 1 1 6 0h4v5a3 3 0 1 1 0 6v4h-5a3 3 0 1 0-6 0H4v-5a3 3 0 1 0 0-6z"/></svg>',
     connections: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 6-6m-4-2 2.5-2.5a4.25 4.25 0 0 1 6 6L17 13m-4 4-2.5 2.5a4.25 4.25 0 0 1-6-6L7 11"/></svg>',
@@ -194,6 +195,11 @@
     }
     async function read(section, fetch, apply) {
       if (onlySection && onlySection !== section) return;
+      if (section === 'connections') {
+        // The plugin page can open before the desktop restores its account.
+        awaitingConnectorAccount = !!SoduWorkAPI.clientAuthSnapshot && !SoduWorkAPI.clientAuthSnapshot()?.user?.id;
+        if (awaitingConnectorAccount) return;
+      }
       const edited = () => section === 'connections' && connectorEdits !== connectorEditRevision;
       try {
         const value = await fetch();
@@ -878,7 +884,11 @@
     });
     return connectorSync;
   }
+  window.addEventListener('soduwork-device-auth', () => {
+    if (awaitingConnectorAccount && panel()?.classList.contains('show')) void loadCurrent('connections');
+  });
   window.addEventListener('soduwork-data-scope-changed', () => {
+    awaitingConnectorAccount = false;
     loadRevision++; viewRevision++; connectorScope++;
     catalogReady = false; loadErrors.clear();
     loadFlight = null; data = null; mcp = null; runtimeSkills = new Map(); runtimeRevision++; query = '';
