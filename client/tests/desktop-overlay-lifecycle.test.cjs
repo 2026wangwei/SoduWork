@@ -89,6 +89,7 @@ function harness(t, { readyDuringLoad = false, synchronousBlur = false, translat
     }
     isDestroyed() { return this.destroyed; }
     isVisible() { return this.visible; }
+    isFocused() { return false; }
     getContentBounds() { return this.bounds; }
     getBounds() { return this.bounds; }
     setBounds(value) { this.bounds = { ...value }; this.calls.push(['bounds', value]); }
@@ -606,13 +607,55 @@ test('single component keeps its visible shape and releases input before notifyi
   assert.equal(win.focusable, true, 'interactive overlay can receive pointer focus');
   win.calls.length = 0;
   win.emit('blur');
-  assert.deepEqual(win.calls.slice(0, 4).map(call => call[0]),
-    ['ignore', 'focusable', 'blur', 'send'], '先释放输入与焦点，保留原生可见区域');
+  const expected = process.platform === 'darwin' ? ['ignore', 'focusable', 'send']
+    : ['ignore', 'focusable', 'blur', 'send'];
+  assert.deepEqual(win.calls.slice(0, expected.length).map(call => call[0]), expected);
   assert.equal(win.calls.some(call => call[0] === 'shape'), false);
   assert.equal(win.ignored, true);
   assert.equal(win.focusable, false, 'passive overlay is removed from the keyboard focus chain');
   h.timers.tick(40);
   assert.equal(win.ignored, true, 'passive overlay waits for the current region revision');
+});
+
+test('moving between the pet and shortcut rail never orders an unfocused macOS overlay out', t => {
+  const h = harness(t), win = h.controller.createWindow();
+  h.ready(win);
+  h.workWindows.push({ isDestroyed: () => false, isVisible: () => true,
+    getBounds: () => ({ x: 0, y: 0, width: 1920, height: 1080 }) });
+  const targets = [{ x: 1700, y: 200, width: 72, height: 72 },
+    { x: 1860, y: 250, width: 44, height: 140 }];
+  const revision = h.query('window-get-overlay-shape', win).revision;
+  h.send('window-set-overlay-shape', win, targets, revision, targets, targets);
+  h.timers.tick(40);
+  win.calls.length = 0;
+  for (let round = 0; round < 4; round++) {
+    for (const [x, inside] of [[1730, true], [1820, false], [1880, true], [1820, false]]) {
+      h.screen.cursor = { x, y: 260 };
+      h.timers.tick(40);
+      assert.equal(win.ignored, !inside);
+      assert.equal(win.focusable, inside);
+      assert.equal(win.visible, true);
+    }
+  }
+  assert.equal(win.focusCount, 0);
+  assert.equal(win.calls.some(([op]) => ['show', 'hide', 'top'].includes(op)), false);
+  assert.equal(win.calls.filter(([op]) => op === 'blur').length, process.platform === 'darwin' ? 0 : 8);
+  assert.equal(h.query('window-get-overlay-shape', win).revision, revision);
+});
+
+test('a click that really focused the overlay still releases keyboard ownership on exit', t => {
+  const h = harness(t, { synchronousBlur: true }), win = h.controller.createWindow();
+  h.ready(win);
+  h.screen.cursor = { x: 110, y: 110 };
+  h.timers.tick(40);
+  win.isFocused = () => true;
+  win.calls.length = 0;
+  h.screen.cursor = { x: 10, y: 10 };
+  h.timers.tick(40);
+  assert.deepEqual(win.calls.map(([op]) => op), ['ignore', 'focusable', 'blur', 'send']);
+  assert.equal(win.calls.at(-1)[1], 'overlay-window-blur');
+  assert.equal(win.ignored, true);
+  assert.equal(win.focusable, false);
 });
 
 test('initial surface is revealed once after paint, readiness and geometry, without a hide/show rebuild', t => {

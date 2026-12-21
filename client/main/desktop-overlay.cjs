@@ -181,6 +181,9 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       if (typeof mainWindow.setFocusable === 'function') {
         mainWindow.setFocusable(!next);
       }
+      // On macOS blur() orders the entire window out and back, even when
+      // it was never key. Only a window that actually took focus needs this.
+      if (next && process.platform === 'darwin' && !mainWindow.isFocused()) return;
       if (next && typeof mainWindow.blur === 'function') mainWindow.blur();
     } catch (e) {
       _overlayInputIgnored = null;
