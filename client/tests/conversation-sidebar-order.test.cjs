@@ -129,7 +129,7 @@ test('the home rail starts a new conversation and utility pages reclaim the side
   assert.match(source, /data-rail-menu="more"/);
   assert.doesNotMatch(source, /data-rail-menu="collaboration"/);
   assert.match(source, /function syncWorkspaceLayout\(key\)/);
-  assert.match(shellCss, /\.workspace-shell\{--ws-rail-w:52px/);
+  assert.match(shellCss, /\.workspace-shell\{--ws-rail-w:48px/);
   assert.match(shellCss, /\.ws-rail\{[^}]*padding:18px 4px 10px/);
   assert.match(shellCss, /\.ws-rail-button\{[^}]*width:36px;height:36px/);
   assert.match(shellCss, /\.ws-rail-button svg\{width:20px;height:20px/);

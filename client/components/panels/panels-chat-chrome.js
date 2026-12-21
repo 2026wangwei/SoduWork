@@ -7,6 +7,7 @@
 
   const ICONS = {
     request: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="3.5" width="15" height="17" rx="3"/><path d="m8 9 1.5 1.5L12 8m-4 7 1.5 1.5L12 14m2-4h2m-2 6h2"/></svg>',
+    session: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7l-4.5 3v-3H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z"/><path d="M8 10h.01M12 10h.01M16 10h.01"/></svg>',
     folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>',
     summary: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7H12m4 0h4.5M3.5 12H7m4 0h9.5M3.5 17H13m4 0h3.5"/><circle cx="14" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="17" r="2"/></svg>',
     pane: '<svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="3"/><path d="M13.5 4v16"/></svg>',
@@ -39,7 +40,7 @@
   function header() {
     const appChat = global.__deskPanel === 'chatbar';
     return '<header class="nchat-head">' +
-      '<div class="nchat-head-title">' + (appChat ? '<button type="button" class="nchat-head-icon" data-app-chat-history title="历史对话" aria-label="历史对话" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>' : ICONS.folder) + '<span>' +
+      '<div class="nchat-head-title">' + (appChat ? '<button type="button" class="nchat-head-icon" data-app-chat-history title="历史对话" aria-label="历史对话" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>' : ICONS.session) + '<span>' +
         (appChat ? '<button type="button" class="nchat-app-title" data-app-chat-history-title title="历史对话" aria-haspopup="dialog" aria-expanded="false">' : '') +
         '<b id="nchatTitle">新对话</b>' + (appChat ? '</button>' : '') + '</span>' +
         (appChat ? '' : '<div class="nchat-title-tools"><button type="button" class="nchat-head-icon" data-chat-menu disabled' +

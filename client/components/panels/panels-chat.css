@@ -41,8 +41,8 @@
 .nchat-main>.nchat-content-area{flex:1 1 0;min-height:0}
 .nchat-head{height:54px;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:18px;
   padding:0 14px 0 18px;border-bottom:1px solid color-mix(in srgb,var(--line) 76%,transparent);background:var(--bg-0);flex:none}
-.nchat-head-title{position:relative;min-width:0;display:flex;align-items:center;gap:10px}.nchat-head-title>svg{width:18px;height:18px;flex:none;
-  fill:none;stroke:var(--ink-3);stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}.nchat-head-title>span{min-width:0;
+.nchat-head-title{position:relative;min-width:0;display:flex;align-items:center;gap:10px}.nchat-head-title>svg{width:16px;height:16px;flex:none;
+  fill:none;stroke:var(--ink-3);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.nchat-head-title>span{min-width:0;
   display:flex;flex-direction:column;gap:1px}.nchat-head-title b{max-width:min(42vw,540px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);
   font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13-5, 13.5px));line-height:1.25;font-weight:560}.nchat-head-title small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   color:var(--ink-5);font-size:max(var(--font-min-readable, 14.5px), 10.5px);line-height:1.25;font-weight:400}.nchat-head-actions{position:relative;display:flex;align-items:center;gap:4px;flex:none}
@@ -51,7 +51,7 @@
 .nchat-head-icon:hover:not(:disabled),.nchat-head-icon.active{background:var(--bg-2);color:var(--ink-2)}
 .nchat-head-icon svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .nchat-head-actions>.nchat-head-icon:not(:hover,.active){color:var(--ink-3)}
-.nchat-head-actions>.nchat-head-icon>svg{width:20px;height:20px}
+.nchat-head-actions>:is([data-chat-open-location],[data-chat-summary])>svg{width:16px;height:16px}
 /* The compact chat bar has only 40px of height, so keep its counter inline. */
 html[data-desk-panel="chatbar"] [data-chat-summary]{width:auto;min-width:32px;gap:4px;padding:0 6px}
 html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transform:none}

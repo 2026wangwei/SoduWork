@@ -20,7 +20,7 @@ html[data-desk-panel="workspace"] body{
   font-family:var(--font-ui);
   font-kerning:normal;text-rendering:optimizeLegibility;
 }
-.workspace-shell{--ws-rail-w:52px;--ws-main-left:calc(var(--ws-rail-w) + var(--ws-side-w,220px));--ws-active:color-mix(in srgb,var(--accent) 7%,var(--bg-0));
+.workspace-shell{--ws-rail-w:48px;--ws-main-left:calc(var(--ws-rail-w) + var(--ws-side-w,220px));--ws-active:color-mix(in srgb,var(--accent) 7%,var(--bg-0));
   --ws-list-ink:color-mix(in srgb,var(--ink-2) 68%,var(--ink-3));
   position:fixed;inset:0;z-index:1;display:grid;grid-template-columns:var(--ws-rail-w) var(--ws-side-w,220px) minmax(0,1fr);
   background:var(--ws-side);color:var(--ink);font-family:inherit}
@@ -28,7 +28,7 @@ html[data-desk-panel="workspace"] body{
    their only navigation so the content can use the full remaining canvas. */
 .workspace-shell[data-layout="utility"]{--ws-main-left:var(--ws-rail-w);grid-template-columns:var(--ws-rail-w) minmax(0,1fr)}
 .workspace-shell[data-layout="utility"] .ws-side{display:none}
-html[data-desk-panel="workspace"][data-workspace-layout="utility"]{--ws-main-left:var(--ws-rail-w,52px)!important}
+html[data-desk-panel="workspace"][data-workspace-layout="utility"]{--ws-main-left:var(--ws-rail-w,48px)!important}
 html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{display:none}
 .ws-rail{position:relative;z-index:100;min-width:0;display:flex;flex-direction:column;align-items:center;padding:18px 4px 10px;
   --ws-rail-face-hi:color-mix(in srgb,var(--box-card-hi,var(--bg-0)) 60%,var(--bg-0));
@@ -40,7 +40,7 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-sidebar-apps{display:flex;flex-direction:column;align-items:center;gap:6px;max-height:30vh;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;width:100%;flex-shrink:0}
 .ws-sidebar-apps:empty{display:none}
 .ws-sidebar-app img{width:23px;height:23px;object-fit:contain;border-radius:5px}
-.workspace-app-panel{display:none;position:fixed;left:var(--ws-main-left,52px);right:0;top:0;bottom:0;background:var(--bg-0);z-index:10}
+.workspace-app-panel{display:none;position:fixed;left:var(--ws-main-left,48px);right:0;top:0;bottom:0;background:var(--bg-0);z-index:10}
 .workspace-app-panel.show{display:block}
 .workspace-app-status{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:var(--ink-3);padding:24px;text-align:center}
 .workspace-app-status b{font-size:var(--ui-font-18, 18px);font-weight:600;color:var(--ink)}
@@ -383,7 +383,7 @@ html.ws-resizing,html.ws-resizing *{cursor:col-resize!important;user-select:none
    column.  A quiet shelf behind the two columns makes the composer feel like
    one continuous home surface while keeping the history rows interactive. */
 html[data-desk-panel="workspace"][data-workspace-view="create"] .workspace-shell::after{
-  content:"";position:absolute;z-index:1;left:var(--ws-rail-w,52px);right:var(--ws-frame-right);bottom:var(--ws-frame-bottom);height:154px;
+  content:"";position:absolute;z-index:1;left:var(--ws-rail-w,48px);right:var(--ws-frame-right);bottom:var(--ws-frame-bottom);height:154px;
   box-sizing:border-box;border:1px solid color-mix(in srgb,var(--line) 88%,transparent);
   border-radius:var(--ws-frame-radius);background:var(--ws-main-bg);
   box-shadow:0 8px 28px -24px rgba(30,45,70,.28);pointer-events:none
@@ -398,9 +398,10 @@ html[data-desk-panel="workspace"][data-workspace-view="create"] .ws-side .ws-rec
 html[data-desk-panel="workspace"][data-workspace-layout="settings"] {
   --ws-main-bg:var(--bg-0);
   --ws-joined-bg:color-mix(in srgb,var(--bg-1) 32%,var(--bg-0));
+  --ws-side-w:200px;
 }
 html[data-desk-panel="workspace"]:is([data-workspace-layout="conversation"],[data-workspace-layout="settings"]) .workspace-shell::before{
-  content:"";position:absolute;z-index:1;left:var(--ws-rail-w,52px);right:var(--ws-frame-right);top:var(--ws-frame-top);bottom:var(--ws-frame-bottom);
+  content:"";position:absolute;z-index:1;left:var(--ws-rail-w,48px);right:var(--ws-frame-right);top:var(--ws-frame-top);bottom:var(--ws-frame-bottom);
   box-sizing:border-box;border:1px solid color-mix(in srgb,var(--line) 88%,transparent);
   border-radius:var(--ws-frame-radius);background:var(--ws-joined-bg,#fdfdfd);
   box-shadow:0 8px 28px -24px rgba(30,45,70,.28);pointer-events:none
