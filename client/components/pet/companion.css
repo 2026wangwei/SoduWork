@@ -44,7 +44,38 @@
 .pet.companion-active .pet-ring { z-index: 2; }
 .pet.companion-active .pet-shadow { bottom: -2px; }
 .pet.companion-active[data-companion-id="basketball-chick"] .pet-unread-badge { top: 4%; right: 20%; }
+/* Leave the top right for the unread button. Feedback has no input region. */
+.pet.companion-active[data-companion-feedback]::after {
+  content: "?";
+  position: absolute;
+  top: 3%;
+  left: 3%;
+  z-index: 2;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50% 50% 20% 50%;
+  border: 1px solid currentColor;
+  background: var(--bg-0);
+  color: color-mix(in srgb, var(--accent) 60%, var(--ink));
+  box-shadow: var(--shadow-sm);
+  font: 750 16px/1 var(--font-ui);
+}
+.pet.companion-active[data-companion-feedback="failed"]::after {
+  content: "!";
+  /* theme-allow: use the same status red fallback as the unread badge */
+  color: color-mix(in srgb, var(--s-bad, #e5484d) 75%, var(--ink));
+}
 @media (prefers-reduced-motion: no-preference) {
+  .pet[data-companion-feedback="waiting"] .companion-visual {
+    animation: companion-question .9s ease-in-out;
+  }
+  .pet[data-companion-feedback="failed"] .companion-visual {
+    animation: companion-hesitate .44s ease-in-out;
+  }
+  .pet.dragging[data-companion-feedback] .companion-visual { animation-play-state: paused; }
   .companion-visual[data-pose] .companion-picture, .pet.soduwork-sprite-active .soduwork-pet-sprite {
     translate: var(--companion-x,0%) var(--companion-y,0%);
     rotate: var(--companion-turn,0deg);
@@ -71,6 +102,13 @@
   }
   .companion-visual[data-pose] [data-gesture="drag"] { rotate: -9deg; translate: 0 5%; }
   .companion-visual[data-pose] [data-gesture="sleep"] { animation: companion-doze 4.6s ease-in-out infinite; }
+}
+@keyframes companion-question {
+  35%,60% { rotate: -3deg; }
+}
+@keyframes companion-hesitate {
+  20%,65% { translate: -2px; }
+  40%,80% { translate: 2px; }
 }
 @keyframes companion-hop {
   0%,60%,100% { transform: translateY(0); }
