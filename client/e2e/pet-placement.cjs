@@ -762,11 +762,17 @@ app.whenReady().then(async () => {
   await until(() => controller.noticeAvailable, 'pet restored after consecutive dock regression');
 
   controller.setWorkspaceMaximized(true);
-  await until(() => !overlay.isVisible(), 'maximized workspace policy hides overlay');
+  await until(() => js("document.documentElement.hasAttribute('data-dock-covered')"), 'dock yields on maximize');
+  assert.equal(overlay.isVisible(), true);
+  assert.equal(overlay.isAlwaysOnTop(), true);
+  assert.equal(await js('pet.getBoundingClientRect().width > 0'), true);
+  controller.setWorkspaceMaximized(true, true);
+  assert.equal(overlay.isVisible(), true);
+  assert.equal(overlay.isFocused(), false);
   controller.setWorkspaceMaximized(false);
   await until(() => overlay.isVisible(), 'ordinary workspace policy restores overlay');
   assert.equal(overlay.isAlwaysOnTop(), true);
-  report.cases.push({ name: 'controller maximized-workspace hiding and restore policy remains intact' });
+  report.cases.push({ name: 'the pet stays topmost without focus on maximize, fullscreen and restore' });
   assert.deepEqual(report.blockedNetworkRequests, []);
   assert.deepEqual(await js('fixtureErrors'), []);
   report.ok = true;

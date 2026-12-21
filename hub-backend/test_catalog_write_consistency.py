@@ -129,6 +129,24 @@ class CatalogWriteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.http.get(route)).json(),
                          {"theme": "ruby", "_lastSkinId": "bear-ruby", "petVisible": False, "petStyleId": "red-panda"})
 
+    async def test_companion_fullscreen_preference_is_optional_and_independent_of_visibility(self):
+        route = "/api/v1/config"
+        options = {"withRevision": "true"}
+        baseline = {"petVisible": True, "petStyleId": "red-panda"}
+        saved = await self.http.put(route, params=options, json=baseline)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertIn("petAboveFullscreen", saved.json()["_configKeys"])
+        self.assertNotIn("petAboveFullscreen", saved.json())
+        for enabled in (False, True):
+            patch = {"petAboveFullscreen": enabled, "_configRevision": saved.json()["_configRevision"]}
+            saved = await self.http.put(route, params=options, json=patch)
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual((await self.http.get(route)).json(), {**baseline, "petAboveFullscreen": enabled})
+        for invalid in (None, 0, 1, "false"):
+            result = await self.http.put(route, json={"petAboveFullscreen": invalid})
+            self.assertEqual(result.status_code, 422, invalid)
+        self.assertEqual((await self.http.get(route)).json(), {**baseline, "petAboveFullscreen": True})
+
     async def test_bundled_companions_round_trip_as_ids_without_rewriting_other_settings(self):
         route = "/api/v1/config"
         base = {"_lastSkinId": "bear-ruby", "petVisible": True,

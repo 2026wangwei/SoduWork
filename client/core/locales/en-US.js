@@ -9,6 +9,8 @@
     '桌面伙伴': 'Desktop companion', '选择悬浮球或动态助手': 'Choose a floating button or an animated assistant',
     '在桌面显示': 'Show on desktop', '动作预览': 'Preview actions', '待命': 'Ready', '工作中': 'Working',
     '桌角小星球': 'Desk Planets', '萌宠事务所': 'Pet Agency', '搭子工作室': 'Buddy Studio',
+    '其他应用全屏时置顶': 'Stay on top of full-screen apps',
+    '关闭后，伙伴只会在其他应用全屏时暂时隐藏。': 'When off, your companion hides only while another app is in full screen.',
     '背包海獭': 'Backpack otter', '围巾小熊猫': 'Red panda in a scarf',
     '篮球小鸡': 'Basketball chick', '加班仓鼠': 'Overtime hamster',
     '天青': 'Tianqing', '曜川': 'Yaochuan',

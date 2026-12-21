@@ -4,6 +4,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const _overlayShape = require('./overlay-shape');
 const _overlayGeometry = require('./overlay-geometry.cjs');
+const { watchFullscreen } = require('./companion-fullscreen.cjs');
 
 /*
  * Use native shape clipping only on supported platforms. Where setShape is ineffective, a
@@ -14,7 +15,7 @@ const NATIVE_SHAPE = process.platform === 'win32' || process.platform === 'linux
 // Owns only the desktop pet/dock overlay. Work windows remain independent.
 function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notification,
   powerMonitor, getRendererRoot: rendererRoot, getIcon: _appIcon, translate: _nativeText,
-  getWorkWindows = () => [], timers = globalThis, now = Date.now }) {
+  getWorkWindows = () => [], timers = globalThis, now = Date.now, watchExternal = watchFullscreen }) {
   const setTimeout = timers.setTimeout.bind(timers), clearTimeout = timers.clearTimeout.bind(timers);
   const setInterval = timers.setInterval.bind(timers), clearInterval = timers.clearInterval.bind(timers);
   let mainWindow = null;
@@ -46,6 +47,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (_unresponsiveTimer) { clearTimeout(_unresponsiveTimer); _unresponsiveTimer = null; }
   }
   function releaseWindowResources() {
+    stopWatching();
     for (const dispose of _windowDisposers.splice(0)) dispose();
     for (const timer of _pendingTimeouts) clearTimeout(timer);
     _pendingTimeouts.clear();
@@ -345,15 +347,70 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
 
   let _overlayHiddenByWorkspace = false;
   let _workWindowFocused = false;
+  let workspaceMaximized = false, workspaceFullscreen = false;
+  let petEnabled = false, aboveFullscreen = true, externalFullscreen = false;
+  let stopProbe = null, lastSuppression = null, acrossSpaces = false;
+
+  function stopWatching() {
+    stopProbe?.();
+    stopProbe = null;
+    externalFullscreen = false;
+  }
+
+  // The dock still yields to a maximized workspace. The companion shares its
+  // native window, so only suppress the entire window when there is no companion.
+  function syncCompanionLayer() {
+    _overlayHiddenByWorkspace = workspaceMaximized && !petEnabled;
+    if (!isCurrent(mainWindow)) return;
+    const enabled = petEnabled && !_overlayHiddenByUser && !_emergencyMode && _rendererReady;
+    if (process.platform === 'darwin') {
+      // macOS owns fullscreen Spaces. Join our own fullscreen workspace even if
+      // other applications' fullscreen Spaces were excluded in preferences.
+      const join = enabled && (aboveFullscreen || (workspaceFullscreen && (_workWindowFocused || mainWindow.isFocused?.())));
+      if (join !== acrossSpaces) {
+        acrossSpaces = join;
+        mainWindow.setVisibleOnAllWorkspaces(join, { visibleOnFullScreen: join, skipTransformProcessType: true });
+      }
+    } else if (!enabled || aboveFullscreen) {
+      stopWatching();
+    } else if (!stopProbe) {
+      const owner = mainWindow;
+      stopProbe = watchExternal({
+        app, timers,
+        bounds: () => {
+          const desktop = _overlayDesktop();
+          return desktop.pixels || desktop.bounds;
+        },
+        update: covered => {
+          if (!isCurrent(owner) || !petEnabled || aboveFullscreen || _overlayDragging ||
+              externalFullscreen === covered) return;
+          externalFullscreen = covered;
+          publishSuppression();
+        },
+      });
+    }
+    publishSuppression();
+  }
+
+  function publishSuppression() {
+    if (!_rendererReady || !isCurrent(mainWindow)) return;
+    const dock = workspaceMaximized && petEnabled;
+    if (!lastSuppression && !dock && !externalFullscreen) return;
+    if (lastSuppression?.dock === dock && lastSuppression.pet === externalFullscreen) return;
+    lastSuppression = { dock, pet: externalFullscreen };
+    mainWindow.webContents.send('overlay-suppression', externalFullscreen, dock);
+    publishCompanionVisibility(mainWindow);
+  }
   function _setOverlayTopmost(flag) {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    mainWindow.setAlwaysOnTop(_overlayDragging ? true : !!flag, overlayTopLevel());
+    mainWindow.setAlwaysOnTop(_overlayDragging || (petEnabled && !externalFullscreen) || !!flag, overlayTopLevel());
   }
   function setWorkWindowFocused(focused) {
     const next = !!focused;
     if (_workWindowFocused === next) return;
     _workWindowFocused = next;
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (process.platform === 'darwin') syncCompanionLayer();
     if (next) {
       /* Keep desktop widgets visible above an ordinary workspace without taking its
          input. The cursor guard still gives overlapping work windows priority. */
@@ -364,8 +421,10 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _syncOverlayInputNow();
     }
   }
-  function setWorkspaceMaximized(maximized) {
-    _overlayHiddenByWorkspace = !!maximized;
+  function setWorkspaceMaximized(maximized, fullscreen = false) {
+    workspaceMaximized = !!maximized;
+    workspaceFullscreen = !!fullscreen;
+    syncCompanionLayer();
     syncOverlayVisibility();
   }
 
@@ -404,6 +463,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (isCurrent(mainWindow) && !_emergencyMode) {
       try {
         _emergencyMode = true;
+        stopWatching();
         _overlayDragging = false;
         _overlayAwaitingShape = true;
         _overlayShapeRevision++;
@@ -556,7 +616,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (!isCurrent(win) || !_rendererReady || (companionVisible === null &&
         (!_initialPaintReady || !_overlayShapeReported))) return;
     try {
-      const visible = win.isVisible() && !win.isMinimized?.();
+      const visible = !externalFullscreen && win.isVisible() && !win.isMinimized?.();
       if (visible === companionVisible) return;
       const sender = win.webContents;
       if (!trustedOverlayFrame(win, sender, sender.mainFrame)) return;
@@ -585,7 +645,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _overlayDragging = false;
       _setOverlayInputIgnored(true);
       if (mainWindow.isVisible()) mainWindow.hide();
-      else publishCompanionVisibility(mainWindow); // Startup behind a maximized workspace has no hide event.
+      else publishCompanionVisibility(mainWindow); // Initially hidden windows have no hide event.
       return;
     }
     if (!mainWindow.isVisible()) {
@@ -598,11 +658,13 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   function show() {
     _overlayHiddenByUser = false;
     if (_emergencyMode) { recoverFromEmergency(); return; }
+    syncCompanionLayer();
     syncOverlayVisibility();
   }
 
   function hide() {
     _overlayHiddenByUser = true;
+    syncCompanionLayer();
     syncOverlayVisibility();
   }
 
@@ -701,6 +763,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       if (!isCurrent(owner) || !event.isMainFrame || event.isSameDocument) return;
       _navigationId++;
       companionVisible = null;
+      lastSuppression = null;
+      stopWatching();
       if (_navigationId > 1) _overlayShapeRevision++;
       resetRendererHealth();
       _rendererReady = false;
@@ -834,6 +898,9 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _overlayShapeRevision = 0;
       _overlayAwaitingShape = false;
       _workWindowFocused = false;
+      acrossSpaces = false;
+      petEnabled = false;
+      _overlayHiddenByWorkspace = workspaceMaximized;
     });
 
     /*
@@ -904,6 +971,16 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
 
   onIpc('window-minimize', () => {
     hide();
+  });
+
+  onIpc('window-companion-layer', (event, enabled, pinned) => {
+    if (!isCurrent(mainWindow) || !trustedOverlayFrame(mainWindow, event.sender, event.senderFrame) ||
+        typeof enabled !== 'boolean' || typeof pinned !== 'boolean') return;
+    petEnabled = enabled;
+    aboveFullscreen = pinned;
+    syncCompanionLayer();
+    if (petEnabled && !_emergencyMode && !mainWindow.isAlwaysOnTop?.()) _setOverlayTopmost(true);
+    syncOverlayVisibility();
   });
 
   onIpc('window-set-always-on-top', (event, flag) => {
@@ -989,7 +1066,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       const win = mainWindow;
       if (!isCurrent(win) || !_rendererReady ||
           !_initialPaintReady || !_overlayShapeReported || _overlayAwaitingShape ||
-          _emergencyMode || _overlayHiddenByUser || _overlayHiddenByWorkspace ||
+          _emergencyMode || _overlayHiddenByUser || _overlayHiddenByWorkspace || externalFullscreen ||
           !win.isVisible() || win.isMinimized?.()) return null;
       if (!trustedOverlayFrame(win, event.sender, event.senderFrame)) return null;
       const idleSeconds = powerMonitor?.getSystemIdleTime?.();
@@ -1024,6 +1101,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (_rendererReady || _emergencyMode) return;
     _documentLoadDeadline = null;
     _rendererReady = true;
+    syncCompanionLayer();
     if (_overlayShapeReported) clearReadyWatchdog();
     else startReadyWatchdog('桌面组件区域未完成初始化');
     resetRendererHealth();
@@ -1043,7 +1121,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     get emergency() { return _emergencyMode; },
     get noticeAvailable() {
       return isCurrent(mainWindow) && _rendererReady && !_overlayAwaitingShape &&
-        !_emergencyMode && !_overlayHiddenByUser && !_overlayHiddenByWorkspace && mainWindow.isVisible();
+        !_emergencyMode && !_overlayHiddenByUser && !_overlayHiddenByWorkspace && !externalFullscreen && mainWindow.isVisible();
     },
     get toastAvailable() {
       // A toast's first visual report may reveal an otherwise empty overlay.

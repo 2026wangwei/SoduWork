@@ -335,7 +335,14 @@
     <label class="pref-switch"><input type="checkbox" role="switch" id="companionVisibleChk">在桌面显示</label>
   </header>
   <div class="companions-body">
-    <div class="companions-catalog" role="tabpanel" id="companionAppearance" aria-labelledby="companionAppearanceTab"></div>
+    <div class="companions-catalog" role="tabpanel" id="companionAppearance" aria-labelledby="companionAppearanceTab">
+      <div class="companion-groups"></div>
+      <label class="pref-switch companion-options companion-option">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5M8 20H3v-5M12 16V8m-3 3 3-3 3 3"/></svg>
+        <span><strong id="companionAboveFullscreenLabel">其他应用全屏时置顶</strong><small id="companionAboveFullscreenHint">关闭后，伙伴只会在其他应用全屏时暂时隐藏。</small></span>
+        <input type="checkbox" role="switch" id="companionAboveFullscreen" aria-labelledby="companionAboveFullscreenLabel" aria-describedby="companionAboveFullscreenHint">
+      </label>
+    </div>
     <div class="companion-behavior" role="tabpanel" id="companionBehavior" aria-labelledby="companionBehaviorTab" hidden>
       <label class="pref-switch companion-master">
         <span><strong>开启互动</strong><small>互动设置适用于动态萌宠和悬浮助手。</small></span>

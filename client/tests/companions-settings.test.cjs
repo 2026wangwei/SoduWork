@@ -23,6 +23,7 @@ function setup(catalog) {
   const elements = Object.fromEntries(['companionsPanel', 'companionName', 'companionVisibleChk',
     'companionsHint', 'companionBehavior', 'companionEnabled', 'companionClick', 'companionIdle', 'companionIdleMinutes',
     'companionPreviewStatus', 'companionIdleDetails', 'companionIdleHint', 'companionIdleFlow', 'companionUntilRest', 'companionUntilSleep',
+    'companionAboveFullscreen', '.companion-groups',
     'companionTryHint', 'companionTrySleep', '.companion-tabs', '.companions-body', '.companions-catalog', '.companion-model', '.companion-states', '.companion-actions', '.companion-size'
   ].map(key => [key, element()]));
   const panel = elements.companionsPanel;
@@ -96,7 +97,7 @@ function setup(catalog) {
     applyPetStyle(id) { writes.push(id); cfg.petStyleId = id; host.refreshCompanionSettings(); }
   };
   vm.runInNewContext(read('components/settings/companions.js'), host);
-  const groups = elements['.companions-catalog'].children;
+  const groups = elements['.companion-groups'].children;
   const buttons = () => groups.flatMap(group => group.children[1].children);
   const states = () => elements['.companion-states'].children;
   const active = () => mounts.filter(instance => !instance.disposed);
@@ -150,6 +151,35 @@ test('the grouped picker mounts one preview and changing its action never saves 
   assert.equal(f.active().at(-1), preview, 'unrelated configuration changes preserve the preview');
   assert.deepEqual(f.writes, ['assistant']);
   assert.deepEqual(f.cfg, { petVisible:false, petStyleId:'assistant', _lastSkinId:'box-biz' });
+});
+
+test('full-screen visibility defaults on for every style and persists independently of interactions', () => {
+  const f = setup();
+  const edits = [];
+  f.host.saveCfg = field => edits.push([field, f.cfg[field]]);
+  f.host.openCompanionSettings();
+  const input = f.elements.companionAboveFullscreen;
+  assert.equal(input.checked, true);
+  assert.deepEqual(edits, [], 'opening a legacy profile does not write defaults');
+  input.checked = false;
+  input.emit('change');
+  assert.equal(f.cfg.petAboveFullscreen, false);
+  f.buttons()[1].emit('click');
+  assert.equal(input.checked, false, 'the choice carries over from static to animated styles');
+  f.host.closeCompanionSettings();
+  f.host.openCompanionSettings();
+  assert.equal(input.checked, false);
+  f.cfg.petAboveFullscreen = true;
+  f.host.emit('soduwork-config-hydrated');
+  assert.equal(input.checked, true);
+  f.cfg.petAboveFullscreen = false;
+  f.host.emit('soduwork-config-hydrated');
+  assert.equal(input.checked, false);
+  input.checked = true;
+  input.emit('change');
+  assert.deepEqual(edits, [['petAboveFullscreen', false], ['petAboveFullscreen', true]]);
+  assert.equal(f.cfg.petVisible, false);
+  assert.deepEqual(f.changes, []);
 });
 
 test('completion returns to standing and switching character discards the old deadline', () => {

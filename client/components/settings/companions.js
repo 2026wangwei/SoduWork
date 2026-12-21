@@ -9,6 +9,8 @@
   const root = document.getElementById('companionsPanel');
   if (!root) return;
   const catalog = root.querySelector('.companions-catalog');
+  const groupList = root.querySelector('.companion-groups');
+  const aboveFullscreen = document.getElementById('companionAboveFullscreen');
   const model = root.querySelector('.companion-model');
   const controls = root.querySelector('.companion-states');
   const tabs = [...root.querySelectorAll('[data-companion-tab]')];
@@ -53,7 +55,7 @@
       section.setAttribute('aria-labelledby', heading.id);
       const grid = element('div', 'companion-grid');
       section.append(heading, grid);
-      catalog.append(section);
+      groupList.append(section);
       for (const item of rows) {
         const button = element('button', 'companion-card');
         button.type = 'button';
@@ -116,6 +118,10 @@
       selectTab(target);
       target.focus();
     });
+  });
+  aboveFullscreen.addEventListener('change', () => {
+    cfg.petAboveFullscreen = aboveFullscreen.checked;
+    saveCfg('petAboveFullscreen');
   });
   for (const [key, input] of Object.entries(switches)) {
     input.addEventListener('change', () => applyCompanionBehavior({ [key]: input.checked }));
@@ -207,6 +213,7 @@
   function refresh() {
     if (root.hidden || document.hidden) return;
     const initial = !cards.size;
+    aboveFullscreen.checked = cfg.petAboveFullscreen !== false;
     if (initial) renderCatalog();
     const item = CompanionRegistry.current(cfg);
     document.getElementById('companionVisibleChk').checked = cfg.petVisible === true;
@@ -236,7 +243,7 @@
     releasePreview();
     for (const card of cards.values()) card.thumbnail?.dispose();
     cards.clear();
-    catalog.replaceChildren();
+    groupList.replaceChildren();
     controls.replaceChildren();
   }
 

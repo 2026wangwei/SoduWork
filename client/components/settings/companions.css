@@ -8,6 +8,7 @@
   background: var(--ws-main-bg,var(--bg-0));
   container: companions / size;
   --companion-small: var(--ui-font-13,13px);
+  --option-pad: clamp(14px,2cqw,28px);
   --companion-tint: color-mix(in srgb,var(--accent) 6%,var(--bg-0));
 }
 #companionsPanel.show { display: flex; }
@@ -37,6 +38,7 @@
   scrollbar-gutter: stable both-edges;
 }
 .companions-catalog { display: grid; gap: 20px; min-width: 0; }
+.companion-groups { display: grid; gap: inherit; min-width: 0; }
 .companion-heading {
   display: flex;
   align-items: center;
@@ -198,7 +200,6 @@
   display: grid;
   gap: 14px;
   min-width: 0;
-  --option-pad: clamp(14px,2cqw,28px);
 }
 .companion-master, .companion-options {
   border: 1px solid var(--line);
@@ -210,13 +211,13 @@
   padding-block: 16px;
   background: linear-gradient(115deg,var(--companion-tint),var(--bg-0));
 }
-.companion-behavior strong {
+.companion-behavior strong, .companions-catalog .companion-option strong {
   display: block;
   color: var(--ink);
   font: 600 var(--ui-font-15,15px)/1.5 var(--font-ui);
 }
 .companion-master strong { font-size: var(--ui-font-16,16px); }
-.companion-behavior small {
+.companion-behavior small, .companions-catalog .companion-option small {
   display: block;
   color: var(--ink-2);
   font: 400 var(--companion-small)/1.6 var(--font-ui);

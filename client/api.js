@@ -4054,6 +4054,7 @@
         if (!Array.isArray(supportedKeys)) {
           delete patch.petStyleId;
           delete patch.petBehavior;
+          delete patch.petAboveFullscreen;
         }
         for (var key of Object.keys(patch)) {
           if ((Array.isArray(supportedKeys) && !supportedKeys.includes(key)) ||

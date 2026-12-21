@@ -302,6 +302,19 @@ test('saveCfg 发起即置待同步标记，后台确认送达后才摘除', asy
   assert.equal(f.values.get('soduwork_work_cfg_v5_sync_pending'), undefined, '送达后摘除标记');
 });
 
+test('a stale window cannot overwrite a fullscreen preference or undo a concurrent style selection', () => {
+  const key = 'soduwork_work_cfg_v5';
+  const values = new Map([[key, JSON.stringify({petVisible: true, petAboveFullscreen: true})]]);
+  const pet = fixture({}, values), settings = fixture({}, values);
+  pet.Store.cfg.petStyleId = 'tianqing';
+  pet.Store.saveCfg('petStyleId');
+  settings.Store.cfg.petAboveFullscreen = false;
+  settings.Store.saveCfg('petAboveFullscreen');
+  assert.equal(settings.Store.cfg.petStyleId, 'tianqing');
+  pet.Store.saveCfg('hubX');
+  assert.equal(JSON.parse(values.get(key)).petAboveFullscreen, false);
+});
+
 test('companion saves wait for the prior Hub revision and keep the last selection', async () => {
   const first = deferred(), last = deferred(), writes = [];
   const key = 'soduwork_work_cfg_v5', pending = key + '_sync_pending';
