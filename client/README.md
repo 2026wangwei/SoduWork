@@ -10,7 +10,7 @@ The desktop uses Electron and native HTML/CSS/JavaScript. The React management U
 
 Choose **Build a plugin**, **Create a skill** or **Add connection** in the capability center to open a regular new chat with the corresponding built-in plugin selected. The welcome message and recommendations stay the same. Creation drafts are saved separately. Use **+** in an existing chat to keep the current conversation and attachments. Use the × on the plugin chip to leave creation mode.
 
-Review a generated plugin in the conversation before installing it locally. For a skill, the client asks permission to send the full archive to the current Hub for validation. Installation and replacement require separate confirmation.
+When a plugin, app or skill is ready, its card stays in the conversation. Choose **Check and install** to start the review. After installing a plugin, you can configure its preferences now or later. For a skill, the client asks permission to send the full archive to the current Hub for validation. Installation and replacement require separate confirmation.
 
 Try “Connect to Gmail”. Choose permissions, then sign in or enter credentials in the private setup card. Feishu and WeCom keep QR sign-in. Check the verification result before enabling the connection. Some services can only verify the configuration.
 

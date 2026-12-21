@@ -935,6 +935,7 @@
     layer.pluginPresentationCleanup = null;
     layer.connectorDirectoryCleanup?.(); layer.connectorDirectoryCleanup = null;
     layer.querySelector('.cap-modal').classList.remove('cap-connector-library', 'cap-connector-editor', 'cap-plugin-detail-modal', 'cap-plugin-maker-modal', 'cap-plugin-version-modal', 'cap-skill-detail-modal', 'cap-mcp-modal', 'cap-delete-modal', 'cap-local-install-modal', 'cap-record-modal');
+    layer._skillView?.cancel?.();
     layer._skillView = null;
     if (layer.hidden) {
       layer._returnFocus = document.activeElement;
@@ -962,6 +963,7 @@
       layer._publicationClose = null;
       layer.connectorDirectoryCleanup?.(); layer.connectorDirectoryCleanup = null;
       layer.hidden = true;
+      layer._skillView?.cancel?.();
       layer._skillView = null;
       if (layer._returnFocus !== undefined && layer._returnFocus !== null) {
         try { window.soduWorkAPI?.workPreview?.suppressWorkPreview?.(false); } catch (e) { /* noop */ }
