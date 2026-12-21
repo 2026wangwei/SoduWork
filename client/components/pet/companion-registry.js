@@ -33,7 +33,7 @@
   for (const [id, name, group, width] of [
     ['soduwork-signature', '背包海獭', 'animal', 144],
     ['red-panda', '围巾小熊猫', 'animal', 136],
-    ['basketball-chick', '篮球小鸡', 'animal', 136],
+    ['basketball-chick', '灌篮仔', 'animal', 136],
     ['office-hamster', '加班仓鼠', 'animal', 144],
     ['tianqing', '天青', 'assistant', 96],
     ['yaochuan', '曜川', 'assistant', 96],

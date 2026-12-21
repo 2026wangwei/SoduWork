@@ -159,7 +159,7 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
   assert.equal(await js('document.querySelector(".companion-tabs").checkVisibility()'), false);
   assert.equal(await js('document.querySelector(".companion-actions").checkVisibility()'), false);
   assert.equal(await js('cfg.petVisible === true'), initialVisibility);
-  for (const [id, group, name] of [['basketball-chick', 'animal', '篮球小鸡'], ['yaochuan', 'assistant', '曜川']]) {
+  for (const [id, group, name] of [['basketball-chick', 'animal', '灌篮仔'], ['yaochuan', 'assistant', '曜川']]) {
     await click('[data-group="' + group + '"] .companion-card[data-companion-id="' + id + '"]');
     assert.equal(await js('document.getElementById("companionName").textContent'), name);
     assert.equal(await js('document.querySelector(".companion-model .companion-visual").dataset.characterId'), id);
