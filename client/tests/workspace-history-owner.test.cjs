@@ -419,6 +419,27 @@ test('ordinary requests coalesce and failed history loads release the slot for r
   f.pending[1].resolve({ ok: true, chats: [row()] }); assert.equal(await retry, true); assert.equal(f.ctx.chatItems[0].id, 'private-a');
 });
 
+test('initial sidebar loading stays active until local and account history both settle', async () => {
+  const local = Promise.withResolvers(), account = Promise.withResolvers();
+  let localReads = 0;
+  const localResult = { ok: true, chats: [], next: null,
+    localCatalog: { workspace: 'profile-one', revision: 1, items: [] } };
+  const f = fixture('user-a', { local: true, realHistory: true, history: options => {
+    if (options.source === 'local') return localReads++ === 0 ? local.promise : Promise.resolve(localResult);
+    return account.promise;
+  } });
+  const loading = f.api.refreshConversationHistory();
+  await tick();
+  assert.equal(f.ctx.chatsLoading, true);
+  account.resolve({ ok: true, chats: [] });
+  await tick();
+  assert.equal(f.ctx.chatsLoading, true, 'an early account response must not expose the empty state');
+  local.resolve(localResult);
+  await loading;
+  await tick();
+  assert.equal(f.ctx.chatsLoading, false);
+});
+
 test('after logout a shell remount cannot reload or resubscribe to private history before authentication', async () => {
   const f = fixture(); f.api.subscribeConversationPresence(); await f.switch('');
   const requests = f.pending.length, subscriptions = f.subscriptions.length;

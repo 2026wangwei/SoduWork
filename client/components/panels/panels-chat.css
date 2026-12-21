@@ -446,6 +446,8 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .nqueue-curve-edge{fill:none;stroke:color-mix(in srgb,var(--line) 90%,transparent);stroke-width:1;vector-effect:non-scaling-stroke}
 .nqueue-toolbar button,.nqueue-paused button,.nqueue-editor button{font:inherit;font-size:max(var(--font-min-readable, 14.5px), 12px);cursor:pointer;padding:5px 9px;border:0;border-radius:8px;background:transparent;color:var(--ink-3)}
 .nqueue-toolbar button[data-queue-action="add"]{appearance:none;position:relative;display:grid;place-items:center;flex:none;width:28px;height:28px;min-height:28px;box-sizing:border-box;padding:0;border:0;border-radius:999px;background:var(--bg-2);color:var(--ink-2);box-shadow:inset 0 0 0 1px var(--line);pointer-events:auto;transition:background .16s ease,color .16s ease}
+html[data-flow-visible] .nqueue-curve-edge{stroke:color-mix(in srgb,var(--accent) 24%,var(--line))}
+html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 20%,var(--line))}
 .nqueue-add-icon{display:grid;place-items:center;width:20px;height:20px;pointer-events:none}
 .nqueue-add-icon svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
 .nqueue-toolbar button:hover,.nqueue-editor button:hover{background:var(--bg-2);color:var(--accent)}
