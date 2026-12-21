@@ -171,6 +171,7 @@ const _authorizeAI = require('./main/conversation/quota-admission.cjs').create({
     }
   } });
 const _ordinaryConversations = _piSessionIpc.install({ app, ipcMain, BrowserWindow, identityOf: _sessionIdentity,
+  getOverlayWindow: () => _desktopOverlay.window,
   sendIdentityOf: _deviceAuth.authenticatedIdentity,
   capabilityGrantsOf: _runnerRuntime.capabilityGrants,
   authorizeAI: _authorizeAI, onQuotaExceeded: _onQuotaExceeded });
