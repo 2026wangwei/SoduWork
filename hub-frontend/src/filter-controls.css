@@ -106,7 +106,7 @@
 .app .content :is(.ugc-filterbar > label, .admin-filter-field) { display: flex; align-items: center; box-sizing: border-box; flex: 0 1 224px; width: 224px; min-width: 0; max-width: 100%; height: var(--filter-height); min-height: var(--filter-height); margin: 0; padding: 0 0 0 10px; gap: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .app .content :is(.ugc-filterbar > label, .admin-filter-field) > span { flex: none; margin: 0; color: var(--ink-3); font: 600 14.5px/1.5 var(--sans); letter-spacing: inherit; white-space: nowrap; }
 .app .content :is(.ugc-filterbar > label, .admin-filter-field) .select-menu { flex: 1; width: 0; min-width: 0; height: 36px; min-height: 36px; border: 0; background: transparent; }
-.app .content :is(.ugc-filterbar > label, .admin-filter-field) .select-menu-trigger { padding: 0 11px; font: 14.5px/1.5 var(--sans); }
+.app .content :is(.ugc-filterbar > label, .admin-filter-field) .select-menu-trigger { height: 36px; min-height: 36px; padding: 0 11px; font: 14.5px/1.5 var(--sans); }
 /* Header caption rules must not restyle the selected value inside a filter. */
 .app .content :is(.ugc-filterbar > label, .admin-filter-field) .select-menu-trigger > span { margin: 0; color: inherit; font: inherit; letter-spacing: inherit; }
 .app .content :is(.ugc-filterbar > label, .admin-filter-field) .select-menu.has-clear .select-menu-trigger { padding-right: 36px; }

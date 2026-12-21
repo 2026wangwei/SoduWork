@@ -262,7 +262,7 @@
   .ugc-overview > .ugc-panel { height: auto; }
   .ugc-scenes { display: flex; min-height: 0; flex-direction: column; }
   .ugc-scenes > .ugc-panel-head { flex-shrink: 0; }
-  .ugc-scenes > .ugc-scene-body { display: grid; grid-template-columns: minmax(220px, .9fr) minmax(260px, 1.1fr); grid-template-rows: auto auto; align-content: start; align-items: center; column-gap: clamp(16px, 2vw, 30px); row-gap: 0; height: auto; min-height: 0; padding: clamp(14px, 1.4vw, 20px) clamp(18px, 2vw, 28px) clamp(10px, 1.1vw, 16px); }
+  .ugc-scenes > .ugc-scene-body { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); grid-template-rows: auto auto; align-content: start; align-items: center; column-gap: clamp(16px, 2vw, 30px); row-gap: 0; width: 100%; height: auto; min-width: 0; min-height: 0; box-sizing: border-box; padding: clamp(14px, 1.4vw, 20px) clamp(18px, 2vw, 28px) clamp(10px, 1.1vw, 16px); }
   /* Use both columns on wide cards. The overview stays compact on the left,
      the scene ledger gets the wider reading column, and the note closes the
      card across the full width. */
