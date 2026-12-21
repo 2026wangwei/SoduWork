@@ -56,7 +56,7 @@ _fields = {
     "locale": TypeAdapter(Literal["zh-CN", "en-US", "ja-JP", "ko-KR"]),
     "remind": TypeAdapter(Literal["off", "light", "strong"]),
     **dict.fromkeys(("uiScale", "fontScale", "ganttDensity"), TypeAdapter(Literal["small", "medium", "large"])),
-    **dict.fromkeys(("mute", "dockVisible", "petVisible", "petAboveFullscreen", "trayVisible", "tasksOn", "docked"), _flag),
+    **dict.fromkeys(("mute", "dockVisible", "petVisible", "trayVisible", "tasksOn", "docked"), _flag),
     **dict.fromkeys(("hubX", "hubY", "dockX", "dockY"), _coordinate),
     **dict.fromkeys(("automationConversationV1", "_defaultLogoVersion", "shortcutBindingsVersion"), _version),
     "shortcutBindings": _bindings,

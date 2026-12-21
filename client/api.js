@@ -4054,8 +4054,9 @@
         if (!Array.isArray(supportedKeys)) {
           delete patch.petStyleId;
           delete patch.petBehavior;
-          delete patch.petAboveFullscreen;
         }
+        // Do not replay a saved opt-out, even if an older Hub still accepts it.
+        delete patch.petAboveFullscreen;
         for (var key of Object.keys(patch)) {
           if ((Array.isArray(supportedKeys) && !supportedKeys.includes(key)) ||
               (initial && JSON.stringify(patch[key]) === JSON.stringify(initial.cfg[key]))) delete patch[key];

@@ -3,8 +3,7 @@
  * pseudo-elements.
  */
 
-/* Only the temporarily covered widget leaves the native input/paint regions. */
-html[data-pet-covered] :is(#pet, #petUnreadBadge, #petBubble),
+/* Only the dock yields to a maximized or full-screen workspace. */
 html[data-dock-covered] :is(#edgeDock, #dockMore, #dockSkin) { display: none !important; }
 
 /* --- Pet body --- */

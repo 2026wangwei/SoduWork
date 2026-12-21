@@ -111,7 +111,7 @@ test('independent companions sync only when advertised, with and without a confi
       const expected = {theme: 'ruby'};
       if (keys?.includes('petStyleId')) expected.petStyleId = 'red-panda';
       if (keys?.includes('petBehavior')) expected.petBehavior = cfg.petBehavior;
-      if (keys?.includes('petAboveFullscreen')) expected.petAboveFullscreen = false;
+      assert.equal('petAboveFullscreen' in writes[0], false, 'never send the retired fullscreen opt-out');
       if (preload) expected._configRevision = 'old';
       assert.deepEqual(writes, [expected]);
       assert.equal(cfg.petStyleId, 'red-panda');

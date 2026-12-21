@@ -134,13 +134,13 @@ let _shapeEnvelopes=new WeakMap();
 /* Independent workspace windows manage their own native stacking; only overlay panels belong in this selector. */
 const _TOP_DROPPERS='.task-area.show,.panel.show,.task-list-panel.show';
 let _lastTopmost=null,_topSyncTimer=null;
-let _lastCompanionLayer;
+let _lastPetEnabled;
 function syncCompanionLayer(){
   if(!IS_ELECTRON || !window.soduWorkAPI?.setCompanionLayer || typeof cfg==='undefined' || !document.getElementById('pet'))return;
-  const enabled=cfg.petVisible===true, pinned=cfg.petAboveFullscreen!==false;
-  if(_lastCompanionLayer?.enabled===enabled && _lastCompanionLayer.pinned===pinned)return;
-  _lastCompanionLayer={enabled,pinned};
-  window.soduWorkAPI.setCompanionLayer(enabled,pinned);
+  const enabled=cfg.petVisible===true;
+  if(_lastPetEnabled===enabled)return;
+  _lastPetEnabled=enabled;
+  window.soduWorkAPI.setCompanionLayer(enabled);
 }
 function _syncTopmost(){
   if(!IS_ELECTRON||!window.soduWorkAPI||!soduWorkAPI.setAlwaysOnTop)return;
@@ -401,10 +401,9 @@ function _syncOverlayShape(settled){
   _lastShapeRects=rects;
   soduWorkAPI.setOverlayShape(rects,visualRects,petPriorityRects);
 }
-// These are transient OS window states. Leave the saved visibility and position intact.
-if(IS_ELECTRON && window.soduWorkAPI?.onOverlaySuppression){
-  window.soduWorkAPI.onOverlaySuppression((pet,dock)=>{
-    document.documentElement.toggleAttribute('data-pet-covered',pet);
+// Let the dock yield to the workspace without changing its saved visibility.
+if(IS_ELECTRON && window.soduWorkAPI?.onDockSuppression){
+  window.soduWorkAPI.onDockSuppression(dock=>{
     document.documentElement.toggleAttribute('data-dock-covered',dock);
     if(dock && typeof closeDockMore==='function')closeDockMore();
     _interactiveCacheDirty=true;

@@ -93,7 +93,7 @@ function html() {
     .pet-bubble{display:none;position:absolute;left:180px;top:100px;width:160px;height:40px;
     background:#fff;color:#222;pointer-events:none}.pet-bubble.show{display:block}</style></head><body>
   <div id="pet" class="pet"></div><div id="petBubble" class="pet-bubble">Isolated feedback</div>
-  <script>window.cfg={petVisible:false};window.fixtureErrors=[];addEventListener('error',e=>fixtureErrors.push(e.message));</script>
+  <script>window.cfg={petVisible:false,petAboveFullscreen:false};window.fixtureErrors=[];addEventListener('error',e=>fixtureErrors.push(e.message));</script>
   <script src="${geometry}"></script><script>
     window.fixtureContent=({pet,bubble})=>{
       cfg.petVisible=pet;
@@ -121,9 +121,7 @@ app.whenReady().then(async () => {
   timeout = setTimeout(() => finish(Error('Native visibility verification exceeded 45 seconds')), 45000);
   fs.copyFileSync(path.resolve(__dirname, '../preload.js'), path.join(root, 'preload.js'));
   fs.writeFileSync(path.join(root, 'index.html'), html());
-  let signal;
   controller = require('../main/desktop-overlay.cjs').create({ app, BrowserWindow, ipcMain,
-    watchExternal: ({ update }) => { signal = update; return () => { signal = null; }; },
     screen, globalShortcut, powerMonitor, Notification: { isSupported: () => false },
     getRendererRoot: () => root, getIcon: () => nativeImage.createEmpty(), translate: value => value });
   controller.start();
@@ -141,6 +139,10 @@ app.whenReady().then(async () => {
 
   await content(true);
   await check('enabling a desktop widget reveals the existing window', true);
+  await js('soduWorkAPI.setAlwaysOnTop(false)');
+  await check('a legacy fullscreen opt-out cannot lower an enabled companion', true);
+  assert.equal(overlay.isAlwaysOnTop(), true);
+  assert.equal(overlay.isFocused(), false);
   await content(false);
   await check('disabling the last desktop widget unmaps the window', false);
   await content(false, true);
@@ -153,26 +155,21 @@ app.whenReady().then(async () => {
   await content(true);
   await check('new companion stays above a maximized workspace', true);
   assert.equal(overlay.isAlwaysOnTop(), true);
-  assert.equal(signal, undefined, 'no foreground monitoring while pinned');
-  controller.setWorkspaceMaximized(true, true);
-  await check('fullscreen SoduWork keeps the companion visible', true);
-  if (process.platform !== 'darwin') {
-    await js('cfg.petAboveFullscreen=false;syncCompanionLayer()');
-    await until(() => !!signal, 'external fullscreen detection enabled');
-    await check('opt-out still permits fullscreen SoduWork', true);
-    signal(true);
-    await check('external fullscreen releases the native widget and hit areas', false);
-    assert.deepEqual((await shape()).requested, []);
-    signal(false);
-    await check('returning from fullscreen restores without activating the overlay', true);
-    assert.equal(overlay.isFocused(), false);
-    signal(true);
-    await check('a second external fullscreen hides the companion', false);
-    await js('cfg.petAboveFullscreen=true;syncCompanionLayer()');
-    await check('re-enabling the preference restores the companion immediately', true);
-    assert.equal(signal, null);
-  }
+  await until(() => js("document.documentElement.hasAttribute('data-dock-covered')"), 'dock yields to workspace');
+  controller.setWorkWindowFocused(true);
+  controller.setWorkWindowFocused(false);
+  await js('soduWorkAPI.setAlwaysOnTop(false)');
+  await check('switching apps preserves the companion and its hit area without taking focus', true);
+  assert.equal(overlay.isAlwaysOnTop(), true);
+  assert.equal(overlay.isFocused(), false);
+  assert.equal((await shape()).requested.length, 1);
+  await content(false);
+  await check('disabling the companion hides it even while maximized', false);
+  await content(true);
+  await check('enabling the companion restores it above the workspace', true);
+  assert.equal(overlay.isAlwaysOnTop(), true);
   controller.setWorkspaceMaximized(false);
+  await until(() => js("!document.documentElement.hasAttribute('data-dock-covered')"), 'dock returns on restore');
   await check('restoring workspace reveals a pending visible widget', true);
   controller.setWorkspaceMaximized(true);
   await content(false);

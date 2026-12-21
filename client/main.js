@@ -445,8 +445,7 @@ function openDeskWindow(payload, sourceWin) {
     const syncOverlayToWorkspaceState = () => {
       if (win.isDestroyed()) return;
       try {
-        const full = win.isFullScreen();
-        _desktopOverlay.setWorkspaceMaximized(!win.isMinimized() && (win.isMaximized() || full), full);
+        _desktopOverlay.setWorkspaceMaximized(!win.isMinimized() && (win.isMaximized() || win.isFullScreen()));
       }
       catch (e) { console.error('[desk] 同步桌宠显隐失败', e); }
     };

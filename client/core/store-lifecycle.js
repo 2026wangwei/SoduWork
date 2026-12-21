@@ -8,7 +8,11 @@
   const SUPPORTED_LOCALES = new Set(['zh-CN', 'en-US', 'ja-JP', 'ko-KR']);
   const CFG_SERVER_OWNED = ['modelProviders'];
   const stripServerOwned = value => {
-    if (value && typeof value === 'object') CFG_SERVER_OWNED.forEach(key => { delete value[key]; });
+    if (value && typeof value === 'object') {
+      CFG_SERVER_OWNED.forEach(key => { delete value[key]; });
+      // Old profiles and Hubs can still contain the retired fullscreen opt-out.
+      delete value.petAboveFullscreen;
+    }
     return value;
   };
   function safeParseCfg(raw) {
@@ -66,7 +70,7 @@
     try {
       const raw = key && global.localStorage.getItem(LS_CFG_PENDING + '@' + key);
       // Compare drafts and live settings with the same device preference.
-      if (raw) return preserveExplicitLocale(JSON.parse(raw));
+      if (raw) return preserveExplicitLocale(stripServerOwned(JSON.parse(raw)));
     } catch (_) {}
     return null;
   }
@@ -189,19 +193,17 @@
         if (this._initializing) return;
         const petStyleChanged = editedFields.includes('petStyleId');
         const petBehaviorChanged = editedFields.includes('petBehavior');
-        const layerChanged = editedFields.includes('petAboveFullscreen');
         const key = scope(), epoch = this._taskEpoch;
         // Theme and companion edits can race WinSync. Preserve the most
         // recent choice on the other surface when saving this snapshot.
         const stored = safeParseCfg(global.localStorage.getItem(LS_CFG));
-        if (petStyleChanged || petBehaviorChanged || layerChanged) {
+        if (petStyleChanged || petBehaviorChanged) {
           for (const field of appearanceFields) {
             if (field in stored && !editedFields.includes(field)) this._cfg[field] = stored[field];
           }
         }
         if (!petStyleChanged && stored.petStyleId) this._cfg.petStyleId = stored.petStyleId;
         if (!petBehaviorChanged && stored.petBehavior) this._cfg.petBehavior = stored.petBehavior;
-        if (!layerChanged && typeof stored.petAboveFullscreen === 'boolean') this._cfg.petAboveFullscreen = stored.petAboveFullscreen;
         preserveExplicitLocale(this._cfg);
         if (editScope !== key) localEdits.clear();
         editScope = key;
@@ -284,7 +286,7 @@
         // edits first so only fields explicitly sent by the Hub override them.
         const latest = safeParseCfg(global.localStorage.getItem(LS_CFG));
         const effects = { ...incoming };
-        for (const field of [...appearanceFields, 'petStyleId', 'petBehavior', 'petAboveFullscreen']) {
+        for (const field of [...appearanceFields, 'petStyleId', 'petBehavior']) {
           if (!(field in latest) || JSON.stringify(latest[field]) === JSON.stringify(previous[field])) continue;
           this._cfg[field] = latest[field];
           if (!(field in incoming)) effects[field] = latest[field];
@@ -340,7 +342,6 @@
         }
         const startingPet = this._cfg.petStyleId;
         const startingBehavior = JSON.stringify(this._cfg.petBehavior);
-        const startingLayer = this._cfg.petAboveFullscreen;
         const job = Promise.resolve().then(() => api().getConfig(
           () => current(epoch, key) && this._cfgRevision === revision && !hasPendingConfig(key))).then(apiCfg => {
           if (!current(epoch, key)) return;
@@ -356,9 +357,6 @@
             if (latest.petStyleId && latest.petStyleId !== startingPet) incoming.petStyleId = latest.petStyleId;
             if (latest.petBehavior && JSON.stringify(latest.petBehavior) !== startingBehavior) {
               incoming.petBehavior = latest.petBehavior;
-            }
-            if (typeof latest.petAboveFullscreen === 'boolean' && latest.petAboveFullscreen !== startingLayer) {
-              incoming.petAboveFullscreen = latest.petAboveFullscreen;
             }
             // A locale selected on this device is a local preference. Hub may
             // still expose an older per-device default, so keep the local value

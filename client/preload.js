@@ -692,15 +692,15 @@ if (typeof process !== 'undefined' && process.isMainFrame &&
     try { return await ipcRenderer.invoke('window-get-companion-input'); }
     catch { return null; }
   };
-  soduWorkBridge.setCompanionLayer = (visible, pinned) =>
-    ipcRenderer.send('window-companion-layer', visible === true, pinned !== false);
-  soduWorkBridge.onOverlaySuppression = callback => {
+  soduWorkBridge.setCompanionLayer = visible =>
+    ipcRenderer.send('window-companion-layer', visible === true);
+  soduWorkBridge.onDockSuppression = callback => {
     if (typeof callback !== 'function') return () => {};
-    const handler = (_event, pet, dock) => {
-      try { callback(pet === true, dock === true); } catch { /* Keep visibility listeners isolated. */ }
+    const handler = (_event, dock) => {
+      try { callback(dock === true); } catch { /* Keep visibility listeners isolated. */ }
     };
-    ipcRenderer.on('overlay-suppression', handler);
-    return () => ipcRenderer.removeListener('overlay-suppression', handler);
+    ipcRenderer.on('overlay-dock-suppression', handler);
+    return () => ipcRenderer.removeListener('overlay-dock-suppression', handler);
   };
   soduWorkBridge.onCompanionVisibility = callback => {
     if (typeof callback !== 'function') return () => {};
