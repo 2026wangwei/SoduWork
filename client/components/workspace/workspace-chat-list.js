@@ -654,14 +654,14 @@ function closeChatMenu(restoreFocus = false) {
     if (restoreFocus && current.more?.isConnected) current.more.focus({ preventScroll: true });
   }
 
-function openChatRename(id, value) {
+function openChatRename(id, value, restoreFocus) {
     const targetId = String(id || '');
     if (!targetId) return;
     // Reuse the header dialog when the conversation page is mounted so both
     // entry points share validation and persistence.
     if (typeof global.ChatChrome?.openRename === 'function') {
       try {
-        global.ChatChrome.openRename(targetId, value);
+        global.ChatChrome.openRename(targetId, value, restoreFocus);
         if (document.querySelector('.nchat-rename-dialog')) return;
       } catch (_) { /* Use the sidebar dialog when no chat header is mounted. */ }
     }
@@ -827,7 +827,8 @@ function _newChatRow() {
       e.stopPropagation();
       const id = b.dataset.chatId || '';
       const label = b.querySelector('.ws-chat-title')?.textContent || '';
-      closeChatMenu(); openChatRename(id, label);
+      const restoreFocus = more;
+      closeChatMenu(); openChatRename(id, label, restoreFocus);
     });
     const move = chatMenuItem('移动到…', ctx.icon('move'), 'ws-chat-move');
     move.addEventListener('click', (e) => {

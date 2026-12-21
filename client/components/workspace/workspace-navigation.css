@@ -99,9 +99,8 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .ws-rail-button>span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap}
 .ws-rail-button:hover{background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 4%,var(--ws-rail-face-hi)),color-mix(in srgb,var(--accent) 6%,var(--ws-rail-face-lo)));
   color:var(--ink-2);border-color:color-mix(in srgb,var(--accent) 24%,var(--ws-rail-edge))}
-.ws-rail-button.active{background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 10%,var(--ws-rail-face-hi)),color-mix(in srgb,var(--accent) 14%,var(--ws-rail-face-lo)));
-  border-color:color-mix(in srgb,var(--accent) 42%,var(--ws-rail-edge));color:var(--accent-hover,var(--accent));
-  box-shadow:0 1px 3px color-mix(in srgb,var(--accent) 10%,transparent)}
+.ws-rail-button.active{background:color-mix(in srgb,var(--accent) 8%,var(--ws-rail-face-hi));
+  border-color:transparent;color:var(--accent-hover,var(--accent));box-shadow:none}
 [data-skin="flat"] .ws-rail{--ws-rail-face-lo:var(--ws-rail-face-hi)}
 [data-skin="flat"] .ws-rail-button{box-shadow:none}
 [data-skin="flat"] .ws-rail-button:hover{background:color-mix(in srgb,var(--accent) 6%,var(--ws-rail-face-hi))}

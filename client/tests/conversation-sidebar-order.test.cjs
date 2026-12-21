@@ -136,9 +136,10 @@ test('the home rail starts a new conversation and utility pages reclaim the side
   assert.match(source, /ws-rail-top\">' \+ primary \+ '<div id="wsSidebarApps" class="ws-sidebar-apps"><\/div>' \+ moreMenu/,
     'administrator app slots follow primary navigation and precede the More menu');
   assert.match(shellCss, /\.ws-rail-more-wrap\{position:relative/);
-  /* Keep rail buttons and avatars circular while preserving the active gradient. */
+  /* Keep the active rail state lightweight while preserving a clear selection cue. */
   assert.match(shellCss, /\.ws-rail-button\{[^}]*border-radius:50%/);
-  assert.match(shellCss, /\.ws-rail-button\.active\{background:linear-gradient\([^}]*var\(--accent\)[^}]*var\(--ws-rail-face-hi\)/);
+  assert.match(shellCss, /\.ws-rail-button\.active\{background:color-mix\(in srgb,var\(--accent\) 8%,var\(--ws-rail-face-hi\)\)/);
+  assert.match(shellCss, /\.ws-rail-button\.active\{[^}]*border-color:transparent[^}]*box-shadow:none/);
   assert.doesNotMatch(shellCss, /\.ws-rail-avatar\{[^}]*border-radius:10px/);
   assert.match(shellCss, /\.workspace-shell\[data-layout="utility"\][^}]*grid-template-columns:var\(--ws-rail-w\) minmax\(0,1fr\)/);
   assert.match(shellCss, /html\[data-desk-panel="workspace"\]\[data-workspace-layout="utility"\] \.ws-resizer\{display:none\}/);
