@@ -46,6 +46,7 @@ let _accountSync = null;
 let _sharedHistory = null;
 let _deliverySync = null;
 let _sessionOwners = null;
+let _companionActivity = null;
 const { _conf, _saveConf, workDir, _defaultCwd, _newSessionCwd } = createConfiguration(() => _app);
 /*
  * Rescan local skill directories on capability probes so newly installed skills do not
@@ -104,6 +105,7 @@ function _send(win, handle, touched, snapshot, includeSnapshot, presenceSnapshot
       collaboration: Boolean((handle.taskIds || []).length || handle.taskRef),
       ...(Array.isArray(touched?.batch) ? { events: touched.batch.map(event => eventPublication.fields(event, includeSnapshot, snapshot)) } : {}),
     });
+    if (typeof _companionActivity !== 'undefined') _companionActivity?.observe(win, handle, presenceRow, snapshot);
   }
   catch (e) { /* Drop the frame if its destination window is closing. */ }
 }
@@ -267,7 +269,7 @@ function _push(BrowserWindow, handle, touched, snapshot) {
   }
   _streamTransport.push(ref, touched, snapshot, { BrowserWindow, handle });
 }
-function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capabilityGrantsOf,
+function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capabilityGrantsOf, getOverlayWindow,
   onQuotaExceeded, authorizeAI, confirmFullAccess = require('../access-control/full-access-consent').confirm }) {
   /* Check runtime availability before presenting a usable composer. */
   _app = app;
@@ -311,6 +313,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     isCurrent: handle => session.get(handle.ref) === handle && !_cloudHandoff.guard(handle) &&
       !session.isArchived(app, handle.sessionId),
   });
+  // Use the owner-filtered session registry, including for the first frame.
+  _companionActivity = getOverlayWindow
+    ? require('./companion-activity.cjs').install({ ipcMain, session, getOverlayWindow }) : null;
   _deliverySync = require('../conversation/local-delivery-sync').create({
     notify: handle => _push(BrowserWindow, handle, { kind: 'delivery-sync' }, handle.snapshot()) });
   _cloudHandoff = require('../conversation/cloud-handoff-ipc').install({ app, ipcMain, session,
@@ -326,6 +331,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         kind: 'settled', sessionId: presence.id, ref: '', presence, cloudSynchronized: true,
       }); } catch (_) { /* A closing renderer does not own cloud execution. */ }
     }
+    _companionActivity?.cloud(presence);
   });
   if (app.isReady?.()) _cloudHandoff.synchronization.start();
   else app.on('ready', () => _cloudHandoff.synchronization.start());
@@ -2064,6 +2070,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   ipcMain.on('pi-session-close', (event, ref) => {
     const s = session.get(ref);
     if (!s) return;
+    _companionActivity?.close(s);
     _publicationQueue.cancel(ref);
     _clearRelease(ref);
     _streamTransport.cancel(ref);
@@ -2106,6 +2113,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     void _cloudHandoff?.synchronization.close();
     _publicationQueue.clear();
     _streamTransport.clear();
+    _companionActivity?.dispose();
+    _companionActivity = null;
     _releaseTimers.forEach((t) => clearTimeout(t));
     _releaseTimers.clear();
     session.list().forEach(_unwatchOwner);
