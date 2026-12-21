@@ -10,7 +10,7 @@
     '动作预览': 'Preview actions', '待命': 'Ready', '工作中': 'Working',
     '桌角小星球': 'Desk Planets', '萌宠事务所': 'Pet Agency', '搭子工作室': 'Buddy Studio',
     '背包海獭': 'Backpack otter', '围巾小熊猫': 'Red panda in a scarf',
-    '篮球小鸡': 'Basketball chick', '加班仓鼠': 'Overtime hamster',
+    '灌篮仔': 'Dunk Buddy', '加班仓鼠': 'Overtime hamster',
     '天青': 'Tianqing', '曜川': 'Yaochuan',
     '银蓝少年': 'Silver-blue boy', '银蓝少女': 'Silver-blue girl',
     'companion.count': '{count}', 'companion.size': '{width} × {height} px',

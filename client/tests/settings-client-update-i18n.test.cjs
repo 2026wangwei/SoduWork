@@ -186,7 +186,7 @@ test('desktop companion navigation, badges and new artwork localize in the insta
     assert.match(i18n.t('companion.previewState', '', { state: 'test' }), /test/);
     assert.equal(i18n.translateText('背包海獭'), {'en-US':'Backpack otter', 'ja-JP':'リュックのラッコ', 'ko-KR':'배낭 멘 해달'}[locale]);
     assert.equal(i18n.translateText('围巾小熊猫'), {'en-US':'Red panda in a scarf', 'ja-JP':'マフラーのレッサーパンダ', 'ko-KR':'목도리 레서판다'}[locale]);
-    assert.equal(i18n.translateText('篮球小鸡'), {'en-US':'Basketball chick', 'ja-JP':'バスケひよこ', 'ko-KR':'농구 병아리'}[locale]);
+    assert.equal(i18n.translateText('灌篮仔'), {'en-US':'Dunk Buddy', 'ja-JP':'ダンクくん', 'ko-KR':'꼬마 덩커'}[locale]);
     assert.equal(i18n.translateText('加班仓鼠'), {'en-US':'Overtime hamster', 'ja-JP':'残業ハムスター', 'ko-KR':'야근 햄스터'}[locale]);
     assert.equal(i18n.translateText('天青'), {'en-US':'Tianqing', 'ja-JP':'天青', 'ko-KR':'톈칭'}[locale]);
     assert.equal(i18n.translateText('曜川'), {'en-US':'Yaochuan', 'ja-JP':'曜川', 'ko-KR':'야오촨'}[locale]);

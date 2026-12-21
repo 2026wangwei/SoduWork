@@ -212,7 +212,8 @@ test('the bundled roster contains only six orbs and two rows of four articulated
     const clip = fs.readFileSync(path.join(__dirname, '..', item.clip));
     assert.ok(clip.includes('ANIM') && clip.indexOf('ANMF') !== clip.lastIndexOf('ANMF'), item.id);
   }
-  for (const [id, name, size] of [['basketball-chick', '篮球小鸡', '136 × 152 px'], ['yaochuan', '曜川', '96 × 152 px']]) {
+  assert.equal(context.CompanionRegistry.current({ petStyleId: 'basketball-chick' }).name, '灌篮仔');
+  for (const [id, name, size] of [['basketball-chick', '灌篮仔', '136 × 152 px'], ['yaochuan', '曜川', '96 × 152 px']]) {
     const item = context.CompanionRegistry.get(id);
     assert.equal(item.renderer, 'three');
     assert.equal(item.capabilities.gaze, 'eyes');
