@@ -361,6 +361,7 @@ const soduWorkBridge = {
     clear: () => { pageIpcEpoch++; pageIpcEvents.length = 0; },
   },
   automationPreflight: payload => ipcRenderer.invoke('automation-preflight', payload || {}),
+  personalConnector: (action, input, expected) => ipcRenderer.invoke('personal-connector', action, input, expected),
   automationConversationsWake: payload => ipcRenderer.invoke('automation-conversations-wake', payload || {}),
   platformConnections: Object.fromEntries(['status','refresh','prepare','connect','cancel','disconnect','openAuth',
     'list','create','update','discard','uninstall'].map(action =>

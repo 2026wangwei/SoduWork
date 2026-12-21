@@ -760,6 +760,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         return policy;
       };
       const openingConnection = connectionOf(identity);
+      const localBindings = new Map();
       const assertHistoryCurrent = async connectionError => {
         const current = await identityOf(app);
         if (expectedIdentity && (!openingConnection || connectionOf(current) !== openingConnection))
@@ -1298,17 +1299,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         resolveSkills: skillTurn.resolver({ app, identity, identityOf: sendIdentityOf || identityOf,
           skillDirs: () => _skillDirs(app),
           onResolved: (submissionId, items) => require('./skill-failure-context.cjs').prepared(session.get(ref), submissionId, items) }),
-        resolveConnectors: require('../conversation-connectors.cjs').resolver({ app, identity, identityOf: sendIdentityOf || identityOf,
-          sessionId: () => session.get(ref)?.sessionId,
-          activeHandle: () => {
-            const handle = session.get(ref);
-            return handle && _isActive(handle) ? handle : null;
-          },
-          interact: require('../conversation/connector-checkpoint.cjs').create({
-            app, openingConnection, identityOf: sendIdentityOf || identityOf, getHandle: () => session.get(ref),
-            publish: handle => _publish(BrowserWindow, handle, { kind: 'changed' }, _uiWindow.snapshot(handle)),
-          }),
-          ref, allowed: liveSkills.allowsConnectors, explicitlySelected: spec.selectedSkills.includes('mcp-tools') }),
+        resolveConnectors: require('./connector-turn.cjs').resolver({
+          app, identity, identityOf: sendIdentityOf || identityOf, ref, openingConnection,
+          getHandle: () => session.get(ref), isActive: handle => _isActive(handle),
+          publish: handle => _publish(BrowserWindow, handle, { kind: 'changed' }, _uiWindow.snapshot(handle)),
+          allowed: liveSkills.allowsConnectors, selectedSkills: spec.selectedSkills,
+        }),
         taskRef: spec.taskRef, taskTitle: spec.taskTitle,
         ...(resume?.title || fork?.title || opts.sessionTitle ? {
           sessionTitle: String(resume?.title || fork?.title || opts.sessionTitle).replace(/\s+/g, ' ').trim().slice(0, 240),
@@ -1344,7 +1340,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           const grants = await pluginGrant.resolve({ app, identityOf, appContext,
             allowUnavailableApp: turnContext?.allowUnavailableApp === true && !automationPluginLock,
             ref: session.get(ref)?.sessionId || ref, owner: session.get(ref)?.deliveryOwner,
-            pluginIds, projectId, cwd: spec.cwd });
+            pluginIds, projectId, cwd: spec.cwd, openingConnection, localBindings });
           automationPluginLock = null;
           return grants;
         },
