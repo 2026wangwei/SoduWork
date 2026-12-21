@@ -9,8 +9,14 @@ from sqlalchemy import and_, case, or_, select, update
 from .. import models
 from ..repository_issue_models import RepositoryIssueLink
 from . import (
-    inbox, issue_auto_dispatch, repository_issue_access, requirement_edit_policy, requirement_projects,
-    task_access, task_execution_claim, task_requirement_projection,
+    inbox,
+    issue_auto_dispatch,
+    repository_issue_access,
+    requirement_edit_policy,
+    requirement_projects,
+    task_access,
+    task_execution_claim,
+    task_requirement_projection,
 )
 
 

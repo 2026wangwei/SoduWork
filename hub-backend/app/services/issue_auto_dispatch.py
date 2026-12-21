@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import select, update
+from sqlalchemy import select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -466,7 +466,7 @@ async def _dispatch_one(session: AsyncSession, task: models.Task, mapping: Issue
     result = await session.execute(update(models.Task).where(
         _enabled_catalog(catalog_id).exists(),
         # The same device can release and reclaim while a branch probe is in flight.
-        claim is not None or ~_personal_pickup(mapping.project_id),
+        true() if claim is not None else ~_personal_pickup(mapping.project_id),
         models.Task.id == task.id, models.Task.status == "todo", models.Task.archived_at.is_(None),
         models.Task.project_id == mapping.project_id, models.Task.repo_id == mapping.repo_id,
         models.Task.requirement_version == task.requirement_version,

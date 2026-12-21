@@ -3,14 +3,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, delete, inspect as sa_inspect, select
+from sqlalchemy import and_, delete, select
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import automation_models as am
 from .. import models
 from ..permissions import ALL_KEYS
 from . import rbac
-
 
 _DEFAULT_SELECTORS = {
     "baseline": [

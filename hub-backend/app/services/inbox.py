@@ -5,7 +5,7 @@ claims, returns, and escalation support recovery from incorrect routing.
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
@@ -73,7 +73,7 @@ def _pool_clauses(org_ids: set[str], client=None):
         clauses.append(and_(
             models.Task.owner_client_id.is_(None),
             or_(models.Task.assignee_user_id.is_(None),
-                models.Task.assignee_user_id == client.user_ref) if client else True,
+                models.Task.assignee_user_id == client.user_ref) if client else true(),
             models.Task.pool_org_id.in_(org_ids),
             models.Task.status.in_(("todo", "doing")),
             ~repository_issue_access.linked_clause(),

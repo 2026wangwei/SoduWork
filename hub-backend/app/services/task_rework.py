@@ -291,6 +291,7 @@ async def bot_claim_id(session, task):
 async def bot_revision(session, task, request_id, *, queued=False):
     """Rebuild the one allowed revision from the original receipt and fixed, AI-rejected delivery."""
     from fastapi import HTTPException
+
     from . import delivery_bundle, release_control
 
     if task.status != "doing" or task.reviewed_at or not request_id:
