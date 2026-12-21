@@ -625,7 +625,8 @@ test('each featured skin has separate banner and thumbnail art, with transparent
         assert.equal(file, '');
         continue;
       }
-      assert.equal(file, 'components/skin-manager/previews/featured/' + id + '-' + kind + '.png');
+      const suffix = '-' + kind;
+      assert.equal(file, 'components/skin-manager/previews/featured/' + id + suffix + '.png');
       const png = fs.readFileSync(path.join(root, file));
       assert.equal(png.toString('ascii', 1, 4), 'PNG', file);
       if (kind === 'pet') assert.equal(png[25], 6, file + ' needs RGBA');

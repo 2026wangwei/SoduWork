@@ -55,16 +55,6 @@
 }
 /* Background percentages are relative to the difference in widths (11 cells). */
 @keyframes companion-pixel-idle { to { background-position-x: calc(1200% / 11); } }
-.companion-visual[data-character-id="soduwork-logo"] .companion-picture {
-  width: min(83cqw,83cqh);
-  height: min(83cqw,83cqh);
-  border-radius: 33%;
-  /* theme-allow: fixed SoduWork logo glass, independent of window palette */
-  border: 1px solid #8fb8ff;
-  /* theme-allow: matching brand shell in characters.js */
-  background: linear-gradient(150deg,#ffffff,#dfeaff);
-}
-.companion-visual[data-character-id="soduwork-logo"] img { box-sizing: border-box; padding: 13%; }
 .pet.companion-active .pet-svg { display: none; }
 .pet.companion-active .companion-visual { z-index: 1; }
 .pet.companion-active .pet-ring { z-index: 2; }

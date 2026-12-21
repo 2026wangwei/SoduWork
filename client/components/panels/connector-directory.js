@@ -397,9 +397,11 @@
     const empty = root.querySelector('[data-connections-empty]');
     empty.hidden = !!shown.length;
     const filtered = view.filter!=='all';
-    empty.querySelector('b').textContent = needle || filtered ? '没有找到匹配的连接' : '连接工作中使用的工具';
+    const canClear = Boolean(needle || filtered);
+    empty.querySelector('b').textContent = canClear ? '没有找到匹配的连接' : '连接工作中使用的工具';
     empty.querySelector('p').textContent = needle ? '可以换个关键词，或添加新的连接。' : filtered ? '' : '添加后，可在对话、插件和自动化中使用。';
-    empty.querySelector('button').textContent = filtered ? '清除筛选' : '添加连接';
+    empty.querySelector('button').textContent = '清除筛选';
+    empty.querySelector('button').hidden = !canClear;
     root.querySelector('[data-my-connection-count]').textContent = String(all.length);
   }
   function render(content,ctx) {
@@ -418,14 +420,14 @@
         '<div class="cap-connector-save" role="status" hidden><span></span><button class="btn-mini" data-connector-retry>重试保存</button></div>'+
         (ctx.data && !ctx.data.summary?.mcpReady?'<p class="connector-access-note">公司尚未开放连接执行能力；已保存的配置会为你保留。</p>':'')+
         '<div class="connector-table-head"><span>连接</span><span>标签</span><span>状态</span><span class="connector-checked">上次检查</span></div>'+
-        '<div class="connector-connections" data-my-connections></div><div class="connector-empty" data-connections-empty><b></b><p></p><button class="btn-mini" data-connection-empty-add>添加连接</button></div></section>'+
+        '<div class="connector-connections" data-my-connections></div><div class="connector-empty sw-empty-state sw-empty-state--compact" data-connections-empty><span class="connector-empty-icon sw-empty-state-icon">' + ctx.ICON.connections + '</span><b class="sw-empty-state-title"></b><p class="sw-empty-state-description"></p><button class="btn-mini sw-empty-state-action" data-connection-empty-add hidden>清除筛选</button></div></section>'+
       '<section class="connector-common-section" aria-labelledby="commonConnectorsHeading"><header class="connector-section-heading">'+
         '<b id="commonConnectorsHeading" tabindex="-1">常用连接器</b><span data-connector-results hidden></span>'+
         '<button class="connector-link" data-library-expand></button></header>'+
         '<div class="connector-library-grid" data-connector-library></div><p class="connector-library-empty" data-library-empty hidden>没有找到匹配的产品，试试其他名称，或使用连接地址添加。</p></section></div>';
     content.querySelector('[data-connector-retry]').onclick=ctx.retry;
     content.querySelector('[data-connection-empty-add]').onclick=()=>{
-      if (directory.filter!=='all') {
+      if (directory.filter!=='all' || ctx.query) {
         directory.filter='all';
         ctx.clearSearch();
       } else if (guided()) ctx.createConnection();

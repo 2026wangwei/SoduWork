@@ -396,7 +396,7 @@
     if (finishSidebarDrag) finishSidebarDrag();
     restoreSidebarWidth(key);
     html.dataset.workspaceLayout = layout;
-    if (layout === 'utility') html.style.setProperty('--ws-main-left', 'var(--ws-rail-w,52px)');
+    if (layout === 'utility') html.style.setProperty('--ws-main-left', 'var(--ws-rail-w,48px)');
     else html.style.removeProperty('--ws-main-left');
   }
 
@@ -637,7 +637,7 @@
       root, getItems: () => chatItems, render: renderChats, legacyPins: legacyPinnedIds,
     });
     if (document.documentElement.dataset.deskPanel === 'workspace') {
-      document.documentElement.style.setProperty('--ws-rail-w', '52px');
+      document.documentElement.style.setProperty('--ws-rail-w', '48px');
     }
     syncWorkspaceLayout(document.documentElement.dataset.workspaceView || 'create');
     renderRail();
