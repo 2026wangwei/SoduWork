@@ -3,6 +3,9 @@
  * pseudo-elements.
  */
 
+/* Only the dock yields to a maximized or full-screen workspace. */
+html[data-dock-covered] :is(#edgeDock, #dockMore, #dockSkin) { display: none !important; }
+
 /* --- Pet body --- */
 
 .pet{

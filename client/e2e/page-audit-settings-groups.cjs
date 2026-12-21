@@ -153,6 +153,7 @@ module.exports = async function checkSettingsGroups({ win, js, click, type, unti
     ['桌角小星球', '萌宠事务所', '搭子工作室']);
   assert.deepEqual(await js('[...document.querySelectorAll(".companion-group")].map(el => [el.dataset.group, el.querySelectorAll(".companion-card").length])'),
     [['still', 6], ['animal', 4], ['assistant', 4]]);
+  assert.equal(await js('document.querySelectorAll("#companionAppearance [role=switch]").length'), 0);
   const initialTheme = await js('currentSkinId()');
   await click('[data-companion-id="jade-orb"]');
   assert.equal(await js('document.querySelector(".companion-tabs").checkVisibility()'), false);

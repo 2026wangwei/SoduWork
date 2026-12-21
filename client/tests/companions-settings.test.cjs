@@ -154,6 +154,25 @@ test('the grouped picker mounts one preview and changing its action never saves 
   assert.deepEqual(f.cfg, { petVisible:false, petStyleId:'assistant', _lastSkinId:'box-biz' });
 });
 
+test('legacy full-screen preferences do not add a switch or change visibility in the companion picker', () => {
+  assert.doesNotMatch(read('desk.html'), /companionAboveFullscreen|其他应用全屏时置顶/);
+  const f = setup();
+  const edits = [];
+  f.host.saveCfg = field => edits.push(field);
+  f.cfg.petVisible = true;
+  f.cfg.petAboveFullscreen = false;
+  f.host.openCompanionSettings();
+  f.buttons()[1].emit('click');
+  f.host.closeCompanionSettings();
+  f.host.openCompanionSettings();
+  f.cfg.petAboveFullscreen = true;
+  f.host.emit('soduwork-config-hydrated');
+  assert.equal(f.cfg.petVisible, true);
+  assert.deepEqual(f.writes, ['office-hamster']);
+  assert.deepEqual(edits, []);
+  assert.deepEqual(f.changes, []);
+});
+
 test('completion returns to standing and switching character discards the old deadline', () => {
   const f = setup();
   f.cfg.petStyleId = 'assistant';

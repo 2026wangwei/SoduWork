@@ -84,6 +84,7 @@ function applyPetVisible() {
   if (!p) return;                       /* Workspace windows have no desktop pet. */
   /* Visibility follows the persisted preference; no temporary override is applied. */
   const on = cfg.petVisible === true;
+  globalThis.syncCompanionLayer?.();
   p.style.display = on ? '' : 'none';
   if (!on && typeof hidePetBubble === 'function') hidePetBubble();
   if (typeof SoduWorkPetSkin !== 'undefined') SoduWorkPetSkin.sync();
