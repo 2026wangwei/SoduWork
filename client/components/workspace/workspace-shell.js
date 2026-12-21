@@ -32,6 +32,8 @@
     get pinnedChats() { return pinnedChats; },
     get chats() { return chats; },
     get _empty() { return _empty; },
+    get _historyLoading() { return _historyLoading; },
+    get _clearHistoryLoading() { return _clearHistoryLoading; },
     get chatsLoading() { return chatsLoading; }, set chatsLoading(value) { chatsLoading = value; },
   };
 
@@ -812,7 +814,36 @@
   }
 
   /* Render independent empty states without changing the parallel scroll hierarchy. */
+  function _clearHistoryLoading(box) {
+    box?.querySelectorAll?.('.ws-history-skeleton-list').forEach(node => node.remove());
+  }
+  function _historyLoading(box, label = '正在加载聊天…') {
+    if (!box) return;
+    _clearHistoryLoading(box);
+    const status = document.createElement('div');
+    status.className = 'ws-history-skeleton-list';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-label', label);
+    const widths = [68, 45, 60, 52, 74, 40, 56, 64, 48, 70, 44, 58];
+    widths.forEach((width, index) => {
+      const row = document.createElement('div');
+      row.className = 'ws-history-skeleton';
+      row.setAttribute('aria-hidden', 'true');
+      row.style.setProperty('--ws-skeleton-title-width', `${width}%`);
+      row.style.setProperty('--ws-skeleton-delay', `${index * -0.1}s`);
+      const avatar = document.createElement('span');
+      avatar.className = 'ws-history-skeleton-avatar';
+      const title = document.createElement('span');
+      title.className = 'ws-history-skeleton-title';
+      const time = document.createElement('span');
+      time.className = 'ws-history-skeleton-time';
+      row.append(avatar, title, time);
+      status.appendChild(row);
+    });
+    box.appendChild(status);
+  }
   function _empty(box, text) {
+    _clearHistoryLoading(box);
     const d = document.createElement('div'); d.className = 'ws-list-empty'; d.textContent = text;
     box.appendChild(d);
   }

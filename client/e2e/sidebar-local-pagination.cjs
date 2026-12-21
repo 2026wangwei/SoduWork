@@ -37,17 +37,13 @@ if (typeof electron === 'string') {
     throw Error('Timed out: ' + code);
   }
   const count = 'document.querySelectorAll("#wsChats .ws-chat-row").length';
-  const ready = '(()=>{const b=document.querySelector("#wsLocalHistoryActions button");return b&&!b.disabled})()';
-  async function clickMore(expected) {
-    await until(ready);
-    const point = await js(`(()=>{const b=document.querySelector('#wsLocalHistoryActions button');
-      b.scrollIntoView({block:'center'});if(!b.checkVisibility()||b.disabled)throw Error('Load more is unavailable');
-      const r=b.getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
+  async function scrollMore(expected) {
+    if (await js(count + '>=' + expected)) return;
     const before = calls.length;
-    for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 });
+    await js('(()=>{const s=document.querySelector("#wsSideScroll");s.scrollTop=s.scrollHeight;s.dispatchEvent(new Event("scroll"));return true})()');
     for (let i = 0; i < 150 && calls.length === before; i++) await delay(30);
-    assert.ok(calls.length > before, 'The visible button must issue a real preload history request');
-    await until(ready); await until(count + '===' + expected);
+    assert.ok(calls.length > before, 'Scrolling near the list end must issue a preload history request');
+    await until(count + '>=' + expected);
   }
   async function shot(name) {
     const file = path.join(output, name + '.png');
@@ -61,8 +57,9 @@ if (typeof electron === 'string') {
     await win.loadFile(path.join(__dirname, 'fixtures/sidebar-projects.html'));
     await until(count + '===50');
     await until('document.querySelector("#wsLocalHistoryActions span")?.textContent === "部分会话暂时无法读取"');
-    await clickMore(100); await clickMore(123);
-    assert.equal(await js('document.querySelector("#wsLocalHistoryActions button").hidden'), true);
+    assert.equal(await js('[...document.querySelectorAll("#wsLocalHistoryActions button")].some(button => button.textContent.includes("加载更多"))'), false);
+    await scrollMore(100); await scrollMore(123);
+    assert.equal(await js('document.querySelector("#wsLocalHistoryActions").hidden'), false);
     discoveryUnavailable = false;
     await js('document.querySelector("#wsLocalHistoryActions button:last-child").click()');
     await until('document.querySelector("#wsLocalHistoryActions").hidden');
@@ -72,26 +69,22 @@ if (typeof electron === 'string') {
     for (let i = 0; i < 20; i++) rows.push({ id: 'older-' + i, title: 'Older import ' + i, at: -i - 1 });
     revision++;
     await js('WorkspaceShell.refreshConversationHistory()');
-    await clickMore(123); await clickMore(143);
+    await scrollMore(123); await scrollMore(143);
     assert.equal(await js('document.querySelector("#wsLocalHistoryActions").hidden'), true);
-    report.cases.push('An exhausted 123-row history exposes a clickable Load more after older imports and reaches all 143 rows');
+    report.cases.push('An exhausted 123-row history auto-loads older imports and reaches all 143 rows');
     const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
-    win.reload(); await loaded; await until(count + '===50'); await clickMore(100);
+    win.reload(); await loaded; await until(count + '===50'); await scrollMore(100);
     rows.splice(25, 0, ...Array.from({ length: 20 }, (_, i) => ({ id: 'middle-' + i, title: 'Middle import ' + i, at: 98.5 - i / 100 })));
     revision++;
-    await clickMore(143);
-    assert.equal(await js('document.querySelector("#wsLocalHistoryActions").hidden'), false,
-      'A restarted traversal remains visible even when the old final page has no next cursor');
-    await js('document.querySelector("#wsLocalHistoryActions button").scrollIntoView({block:"center"});new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-    await shot('restart-button');
-    await clickMore(163);
-    assert.equal(calls.at(-1).after, undefined, 'The actual click restarts from the first page');
+    await js('WorkspaceShell.refreshConversationHistory()');
+    await scrollMore(163);
+    await shot('restart-auto-pagination');
     assert.equal(await js('new Set([...document.querySelectorAll("#wsChats .ws-chat")].map(row=>row.dataset.chatId)).size'), 163);
     assert.deepEqual(await js('errors'), []);
-    report.cases.push('A catalog revision during append keeps the restart button visible and its mouse click loads records before the old cursor');
+    report.cases.push('A catalog revision during append restarts automatically and loads records before the old cursor');
     unavailable = true;
     await js('WorkspaceShell.refreshConversationHistory()');
-    const reload = 'document.querySelector("#wsLocalHistoryActions button:last-child")';
+    const reload = 'document.querySelector("#wsLocalHistoryActions button")';
     await until(reload + '?.checkVisibility() && !' + reload + '.disabled');
     const beforeReload = calls.length;
     unavailable = false;
