@@ -180,7 +180,8 @@ test('desktop companion navigation, badges and new artwork localize in the insta
       '查看通知', '右键点击桌面伙伴，或点击未读角标。', '移动伙伴', '按住伙伴拖动，松开后保存位置。',
       '点一下，伙伴会打招呼。连点两下，它会更开心。', '试试单击和连点，看看伙伴的反应。',
       '双击桌面上的静态悬浮球可查看通知。换成动态伙伴后即可互动。',
-      '桌角小星球', '萌宠事务所', '搭子工作室']) assert.notEqual(i18n.translateText(label), label, locale + ': ' + label);
+      '桌角小星球', '萌宠事务所', '搭子工作室', '像素小队',
+      '橘子邮差', '薄荷极客', '星屏小瓦', '团尾小狐']) assert.notEqual(i18n.translateText(label), label, locale + ': ' + label);
     assert.match(i18n.t('companion.afterMinutes', '', { count: 5 }), /5/);
     assert.match(i18n.t('companion.afterSeconds', '', { count: 10 }), /10/);
     assert.match(i18n.t('companion.previewState', '', { state: 'test' }), /test/);

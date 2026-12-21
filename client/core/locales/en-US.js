@@ -9,6 +9,8 @@
     '桌面伙伴': 'Desktop companion', '选择悬浮球或动态助手': 'Choose a floating button or an animated assistant',
     '动作预览': 'Preview actions', '待命': 'Ready', '工作中': 'Working',
     '桌角小星球': 'Desk Planets', '萌宠事务所': 'Pet Agency', '搭子工作室': 'Buddy Studio',
+    '像素小队': 'Pixel Squad', '橘子邮差': 'Tangerine Postie', '薄荷极客': 'Mint Coder',
+    '星屏小瓦': 'Starbot Watt', '团尾小狐': 'Fluffy Fox',
     '背包海獭': 'Backpack otter', '围巾小熊猫': 'Red panda in a scarf',
     '篮球小鸡': 'Basketball chick', '加班仓鼠': 'Overtime hamster',
     '天青': 'Tianqing', '曜川': 'Yaochuan',

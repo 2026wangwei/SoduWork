@@ -29,6 +29,32 @@
 }
 .companion-visual:has(canvas) .companion-picture { display: none; }
 .companion-visual canvas { position: absolute; inset: 0; }
+.companion-visual[data-renderer="pixel"] canvas {
+  margin: auto;
+  width: min(100cqw,100cqh);
+  height: min(100cqw,100cqh);
+  image-rendering: pixelated;
+}
+.companion-visual[data-renderer="pixel"] .companion-picture,
+.companion-visual[data-renderer="pixel"] img { image-rendering: pixelated; }
+.companion-visual[data-renderer="pixel"] img { width: 100%; height: 100%; }
+.companion-visual[data-renderer="pixel"][data-pose] .companion-picture { animation: none; }
+/* Keep the logical pixels aligned at 3x when the interface scale is 100%. */
+.pet.companion-active[data-companion-id^="pixel-"] {
+  opacity: 1;
+  transform: scale(var(--ui-scale,1));
+  transition-property: transform;
+}
+.pet.companion-active[data-companion-id^="pixel-"] .pet-shadow { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .companion-visual[data-pixel-card] img { display: none; }
+  .companion-visual[data-pixel-card] .companion-picture {
+    background: var(--pixel-atlas) no-repeat 0 0 / 1200% 1700%;
+    animation: companion-pixel-idle 2s steps(12, end) infinite;
+  }
+}
+/* Background percentages are relative to the difference in widths (11 cells). */
+@keyframes companion-pixel-idle { to { background-position-x: calc(1200% / 11); } }
 .companion-visual[data-character-id="soduwork-logo"] .companion-picture {
   width: min(83cqw,83cqh);
   height: min(83cqw,83cqh);
