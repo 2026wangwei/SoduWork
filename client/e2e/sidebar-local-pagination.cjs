@@ -16,8 +16,10 @@ if (typeof electron === 'string') {
   const report = { ok: false, cases: [], screenshots: [] }, calls = [];
   let win, revision = 1, workspace = 'pagination-fixture', discoveryUnavailable = true, unavailable = false;
   const rows = Array.from({ length: 123 }, (_, i) => ({ id: 'saved-' + i, title: 'Saved ' + i, at: 123 - i, adapterId: 'pi' }));
+  const account = Promise.withResolvers();
+  let accountRequests = 0;
   ipcMain.handle('pi-session-history', (_event, options) => {
-    if (options?.source === 'account') return { ok: true, chats: [] };
+    if (options?.source === 'account') { accountRequests++; return account.promise; }
     assert.equal(options?.source, 'local'); calls.push(options);
     assert.equal(options.viewer.user, 'employee');
     if (unavailable) return { ok: false, reason: 'Local catalog unavailable', chats: [] };
@@ -28,7 +30,8 @@ if (typeof electron === 'string') {
     return { ok: true, chats, next: start + chats.length < rows.length ? { id: last.id, at: last.at } : null,
       ...(options.refresh && discoveryUnavailable ? { refreshError: 'Native inventory unavailable' } : {}),
       localCatalog: { workspace, revision,
-        ...(options.workspace === workspace && options.catalogRevision === revision ? {} : { items: rows.map(row => ({ id: row.id, historyAliasIds: [] })) }) } };
+        ...(options.workspace === workspace && options.catalogRevision === revision ? {} :
+          { items: rows.map(row => ({ id: row.id, historyAliasIds: [], deviceHistory: true })) }) } };
   });
   const js = code => win.webContents.executeJavaScript(code, true);
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -59,6 +62,10 @@ if (typeof electron === 'string') {
     await until('document.querySelector("#wsLocalHistoryActions span")?.textContent === "部分会话暂时无法读取"');
     assert.equal(await js('[...document.querySelectorAll("#wsLocalHistoryActions button")].some(button => button.textContent.includes("加载更多"))'), false);
     await scrollMore(100); await scrollMore(123);
+    assert.equal(accountRequests, 1);
+    assert.equal(await js('document.querySelector("#wsLocalHistoryActions button").disabled'), false);
+    account.resolve({ ok: true, chats: [] });
+    report.cases.push('A pending account request does not block local pagination or the local retry control');
     assert.equal(await js('document.querySelector("#wsLocalHistoryActions").hidden'), false);
     discoveryUnavailable = false;
     await js('document.querySelector("#wsLocalHistoryActions button:last-child").click()');
@@ -82,6 +89,13 @@ if (typeof electron === 'string') {
     assert.equal(await js('new Set([...document.querySelectorAll("#wsChats .ws-chat")].map(row=>row.dataset.chatId)).size'), 163);
     assert.deepEqual(await js('errors'), []);
     report.cases.push('A catalog revision during append restarts automatically and loads records before the old cursor');
+    await js('row("saved-100").querySelector(".ws-chat-pin").click()');
+    const reloaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+    win.reload(); await reloaded;
+    await until(`WorkspaceShell.searchChats().length===50 && !!document.querySelector('#wsPinnedChats [data-chat-id="saved-100"]')`);
+    assert.equal(await js('WorkspaceShell.searchChats().some(item => item.id === "saved-100")'), false);
+    assert.equal(await js('WorkspaceShell.isDeviceHistory("saved-100")'), true);
+    report.cases.push('An older pin retains the device reading route before its page loads');
     unavailable = true;
     await js('WorkspaceShell.refreshConversationHistory()');
     const reload = 'document.querySelector("#wsLocalHistoryActions button")';

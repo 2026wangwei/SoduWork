@@ -343,7 +343,7 @@
 
   let root = null, active = '', nav = null, rail = null, railMoreMenu = null, recent = null, chats = null, pinnedChats = null, chatItems = [];
   // The chat list subscribes to account changes and needs the workspace state above.
-  const { mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, legacyPinnedIds,
+  const { isDeviceHistory, prefetchLocalHistory, mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, legacyPinnedIds,
     updateChatState, renameChat, closeChatMenu, _paintChatLocale, renderChats,
     subscribeConversationPresence, refreshConversationHistory } = global.WorkspaceChatList.create(chatContext);
   let openChatMenu = null;
@@ -977,7 +977,7 @@
     if (btn) global.ClientUpdateView?.present(status, btn);
   }
 
-  global.WorkspaceShell = { mount, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, renameChat,
+  global.WorkspaceShell = { mount, isDeviceHistory, prefetchLocalHistory, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, renameChat,
                             searchChats: () => chatItems.filter(row => !row.pending).map(row => ({ ...row })),
                             searchProjects: () => sidebarProjects?.searchProjects() || [],
                             openSearchProject: id => sidebarProjects?.openSearchProject(id),

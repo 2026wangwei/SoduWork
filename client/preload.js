@@ -25,6 +25,7 @@ function timedPageInvoke(channel, ...args) {
 /*
  * Expose a runtime-neutral conversation facade; retain piSession as a compatibility alias.
  */
+const isDevicePage = ref => typeof ref === 'string' && ref.startsWith('device-page-');
 const conversationSession = {
   openApplication: sessionId => ipcRenderer.invoke('pi-session-open-application', sessionId),
   localHistorySupported: true,
@@ -51,6 +52,8 @@ const conversationSession = {
     try { return webUtils.getPathForFile(file); } catch (error) { return ''; }
   },
   history: options => timedPageInvoke('pi-session-history', options),
+  readLocalHistory: id => timedPageInvoke('pi-session-read-local', id),
+  prefetchLocalHistory: ids => ipcRenderer.invoke('pi-session-prefetch-local', ids),
   search: query => ipcRenderer.invoke('conversation-search', String(query || '').slice(0, 200)),
   searchHistory: () => timedPageInvoke('conversation-search-history'),
   cancelSearch: (clearCache = false) => ipcRenderer.send('conversation-search-cancel', clearCache === true),
@@ -98,6 +101,7 @@ const conversationSession = {
   openAutomation: (opts) => ipcRenderer.invoke('pi-session-automation-open', opts || {}),
   reserveWorkConversation: options => ipcRenderer.invoke('pi-session-reserve-work', options || {}),
   workCards: sessionId => ipcRenderer.invoke('pi-session-work-cards', sessionId),
+  editWorkCard: (sessionId, cardId, revision) => ipcRenderer.invoke('pi-session-edit-work-card', sessionId, cardId, revision),
   findTaskCreation: taskId => ipcRenderer.invoke('pi-session-find-task-creation', taskId),
   saveWorkCard: (sessionId, card) => ipcRenderer.invoke('pi-session-save-work-card', sessionId, card),
   saveWorkDraftSelection: (sessionId, value) => ipcRenderer.invoke('pi-session-save-work-draft-selection', sessionId, value),
@@ -118,7 +122,9 @@ const conversationSession = {
     typeof value === 'string' ? value : Boolean(value)),
   manageGrants: (ref, adapterId, revision, key) => ipcRenderer.invoke('pi-session-grants', ref, adapterId, revision, key),
   setAccessMode: (ref, mode, expectedRevision, options) => ipcRenderer.invoke('pi-session-set-access-mode', ref, mode, expectedRevision, options || {}),
-  snapshot: (ref, options) => ipcRenderer.invoke('pi-session-snapshot', ref, options || {}),
+  snapshot: (ref, options) => isDevicePage(ref)
+    ? timedPageInvoke('pi-session-read-local', ref, options || {})
+    : ipcRenderer.invoke('pi-session-snapshot', ref, options || {}),
   outputs: (ref, options) => ipcRenderer.invoke('pi-session-outputs', ref, options),
   readReplyFile: (ref, token) => ipcRenderer.invoke('pi-session-read-reply-file', ref, token),
   artifactAction: (ref, artifactId, action) =>
@@ -177,7 +183,8 @@ const conversationSession = {
   answerUi: (ref, res) => ipcRenderer.invoke('pi-session-answer-ui', ref, res),
   rememberConnector: (ref, id) => ipcRenderer.invoke('pi-session-remember-connector', ref, id),
   goalAction: (ref, action) => ipcRenderer.invoke('pi-session-goal-action', ref, action),
-  release: (ref) => ipcRenderer.invoke('pi-session-release', ref),
+  release: (ref) => !isDevicePage(ref) ? ipcRenderer.invoke('pi-session-release', ref)
+    : ipcRenderer.invoke('pi-session-read-local', ref, { release: true }),
   close: (ref) => ipcRenderer.send('pi-session-close', ref),
   onEvent: (fn) => {
     const h = (_e, payload) => {
