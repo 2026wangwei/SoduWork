@@ -3,6 +3,7 @@
 // Presentation only. Never restore a grant, resolve an account's model
 // preference or start discovery while opening an on-device transcript.
 const fs = require('node:fs/promises');
+const nativeFs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { readAsync } = require('./metadata-snapshot.cjs');
@@ -36,8 +37,17 @@ function modeOf(policy, pending, cwd) {
   const chosen = pending?.revision > policy?.revision ? pending : policy;
   if (chosen?.schema === SCHEMA && MODES.has(chosen.mode) &&
       Number.isSafeInteger(chosen.revision) && chosen.revision > 0 && path.isAbsolute(cwd || '') &&
-      path.isAbsolute(chosen.workspaceRoot || '') && !path.relative(chosen.workspaceRoot, cwd))
-    return chosen.mode;
+      path.isAbsolute(chosen.workspaceRoot || '')) {
+    // Runner metadata may preserve an 8.3 Windows spelling while the saved
+    // policy stores the native canonical spelling. The label is presentation
+    // only, so canonicalize both existing paths before comparing them.
+    if (!path.relative(chosen.workspaceRoot, cwd)) return chosen.mode;
+    try {
+      const workspaceRoot = nativeFs.realpathSync.native(chosen.workspaceRoot);
+      const actualCwd = nativeFs.realpathSync.native(cwd);
+      if (!path.relative(workspaceRoot, actualCwd)) return chosen.mode;
+    } catch { /* An offline workspace keeps its conservative unlabeled state. */ }
+  }
 }
 
 async function piLabels(root, row, id) {

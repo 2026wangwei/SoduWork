@@ -21,7 +21,14 @@ const card = (patch = {}) => ({ id: 'draft-1', actionId: 'work.requirement.creat
 
 async function fixture(t, options = {}) {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'soduwork-work-cards-'));
-  t.after(() => fsp.rm(root, { recursive: true, force: true }));
+  const beforeCleanup = [];
+  t.after(async () => {
+    try {
+      for (const close of beforeCleanup.splice(0).reverse()) await close();
+    } finally {
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
   const app = { getPath: () => root }, live = new Map();
   let current = identity(), imported = 0;
   const native = await import(pathToFileURL(path.resolve(__dirname, '../node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js')).href);
@@ -32,6 +39,7 @@ async function fixture(t, options = {}) {
     loadStorageSdk: async () => { imported++; return native; }, ...options };
   const store = module.create(dependencies);
   return { root, app, store, module, dependencies, native, live, current: () => current,
+    beforeCleanup: close => beforeCleanup.push(close),
     changeIdentity: value => { current = value; }, imported: () => imported };
 }
 
@@ -77,7 +85,7 @@ test('a work card opens from a bounded header, but editing checks the current ac
   const shared = require('../main/conversation/shared-history.cjs').create({
     app:f.app, session:f.dependencies.session, identityOf:f.current,
   });
-  t.after(() => shared.close());
+  f.beforeCleanup(() => shared.close());
   const api = f.module.create({...f.dependencies, sharedHistory:shared});
   const {sessionId:id} = await api.reserve({title:'仅有表单'});
   const saved = await api.save(id, card({files:[{...card().files[0],data:Buffer.alloc(300*1024).toString('base64')}]}));
@@ -147,7 +155,7 @@ test('the desktop reader reopens a real, saved automation form after logout with
   const shared=require('../main/conversation/shared-history.cjs').create({
     app:f.app, session:f.dependencies.session, identityOf:f.current,
   });
-  t.after(()=>shared.close());
+  f.beforeCleanup(() => shared.close());
   const api=f.module.create({...f.dependencies,sharedHistory:shared});
   const {sessionId:id}=await api.reserve({title:'提醒',draftSelection:{adapterId:'pi',modelName:'private-model'}});
   const saved=await api.save(id,card({actionId:'work.automation.create',
