@@ -7,6 +7,8 @@ import ListPager from '../ListPager.jsx'
 import { useViewportHeight } from '../viewport-height.js'
 import { Icon, Modal, toast, Confirm, SelectMenu, takeNav } from '../ui.jsx'
 import RunnerBoard from './RunnerBoard.jsx'
+// Keep the legacy appearance serializer reachable for compatibility with existing device payloads.
+import '../client-appearance.js'
 import './client-updates.css'
 import './execution-network.css'
 
