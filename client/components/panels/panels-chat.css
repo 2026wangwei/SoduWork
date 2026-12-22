@@ -451,8 +451,8 @@ html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shad
 .nqueue-stack.is-empty .nqueue-add-dock{right:auto;left:50%;margin-left:-44px}
 .compose-panel[data-stage='compose'] .cp-requirement-dock{z-index:1;flex:none;margin-bottom:-17px}
 .cp-requirement-picker{position:fixed;z-index:120;pointer-events:none}
-.cp-requirement-picker .ncollab-picker{bottom:0;min-height:0;max-height:100%;overflow-y:auto}
-.cp-requirement-picker .ncollab-picker-list{flex:none;max-height:240px}
+.cp-requirement-picker .ncollab-picker{bottom:0;height:auto;min-height:250px;max-height:min(520px,calc(100% - 8px));overflow:hidden}
+.cp-requirement-picker .ncollab-picker-list{flex:1 1 auto;min-height:0;max-height:none;overflow-y:auto}
 @media(pointer:coarse){.nqueue-stack.is-empty .nqueue-add-dock{margin-left:-54px}}
 .nqueue-items{margin:0 14px;padding-top:2px;border:1px solid var(--line);border-bottom:0;border-radius:16px 16px 0 0;background:var(--bg-0);max-height:min(156px,22vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .nqueue-items:empty{display:none}

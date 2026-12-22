@@ -805,7 +805,10 @@ function _bind(el) {
           if (ctx._snap?.workOnly) void ctx._workCards?.saveDraftSelection?.(); }
         if (ctx._composerControls && typeof ctx._composerControls.render === 'function') ctx._composerControls.render(); },
     });
-    el.querySelector('[data-chat-requirement]')?.addEventListener('click', () => { void ctx._openTaskPicker(); });
+    el.querySelector('[data-chat-requirement]')?.addEventListener('click', () => {
+      if (ctx._collabState?.().picker?.open) ctx._collabAction?.('picker-close');
+      else void ctx._openTaskPicker();
+    });
     el.querySelector('#nchatQueue').addEventListener('click', (event) => {
       const rework = event.target.closest('[data-task-rework]');
       if (rework) { void ctx._collabAction('rework-task', { taskId: rework.getAttribute('data-task-rework') }); return; }

@@ -943,9 +943,12 @@
         TaskExecutionStream.rowsHtml(state.events, state.status) + '</div>');
     });
     const boundaries = new Set([...workCards, ...approvalCards].map(card => card.index));
-    const { tools: renderTools, folded } = goalMode
-      ? { tools: ChatTools.groupConsecutiveCommands?.(visibleTools, allMessages) || visibleTools, folded: new Set() }
-      : _commandTimeline(ctx._snap, visibleTools, { start: messageStart, boundaries });
+    // Goal turns use the same reasoning-aware command timeline as ordinary turns.
+    // Tool-only thinking messages fold into their related activity batch while
+    // raw messages and tool receipts remain available through expansion.
+    const { tools: renderTools, folded } = _commandTimeline(ctx._snap, visibleTools, {
+      start: messageStart, boundaries,
+    });
     const toolsByMessage = new Map();
     renderTools.forEach((tool) => {
       const after = Math.max(0, Number(tool && tool.after) || 0);
