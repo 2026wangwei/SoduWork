@@ -105,8 +105,8 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .wc-context-copy i{display:none}
 .wc-context-copy b{font-size:max(var(--font-min-readable, 14.5px), 12px);line-height:1.35;font-weight:480;color:var(--ink-3)}
 .wc-context-button.muted .wc-context-copy i{display:none}
-.work-composer{--wc-access-risk:#be2943}
-[data-theme="dark"] .work-composer{--wc-access-risk:#ff8597}
+.work-composer{--wc-access-risk:var(--access-risk,#be2943)}
+[data-theme="dark"] .work-composer{--wc-access-risk:var(--access-risk,#ff8597)}
 .work-composer .wc-context-button.wc-permission-risk{color:var(--wc-access-risk);background:color-mix(in srgb,var(--wc-access-risk) 8%,var(--bg-0));border-radius:999px}
 .work-composer .wc-context-button.wc-permission-risk:hover,.work-composer .wc-context-button.wc-permission-risk[aria-expanded="true"]{color:var(--wc-access-risk);background:color-mix(in srgb,var(--wc-access-risk) 14%,var(--bg-0))}
 .work-composer .wc-permission-risk .wc-context-copy b,.work-composer .wc-permission-risk .nchat-access-pending{color:inherit}
