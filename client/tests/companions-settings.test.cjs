@@ -190,7 +190,7 @@ test('completion returns to standing and switching character discards the old de
   assert.deepEqual(f.writes, ['office-hamster']);
 });
 
-test('the bundled roster contains six orbs, eight 3D characters and four pixel characters in separate rows', () => {
+test('the bundled roster contains four choices in each of the four companion rows', () => {
   const context = {};
   vm.runInNewContext(read('components/pet/companion-registry.js'), context);
   const items = context.CompanionRegistry.list();
@@ -199,9 +199,9 @@ test('the bundled roster contains six orbs, eight 3D characters and four pixel c
   f.host.openCompanionSettings();
   assert.deepEqual(f.groups.map(group => group.dataset.group), ['still', 'pixel', 'animal', 'assistant']);
   assert.deepEqual(f.groups.map(group => group.children[0].textContent), ['桌角小星球', '像素小队', '萌宠事务所', '搭子工作室']);
-  assert.deepEqual(f.groups.map(group => group.children[1].children.length), [6, 4, 4, 4]);
+  assert.deepEqual(f.groups.map(group => group.children[1].children.length), [4, 4, 4, 4]);
   assert.deepEqual(f.buttons().map(button => button.dataset.companionId), [
-    'soduwork-logo', 'bear-vivid', 'box-biz', 'diamond-ice', 'bear-ruby', 'jade-orb',
+    'soduwork-logo', 'box-biz', 'mint-mailbox', 'moonlight-box',
     'pixel-courier', 'pixel-coder', 'pixel-bot', 'pixel-fox',
     'soduwork-signature', 'red-panda', 'basketball-chick', 'office-hamster',
     'tianqing', 'yaochuan', 'silver-boy', 'silver-girl'

@@ -10,6 +10,10 @@ The red panda, hamster, silver assistants and original basketball chick used
 character sheets supplied by the user. Dunk Buddy keeps the chick's rig and
 ball animation. Its new crest, face, headband, uniform and shoes are modeled
 locally in code. No reference sheet is shipped.
+
+The static mint-mailbox and moonlight-box portraits are original local 3D
+renders. They ship as transparent PNGs and do not require WebGL at runtime.
+
 The PNG portraits, animated WebP cards and reduced-motion strips are local
 renders of these models. Rebuild from client with the Electron binary running
 scripts/render-companions.cjs and FFmpeg on PATH. No network, microphone,
