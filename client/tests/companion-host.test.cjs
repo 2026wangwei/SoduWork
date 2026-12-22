@@ -231,7 +231,7 @@ test('changing to static art clears cues and never replays an old failure', () =
   const { ctx, sync, actors, pet, timers } = overlay();
   sync('working');
   sync('failed');
-  ctx.cfg.petStyleId = 'jade-orb';
+  ctx.cfg.petStyleId = 'mint-mailbox';
   sync();
   sync('waiting');
   sync('failed');
@@ -267,7 +267,7 @@ test('completion plays once and cannot carry over to a different or hidden compa
   ctx.document.hidden = false;
   listeners.visibilitychange();
   assert.deepEqual(actors[2].poses, ['ready']);
-  ctx.cfg.petStyleId = 'jade-orb';
+  ctx.cfg.petStyleId = 'moonlight-box';
   sync();
   assert.equal(actors[2].disposed, true);
   assert.equal(actors.length, 3, 'static art uses the existing SVG');

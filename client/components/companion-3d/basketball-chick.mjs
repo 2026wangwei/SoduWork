@@ -55,11 +55,12 @@ function basketball(parent, { line, form }) {
   form(ball, 0xf16a28, Array.from({ length: 17 }, (_, i) => {
     const a = i * PI / 16, r = ballRadius * sin(a)
     return [ballRadius * cos(a), r, r]
-  }), { segments: 30, steps: 18 })
-  const seam = 0x231923
+  }), { segments: 40, steps: 24 })
+  const seam = 0x412021
+  // Sink the channels into the leather to keep the silhouette round.
+  const radius = ballRadius - 2
   for (let i = 0; i < 4; i++) {
     // Two great circles and a pair of mirrored bowed channels.
-    const radius = ballRadius + 1
     const points = Array.from({ length: 24 }, (_, j) => {
       const a = j * PI / 12, u = cos(a), v = sin(a)
       if (i === 0) return [0, u * radius, v * radius]
@@ -68,7 +69,7 @@ function basketball(parent, { line, form }) {
       const r = radius * Math.sqrt(1 - x * x)
       return [x * radius, u * r, v * r]
     })
-    line(ball, seam, 5.3, points, true)
+    line(ball, seam, 4.7, points, true)
   }
   return ball
 }
