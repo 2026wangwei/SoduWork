@@ -300,6 +300,7 @@ let overlayShapeRevision = 0;
 let lastOverlayShapeRects = null;
 let lastOverlayVisualRects;
 let lastOverlayPetPriorityRects = [];
+let lastOverlayKeyboardRects;
 let pendingOverlayBlur = false;
 let deliveredOverlayBlurRevision = -1;
 const overlayBlurConsumers = new Set();
@@ -337,12 +338,17 @@ function observeOverlayShapeState(info) {
      * revision query returns. Main correctly rejects that revision-zero packet;
      * replay the cached geometry once the current main-process revision is known.
      */
-    ipcRenderer.send('window-set-overlay-shape', lastOverlayShapeRects, overlayShapeRevision, lastOverlayVisualRects, lastOverlayPetPriorityRects);
+    publishOverlayShape();
   }
   return info;
 }
 
-function sendOverlayShape(rects, visualRects, petPriorityRects = []) {
+function publishOverlayShape() {
+  ipcRenderer.send('window-set-overlay-shape', lastOverlayShapeRects, overlayShapeRevision,
+    lastOverlayVisualRects, lastOverlayPetPriorityRects, lastOverlayKeyboardRects);
+}
+
+function sendOverlayShape(rects, visualRects, petPriorityRects = [], keyboardRects) {
   lastOverlayShapeRects = Array.isArray(rects)
     ? rects.map(rect => rect && typeof rect === 'object' ? { ...rect } : rect)
     : rects;
@@ -351,7 +357,9 @@ function sendOverlayShape(rects, visualRects, petPriorityRects = []) {
     : undefined;
   lastOverlayPetPriorityRects = Array.isArray(petPriorityRects)
     ? petPriorityRects.map(rect => rect && typeof rect === 'object' ? { ...rect } : rect) : [];
-  ipcRenderer.send('window-set-overlay-shape', lastOverlayShapeRects, overlayShapeRevision, lastOverlayVisualRects, lastOverlayPetPriorityRects);
+  lastOverlayKeyboardRects = Array.isArray(keyboardRects)
+    ? keyboardRects.map(rect => ({ ...rect })) : undefined;
+  publishOverlayShape();
 }
 
 ipcRenderer.on('overlay-window-blur', (_event, revision) => {
