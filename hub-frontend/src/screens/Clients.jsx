@@ -7,8 +7,6 @@ import ListPager from '../ListPager.jsx'
 import { useViewportHeight } from '../viewport-height.js'
 import { Icon, Modal, toast, Confirm, SelectMenu, takeNav } from '../ui.jsx'
 import RunnerBoard from './RunnerBoard.jsx'
-import ClientAccessPolicy from './ClientAccessPolicy.jsx'
-import MailSettings from './MailSettings.jsx'
 import './client-updates.css'
 import './execution-network.css'
 
@@ -273,7 +271,6 @@ export default function Clients() {
   useLocale()
   const [tab, setTab] = useState(() => takeNav('clients')?.tab === 'runners' ? 'runners' : 'devices')
   const tabs = [['devices', tx("员工终端"), 'monitor'], ['runners', tx("Runner 执行机"), 'activity']]
-  if (can('client.assign') || can('identity.manage')) tabs.push(['access', tx("登录策略"), 'shield'])
 
   function navigateTabs(event, index) {
     const count = tabs.length
@@ -293,8 +290,6 @@ export default function Clients() {
     <div className="en-tab-content" id="en-panel" role="tabpanel" aria-labelledby={'en-tab-' + tab}>
       {tab === 'devices' && <DeviceFleet />}
       {tab === 'runners' && <RunnerBoard />}
-      {tab === 'access' && can('client.assign') && <ClientAccessPolicy />}
-      {tab === 'access' && can('identity.manage') && <MailSettings />}
     </div>
   </div>
 }
