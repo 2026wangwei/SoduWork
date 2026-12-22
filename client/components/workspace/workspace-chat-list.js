@@ -1203,6 +1203,23 @@ function _syncChatList(target, items, isPinned, pool, emptyText) {
   function displayRows(items, available = items, placed = new Set()) {
     // These associations come from the authenticated main-process index. They
     // affect painting only: account actions and device lifecycle IDs stay separate.
+    // Index the repeated identity lookups once per paint. The sidebar can contain
+    // thousands of local copies and each one may point at a cloud alias. Keeping
+    // the first match preserves Array.find semantics while avoiding a full scan
+    // of the available rows and chat history for every copy.
+    const availableById = new Map(), availableVisibleById = new Map();
+    for (const row of available) {
+      if (!availableById.has(row.id)) availableById.set(row.id, row);
+      if (!hiddenRow(row) && !availableVisibleById.has(row.id)) availableVisibleById.set(row.id, row);
+    }
+    const remoteByIdOrAlias = new Map();
+    for (const row of ctx.chatItems) {
+      if (!row.cloud || row.archived || row.deleted || hiddenRow(row)) continue;
+      if (!remoteByIdOrAlias.has(row.id)) remoteByIdOrAlias.set(row.id, row);
+      for (const alias of Array.isArray(row.historyAliasIds) ? row.historyAliasIds : []) {
+        if (!remoteByIdOrAlias.has(alias)) remoteByIdOrAlias.set(alias, row);
+      }
+    }
     const native = new Map(available.filter(row => !hiddenRow(row) && localVisible(row))
       .map(row => [canonicalLocalId(row.id), row]));
     const representatives = new Map(native), replacedNative = new Set();
@@ -1231,11 +1248,10 @@ function _syncChatList(target, items, isPinned, pool, emptyText) {
     for (const copy of localRows) {
       const source = copy.displayCloudSourceId;
       if (!source || !localVisible(copy) || hiddenRow(copy)) continue;
-      const cached = available.find(row => row.id === copy.id);
+      const cached = availableById.get(copy.id);
       if (!cached) continue;
-      const remote = ctx.chatItems.find(row => row.cloud && !row.archived && !row.deleted && !hiddenRow(row) &&
-        (row.id === source || row.historyAliasIds?.includes(source)));
-      const original = available.find(row => row.id === (remote?.id || source) && !hiddenRow(row));
+      const remote = remoteByIdOrAlias.get(source);
+      const original = availableVisibleById.get(remote?.id || source);
       const slot = original && (!placed.has(copy.id) || placed.has(original.id)) ? original : cached;
       if (!cloudCacheKeys.has(source)) cloudCacheKeys.set(source, remote ? ctx._chatUiKey(remote) : 'chat:' + source);
       // Keep storage, selection targets and lifecycle IDs intact. Only the
