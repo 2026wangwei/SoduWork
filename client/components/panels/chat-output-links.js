@@ -1057,15 +1057,18 @@
     !file?.matePlugin && basename(file?.relative || file?.name || file?.path).toLowerCase() === 'soduwork-plugin-draft.json');
   // One install entry per plugin; revisions belong to their own turn's final reply.
   const pluginIdentityOf = file => String(file && file.pluginIdentity || '') || key(file);
+  const installedDraft = file => file.pluginInstalled === true && !file.skillPackage &&
+    file.pluginValidation?.state === 'ready' && file.pluginInstallable !== false;
   function supersededDraftCard(node, files) {
     if (!node.classList || !node.classList.contains('nplugin-draft')) return false;
     const identity = node.getAttribute('data-plugin-draft-identity') || '';
     if (!identity) return false;
-    // A pending or rejected card has no install button, but still has its file key.
+    // Installed and unverified cards retain their file key without an install action.
     const cardKey = node.getAttribute('data-install-plugin-draft') || node.querySelector('[data-install-plugin-draft]')?.dataset.installPluginDraft ||
       node.dataset?.chatNode?.slice('plugin-draft:'.length) || '';
     const candidates = asFiles(files).filter(file => isPluginDraft(file) && !file.pluginSuperseded && pluginIdentityOf(file) === identity);
-    return candidates.length > 0 && !candidates.some(file => key(file) === cardKey);
+    const installed = node.dataset?.pluginInstalled === 'true';
+    return candidates.length > 0 && !candidates.some(file => key(file) === cardKey && installedDraft(file) === installed);
   }
   function failedPluginDrafts(root, files, ref, snapshot) {
     const failure = snapshot.execution?.turnQueue?.failure;
@@ -1103,11 +1106,13 @@
       const validation = file.pluginValidation || { state: 'pending' };
       const validationKey = JSON.stringify(validation);
       const installable = validation.state === 'ready' && file.pluginInstallable !== false;
-      const sameRevision = old && (old.dataset.pluginDraftRevision || old.dataset.pluginDraftAt) === revision &&
+      const installed = installedDraft(file);
+      const reusable = old && (old.dataset.pluginInstalled === 'true') === installed;
+      const sameRevision = reusable && (old.dataset.pluginDraftRevision || old.dataset.pluginDraftAt) === revision &&
         old.dataset.pluginDraftValidation === validationKey;
       if (owned === false) continue;
       if (owned) owned.dataset.installOnly = 'true';
-      if (owned === null && old && (sameRevision || !file.pluginRevision)) {
+      if (owned === null && reusable && (sameRevision || !file.pluginRevision)) {
         const previousMessage = old.closest('.nmsg.ai');
         if (previousMessage && draftPlacement?.matchesOwner(old, previousMessage, snapshot) === false) {
           root.appendChild(old); old.dataset.pluginDraftHistorical = 'true';
@@ -1148,8 +1153,20 @@
         : validation.state === 'repairing' ? '\u6b63\u5728\u4fee\u590d\u63d2\u4ef6\u8349\u7a3f' : '\u6b63\u5728\u68c0\u67e5\u63d2\u4ef6\u8349\u7a3f';
       copy.append(label, hint);
       const install = root.ownerDocument.createElement('button'); install.type = 'button';
-      install.className = 'btn-mini primary'; install.dataset.installPluginDraft = key(file);
-      install.dataset.pluginDraftRef = ref; install.textContent = '检查并安装';
+      install.className = 'btn-mini primary';
+      if (installed) {
+        // Only actionable buttons participate in the creation dialogue's auto-open and hide logic.
+        card.dataset.pluginInstalled = 'true';
+        install.disabled = true;
+        for (const [node, text] of [[install, '已安装'], [hint, '插件已安装到本机。']]) {
+          node.setAttribute('data-i18n', text);
+          node.setAttribute('data-i18n-source', text);
+          node.textContent = global.SoduWorkI18n?.translateText?.(text) || text;
+        }
+      } else {
+        install.dataset.installPluginDraft = key(file);
+        install.dataset.pluginDraftRef = ref; install.textContent = '检查并安装';
+      }
       const error = root.ownerDocument.createElement('p'); error.className = 'nplugin-draft-error'; error.setAttribute('role', 'alert'); error.hidden = true;
       if (validation.diagnostic) {
         const issue = validation.diagnostic;

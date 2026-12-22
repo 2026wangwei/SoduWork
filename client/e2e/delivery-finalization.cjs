@@ -258,6 +258,11 @@ if (typeof electron === 'string') {
     assert.deepEqual(await js('packageCounts()'), [1, 1, 0]);
     assert.deepEqual(await js('render();packageCounts()'), [1, 1, 0]);
     report.cases.push('A nested app keeps one install action through two checks and a history switch without a duplicate package');
+    await js(`ctx._outs=[{...manifest,pluginInstalled:true},page,backup(page),backup(manifest)];render();`);
+    assert.deepEqual(await js('packageCounts()'), [1, 0, 0]);
+    assert.deepEqual(await js('render();packageCounts()'), [1, 0, 0]);
+    assert.equal(await js('nchatList.querySelector(".nplugin-draft button:disabled")?.textContent'), '已安装');
+    report.cases.push('An installed app keeps its disabled card without duplicating archived resources in deliveries');
     await js(`renderer.reset();nchatList.innerHTML='';ctx._ref='delayed-calendar';
       ctx._snap={...savedCalendar,messages:savedCalendar.messages.slice(0,2)};
       ctx._outs=[{...page,changedInTurn:true,pluginRelativePath:undefined}];render();`);

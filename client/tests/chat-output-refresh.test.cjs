@@ -20,6 +20,58 @@ function fixture(outputs) {
     for (let i = 0; i < 20; i++) await Promise.resolve();
   } };
 }
+test('installed draft cards follow the local catalog across switching, reopening and removal', async () => {
+  const checksum = 'a'.repeat(64);
+  const file = { artifactId: 'draft', pluginDraft: true, pluginIdentity: 'key:example',
+    pluginValidation: { state: 'ready', checksum } };
+  const f = fixture(() => ({ ok: true, files: f.ctx._ref === 'a' ? [file] : [] }));
+  let items = [], reads = 0;
+  f.ctx.global.ChatPluginDraftPlacement = require('../components/panels/chat-plugin-draft-placement');
+  f.ctx.global.soduWorkAPI = { personalPlugins: { list: async options => {
+    reads++;
+    assert.deepEqual(options, { includeDisabled: true, versionChecksumsOnly: true });
+    return { ok: true, items };
+  } } };
+  await f.ctx._pullOuts();
+  assert.equal(f.ctx._outs[0].pluginInstalled, false);
+  items = [{ checksum }];
+  await f.events.get('soduwork:plugins-changed')({ detail: { pluginId: 'local:example' } });
+  assert.equal(f.ctx._outs[0].pluginInstalled, true);
+  assert.equal(f.requests.length, 1, 'install does not rescan the workspace');
+  for (const ref of ['b', 'a']) {
+    f.ctx._ref = ref;
+    f.ctx._viewEpoch++;
+    await f.ctx._pullOuts();
+  }
+  assert.equal(reads, 3, 'the unrelated conversation does not query the catalog');
+  assert.equal(f.ctx._outs[0].pluginInstalled, true);
+  items = [];
+  await f.events.get('soduwork:plugins-changed')({ detail: { removed: true } });
+  assert.equal(f.ctx._outs[0].pluginInstalled, false);
+  assert.equal(file.pluginInstalled, undefined, 'the trusted output inventory stays unchanged');
+});
+
+test('plugin changes during the first read are rechecked and late results cannot update a different chat', async () => {
+  const checksum = 'b'.repeat(64);
+  const file = { pluginDraft: true, pluginValidation: { state: 'ready', checksum } };
+  const f = fixture(() => ({ ok: true, files: [file] }));
+  let calls = 0;
+  f.ctx.global.ChatPluginDraftPlacement = require('../components/panels/chat-plugin-draft-placement');
+  f.ctx.global.soduWorkAPI = { personalPlugins: { list: async () => {
+    if (++calls === 1) {
+      await f.events.get('soduwork:plugins-changed')({ detail: {} });
+      return { ok: true, items: [] };
+    }
+    if (calls === 3) { f.ctx._ref = 'other'; return { ok: true, items: [] }; }
+    return { ok: true, items: [{ checksum }] };
+  } } };
+  await f.ctx._pullOuts();
+  assert.equal(f.ctx._outs[0].pluginInstalled, true);
+  await f.ctx._pullOuts();
+  assert.equal(calls, 3);
+  assert.equal(f.paints(), 1);
+});
+
 test('opening a local conversation scans once, including an empty successful index', async () => {
   for (const files of [[], [{ name: 'result.html' }]]) {
     const f = fixture(() => ({ ok: true, files }));
