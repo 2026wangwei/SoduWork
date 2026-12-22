@@ -283,6 +283,8 @@ Under **Desktop companion → Desk Planets**, choose SoduWork, Colorful box, Min
 
 Under **Desktop companion → Pixel Squad**, select a character and preview its work, rest or celebration animation. The four pixel characters use the same nearby gaze, click and nap preferences as the 3D companions. With reduced motion enabled, they show a still pose for the current state. To regenerate the original pixel artwork, run `node scripts/companion-pixel/render.cjs` from `client/`.
 
+Pudding Tabby replaces the red panda under **Desktop companion → Pet Agency**. If you had the red panda selected, you’ll see Pudding Tabby automatically and keep your interaction settings.
+
 A visible speech bubble follows the pet within the primary display's work area. The overlay stays above ordinary workspaces without taking focus. The pet body, visible ring controls, and the shortcut dock's grip and navigation buttons remain interactive. Transparent gaps, passive bubbles and drawing padding pass input through to the workspace.
 
 Colleague message delivery/read receipts retain the original attachment list for the sender. Opening an attachment resolves its current authorized metadata for the signed-in sender or recipient. Supported text, bitmap and PDF files sent with a generic binary content type use the existing restricted native preview; text remains literal, and executable formats are not added to the system-open allowlist. Receiving or opening a file does not automatically save it to the library.

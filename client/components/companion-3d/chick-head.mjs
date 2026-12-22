@@ -1,4 +1,4 @@
-import { group, kit, round } from './chick-shapes.mjs'
+import { group, kit } from './chick-shapes.mjs'
 import { profile } from './tianqing/Surface.mjs'
 
 const { PI, cos, sin, max } = Math
@@ -53,20 +53,21 @@ export function chickHead(parent, shapes) {
     [65,249,207,0,0.78], [-15,273,222,2,1], [-90,278,220,6,1],
     [-157,252,200,6,1], [-204,184,153,4,0.91], [-227,86,76,0,0.75], [-233,1,1,0,0.65]
   ]
-  form(head, down, contour, { power: 0.89, steps: 28, segments: 42 })
+  // Tint the down itself so the blush follows the cheek in profile.
+  const face = form(head, down, contour, { power: 0.89, steps: 32, segments: 52 })
+  const { position, color } = face.geometry.attributes
+  for (let i = 0; i < position.count; i++) {
+    if (position.getZ(i) <= 0) continue
+    const u = (Math.abs(position.getX(i)) - 182) / 51
+    const v = (position.getY(i) + 102) / 29
+    const blush = Math.exp(-(u*u + v*v))
+    const shade = color.getX(i)
+    color.setXYZ(i, shade, shade * (1 - .59 * blush), shade * (1 + .54 * blush))
+  }
   const crest = feathers(head, shapes)
   headband(head, shapes)
   const eyes = []
   for (const side of [-1, 1]) {
-    // Wrap the blush around the cheek so its edge stays flush in profile.
-    shapes.loft(head, 0xff8b56, 8, 14, t => {
-      const [y, w, d, z] = profile(contour, 0.574 - 0.04*cos(t*PI))
-      return a => {
-        const angle = side * 0.69 + 0.23*sin(t*PI)*sin(a)
-        const gap = 2 + (1 + cos(a))*2*sin(t*PI)
-        return [(w + gap)*round(sin(angle), 0.89), y, z + (d + gap)*round(cos(angle), 0.89)]
-      }
-    })
     const socket = group(head, side * 104, -37, 206)
     socket.rotation.y = side * 0.26
     const brow = oval(socket, 0xa0511a, 0, 73, -3, 24, 7.5, 10)

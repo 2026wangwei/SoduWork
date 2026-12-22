@@ -12,7 +12,7 @@
     '薄荷邮盒': 'Mint Mailbox', '月光宝盒': 'Moonlight Box',
     '像素小队': 'Pixel Squad', '橘子邮差': 'Tangerine Postie', '薄荷极客': 'Mint Coder',
     '星屏小瓦': 'Starbot Watt', '团尾小狐': 'Fluffy Fox',
-    '背包海獭': 'Backpack otter', '围巾小熊猫': 'Red panda in a scarf',
+    '背包海獭': 'Backpack otter', '布丁橘猫': 'Pudding Tabby',
     '灌篮仔': 'Dunk Buddy', '加班仓鼠': 'Overtime hamster',
     '天青': 'Tianqing', '曜川': 'Yaochuan',
     '银蓝少年': 'Silver-blue boy', '银蓝少女': 'Silver-blue girl',

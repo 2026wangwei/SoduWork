@@ -216,7 +216,8 @@ test('the bundled roster contains four choices in each of the four companion row
     assert.ok(clip.includes('ANIM') && clip.indexOf('ANMF') !== clip.lastIndexOf('ANMF'), item.id);
   }
   assert.equal(context.CompanionRegistry.current({ petStyleId: 'basketball-chick' }).name, '灌篮仔');
-  for (const [id, name, size] of [['basketball-chick', '灌篮仔', '136 × 152 px'], ['yaochuan', '曜川', '96 × 152 px']]) {
+  for (const [id, name, size] of [['red-panda', '布丁橘猫', '136 × 152 px'],
+    ['basketball-chick', '灌篮仔', '136 × 152 px'], ['yaochuan', '曜川', '96 × 152 px']]) {
     const item = context.CompanionRegistry.get(id);
     assert.equal(item.renderer, 'three');
     assert.equal(item.capabilities.gaze, 'eyes');
@@ -225,7 +226,7 @@ test('the bundled roster contains four choices in each of the four companion row
     assert.equal(f.elements['.companion-size'].textContent, size);
     assert.deepEqual(f.active().filter(instance => !instance.thumbnail).map(instance => instance.id), [id]);
   }
-  assert.deepEqual(f.writes, ['basketball-chick', 'yaochuan']);
+  assert.deepEqual(f.writes, ['red-panda', 'basketball-chick', 'yaochuan']);
 });
 
 test('pixel characters preview every state and use their own nap sequence without changing visibility', () => {

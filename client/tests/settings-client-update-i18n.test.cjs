@@ -190,7 +190,7 @@ test('desktop companion navigation, badges and new artwork localize in the insta
     assert.equal(i18n.translateText('薄荷邮盒'), {'en-US':'Mint Mailbox', 'ja-JP':'ミントポスト', 'ko-KR':'민트 우체통'}[locale]);
     assert.equal(i18n.translateText('月光宝盒'), {'en-US':'Moonlight Box', 'ja-JP':'月光の宝箱', 'ko-KR':'달빛 보물함'}[locale]);
     assert.equal(i18n.translateText('背包海獭'), {'en-US':'Backpack otter', 'ja-JP':'リュックのラッコ', 'ko-KR':'배낭 멘 해달'}[locale]);
-    assert.equal(i18n.translateText('围巾小熊猫'), {'en-US':'Red panda in a scarf', 'ja-JP':'マフラーのレッサーパンダ', 'ko-KR':'목도리 레서판다'}[locale]);
+    assert.equal(i18n.translateText('布丁橘猫'), {'en-US':'Pudding Tabby', 'ja-JP':'茶トラのプリン', 'ko-KR':'치즈냥이 푸딩'}[locale]);
     assert.equal(i18n.translateText('灌篮仔'), {'en-US':'Dunk Buddy', 'ja-JP':'ダンクくん', 'ko-KR':'꼬마 덩커'}[locale]);
     assert.equal(i18n.translateText('加班仓鼠'), {'en-US':'Overtime hamster', 'ja-JP':'残業ハムスター', 'ko-KR':'야근 햄스터'}[locale]);
     assert.equal(i18n.translateText('天青'), {'en-US':'Tianqing', 'ja-JP':'天青', 'ko-KR':'톈칭'}[locale]);

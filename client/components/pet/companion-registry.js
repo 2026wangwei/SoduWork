@@ -33,7 +33,8 @@
   // selection and the active overlay ever allocate WebGL contexts.
   for (const [id, name, group, width] of [
     ['soduwork-signature', '背包海獭', 'animal', 144],
-    ['red-panda', '围巾小熊猫', 'animal', 136],
+    // Keep the original ID so saved and synced selections follow Pudding Tabby.
+    ['red-panda', '布丁橘猫', 'animal', 136],
     ['basketball-chick', '灌篮仔', 'animal', 136],
     ['office-hamster', '加班仓鼠', 'animal', 144],
     ['tianqing', '天青', 'assistant', 96],
