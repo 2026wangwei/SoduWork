@@ -51,3 +51,31 @@ test('media declaration accepts the app sidebar quote-escaped JSON without relax
   assert.equal(media.declaration('{\\"type\\":\\"video\\",\\"items\\":[{\\"url\\":\\"javascript:alert(1)\\"}]}'), null);
   assert.equal(media.declaration('{\\"type\\":'), null);
 });
+test('output media retries a transient preview failure without rebuilding the card', async () => {
+  let calls = 0;
+  const listeners = new Map();
+  const mediaNode = {
+    tagName: 'IMG', src: '',
+    addEventListener(type, listener) { listeners.set(type, listener); },
+    removeAttribute(name) { if (name === 'src') this.src = ''; },
+  };
+  const figure = {
+    isConnected: true, dataset: {},
+    querySelector(selector) {
+      if (selector === 'img,video') return mediaNode;
+      if (selector === '.nmedia-status') return status;
+      if (selector === '.nmedia-retry') return retry;
+      return null;
+    },
+  };
+  const status = { textContent: '', setAttribute() {}, removeAttribute() {} }, retry = { hidden: true, onclick: null };
+  media.load(figure, async () => ++calls === 1 ? '' : 'data:image/png;base64,AA==', {
+    autoRetry: 1, retryDelay: [0],
+  });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(calls, 2);
+  assert.equal(figure.dataset.mediaState, 'loading');
+  listeners.get('load')();
+  assert.equal(figure.dataset.mediaState, 'ready');
+  assert.equal(retry.hidden, true);
+});

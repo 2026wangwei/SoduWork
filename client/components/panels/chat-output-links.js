@@ -1602,7 +1602,7 @@
           if (!current()) return '';
           const reply = await readPreview(file, options.api, options.ref, 'image', current, pendingLists);
           return current() ? imageUrl(reply) : '';
-        }) : '');
+        }) : '', { autoRetry: 2, retryDelay: [500, 1800] });
       });
       return;
     }

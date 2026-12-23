@@ -179,10 +179,13 @@
       document.addEventListener('visibilitychange', sweep);
     }
   }
-  function load(figure, source) {
+  function load(figure, source, options = {}) {
     const media = figure.querySelector('img,video');
     if (!media || bindings.has(media)) return;
-    const state = { visible: !global.IntersectionObserver }; bindings.set(media, state);
+    const autoRetryLimit = Math.max(0, Number(options.autoRetry) || 0);
+    const retryDelay = Array.isArray(options.retryDelay) ? options.retryDelay : [500, 1800];
+    const state = { visible: !global.IntersectionObserver, autoRetries: 0, retryTimer: null, retry: null };
+    bindings.set(media, state);
     const status = figure.querySelector('.nmedia-status'), retry = figure.querySelector('.nmedia-retry');
     const failed = () => {
       if (!figure.isConnected) return;
@@ -191,9 +194,18 @@
       status.removeAttribute('aria-label');
       status.textContent = tr('媒体加载失败') + (address ? ' · ' + new URL(address).host : '');
       retry.hidden = false;
+      if (state.autoRetries < autoRetryLimit) {
+        clearTimeout(state.retryTimer);
+        const delay = Math.max(0, Number(retryDelay[state.autoRetries] ?? retryDelay.at(-1) ?? 0) || 0);
+        state.retryTimer = setTimeout(() => {
+          state.retryTimer = null;
+          if (figure.isConnected && figure.dataset.mediaState === 'error') state.retry(true);
+        }, delay);
+      }
     };
     const ready = () => {
       if (!figure.isConnected) return;
+      clearTimeout(state.retryTimer); state.retryTimer = null; state.autoRetries = 0;
       figure.dataset.mediaState = 'ready'; status.textContent = ''; retry.hidden = true;
       status.removeAttribute('aria-label');
       if (media.tagName === 'VIDEO') play(media);
@@ -203,11 +215,6 @@
       if (document.hidden || !state.visible || !media.isConnected) media.pause();
     });
     media.addEventListener('error', failed);
-    retry.onclick = event => {
-      event.preventDefault(); event.stopPropagation();
-      if (figure.dataset.mediaState === 'paused') { figure.dataset.mediaState = 'ready'; retry.hidden = true; play(media); }
-      else { media.removeAttribute('src'); assign(); }
-    };
     const assign = () => {
       figure.dataset.mediaState = 'loading'; status.textContent = ''; retry.hidden = true;
       if (media.tagName === 'IMG') status.setAttribute('aria-label', tr('正在读取图片…'));
@@ -217,6 +224,22 @@
         media.src = src;
         if (media.tagName === 'VIDEO') { media.load(); play(media); }
       }).catch(failed);
+    };
+    state.retry = automatic => {
+      clearTimeout(state.retryTimer); state.retryTimer = null;
+      if (automatic) {
+        if (state.autoRetries >= autoRetryLimit) return false;
+        state.autoRetries++;
+      } else state.autoRetries = 0;
+      if (figure.dataset.mediaState === 'paused' && !automatic) {
+        figure.dataset.mediaState = 'ready'; retry.hidden = true; play(media);
+      } else {
+        media.removeAttribute('src'); assign();
+      }
+      return true;
+    };
+    retry.onclick = event => {
+      event.preventDefault(); event.stopPropagation(); state.retry(false);
     };
     if (media.tagName === 'VIDEO') track(media);
     assign();
