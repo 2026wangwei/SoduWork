@@ -169,6 +169,7 @@
     const api = global.SoduWorkAPI, bridge = global.soduWorkAPI;
     const session = bridge?.conversationSession || bridge?.piSession;
     const owner = api.taskStorageKey('ops');
+    const reviewSkill = global.SoduWorkCapabilities?.reviewSkillDraft;
     let disposed = false, step = 0;
     const current = () => !disposed && flow.current() && owner === api.taskStorageKey('ops');
     flow.onDispose(() => { disposed = true; });
@@ -184,12 +185,14 @@
         await action(value);
       };
       const actions = choices.map(choice => ({ ...choice, run: once(choice.run) }));
-      const openReview = review && (cancel => global.SoduWorkCapabilities.reviewPluginDraft(review,
-        useNow => flow.choose(actions[useNow ? 1 : 0]), cancel));
+      const openReview = review && (cancel => skill
+        ? reviewSkill(review, () => flow.choose(actions[0]), cancel)
+        : global.SoduWorkCapabilities.reviewPluginDraft(review, useNow => flow.choose(actions[useNow ? 1 : 0]), cancel));
       flow.ask(title, detail, actions, onText && once(onText), undefined, openReview);
     }
-    function ask(title, detail, id, action, run, aliases = []) {
-      prompt(title, detail, [{ id, label: action, primary: true, aliases: aliases.flatMap(value => [value, t(value)]), run }]);
+    function ask(title, detail, id, action, run, aliases = [], review) {
+      prompt(title, detail, [{ id, label: action, primary: true, aliases: aliases.flatMap(value => [value, t(value)]), run }],
+        null, review);
     }
     function retry() {
       if (current()) ask('没有完成安装核对。', '请重新检查当前版本和安装状态。', 'retry', '重新检查', begin);
@@ -211,7 +214,7 @@
         if (skill) {
           ask('将完整技能包提交到当前 Hub 预检？',
             join([label(packet.name), t('包含全部文件和脚本。预检不会安装、运行或共享技能。')]),
-            'preflight', '提交 Hub 预检', () => check(packet), ['同意预检']);
+            'preflight', '提交 Hub 预检', () => check(packet), ['同意预检'], reviewSkill && { name: label(packet.name) });
         } else await check(packet);
       } catch { retry(); }
     }
@@ -245,10 +248,25 @@
         if (current()) review({ packet, file, preview, state }, status);
       } catch { retry(); }
     }
+    async function confirmInstalled(candidate) {
+      if (!current()) return;
+      // A read-only review can outlive the installed version on another device.
+      flow.busy('正在检查安装状态…');
+      try {
+        const latest = await candidate.state();
+        if (!current()) return;
+        if (latest.installed) return flow.finish(latest.installed, '');
+        flow.finish('安装状态已变化，请再次确认。', '', false);
+      } catch { retry(); }
+    }
     function review(candidate, status, changed = false) {
+      const modalSkill = skill && reviewSkill && { file: candidate.file, preview: candidate.preview, current };
       if (status.blocked || status.installed) {
-        flow.finish(status.blocked || status.installed, status.disabled ? '已安装（未启用）' : '', !!status.installed);
-        return;
+        const caption = status.blocked || status.installed;
+        if (!modalSkill) return flow.finish(caption, status.disabled ? '已安装（未启用）' : '', !!status.installed);
+        return flow.ask(caption, '', [], null, undefined, cancel =>
+          reviewSkill({ ...modalSkill, label: caption, warning: caption }, null,
+            status.installed ? () => confirmInstalled(candidate) : cancel));
       }
       const replace = !!status.previous;
       const warning = join([changed && t('安装状态已变化，请再次确认。'),
@@ -256,8 +274,12 @@
         replace && (t('将替换当前版本') + ' ' + status.previous),
         status.disabled && t('当前已停用，替换后将启用。')]);
       const alias = replace ? '确认替换并启用' : '确认安装';
-      if (skill) return ask('确认安装并启用此技能？', join([skillSummary(candidate.preview), warning]),
-        replace ? 'replace' : 'install', replace ? '替换并启用' : '安装并启用', () => commit(candidate, status), [alias]);
+      if (skill) {
+        const action = replace ? '替换并启用' : '安装并启用';
+        return ask('确认安装并启用此技能？', join([skillSummary(candidate.preview), warning]),
+          replace ? 'replace' : 'install', action, () => commit(candidate, status), [alias],
+          modalSkill && { ...modalSkill, label: action, warning });
+      }
       const { preview } = candidate, { manifest } = preview;
       const access = pluginAccess(preview);
       const detail = join([label(manifest.name), label(manifest.key), 'v' + label(manifest.version), access, warning]);

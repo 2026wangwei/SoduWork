@@ -1085,6 +1085,7 @@
   window.openConversationConnectorDraft = (ref, target, button) =>
     window.SoduWorkMcpManagement.openConversationDraft(ref, target, button, editorContext());
   window.SoduWorkCapabilities = {
+    reviewSkillDraft: (review, choose, cancel) => capabilityEditors().reviewSkillDraft(review, choose, cancel),
     reviewPluginDraft(review, choose, cancel) {
       // Use the local import UI only. The conversation owns revalidation and the write.
       const layer = window.SoduWorkCapabilityPlugins.openLocalReview(review.preview, pluginContext(), review);

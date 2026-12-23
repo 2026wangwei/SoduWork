@@ -48,6 +48,24 @@ test('skill upload cannot retry original file with an account changed during aut
  h.bridge.deviceAuthBootstrap=async()=>({ok:true,stored:true,clientId:'device-1',user:{id:'bob'},session:'session-bob',expiresIn:1800});
  await assert.rejects(h.api.preflightMySkill(file()),stale);assert.equal(h.calls.length,1);
 });
+test('closing a skill preview stops deferred uploads and authentication retries in the same account', async () => {
+  for (const retry of [false, true]) {
+    const h = harness(), auth = deferred(), waiting = deferred();
+    await h.signIn('alice');
+    let current = true;
+    if (!retry) h.advanceClock(31 * 60 * 1000);
+    h.fetch = async () => new Response('{"detail":"expired"}', { status: 401 });
+    h.bridge.deviceAuthBootstrap = () => { waiting.resolve(); return auth.promise; };
+    const archive = new File(['skill'], 'weekly.skill');
+    const pending = h.api.previewSkillContent(archive, 'SKILL.md', 0, () => current);
+    await waiting.promise;
+    assert.equal(h.calls.length, Number(retry));
+    current = false;
+    auth.resolve({ ok: true, stored: true, clientId: 'device-1', user: { id: 'alice' }, session: 'renewed', expiresIn: 1800 });
+    await assert.rejects(pending, stale);
+    assert.equal(h.calls.length, Number(retry));
+  }
+});
 test('unchanged skill upload may refresh authentication and retries exact original bytes',async()=>{
  const h=harness();await h.signIn('alice');
  h.fetch=async()=>h.calls.length===1?new Response('{"detail":"expired"}',{status:401}):new Response('{"ok":true}');

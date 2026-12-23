@@ -113,13 +113,14 @@
     input.click();
   }
 
-  function openImportPreview(file, preview, receipt) {
+  function openImportView(file, preview, ownsView = () => true) {
     // Individual checks also carry advisory script warnings; the Hub's result is authoritative.
     if (preview?.ok !== true) throw Error('技能包预检没有通过');
     const scope = SoduWorkAPI.taskStorageKey?.('ops');
-    const isCurrent = () => scope === SoduWorkAPI.taskStorageKey?.('ops');
-    const skill = (preview && preview.skill) || {};
-    const checks = (preview && preview.checks) || [];
+    const isCurrent = () => ownsView() && scope === SoduWorkAPI.taskStorageKey?.('ops');
+    const skill = preview.skill || {};
+    const checks = preview.checks || [];
+    const hasScripts = skill.hasScripts || checks.some(check => check.key === 'scripts' && check.ok === false);
     const layer = openModal(
       '安装技能',
       '保存到当前账号的个人技能库并启用，可在「技能」页管理。',
@@ -132,7 +133,7 @@
       }).join('') + '</div>' +
       '<p class="cap-notice" id="capImportState" role="status"></p>' +
       packageMarkup(preview.files || []) +
-      (skill.hasScripts ? '<div class="cap-notice">' + ICON.warn +
+      (hasScripts ? '<div class="cap-notice">' + ICON.warn +
         '<span>这个 Skill 包含脚本。脚本不会在导入时执行，只会在任务获得相应权限并被 AI 选择后运行。</span></div>' : ''),
       '<button class="btn-mini" id="capModalCancel">取消</button><span class="push"></span>' +
       '<button class="btn-mini primary" id="capImportDo" disabled>正在检查安装状态…</button>'
@@ -141,11 +142,39 @@
     layer._skillView = marker;
     layer.querySelector('#capModalCancel').addEventListener('click', closeModal);
     layer.querySelector('.cap-modal').classList.add('cap-skill-detail-modal');
-    bindPackage(layer, preview.files || [], (path, offset) => SoduWorkAPI.previewSkillContent(file, path, offset),
-      undefined, () => isCurrent() && !layer.hidden && layer._skillView === marker);
+    const active = () => isCurrent() && !layer.hidden && layer._skillView === marker;
+    bindPackage(layer, preview.files || [], (path, offset) => SoduWorkAPI.previewSkillContent(file, path, offset, active),
+      undefined, active);
+    return { layer, marker, skill, active, isCurrent };
+  }
+
+  // The conversation owns consent, revalidation and the single installation attempt.
+  function reviewSkillDraft(review, choose, cancel) {
+    const layer = review.preview
+      ? openImportView(review.file, review.preview, review.current).layer
+      : global.SoduWorkPluginMakerUtils.openSkillPreflight(review.name, ctx);
+    const marker = layer._skillView ||= {};
+    const button = layer.querySelector(review.preview ? '#capImportDo' : '#capSkillPreflight');
+    if (review.preview) {
+      layer.querySelector('#capImportState').textContent = review.warning;
+      button.textContent = review.label;
+      button.disabled = !choose;
+    }
+    function release() {
+      if (layer._skillView !== marker) return false;
+      layer._skillView = null;
+      button.onclick = null;
+      return true;
+    }
+    marker.cancel = () => { if (release()) cancel(); };
+    if (choose) button.onclick = choose;
+    return () => { if (release()) closeModal(); };
+  }
+
+  function openImportPreview(file, preview, receipt) {
+    const { layer, marker, skill, active, isCurrent } = openImportView(file, preview);
     const button = layer.querySelector('#capImportDo');
     const stateNote = layer.querySelector('#capImportState');
-    const active = () => isCurrent() && !layer.hidden && layer._skillView === marker;
     let state = null;
     function showState(next) {
       state = next;
@@ -546,7 +575,7 @@
     return global.SoduWorkConnectorEditor.open(ctx, initial, template, options);
   }
 
-    return { openCreateSkill, chooseSkillPackage, openImportPreview, openSkillDetails, skillCard, openMcpEditor, openDeleteSkill, openDeleteMcp, openUninstallPlatform };
+    return { openCreateSkill, chooseSkillPackage, openImportPreview, reviewSkillDraft, openSkillDetails, skillCard, openMcpEditor, openDeleteSkill, openDeleteMcp, openUninstallPlatform };
   }
 
   global.SoduWorkCapabilityEditors = { create };

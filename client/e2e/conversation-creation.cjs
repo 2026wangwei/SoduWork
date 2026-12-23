@@ -301,7 +301,9 @@ if (typeof electron === 'string') {
     window.soduWorkAPI.personalPlugins.connectionDraft = async (id, checksum, name) =>
       id === installed.pluginId && checksum === installed.checksum && name === 'Orders'
         ? { ok: true, name, text: orders.text } : { ok: false };
-    const skill = { name: 'weekly-summary', checksum: 'c'.repeat(64), hasScripts: true, fileCount: 2 };
+    const skillFiles = { 'SKILL.md': '# Weekly summary\nSummarize the completed work.', 'scripts/summary.py': '# Example script' };
+    const skill = { name: 'weekly-summary', checksum: 'c'.repeat(64),
+      fileCount: Object.keys(skillFiles).length, unpackedBytes: Object.values(skillFiles).join('').length };
     api.onEvent = listener => { listeners.add(listener); return () => listeners.delete(listener); };
     window.connectorWait = {
       answers: [],
@@ -389,13 +391,21 @@ if (typeof electron === 'string') {
         return { ok: true, plugin: structuredClone(installed) };
       },
       async preflightMySkill(file) {
-        await assertSkill(file);
         operations.push('skill-upload');
-        return { ok: true, skill, checks: [{ key: 'scripts', ok: false }] };
+        await assertSkill(file);
+        return { ok: true, skill, checks: [{ key: 'scripts', ok: false, label: '包含脚本' }],
+          files: Object.keys(skillFiles).map(path => ({ path, kind: 'text' })) };
+      },
+      async previewSkillContent(file, path, offset) {
+        operations.push('skill-preview');
+        await assertSkill(file);
+        const text = skillFiles[path];
+        if (!text || offset !== 0) throw Error('Wrong skill preview');
+        return { kind: 'text', text, totalCharacters: text.length, nextOffset: null };
       },
       async importMySkill(file) {
-        await assertSkill(file);
         operations.push('skill-install');
+        await assertSkill(file);
         return { ok: true, skill, enabled: true };
       },
     });
@@ -727,21 +737,40 @@ if (typeof electron === 'string') {
     await capture(kind + '-ready');
     await click(review);
     if (skill) {
-      await until(dialog + '?.innerText.includes("完整技能包")');
+      await until('document.getElementById("capSkillPreflight")?.checkVisibility()');
+      assert.match(await js('document.getElementById("capModalTitle").innerText'), /完整技能包/);
       assert.deepEqual(await calls(), ['skill-read'], 'upload needs consent');
-      await click(choice('preflight'));
+      await capture('skill-preflight');
+      await click('#capModalCancel');
+      await until('document.getElementById("capModalLayer").hidden && document.querySelector("' + review + '")?.checkVisibility()');
+      assert.deepEqual(await calls(), ['skill-read'], 'cancelling does not upload or install');
+      await click(review);
+      await until('document.getElementById("capSkillPreflight")?.checkVisibility()');
+      assert.deepEqual(await calls(), ['skill-read', 'skill-read']);
+      await click('#capSkillPreflight');
+      await until('document.querySelector(".cap-skill-detail-modal #capImportDo:enabled")?.checkVisibility()');
+      assert.equal(await js('document.getElementById("capModalTitle").innerText'), '安装技能');
+      assert.equal(await js('document.getElementById("capImportDo").innerText'), '安装并启用');
+      assert.match(await js('document.querySelector("#capModalBody .cap-import-card code").innerText'), /SHA-256 c{20}/);
+      assert.match(await js('document.getElementById("capModalBody").innerText'), /包含脚本.*不会在导入时执行/);
+      assert.deepEqual(await js('Array.from(document.querySelectorAll(".cap-package-tree [data-package-file]"), el => el.dataset.packageFile)'),
+        ['SKILL.md', 'scripts/summary.py']);
+      await until('document.querySelector(".cap-package-content pre")?.checkVisibility()');
+      assert.equal(await js('document.querySelector(".cap-package-content pre").textContent'), '# Weekly summary\nSummarize the completed work.');
+    } else {
+      await until('document.querySelector("#capLocalOnly")?.checkVisibility()');
+      assert.match(await js('document.getElementById("capModalBody").innerText'), /网络访问/);
     }
-    if (skill) await until(dialog + '?.querySelector("[data-creation-choice=install]")?.checkVisibility()');
-    else await until('document.querySelector("#capLocalOnly")?.checkVisibility()');
     assert.equal(await js('document.querySelector("' + card + '")?.checkVisibility()'), false);
-    if (skill) assert.match(await js(dialog + '.innerText'), /包含脚本/);
-    else assert.match(await js('document.getElementById("capModalBody").innerText'), /网络访问/);
-    const preview = skill ? ['skill-read', 'skill-read', 'skill-upload'] : ['plugin-read', 'plugin-preview'];
+    const preview = skill ? ['skill-read', 'skill-read', 'skill-read', 'skill-upload', 'skill-preview'] : ['plugin-read', 'plugin-preview'];
     assert.deepEqual(await calls(), preview);
     await capture(kind + '-review');
     if (skill) {
-      await type('#nchatInput', '安装并启用');
-      await click('#nchatSend');
+      await click('.cap-package-tree [data-package-file="scripts/summary.py"]');
+      await until('document.querySelector(".cap-package-content pre")?.textContent === "# Example script"');
+      preview.push('skill-preview');
+      assert.deepEqual(await calls(), preview, 'reading a script does not install the package');
+      await click('#capImportDo');
       await until(dialog + '?.innerText.includes("技能已安装并启用")');
     } else {
       await click('#capLocalOnly');
