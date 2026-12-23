@@ -113,6 +113,7 @@ const conversationSession = {
   revokeNewChatAccess: (opts) => ipcRenderer.invoke('pi-session-revoke-new-chat-access', opts || {}),
   bindTask: (ref, taskId, title) => ipcRenderer.invoke('pi-session-bind-task', ref, taskId, title),
   send: (ref, text, attachments, options) => ipcRenderer.invoke('pi-session-send', ref, text, attachments || [], options || {}),
+  reviewFailed: attempt => ipcRenderer.invoke('pi-session-review-failed', attempt),
   cancelQueued: (ref, id) => ipcRenderer.invoke('pi-session-queue-cancel', ref, id),
   updateQueue: (ref, id, action, value) => ipcRenderer.invoke('pi-session-queue-update', ref, id, action, value),
   selectAgent: (ref, agentId, selection) => ipcRenderer.invoke('pi-session-select-agent', ref, agentId, selection),
