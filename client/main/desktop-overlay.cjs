@@ -595,12 +595,12 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   // backgroundThrottling:false keeps document.hidden false even after a native
   // hide. Let the initial document render and report its shape before pausing it.
   let companionVisible = null;
-  function publishCompanionVisibility(win) {
+  function publishCompanionVisibility(win, rendererVisible) {
     if (!isCurrent(win) || !_rendererReady || (companionVisible === null &&
         (!_initialPaintReady || !_overlayShapeReported))) return;
     try {
       const visible = win.isVisible() && !win.isMinimized?.();
-      if (visible === companionVisible) return;
+      if (visible === companionVisible && (typeof rendererVisible !== 'boolean' || rendererVisible === visible)) return;
       const sender = win.webContents;
       if (!trustedOverlayFrame(win, sender, sender.mainFrame)) return;
       sender.send('overlay-companion-visibility', visible);
@@ -628,13 +628,15 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _overlayDragging = false;
       _setOverlayInputIgnored(true);
       if (mainWindow.isVisible()) mainWindow.hide();
-      else publishCompanionVisibility(mainWindow); // Initially hidden windows have no hide event.
+      publishCompanionVisibility(mainWindow);
       return;
     }
     if (!mainWindow.isVisible()) {
       mainWindow.showInactive();
       _setOverlayTopmost(true);
     }
+    // A non-activating show can map the overlay without a matching show event.
+    publishCompanionVisibility(mainWindow);
     setOverlayIdleInput();
   }
 
@@ -1075,9 +1077,11 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   /*
    * Update heartbeat time from the renderer's periodic IPC.
    */
-  onIpc('renderer-heartbeat', (event) => {
+  onIpc('renderer-heartbeat', (event, rendererVisible) => {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
     resetRendererHealth();
+    // Repair a missed notification or delayed native transition without waking a hidden window.
+    publishCompanionVisibility(mainWindow, rendererVisible);
     if (_documentLoadDeadline !== null && !_emergencyMode) {
       // Only a loading document gets more time. Heartbeats cannot move its final deadline.
       const remaining = _documentLoadDeadline - now();

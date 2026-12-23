@@ -75,7 +75,7 @@
   // Send a heartbeat immediately, then every two seconds.
   window.soduWorkAPI.sendHeartbeat();
   setInterval(function(){
-    try{window.soduWorkAPI.sendHeartbeat();}catch(e){}
+    try{window.soduWorkAPI.sendHeartbeat(window.CompanionHost?.nativeVisible);}catch(e){}
   },2000);
 })();
 </script>

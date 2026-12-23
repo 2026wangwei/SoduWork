@@ -329,6 +329,22 @@ test('the new boxes share the same transparent art on the desktop and in the pic
   }
 });
 
+test('the overlay keeps the selected portrait while an animated companion is suspended', () => {
+  const f = companionFixture({ petVisible: true, petStyleId: 'soduwork-logo' });
+  f.run(fs.readFileSync(path.join(root, 'components/pet/characters.js'), 'utf8'));
+  f.run("const svg = {}; document.getElementById = id => id === 'petSvg' ? svg : null");
+  for (const item of f.run('CompanionRegistry.list()').filter(item => item.renderer !== 'static')) {
+    assert.equal(f.choose(item.id), true);
+    f.run('renderPetSVG()');
+    const html = f.run('svg.innerHTML');
+    assert.ok(html.includes('href="' + item.portrait + '"'), item.id);
+    assert.doesNotMatch(html, /soduwork-shell|icon\.png/);
+  }
+  f.choose('soduwork-logo');
+  f.run('renderPetSVG()');
+  assert.match(f.run('svg.innerHTML'), /soduwork-logo-art/);
+});
+
 test('all twelve animated companions can be chosen and restored independently of the theme', () => {
   const catalog = companionFixture().run('CompanionRegistry.list()');
   const animals = ['soduwork-signature', 'red-panda', 'basketball-chick', 'office-hamster'];

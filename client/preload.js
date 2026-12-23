@@ -400,7 +400,7 @@ const soduWorkBridge = {
 
   /* Overlay recovery channels. */
   // Send periodic heartbeats for main-process health checks.
-  sendHeartbeat: () => ipcRenderer.send('renderer-heartbeat'),
+  sendHeartbeat: visible => ipcRenderer.send('renderer-heartbeat', typeof visible === 'boolean' ? visible : undefined),
   // Report renderer readiness after initialization.
   notifyReady: () => ipcRenderer.send('renderer-ready'),
   // Query emergency-mode state.

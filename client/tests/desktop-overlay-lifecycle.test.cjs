@@ -239,6 +239,54 @@ test('native companion visibility waits for the first shape and follows workspac
   assert.equal(updates().length, 6, 'foreign documents must not receive visibility updates');
 });
 
+test('a visible overlay resumes animated pets even when showInactive omits the show event', t => {
+  const h = companionFixture(t), win = h.win;
+  const updates = () => win.calls.filter(call => call[1] === 'overlay-companion-visibility').map(call => call[2]);
+  h.controller.hide();
+  h.ready(win);
+  assert.deepEqual(updates(), [false]);
+  win.showInactive = () => { win.visible = true; };
+  h.controller.show();
+  assert.deepEqual(updates(), [false, true]);
+  win.emit('show');
+  h.send('renderer-heartbeat', win);
+  assert.deepEqual(updates(), [false, true], 'a late event must not restart the actor');
+});
+
+test('a delayed native show recovers on the existing heartbeat without waking a hidden pet', t => {
+  const h = companionFixture(t), win = h.win;
+  const updates = () => win.calls.filter(call => call[1] === 'overlay-companion-visibility').map(call => call[2]);
+  h.controller.hide();
+  h.ready(win);
+  win.showInactive = () => {};
+  h.controller.show();
+  h.send('renderer-heartbeat', win);
+  assert.deepEqual(updates(), [false]);
+  win.visible = true;
+  h.send('renderer-heartbeat', win);
+  h.send('renderer-heartbeat', win);
+  assert.deepEqual(updates(), [false, true]);
+  h.controller.hide();
+  h.send('renderer-heartbeat', win);
+  assert.deepEqual(updates(), [false, true, false]);
+});
+
+test('a heartbeat repairs a missed visibility message using only the native window state', t => {
+  const h = companionFixture(t), win = h.win;
+  h.ready(win);
+  win.calls.length = 0;
+  const updates = () => win.calls.filter(call => call[1] === 'overlay-companion-visibility').map(call => call[2]);
+  h.send('renderer-heartbeat', win, false);
+  h.send('renderer-heartbeat', win, true);
+  assert.deepEqual(updates(), [true]);
+  h.controller.hide();
+  win.calls.length = 0;
+  h.send('renderer-heartbeat', win, true);
+  h.send('renderer-heartbeat', win, false);
+  assert.deepEqual(updates(), [false]);
+  assert.equal(win.isVisible(), false);
+});
+
 test('companion returns null for missing, denied or invalid operating system samples', t => {
   const h = companionFixture(t);
   h.ready(h.win);
@@ -288,6 +336,8 @@ test('preload offers the no-argument companion query only on the local overlay m
   api.setCompanionLayer(true, false);
   api.setCompanionLayer(false);
   assert.deepEqual(sent, [['window-companion-layer', true], ['window-companion-layer', false]]);
+  api.sendHeartbeat(false);
+  assert.deepEqual(sent.pop(), ['renderer-heartbeat', false]);
   const offDock = api.onDockSuppression((...args) => dock.push(args));
   ipcRenderer.emit('overlay-dock-suppression', {}, true, true);
   ipcRenderer.emit('overlay-dock-suppression', {}, false);

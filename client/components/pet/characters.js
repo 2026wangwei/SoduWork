@@ -429,8 +429,8 @@ function _petCharacter() {
   if (typeof CompanionRegistry === 'undefined') return { character: cfg.character };
   const item = CompanionRegistry.current(cfg);
   const builtin = SkinRegistry.BUILTIN_SKINS.find(s => s.id === item.id);
-  return { id: item.id, character: item.character || builtin?.character || 'soduwork',
-    portrait: item.renderer === 'static' ? item.portrait : undefined };
+  // Keep the selected artwork underneath the actor while native visibility changes.
+  return { id: item.id, character: item.character || builtin?.character || 'soduwork', portrait: item.portrait };
 }
 
 function renderPetSVG(gender) {
