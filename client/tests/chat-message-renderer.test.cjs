@@ -1212,6 +1212,42 @@ for (const withUser of [true, false]) test('ordinary Agent attribution precedes 
   assert.doesNotMatch(list.innerHTML,/data-output-agent="qwen"/);
 });
 
+test('compact history keeps progress visible when a tool or page break follows the last text', () => {
+  for (const state of ['tool', 'cut', 'untimed']) {
+    const { renderer, ctx, list } = setupRender();
+    ctx._pending = ''; ctx._sessionOptions = {};
+    ctx._snap = { localReplica: true, devicePage: true, status: 'idle', tools: [],
+      history: { messageEnd: 3, totalMessages: state === 'cut' ? 4 : 3 },
+      messages: [{ role: 'user', text: 'Draw', sentAt: 1000 },
+        { role: 'assistant', blocks: [{ kind: 'text', text: 'Checking' }] },
+        { role: 'assistant', blocks: [{ kind: 'text', text: 'Rendering' }],
+          completedAt: state === 'untimed' ? undefined : 10000, stopReason: state === 'tool' ? 'toolUse' : undefined }] };
+    renderer._render();
+    assert.match(list.innerHTML, /Checking/);
+    assert.match(list.innerHTML, /Rendering/);
+    assert.doesNotMatch(list.innerHTML, /turn-summary:|turn-metrics|未记录/);
+    if (state !== 'untimed') assert.doesNotMatch(list.innerHTML, /data-delivery-final="true"/);
+  }
+});
+
+test('a retired tool receipt cannot manufacture a completed timer or suppress a real failure', () => {
+  const { renderer, ctx, list } = setupRender();
+  ctx._pending = ''; ctx._sessionOptions = {};
+  ctx._snap = { localReplica: true, status: 'idle', tools: [{ id: 'old', state: 'unknown', after: 1 }],
+    historyRecovery: { reasonCode: 'HISTORY_RETIRED_TOOL_RECEIPT' },
+    messages: [{ role: 'user', text: 'Draw' },
+      { role: 'assistant', blocks: [{ kind: 'text', text: 'Rendering' }], stopReason: 'toolUse' }] };
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /turn-summary:|turn-metrics|data-delivery-final="true"/);
+  ctx._snap.messages.push({ role: 'assistant', blocks: [{ kind: 'text', text: 'Check the saved image' }] });
+  renderer._render();
+  assert.match(list.innerHTML, /Check the saved image/);
+  assert.doesNotMatch(list.innerHTML, /turn-summary:|turn-metrics|未记录/);
+  ctx._snap.status = 'failed';
+  renderer._render();
+  assert.match(list.innerHTML, /turn-metrics/);
+});
+
 test('reopened latest completed turn uses persisted timing instead of a reset runtime clock', () => {
   const { renderer, ctx, list } = setupRender();
   ctx._pending = ''; ctx._sessionOptions = {};

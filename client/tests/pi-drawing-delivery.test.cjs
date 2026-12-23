@@ -106,6 +106,105 @@ test('a verified first-pass local drawing completes even when the answer does no
   assert.equal(requests.length, 2, 'The native tool result completes the first model turn');
 });
 
+test('a newly drawn raster cited in the reserved directory opens through the preview index', async t => {
+  const relative = '.soduwork/evidence/tree.png';
+  const { session, requests } = await setup(t, (count, dir) => {
+    if (count === 1) return write('tree.js', [
+      "const fs = require('node:fs');",
+      "const drawImage = () => Buffer.from('" + png.toString('base64') + "', 'base64');",
+      'fs.mkdirSync(' + JSON.stringify(path.dirname(path.join(dir, relative))) + ', { recursive: true });',
+      'fs.writeFileSync(' + JSON.stringify(path.join(dir, relative).split(path.sep).join('/')) + ', drawImage());',
+    ].join('\n'));
+    if (count === 2) return bash('draw', 'node tree.js');
+    return answer('树画好了，成品在 `' + relative + '`。');
+  });
+  const result = await session.submit('画一棵树').completion;
+  assert.ok(session.deliveryFileChanges.files.some(row => row.path === relative));
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(requests.length, 3);
+  assert.match(result.snapshot.messages.at(-1).blocks[0].text, /\[tree\.png\]\(\.soduwork\/evidence\/tree\.png\)/);
+  const runtime = require('../main/conversation/artifact-runtime');
+  const item = runtime.snapshot(session).items.find(file => file.relative === relative);
+  assert.equal(item.processEvidence, true);
+  assert.equal(item.primary, false);
+  const visible = runtime.decorate(session.ref, { items: [item] });
+  assert.equal(require('../components/panels/chat-output-links').fileTarget(relative, visible)?.artifactId, item.artifactId);
+  const image = await runtime.action(session, session.ref, item.artifactId, 'image-full', {});
+  assert.equal(image.ok, true, image.reason);
+  assert.deepEqual(Buffer.from(image.data, 'base64'), png);
+});
+
+test('a reserved drawing needs an explicit reference, a matching drawing operation and current bytes', async t => {
+  const journal = require('../main/conversation/file-change-journal');
+  const { verify } = require('../main/pi-session/drawing-delivery.cjs');
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'drawing-evidence-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cwd = path.join(root, 'temp', 'chat-abcdef-1234');
+  const relative = '.soduwork/evidence/tree.png';
+  fs.mkdirSync(path.dirname(path.join(cwd, relative)), { recursive: true });
+  const workspaceBinding = { ...require('../main/conversation/workspace-binding.cjs').capture(cwd), scratchRef: path.basename(cwd) };
+  const scan = () => journal.snapshot(cwd, { scratchWorkRoot: root, workspaceBinding });
+  const before = await scan();
+  fs.writeFileSync(path.join(cwd, relative), png);
+  const changes = journal.compare(before, await scan(), { turnId: 'one' });
+  const reply = '树画好了，成品在 [tree.png](' + relative + ')。';
+  const draw = "img = Image.new('RGB', (1,1))\nimg.save('" + relative + "')";
+  function check(text, content, fileChanges = changes, extra = [], result = '') {
+    const tools = [
+      { name: 'write', state: 'done', args: { path: 'tree.py', content } },
+      { name: 'bash', state: 'done', args: { command: 'python3 tree.py' }, result },
+      ...extra,
+      { name: 'read', state: 'done', args: { path: relative } },
+    ];
+    const messages = [{ role: 'assistant', blocks: [{ kind: 'text', text }] }];
+    const handle = { outputSnapshotAsync: async () => ({ files: [], fileChanges }) };
+    return verify({ opts: {}, handle, outputRoot: cwd, effectiveCwd: cwd, acc: { state: { tools, messages } } },
+      0, 0, '画一棵树', () => false);
+  }
+  assert.deepEqual(await check(reply, draw), { link: '' });
+  assert.ok(await check('![tree](' + relative + ')', draw));
+  assert.equal(await check('![截图](' + relative + ')', draw), null);
+  assert.equal(await check(reply.replace('tree.png]', '验证截图]'), draw), null);
+  assert.equal(await check(reply.replace(relative, 'tree.png'), draw), null);
+  assert.equal(await check(reply, "page.screenshot(path='" + relative + "')"), null);
+  assert.equal(await check(reply, draw, changes, [
+    { name: 'screenshot', state: 'done', args: { path: relative } },
+  ]), null);
+  assert.equal(await check(reply, "shutil.copy('photo.png', '" + relative + "')"), null);
+  assert.equal(await check(reply, "render()\nshutil.copy('photo.png', '" + relative + "')"), null);
+  const pillow = [
+    'from pathlib import Path',
+    'from PIL import Image, ImageDraw',
+    '# Save the drawing in the screenshot folder',
+    "img = Image.new('RGB', (160,120), 'white')",
+    "ImageDraw.Draw(img).rectangle((0,0,10,10), fill='green')",
+  ].join('\n') + '\n';
+  const pathScript = pillow + "out = Path('.soduwork') / 'evidence' / 'tree.png'\nimg.save(out)\nImage.open(out).verify()";
+  assert.deepEqual(await check(reply, pathScript), { link: '' });
+  const dynamic = pillow + "out = Path.cwd() / '.soduwork' / 'evidence' / ('tree' + '.png')\nimg.save(out)\nprint(out)";
+  assert.deepEqual(await check(reply, dynamic, changes, [], path.join(cwd, relative)), { link: '' });
+  assert.equal(await check(reply, dynamic, changes, [], 'other.png'), null);
+  assert.equal(await check(reply, dynamic, changes, [
+    { name: 'bash', state: 'done', args: { command: 'ls ' + relative }, result: relative },
+  ]), null, 'A separate inspection cannot supply the computed path');
+  assert.equal(await check(reply, "shutil.copy('photo.png', '" + relative + "')", changes, [
+    { name: 'write', state: 'done', args: { path: 'tree.py', content: draw } },
+  ]), null, 'A later script revision cannot prove an earlier invocation');
+  const other = pillow + "img.save('other.png')\n";
+  for (const transfer of [
+    "shutil.copy('photo.png', '" + relative + "')",
+    "Image.open('photo.png').save('" + relative + "')",
+    "Path('" + relative + "').write_bytes(Path('photo.png').read_bytes())",
+    "page.screenshot(path='" + relative + "')",
+  ]) assert.equal(await check(reply, other + transfer, changes, [], relative), null, transfer);
+  assert.equal(await check(reply, draw, { ...changes, truncated: true }), null);
+  assert.equal(await check(reply, draw, { ...changes, files: [] }), null);
+  assert.equal(await check(reply, draw, { ...changes, cwd: root }), null);
+  assert.equal(await check(reply, draw, { ...changes, files: changes.files.map(row => ({
+    ...row, after: { ...row.after, hash: '0'.repeat(64) },
+  })) }), null);
+});
+
 for (const fresh of [false, true]) test(fresh ? 'a new drawing can be staged by copying its verified bytes' :
   'copying and inspecting an existing image cannot fulfill an original drawing request', async t => {
   const { session, draft, cwd, requests } = await setup(t, (count, dir) => {

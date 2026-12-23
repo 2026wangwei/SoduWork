@@ -542,7 +542,7 @@
     "本机对话与执行记录不一致。请核对历史消息，或新建会话继续。": "The chat and execution history on this device don’t match. Review earlier messages or start a new chat to continue.",
     "本机对话记录校验失败。请保留原会话，新建会话继续。": "The local chat history could not be verified. Keep the original chat and start a new one to continue.",
     "暂时无法确认最后一条消息是否已发送。请重新打开会话核对，避免重复发送。": "We can’t confirm whether your last message was sent. Reopen the chat to check before sending it again.",
-    "早先执行已结束，部分工具的结果未确认。可以发送新消息。": "The earlier run has finished. Some tool results are unknown. You can send a new message.",
+    "部分工具的执行结果未确认。可以继续发送消息，重试前请先核对已有成果。": "Some tool results are unconfirmed. You can keep chatting. Check existing outputs before retrying.",
     "无法确认原执行段已空闲，请重新打开历史后再发送。": "The earlier run could not be confirmed idle. Reopen the conversation before sending.",
     "本轮成果未能完整核对，未自动归档。请在会话生成目录中查看原文件。": "The files from this turn could not be fully verified or archived. The originals are in this conversation’s draft folder.",
     "本轮有 {count} 个文件超过 32 MiB，未自动归档。请在会话生成目录中查看原文件。": "Files over 32 MiB were not archived ({count}). The originals are in this conversation’s draft folder.",

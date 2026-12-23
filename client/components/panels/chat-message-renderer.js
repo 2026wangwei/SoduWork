@@ -116,11 +116,31 @@
   // A device page holds text only. Local media needs the same view-only
   // archive handle as the explicit details action, never a continuation.
   let mediaRequest;
+  function hasDeviceImage(list) {
+    if (list.querySelector('.nmsg.ai .noutput-gallery [data-media-diagnostic="pending"]')) return true;
+    // Markdown destinations and inline filenames do not produce a gallery
+    // until the verified index is available. Never open the given path itself.
+    const links = global.ChatOutputLinks;
+    if (!links?.markdownPath || !links.isImage) return false;
+    const selector = '.nmsg.ai[data-delivery-final="true"] .ntext :is(a,[data-output-image-ref],[data-staged-output],code)';
+    for (const node of list.querySelectorAll(selector)) {
+      if (node.closest('pre,.ntool,.nthink,blockquote')) continue;
+      const inline = node.matches('code');
+      if (inline && node.closest('a')) continue;
+      // A quoted evidence filename can contain spaces. Skip shell examples.
+      if (inline && /\s/.test(node.textContent) && !/^(?:\.\/)?\.soduwork\/evidence\/[^/\\]+$/.test(node.textContent)) continue;
+      const raw = inline ? node.textContent : node.dataset.outputImageRef || node.dataset.stagedOutput ||
+        node.dataset.outputHref || node.getAttribute('href');
+      const name = links.markdownPath(raw);
+      if (name && !/[?#\u0000-\u001f]/.test(name) && links.isImage({ name })) return true;
+    }
+    return false;
+  }
   function requestDeviceMedia(list) {
     const ref = ctx._ref;
     if (!ref || mediaRequest?.ref === ref || !ctx._snap.devicePage ||
         !ctx._snap.execution?.canContinueOnDevice || !ctx._ensure ||
-        !list.querySelector('.nmsg.ai .noutput-gallery [data-media-diagnostic="pending"]')) return;
+        !hasDeviceImage(list)) return;
     const request = mediaRequest = { ref };
     const owner = ctx._draftOwnerScope?.(), epoch = ctx._viewEpoch;
     const current = () => mediaRequest === request && ctx._ref === ref && ctx._viewEpoch === epoch &&
@@ -872,7 +892,8 @@
     const outputIncomplete = (st === 'incomplete' || savedRecoveryEnded) && !execution.running && !quotaBlocked;
     const runtimeFailed = st === 'failed' || st === 'unreachable' || st === 'no-output' || outputIncomplete;
     const failed = !quotaBlocked && (runtimeFailed || budgetStopped || quality.phase === 'blocked');
-    const finalReplies = _finalReplyIndexes(allMessages, allTools, !ctx._pending && !execution.running && !qualityBusy && !paused && !failed &&
+    const cutTurn = ctx._snap.devicePage && history.messageEnd < history.totalMessages && !history.nextIsUser;
+    const finalReplies = _finalReplyIndexes(allMessages, allTools, !cutTurn && !ctx._pending && !execution.running && !qualityBusy && !paused && !failed &&
       !ctx._snap.pendingUi && (!st || st === 'idle'));
     // Before the new user message is echoed, the previous completed answer
     // still belongs to history, even though the optimistic turn is busy.
@@ -983,7 +1004,11 @@
       preflight.scope === ctx._draftScopeEpoch && preflight.owner === ctx._draftOwnerScope() ? preflight.historyMessage : null;
     const unconfirmedTailInMessages = atHistoryEnd && ctx._snap.localReplica === true &&
       ctx._snap.historyRecovery?.reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL';
-    const turnMetrics = () => ctx._turnMetricsHtml?.(busy, savedRecoveryEnded) || '';
+    // Compact pages have no runtime clock. Only a completed turn's saved
+    // summary can report its duration. Keep live and failure states intact.
+    const turnMetrics = () => !busy && !failed && st === 'idle' && (ctx._snap.devicePage ||
+      ctx._snap.historyRecovery?.reasonCode === 'HISTORY_RETIRED_TOOL_RECEIPT')
+      ? '' : ctx._turnMetricsHtml?.(busy, savedRecoveryEnded) || '';
     /* A freshly sent goal can be acknowledged by a tool event before the
        native snapshot persists its user message.  Render the optimistic
        bubble first so an early progress row cannot appear above the prompt. */

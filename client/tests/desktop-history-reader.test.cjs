@@ -67,6 +67,30 @@ test('desktop only pages device history without identity, private runtime state 
   assert.equal(f.replays(), 0);
 });
 
+test('desktop replay keeps the preceding turn anchor without reopening the runtime or leaking receipts between pages', async t => {
+  const { reader, store, event, replays } = fixture(t);
+  const [row] = await store.register([{ id: 'timed' }]);
+  const saved = messages(42);
+  saved[2].sentAt = 2000;
+  saved[3].completedAt = 7000;
+  saved[41].stopReason = 'toolUse';
+  saved.push({ role: 'assistant', text: 'Still writing', done: false });
+  await store.saveDeviceHistory(row.id, { snapshot: { messages: saved, tools: [],
+    turnMetrics: [{ fromMessage: 40, toMessage: 42, outcome: 'interrupted', elapsedMs: 15000 }] },
+    coverage: { complete: true } }, guard(row));
+  const { ref, snapshot } = await reader.request(event, row.id);
+  assert.equal(snapshot.history.messageStart, 3);
+  assert.equal(snapshot.history.leadingUserSentAt, 2000);
+  assert.equal(snapshot.messages[0].completedAt, 7000);
+  assert.equal(snapshot.messages.at(-2).stopReason, 'toolUse');
+  assert.equal(snapshot.messages.at(-1).done, false);
+  assert.equal(snapshot.turnMetrics[0].outcome, 'interrupted');
+  const older = await reader.request(event, ref, { messageEnd: 3, messageLimit: 40 });
+  assert.equal(older.snapshot.turnMetrics, undefined);
+  assert.equal(older.snapshot.history.nextIsUser, undefined);
+  assert.equal(replays(), 0);
+});
+
 test('authorized downloads keep legacy sidebar origins without claiming native aliases or foreign copies', async t => {
   const { app, reader, store, event } = fixture(t);
   const access = require('../main/conversation/history-access');

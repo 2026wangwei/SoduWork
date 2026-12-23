@@ -70,7 +70,7 @@ function writesPath(tool, file, ctx) {
     .matchesRoot(path.dirname(target), path.dirname(file.path));
 }
 
-function onlyTransfersOrReads(command) {
+function excludesDrawing(command, processEvidence = false) {
   // Recognize direct transfers, including common directory setup around
   // them. An image editor or rendering pipeline can still produce a drawing.
   const steps = command.trim().split(/\s*(?:&&|\|\||[;\n])\s*/).filter(Boolean);
@@ -79,9 +79,29 @@ function onlyTransfersOrReads(command) {
   if (steps.length && steps.every(step => transfer.test(step) || read.test(step)) &&
       (steps.some(step => transfer.test(step)) || !command.includes('>'))) return true;
   const copied = /\b(?:shutil\.(?:copy|copy2|copyfile)|urllib\.request\.urlretrieve|(?:fs\.)?copyFile(?:Sync)?)\s*\(/i.test(command);
-  const downloaded = /\b(?:requests\.get|urllib\.request\.urlopen|fetch)\s*\(/i.test(command) &&
-    /\b(?:write_bytes|writeFile(?:Sync)?|write|createWriteStream)\s*\(/i.test(command);
+  const writesBytes = /\b(?:write_bytes|writeFile(?:Sync)?|write|createWriteStream)\s*\(/i.test(command);
+  const downloaded = writesBytes && /\b(?:requests\.get|urllib\.request\.urlopen|fetch)\s*\(/i.test(command);
+  if (processEvidence) {
+    // A script can draw one file and copy or re-save another. For reserved
+    // previews reject ambiguous sources, but allow verification after saving.
+    const opened = command.search(/\bImage\.open\s*\(/i);
+    return copied || downloaded || steps.some(step => transfer.test(step)) ||
+      writesBytes && /\b(?:read_bytes|readFile(?:Sync)?)\s*\(/i.test(command) ||
+      opened >= 0 && /\.save\s*\(/i.test(command.slice(opened)) ||
+      /(?:screenshot|screen_capture)\s*\(|\b(?:screencapture|ImageGrab|browser\.mjs)\b/i.test(command);
+  }
   return (copied || downloaded) && !/(?:\b(?:ImageDraw|canvas|sharp|cairo|matplotlib|render|drawImage)\b|\.save\s*\()/i.test(command);
+}
+
+// In the screenshot directory a path mention alone may just describe a
+// verification step. Require an actual drawing operation in the invoked code.
+function drawsImage(code, names, result) {
+  const draws = /\b(?:savefig|svg2png|drawImage)\s*\(/i.test(code) ||
+    /\b(?:ImageDraw\.Draw|Image\.new|createCanvas)\s*\(/i.test(code) &&
+    /\b(?:save|writeFile(?:Sync)?|createWriteStream)\s*\(/i.test(code);
+  // Join literal pathlib components. A computed path must be reported by
+  // this script's invocation, never by a separate inspection command.
+  return draws && (names(code.replace(/['"]\s*\)?\s*\/\s*['"]/g, '/')) || names(result));
 }
 
 function associated(tool, file, ctx, tools) {
@@ -90,20 +110,28 @@ function associated(tool, file, ctx, tools) {
   const paths = [relative, './' + relative, staged, staged && './' + staged, file.path].filter(Boolean);
   const names = text => paths.some(name => namedFiles.namesFile(String(text || '').replaceAll('\\', '/'), name.replaceAll('\\', '/')));
   const args = tool.args || {};
-  if (tool.name === 'write' || tool.name === 'edit') return writesPath(tool, file, ctx);
-  if (!['bash', 'shell', 'exec_command'].includes(tool.name)) return names(tool.result);
+  if (!['bash', 'shell', 'exec_command'].includes(tool.name)) {
+    if (file.processEvidence) return false;
+    return tool.name === 'write' || tool.name === 'edit' ? writesPath(tool, file, ctx) : names(tool.result);
+  }
   const command = String(args.command || args.cmd || '').replaceAll('\\', '/');
-  if (onlyTransfersOrReads(command)) return false;
-  if (names(command) || names(tool.result)) return true;
+  if (excludesDrawing(command, file.processEvidence)) return false;
   // A shell may run a script written earlier in this turn. Bind both the
   // script invocation and its output filename, not an arbitrary shell call.
-  return tools.some(script => script.name === 'write' && script.args?.path &&
-    namedFiles.namesFile(command, script.args.path.replaceAll('\\', '/')) &&
-    !onlyTransfersOrReads(String(script.args.content || '')) && names(script.args.content));
+  const invoked = script => script.name === 'write' && typeof script.args?.path === 'string' &&
+    namedFiles.namesFile(command, script.args.path.replaceAll('\\', '/'));
+  if (file.processEvidence) {
+    if (drawsImage(command, names, tool.result)) return true;
+    const script = tools.slice(0, tools.indexOf(tool)).findLast(invoked);
+    const code = script?.args.content;
+    return typeof code === 'string' && !excludesDrawing(code, true) && drawsImage(code, names, tool.result);
+  }
+  return names(command) || names(tool.result) || tools.some(script => invoked(script) &&
+    !excludesDrawing(String(script.args.content || '')) && names(script.args.content));
 }
 
 function stagedDrawing(file, digest, ctx, tools, journal) {
-  if (!tools.some(tool => onlyTransfersOrReads(String(tool.args?.command || tool.args?.cmd || '')))) return false;
+  if (!tools.some(tool => excludesDrawing(String(tool.args?.command || tool.args?.cmd || '')))) return false;
   return [journal, ctx.handle.fileChanges].some(source => source && !source.truncated && source.files.some(row => {
     if (row.after?.hash !== digest) return false;
     const original = { name: path.basename(row.path), relative: row.path, path: path.join(source.cwd, row.path) };
@@ -120,23 +148,44 @@ async function verify(ctx, toolFrom, firstMessage, userText, stopped) {
   const journal = scanned.fileChanges;
   const changes = new Map((journal && !journal.truncated ? journal.files : []).filter(row => row.after).map(row => [row.path, row.after.hash]));
   const answer = lastAssistantText(ctx.acc, firstMessage);
-  const refs = require('../conversation/delivery-contract').replyReferences(outputRoot, answer, scanned.files);
+  // Some drawing scripts save the final raster beside verification shots.
+  // Check only the bounded, previewable inventory for this workspace. Never
+  // promote its files into ordinary deliveries or trust a reply as proof.
+  const candidates = scanned.files.filter(file => !file.processEvidence);
+  if (/\.soduwork[/\\]evidence[/\\]/.test(answer) && journal?.turnId && !journal.truncated &&
+      require('../conversation/file-change-journal').matchesRoot(root, journal.cwd)) {
+    const changed = new Set(journal.files.filter(row => ['created', 'modified'].includes(row.action) &&
+      row.after?.exists && row.path === row.after.path).map(row => row.path));
+    const evidence = require('../conversation/screenshot-evidence');
+    const captures = evidence.toolPaths(ctx.effectiveCwd, tools);
+    for (const file of evidence.collect(outputRoot, { since: scanned.since })) {
+      const key = process.platform === 'win32' ? file.path.toLowerCase() : file.path;
+      if (changed.has(file.relative) && !captures.has(key)) candidates.push(file);
+    }
+  }
+  const refs = require('../conversation/delivery-contract').replyReferences(outputRoot, answer, candidates);
   const files = require('../conversation/device-history-artifacts.cjs');
   const storage = require('../conversation/device-artifact-archive.cjs');
   const validation = require('./local-image-validation.cjs');
   const versions = require('../conversation/runtime-artifacts.cjs');
   const signal = AbortSignal.timeout(30000);
   const expected = requestedType(userText);
-  for (const file of scanned.files) {
+  for (const file of candidates) {
     const type = FORMATS[path.extname(file.relative).toLowerCase()];
-    if (!type || expected && expected !== type || file.unverifiedTurnReceipt || !file.size || file.size > validation.MAX_BYTES ||
-        namedFiles.inProcessDirectory(file.relative)) continue;
+    if (!type || expected && expected !== type || file.unverifiedTurnReceipt || !file.size || file.size > validation.MAX_BYTES) continue;
     if (stopped() || signal.aborted) break;
-    const produced = require('./image-generation-tool.cjs').fileStamp(ctx, file.relative);
+    let produced, write;
+    if (file.processEvidence) {
+      if (refs.previews.has(file.path) ||
+          !(refs.linked.has(file.path) || refs.named.has(file.path) || refs.embedded.has(file.path))) continue;
+    } else {
+      if (namedFiles.inProcessDirectory(file.relative)) continue;
+      produced = require('./image-generation-tool.cjs').fileStamp(ctx, file.relative);
+      write = tools.findLast(tool => tool.name === 'write' && writesPath(tool, file, ctx));
+    }
     const digest = changes.get(file.relative);
     const associatedChange = digest && (tools.some(tool => associated(tool, file, ctx, tools)) ||
-      stagedDrawing(file, digest, ctx, tools, journal));
-    const write = tools.findLast(tool => tool.name === 'write' && writesPath(tool, file, ctx));
+      !file.processEvidence && stagedDrawing(file, digest, ctx, tools, journal));
     if (!produced && !associatedChange && !write) continue;
     try {
       const stat = files.stable(root, file.relative);
@@ -145,7 +194,7 @@ async function verify(ctx, toolFrom, firstMessage, userText, stopped) {
       if (!generated && !associatedChange && !write) continue;
       const bytes = await storage.readVersion(root, file.relative, stamp);
       const written = bytes && typeof write?.args.content === 'string' && bytes.equals(Buffer.from(write.args.content));
-      if (bytes && (generated || written || associatedChange && crypto.createHash('sha256').update(bytes).digest('hex') === changes.get(file.relative)) &&
+      if (bytes && (generated || written || associatedChange && crypto.createHash('sha256').update(bytes).digest('hex') === digest) &&
           await validation.validate(bytes, signal, type) === type) {
         const shown = refs.linked.has(path.resolve(file.path)) || scanned.delivery?.items?.some(item => item.path === file.path);
         const target = file.relative.split('/').map(encodeURIComponent).join('/').replace(/[()]/g, char =>
