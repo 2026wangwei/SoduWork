@@ -997,6 +997,7 @@
         _paintBar();
         _render();
         const target = _ref;
+        if (localRead.labelsPending && target) void global.ChatComposerBindings.refreshDeviceLabels(context);
         const painted = () => {
           if (_ref !== target || _entryRequest !== entryRequest) return;
           const timing = localRead.timing;
