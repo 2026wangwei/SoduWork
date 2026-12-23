@@ -849,13 +849,13 @@
       mcp, data, companyMcp, query, matches, h, ICON, sectionTitle, empty,
       isCurrent, clearSearch,
       refresh: () => isCurrent() && loadCurrent('connections'),
-      onTagsSaved: (kind, id, tags) => {
+      onTagsSaved: (kind, id, tags, localRevision) => {
         connectorEditRevision++;
-        connectorController().applyTags(kind, id, tags);
+        connectorController().applyTags(kind, id, tags, localRevision);
       },
-      onNameSaved: (id, name) => {
+      onNameSaved: (id, name, localRevision) => {
         connectorEditRevision++;
-        connectorController().applyName(id, name);
+        connectorController().applyName(id, name, localRevision);
       },
       openMcpEditor, createConnection, capabilityEditors, editorContext, openModal, closeModal,
       getMcp: () => mcp, toggle: (kind, id) => { connectorEditRevision++; connectorController().toggle(kind, id); },
