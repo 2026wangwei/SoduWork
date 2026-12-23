@@ -31,8 +31,8 @@ function cheeks(head) {
     const x = abs(pos.getX(i)), y = pos.getY(i), z = pos.getZ(i)
     const height = -51 + 36*Math.exp(-(x*x)/3900) - 18*Math.exp(-(((x-108)/50)**2))
     const front = smoothstep(z, 18, 125)
-    const cheek = Math.exp(-(((x-171)/46)**2 + ((y+61)/27)**2))
-    const socket = Math.exp(-(((x-107)/73)**2 + ((y+4)/61)**2))
+    const cheek = Math.exp(-(((x-176)/52)**2 + ((y+70)/31)**2))
+    const socket = Math.exp(-(((x-107)/73)**2 + ((y+17)/64)**2))
     tint.set(silver).lerp(ash, socket * front + .15*(1-smoothstep(y, -66, 171)))
     tint.lerp(light, front * (1-smoothstep(y, height - 21, height + 16)))
     tint.lerp(blush, .69 * cheek * front)
@@ -41,7 +41,8 @@ function cheeks(head) {
 }
 
 function eye(head, side) {
-  const socket = joint(head,side*108,-6,204)
+  const socket = joint(head,side*108,-17,207)
+  socket.scale.set(1.06,1.06,1)
   socket.rotation.y = .29*side
   const white = joint(socket,0,0)
   const iris = joint(white,0,-2)
@@ -73,20 +74,22 @@ function whiskers(head, side) {
       steps:6,
       shape(p,a,i) {
         const u = i/10, r = 4.1 - 3.8*u
-        p[0] = side*(78+237*u)
-        p[1] = -74 + 20*u - 14*u*u + k*(10+12*u) + r*cos(a)
-        p[2] = 238-36*u-98*u*u + r*sin(a)
+        p[0] = side*(78+230*u)
+        p[1] = -98 + 24*u - 9*u*u + k*(9+11*u) + r*cos(a)
+        p[2] = 231-34*u-98*u*u + r*sin(a)
       }
     })
   }
 }
 
 export function makeOtterHead(parent) {
-  const head = joint(parent,0,669,46)
-  cheeks(head)
+  const head = joint(parent,0,614,42)
+  const face = joint(head,0,0)
+  cheeks(face)
   const ears = [], eyes = []
   for (const side of [-1,1]) {
-    const ear = joint(head,side*198,135,6)
+    const ear = joint(head,side*207,146,6)
+    ear.scale.setScalar(1.09)
     ear.rotation.y = side*.41
     oval(ear,graphite,0,0,0,64,65,49,24)
     oval(ear,0xffaaa1,0,1,24,45,45,33,22)
@@ -114,7 +117,7 @@ export function makeOtterHead(parent) {
   const mouth = joint(head,0,-96,232)
   oval(mouth,0x5b2330,0,-10,0,43,35,22,20)
   oval(mouth,0xff8b88,0,-23,15,30,16,12,18)
-  return { head, express(t,x,y,blink,smile,talk,work,sleep) {
+  return { head, face, express(t,x,y,blink,smile,talk,work,sleep) {
     for(const eye of eyes) eye(x,y,blink,smile,work)
     for(const [i,ear] of ears.entries()) ear.rotation.z = (i ? 1 : -1)*(-.08+.35*sleep+.1*sin(t*3+i)+.23*smile)
     mouth.scale.y = .12 + .5*smile + .36*talk + .47*(1-sleep)*(1-.38*work)

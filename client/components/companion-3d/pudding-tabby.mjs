@@ -11,12 +11,12 @@ const ivory = new T.Color(paw), tailTip = new T.Color(0xffd191)
 const down = new T.Vector3(0,-1,0)
 
 function belly(trunk, build) {
-  const body = [[251,1,1,0],[200,156,135,2],[145,195,154,2],[62,199,170,1],
-    [-56,219,189,8],[-130,209,178,5],[-193,162,150,0],[-214,100,100,0],[-223,1,1,0]]
+  const body = [[192,1,1,0],[164,144,118,2],[114,188,158,2],[49,202,175,1],
+    [-36,214,187,8],[-95,206,178,5],[-149,164,149,0],[-177,98,97,0],[-185,1,1,0]]
   build(trunk, ({ rings }) => {
     rings(44, 26, t => {
       const [y,w,d,z] = profile(body,t)
-      const shade = 1 - .49*smoothstep(y, 51, 148) - .13*smoothstep(-y, 60, 173)
+      const shade = 1 - .49*smoothstep(y, 32, 115) - .13*smoothstep(-y, 52, 146)
       return a => {
         const stripe = smoothstep(cos(y*.068), -.24, .72) * smoothstep(abs(sin(a)),.74,.98)
         const color = tint(fur, caramel, stripe)
@@ -32,7 +32,7 @@ function belly(trunk, build) {
 function hindPaw(leg, build) {
   const legProfile = [[105,1,1,0],[67,74,78,0],[-22,97,104,2],[-81,86,104,15],
     [-111,88,125,39],[-135,91,126,45],[-161,79,109,45],[-173,55,76,41],[-175,1,1,40]]
-  build(leg, ({ rings, oval }) => {
+  build(leg, ({ rings }) => {
     rings(32, 19, t => {
       const [y,w,d,z] = profile(legProfile,t)
       const coat = tint(0xf99e44, paw, smoothstep(-y,75,115)).multiplyScalar(.8+.2*smoothstep(-y,45,126))
@@ -43,13 +43,16 @@ function hindPaw(leg, build) {
         return [x,y,z+d*cos(a)-6*groove,coat.clone().multiplyScalar(1-.18*groove)]
       }
     })
+  }, true)
+  build(leg, ({ oval }) => {
     oval(pads,0,-174,45,35,5,32)
     for (let i = -1; i <= 1; i++) oval(pads,39*i,-169,112-abs(i)*13,15,5,15,0,9)
-  }, true)
+  })
 }
 
 function limbs(body, side, build) {
   const leg = joint(body)
+  leg.scale.set(.94,.79,.88)
   const arm = joint(body), hand = joint(body)
   hindPaw(leg, build)
   // Round the elbow outward and carry the pale wrist marking onto the paw.
@@ -66,7 +69,7 @@ function limbs(body, side, build) {
       }
     })
   }, true)
-  build(hand, ({ rings, oval }) => {
+  build(hand, ({ rings }) => {
     // Sculpt a single mitten with three softly separated fingertips. The
     // thumb-side groove is shallow enough to read at 136 px without flicker.
     rings(32,19,t => {
@@ -79,12 +82,14 @@ function limbs(body, side, build) {
         return [x,79*h+6*seam,z,ivory.clone().multiplyScalar(1-.23*seam-.09*h*h)]
       }
     })
+  }, true)
+  build(hand, ({ oval }) => {
     oval(pads,0,1,67,31,24,7,0,14)
     for (const k of [-1,0,1]) {
       const pad = k === 0 ? 56 : 49
       oval(pads,k*36,-44+k*k*9,pad,13,14,8,k*.26,10)
     }
-  }, true)
+  })
   return { side, arm, hand, leg, reach: new T.Vector3() }
 }
 
@@ -93,7 +98,7 @@ function limbs(body, side, build) {
 function curledTail(body, build) {
   const tail = joint(body, 0, 158, -115)
   const paths = [
-    [[0,0,0],[150,-26,-48],[274,27,-44],[337,94,-10],[348,167,8],[327,236,24],[278,300,40]],
+    [[0,0,0],[150,-24,-48],[271,14,-44],[346,72,-10],[368,139,8],[356,200,24],[325,250,40]],
     [[0,0,0],[158,0,-65],[306,22,-50],[363,53,5],[365,114,96],[340,178,158],[303,197,201]],
     [[0,0,0],[146,0,-129],[276,6,-98],[352,15,-20],[382,21,114],[351,26,242],[286,29,322]]
   ]
@@ -127,7 +132,7 @@ function curledTail(body, build) {
 // A rounded case with a flat deck. The lid sits on the hinge at the far edge,
 // leaving the glass facing the cat and the paw emblem facing the viewer.
 function laptop(body, build) {
-  const desk = joint(body, 0, 14, 327)
+  const desk = joint(body, 0, 14, 303)
   const lid = joint(desk, 0, 10, 124)
   lid.rotation.x = .34
   const mint = 0x66cbbf, teal = 0x176779
@@ -171,10 +176,11 @@ export class PuddingTabby {
     this.object3D = new T.Group()
     this.object3D.scale.setScalar(.00197)
     this.body = joint(this.object3D)
-    this.trunk = joint(this.body, 0, 296, 0)
+    this.trunk = joint(this.body, 0, 232, 0)
     belly(this.trunk, build)
     this.limbs = [-1,1].map(side => limbs(this.body, side, build))
-    Object.assign(this, curledTail(this.body, build), tabbyFace(this.body, build), laptop(this.body, build))
+    Object.assign(this, curledTail(this.body, build), tabbyFace(this.body, build, compact), laptop(this.body, build))
+    this.head.scale.set(1.03,1,.97)
     this.time = this.work = 0
     this.blinkIn = 2.6
     this.update(0)
@@ -193,19 +199,23 @@ export class PuddingTabby {
     const x = clamp(lookX*follow + work*.24*sin(phase*2), -1, 1)
     const y = clamp(lookY*follow - work*.94, -1, 1)
     const bounce = excited*(.5 + .5*sin(t*13))
-    this.body.position.y = 8 - 97*rest + 34*lift + 36*bounce*(1-lift)
+    this.body.position.y = 8 - 67*rest + 34*lift + 36*bounce*(1-lift)
     this.body.rotation.y = .035*sin(phase)*work + .055*x - .075*rest
-    this.trunk.position.set(0, 296-24*curled-4*sleep, -135*sleep)
+    this.trunk.position.set(0, 232-4*curled+14*sleep, -115*sleep)
     this.trunk.rotation.x = .11*curled + 1.11*sleep
     this.trunk.scale.y = 1 + .018*breath - .11*curled
     this.curl[0] = tuck*(1-sleep)
     this.curl[1] = tuck*sleep
-    this.tail.position.y = 158 + (16+3*breath)*rest
+    this.tail.position.y = 134 + (14+3*breath)*rest
     this.tail.rotation.set(.14*sin(phase)*(1-tuck), .19*sin(phase*2)*(1-tuck),
       (.067*sin(phase*2) + .13*excited + .15*lift)*(1-tuck))
 
-    this.head.position.set(-14*curled, 648 + 4*breath - 50*curled - 254*sleep - 17*settle
-      - 9*max(y,0) - work*(61+6*cos(phase*12)), 84+35*curled+185*sleep+46*settle+88*work)
+    // Lean back into a stretch so a raised paw clears both cheeks, even
+    // when looking down and to the side. Keep the shoulders on the bib.
+    const stretch = max(greet,excited)*(1-rest)*(1-work)*(1-lift)
+    this.head.position.set(-12*curled, 556 + 4*breath - 202*sleep - 13*settle
+      - 9*max(y,0) - work*(36+5*cos(phase*12)) + 19*stretch,
+      59+27*curled+165*sleep+36*settle+65*work-49*stretch)
     this.head.rotation.set(
       damp(this.head.rotation.x, -.21*y-pointerPitch(lookY,follow,.055)+.012*breath+.21*sleep+.16*settle+.045*curled+.069*work, 9,dt),
       damp(this.head.rotation.y, .3*x+.1*follow*lookX+.038*sin(phase)*work, 9,dt),
@@ -221,7 +231,7 @@ export class PuddingTabby {
       eye.visible = !this.lids.visible
       eye.scale.y = 1 - shut
       eye.position.x = side*110+x*6
-      eye.position.y = -18+y*8
+      eye.position.y = -25+y*7
       const flick = max(0,cos(phase + i*1.3))**28
       this.ears[i].rotation.z = side*(-.03*breath-.11*flick-.12*greet-.24*sleep+.10*sin(11*t)*excited)
     }
@@ -236,20 +246,21 @@ export class PuddingTabby {
       const typing = .5+.5*side*sin(phase*7)
       // Start with both mittens folded over the white bib. A tap opens one
       // paw, completion opens both. Typing alternates at seven cycles per clip.
-      const wrist = 284+4*breath
-      const px = 83 + raise*(295+11*swing+135*(1-raise)) + 201*lift + 63*sleep + work*25
-      const py = wrist + (522-wrist+20*swing)*raise - 53*lift - 91*curled - 114*sleep
+      const wrist = 191+4*breath
+      const px = 82 + raise*(252+14*swing+116*(1-raise)) + 175*lift + 65*sleep + work*21
+      const py = wrist + (510-wrist+15*swing)*raise - 25*lift - 37*curled - 52*sleep
         + (111.2-wrist+70*typing)*work
-      const pz = 224-20*raise-106*lift+49*curled+129*sleep+work*(92+13*sin(phase*3))
+      // Sweep the mittens in front of the wider cheeks on the way up.
+      const pz = 217+raise*(194+125*(1-raise))-72*lift+49*curled+161*sleep+work*(79+13*sin(phase*3))
       hand.position.set(side*px, py, pz)
       hand.rotation.set(.18-.19*rest-.18*raise-.18*lift, side*(-3.09+3.09*raise+2.85*lift),
         side*(-.42+.42*rest+(2.97+.24*swing)*raise+1.42*lift+.42*work), 'ZXY')
-      arm.position.set(side*(137+42*raise-8*sleep), 352 - 59*work - 23*curled - 115*sleep - 71*raise,
-        98 + 28*curled + 64*sleep + 48*work)
+      arm.position.set(side*(132+16*raise-8*sleep), 253 - 37*work - 36*curled - 63*sleep - 34*raise,
+        113 + 29*curled + 53*sleep + 21*work + 21*raise)
       reach.subVectors(hand.position,arm.position)
       arm.scale.y = reach.length()/180
       arm.quaternion.setFromUnitVectors(down,reach.normalize())
-      leg.position.set(side*(91+70*curled+30*sleep), 174+53*curled+69*sleep+96*sin(PI*sleep), 8+61*curled-261*sleep)
+      leg.position.set(side*(89+70*curled+30*sleep), 138+54*curled+74*sleep+75*sin(PI*sleep), 8+61*curled-237*sleep)
       leg.rotation.set(-1.05*curled+1.15*sleep+side*.37*lift*sin(t*8), side*(.12+.12*curled), side*(.05+.12*rest))
     }
   }
