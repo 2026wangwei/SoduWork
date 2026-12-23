@@ -134,6 +134,8 @@ app.whenReady().then(async () => {
   await select('soduwork-logo');
   await js("document.querySelector('#visualStyleSeg [data-style=flow]').click()");
   assert.equal(await js("document.documentElement.dataset.flowSkin"), 'soduwork-logo');
+  // Wait for the entry transition to finish before counting the two looping layers.
+  await until("getComputedStyle(document.querySelector('.wm-flow')).opacity === '1'", 'flow ribbon fully visible');
   const before = await sample();
   assert.ok(before.label >= 12, 'standard label remains readable');
   assert.equal(await js("document.querySelector('.skin-card[data-id=soduwork-enlarged]') === null"),true);
@@ -253,18 +255,23 @@ app.whenReady().then(async () => {
     const preview = await js(`(()=>{
       const hero=document.querySelector('.skin-hero'), image=hero.querySelector('img');
       const bounds=hero.getBoundingClientRect(), badge=hero.querySelector('.skin-in-use').getBoundingClientRect();
-      const skinBody=document.querySelector('#skinBody').getBoundingClientRect();
-      const controls=document.querySelector('.display-prefs').getBoundingClientRect();
-      return {sideBySide:controls.left >= bounds.right, fit:getComputedStyle(image).objectFit, visible:badge.left>=bounds.left && badge.right<=bounds.right &&
+      // The inline-size query uses the content box, excluding the scroll gutter and padding.
+      const skinBody=document.querySelector('#skinPreview').getBoundingClientRect();
+      const heading=document.querySelector('.skin-section-head .skin-section-title').getBoundingClientRect();
+      const controls=document.querySelector('.skin-section-head #skinAppearanceControls').getBoundingClientRect();
+      return {belowHero:controls.top >= bounds.bottom && controls.height > 0,
+        besideHeading:controls.left >= heading.right && controls.top < heading.bottom && controls.bottom > heading.top,
+        wrapped:controls.top >= heading.bottom, fit:getComputedStyle(image).objectFit, visible:badge.left>=bounds.left && badge.right<=bounds.right &&
         badge.top>=bounds.top && badge.bottom<=bounds.bottom, overflow:hero.closest("#skinBody").scrollWidth-hero.closest("#skinBody").clientWidth,
         skinBodyWidth:skinBody.width, heroRatio:bounds.width / bounds.height};
     })()`);
-    assert.equal(preview.sideBySide, width >= 1280, 'appearance columns at ' + width);
+    assert.ok(preview.belowHero, 'style controls stay below the full-width banner at ' + width);
+    assert.ok(preview.skinBodyWidth > 920 ? preview.besideHeading : preview.wrapped, 'style controls follow the skin heading at ' + width);
     assert.equal(preview.fit, 'cover');
     assert.ok(preview.visible && preview.overflow<=1, JSON.stringify(preview));
     if (preview.skinBodyWidth > 920 && preview.skinBodyWidth <= 1200) {
       assert.ok(Math.abs(preview.heroRatio - 1303 / 306) < .08,
-        'narrow side-by-side hero must preserve artwork ratio: ' + JSON.stringify(preview));
+        'narrow hero must preserve artwork ratio: ' + JSON.stringify(preview));
     }
     fs.writeFileSync(path.join(output, 'preview-' + width + '.png'), (await win.webContents.capturePage()).toPNG());
     const geometry = await js(`(()=>{const els=[...document.querySelectorAll('.skin-card')];const bad=els.filter(el=>{const r=el.getBoundingClientRect();return r.left<0||r.right>innerWidth+1||el.scrollWidth>el.clientWidth+1});return {width:innerWidth,pageWidth:document.documentElement.scrollWidth,bad:bad.map(el=>el.dataset.id),bodyHeight:document.querySelector('#skinBody').clientHeight,scrollHeight:document.querySelector('#skinBody').scrollHeight};})()`);
@@ -287,9 +294,14 @@ app.whenReady().then(async () => {
   await js(motion + '.click()');
   assert.equal(await js(animated), await js("!matchMedia('(prefers-reduced-motion:reduce)').matches"));
   results.push({name:'titlebar motion persists and respects system motion preferences',ok:true});
-  for (const [locale, label] of [['en-US','Jade'],['ja-JP','翡翠'],['ko-KR','청옥']]) {
+  await select('soduwork-signature');
+  for (const [locale, label, shell] of [
+    ['en-US','Jade','Aurora Shell'], ['ja-JP','翡翠','オーロラシェル'], ['ko-KR','청옥','오로라 조개']
+  ]) {
     await js(`SoduWorkI18n.setLocale('${locale}');renderSkinGrid()`);
     await until(`document.querySelector('.skin-card[data-id="jade-orb"] .skin-label').textContent===${JSON.stringify(label)}`, 'translated theme name');
+    await until(`document.querySelector('.skin-card.active .skin-label').textContent===${JSON.stringify(shell)} &&
+      document.querySelector('.skin-hero strong').textContent===${JSON.stringify(shell)}`, locale + ' Aurora Shell name');
   }
   await select('soduwork-logo');
   const restored = await sample();

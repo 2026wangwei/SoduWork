@@ -155,6 +155,7 @@
     "冰晶": "Ice crystal",
     "朱砂红": "Vermilion",
     "青玉": "Jade",
+    "极光贝": "Aurora Shell",
     "品牌伙伴": "Companion",
   "彩色盒子": "Colorful box",
   "更新于": "Updated",

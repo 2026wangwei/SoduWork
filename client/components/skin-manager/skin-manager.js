@@ -105,7 +105,8 @@ function renderSkinGrid() {
   if (controls && builtinHead) {
     builtinHead.appendChild(controls);
     controls.hidden = false;
-    globalThis.SoduWorkI18n?.translateNode?.(controls);
+    // Let the locale observer translate the banner, grid and controls in one pass.
+    // Translating just the controls disconnects it and discards the pending grid updates.
     if (typeof _syncSeg === 'function') _syncSeg('visualStyleSeg', 'style', cfg.visualStyle);
     const motion = controls.querySelector('#titlebarMotion');
     if (motion) motion.checked = cfg.titlebarMotion !== false;
@@ -151,10 +152,9 @@ function skinHero(s) {
   const scene = featured ? skinScene(s, 'hero') : !s._remote && s.shotFile
     ? '<img class="skin-legacy" alt="" src="components/skin-manager/previews/' + esc(s.shotFile) + '.png">'
     : '';
-  const prefix = featured && s.id === 'soduwork-signature' ? '<span class="skin-brand">SoduWork · </span>' : '';
   return '<div class="skin-hero" aria-live="polite" data-id="' + esc(s.id) + '">' + scene +
     '<div class="skin-copy"><span class="skin-in-use"><span>正在使用</span></span><strong' +
-    (s._remote ? ' data-user-content' : '') + '>' + prefix + esc(s.name) + '</strong>' +
+    (s._remote ? ' data-user-content' : '') + '>' + esc(s.name) + '</strong>' +
     (featured ? skinSwatches() : '') + '</div></div>';
 }
 

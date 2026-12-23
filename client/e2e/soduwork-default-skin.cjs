@@ -222,10 +222,12 @@ app.whenReady().then(async () => {
     }
   }
   await verifyArtwork('soduwork-logo');
-  assert.equal(await run(desk, `document.querySelector('.skin-card[data-id="soduwork-signature"]') !== null`), true,
-    'branded companion palette remains listed as an appearance theme');
   await screenshot(desk, 'appearance.png');
-  report.cases.push('Appearance keeps the branded palette while companion selection remains separate');
+  await click(desk, 'soduwork-signature');
+  await verifyArtwork('soduwork-signature');
+  assert.equal(await run(desk, `document.querySelector('.skin-card.active .skin-label').textContent`), '极光贝');
+  assert.equal(await run(desk, `document.querySelector('.skin-hero strong').textContent`), '极光贝');
+  report.cases.push('Aurora Shell uses the saved signature ID and matching card and banner');
   for (const id of ['bear-vivid','box-biz','diamond-ice','bear-ruby','jade-orb']) {
     await click(desk, id);
     await until(pet, `currentSkinId() === '${id}' && document.querySelector('#petSvg image')?.href.baseVal.endsWith('/${id}-pet.png')`, 'pet mark ' + id);

@@ -481,7 +481,7 @@ html[data-theme="vivid"]:is([data-skin="glass"],[data-skin="diamond"]){
   }
 }
 html[data-theme="signature"]{
-  --titlebar-base:color-mix(in srgb,var(--soduwork-pet-blue,#4f8ff5) 10%,white); /* Starry Blue keeps the title bar in the cool blue family. */
+  --titlebar-base:color-mix(in srgb,var(--soduwork-pet-blue,#4f8ff5) 10%,white); /* Aurora Shell keeps the title bar in the cool blue family. */
   --titlebar-ink:var(--ink);
   &[data-flow-skin]{
     --titlebar-base:color-mix(in srgb,var(--soduwork-pet-blue,var(--accent)) 18%,white);
