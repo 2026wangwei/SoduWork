@@ -294,7 +294,7 @@
 :is(.skin-hero,.skin-choice)[data-id="bear-ruby"]{--a:#c7442e;--b:#fa725f;--c:#f1947d;--d:#fff2e9;--scene-bg:#fff0eb}
 /* theme-allow: Jade illustration swatches */
 :is(.skin-hero,.skin-choice)[data-id="jade-orb"]{--a:#7d9284;--b:#a4b3a6;--c:#c5c9bb;--d:#d7d8ce;--scene-bg:#eef2ed}
-/* theme-allow: Brand Partner uses the Starry Blue illustration set */
+/* theme-allow: Aurora Shell illustration swatches */
 :is(.skin-hero,.skin-choice)[data-id="soduwork-signature"]{
   --a:#55baff;--b:#50ddd4;--c:#b497ff;--d:#ffb8a2;--scene-bg:#eaf3ff;
 }
@@ -332,7 +332,7 @@
   background:url("previews/featured/bear-vivid-hero.png") right center / cover no-repeat,var(--scene-bg);
 }
 /* Keep the remaining material focal points slightly farther to the right in
-   the split layout. The branded companion artwork keeps its original framing. */
+   the split layout. Aurora Shell keeps its original framing. */
 .skin-hero:not([data-id="bear-vivid"]):not([data-id="soduwork-signature"]) .skin-scene{
   object-position:80% center;
 }
@@ -417,7 +417,7 @@
 @container skin-picker (max-width:920px){#skinBody .skin-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @container skin-picker (max-width:675px){
   #skinBody .skin-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .skin-caption .skin-colors,.skin-brand{display:none}
+  .skin-caption .skin-colors{display:none}
   .skin-in-use{padding:5px 10px;gap:6px}
   .skin-hero{padding-block:14px;background:color-mix(in srgb,var(--a) 13%,var(--bg-0))}
   .skin-hero .skin-scene{
@@ -440,13 +440,13 @@
 #skinPreview .skin-hero {
   width:100%; height:100%; min-height:24cqi; max-height:36cqi;
 }
-#skinPreview .skin-brand { display:none }
 #skinBody .skin-display-controls { display:flex;align-items:center;gap:10px;min-width:0; }
 #skinBody .skin-display-control { display:flex;align-items:center;gap:7px;min-height:30px;padding-left:12px;border-left:1px solid var(--line-2,var(--line)); }
 #skinBody .skin-display-label { color:var(--ink-3);font-size:var(--ui-font-12,12px);white-space:nowrap; }
 #skinBody .skin-display-control .seg { padding:2px; }
 #skinBody .skin-display-control .seg button { min-width:29px;min-height:27px;padding:3px 7px;font-size:var(--ui-font-12,12px); }
 #skinBody .skin-display-motion { cursor:pointer; }
+#skinBody .skin-display-motion:has(input:disabled) { cursor:default; }
 #skinBody .skin-display-motion.pref-switch input {
   order:0;flex:none;width:30px;height:18px;margin:0 0 0 2px;padding:2px;
   border:1px solid color-mix(in srgb,var(--ink) 9%,transparent);
@@ -463,7 +463,7 @@
   border-color:transparent;
   box-shadow:inset 0 1px 2px color-mix(in srgb,var(--ink) 14%,transparent),0 2px 5px color-mix(in srgb,var(--accent) 22%,transparent);
 }
-#skinBody .skin-display-motion.pref-switch input:hover {
+#skinBody .skin-display-motion.pref-switch input:enabled:hover {
   box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 12%,transparent),inset 0 1px 2px color-mix(in srgb,var(--ink) 12%,transparent);
 }
 #skinBody .skin-display-motion.pref-switch input:focus-visible {
