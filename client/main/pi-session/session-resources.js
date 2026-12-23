@@ -213,8 +213,8 @@ async function sessionResources(sdk, cwd, agentDir, skillDirs, appendSystemPromp
   };
 }
 
-async function initializeExtensions(session, resources) {
-  await require('./extension-lifecycle').initialize(session, { timeoutMs: resources.extensionTimeoutMs });
+async function initializeExtensions(session, resources, currentReportPath) {
+  await require('./extension-lifecycle').initialize(session, { timeoutMs: resources.extensionTimeoutMs, currentReportPath });
   // The public bind operation also runs resources_discover. Keep SoduWork's read
   // scope and displayed skill names aligned with the SDK's resulting catalog.
   const skills = resources.resourceLoader.getSkills().skills || [];

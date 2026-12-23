@@ -47,11 +47,55 @@ test('offline list is a recoverable error, not a false empty state',async()=>{
   assert.match(ctx._collabPicker.error,/重试/);
   assert.equal(ctx._collabPicker.loading,false);
 });
-test('picker resolves project names before rendering associated requirements',async()=>{
-  const task={id:'t',title:'编写项目说明',projectId:'project-a',status:'todo'};
-  const {ctx,controller}=harness([task],{getProjects:async()=>[{id:'project-a',name:'客户体验项目'}]});
+test('picker shows requirements before resolving project names even when repositories are named',async()=>{
+  let resolveProjects;
+  const task={id:'t',title:'编写项目说明',projectId:'p',repoName:'web',status:'todo'};
+  const {ctx,controller}=harness([task],{getProjects:()=>new Promise(resolve=>{resolveProjects=resolve})});
   await controller._openTaskPicker();
-  assert.equal(ctx._collabPicker.tasks[0].projectName,'客户体验项目');
+  const picker=ctx._collabPicker;
+  assert.equal(picker.scope,'all');
+  assert.equal(picker.loading,false);
+  assert.equal(picker.tasks[0].repoName,'web');
+  resolveProjects([{id:'p',name:'客户体验项目'}]);
+  await new Promise(setImmediate);
+  assert.equal(ctx._collabPicker,picker);
+  assert.equal(picker.tasks[0].projectName,'客户体验项目');
+  assert.equal(task.projectName,undefined);
+});
+
+test('picker skips the directory for tasks with known projects and handles a lookup failure',async()=>{
+  let calls=0;
+  const task={id:'t',status:'todo',projectId:'p',repoName:'web',workRouting:{projectName:'Design'}};
+  const {ctx,controller}=harness([{id:'t2',status:'todo',projectId:'p'},task],{getProjects:async()=>{calls++;throw Error('offline')}});
+  await controller._openTaskPicker({context:{projectId:'p'}});
+  assert.equal(ctx._collabPicker.tasks[0].projectName,'Design');
+  assert.equal(ctx._collabPicker.context.projectName,'Design');
+  assert.equal(calls,0);
+  controller._collabAction('picker-close');
+  delete task.workRouting;
+  await controller._openTaskPicker();
+  assert.equal(calls,1);
+  assert.equal(ctx._collabPicker.error,undefined);
+  assert.equal(ctx._collabPicker.tasks[1].id,'t');
+});
+
+test('a late directory response cannot repaint a dismissed picker or a different conversation',async()=>{
+  for(const close of [true,false]){
+    let resolveProjects,renders=0;
+    const {ctx,controller}=harness([{id:'t',projectId:'p',status:'todo'}],{
+      getProjects:()=>new Promise(resolve=>{resolveProjects=resolve})
+    });
+    ctx._render=()=>renders++;
+    await controller._openTaskPicker();
+    const request=ctx._collabPicker;
+    if(close)controller._collabAction('picker-close');
+    else ctx._sessionId='conversation-b';
+    const before=renders;
+    resolveProjects([{id:'p',name:'Stale'}]);
+    await new Promise(setImmediate);
+    assert.equal(renders,before);
+    assert.notEqual(request.tasks[0].projectName,'Stale');
+  }
 });
 
 test('starter close returns only once and a task-list retry retains its return callback', async () => {
@@ -61,7 +105,9 @@ test('starter close returns only once and a task-list retry retains its return c
     return { online: true, items: [] };
   } });
   await controller._openTaskPicker({ onClose: () => closes++ });
-  await controller._openTaskPicker();
+  await controller._collabAction('picker-retry');
+  assert.equal(reads, 2);
+  assert.equal(closes, 0);
   controller._collabAction('picker-close');
   controller._collabAction('picker-close');
   assert.equal(closes, 1);
@@ -206,7 +252,7 @@ test('two project requirements preserve native conversation, model, directory an
   ctx._workModel=()=> 'chosen';
   for(const row of rows){
     await controller._openTaskPicker();
-    assert.equal('scope' in ctx._collabPicker,false);
+    assert.equal(ctx._collabPicker.scope,'related');
     assert.equal(await controller._collabAction('select-task',{taskId:row.id}),true);
   }
   assert.deepEqual(sent.map(row=>row.options.taskId),['a','b']);

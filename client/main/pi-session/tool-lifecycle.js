@@ -2,14 +2,13 @@
 
 const path = require('node:path');
 const installed = new WeakSet(), wrapped = new WeakSet();
-const acceptanceReportPaths = new WeakMap();
 const transport = require('./mcp-tool-transport');
 const guard = require('./tool-guard');
 const policies = require('../access-control/policy');
 
 function reportPathBlock(reportPath) {
   return { block: true,
-    reason: '自动验收报告必须写入客户端指定路径：' + reportPath };
+    reason: '自动验收报告必须写入客户端指定路径：' + reportPath + '\n请使用 write 工具写入、read 工具读回。' };
 }
 
 function reportPathGuard(session, context, reportPath) {
@@ -28,8 +27,11 @@ function reportPathGuard(session, context, reportPath) {
     if (isReportName(path.basename(target)) && target !== expected) return reportPathBlock(reportPath);
     return null;
   }
-  const command = typeof args.command === 'string' ? args.command
+  const rawCommand = typeof args.command === 'string' ? args.command
     : typeof args.cmd === 'string' ? args.cmd : '';
+  // Discarding validation output does not modify the report. Keep the original
+  // command intact for the SDK and its permission checks.
+  const command = rawCommand.replace(/(?:[12]?>>?\s*\/dev\/null|2>&1)(?=\s|$|[;&|])/g, ' ');
   if (!command || !command.includes('验收报告-') || !/\.json\b/u.test(command) ||
       !/(?:\brm\b|\bmv\b|\bcp\b|\bunlink\b|\btruncate\b|\btee\b|>>?|\bwrite\b|\bpython(?:3)?\b|\bnode\b)/i.test(command))
     return null;
@@ -45,28 +47,17 @@ function reportPathGuard(session, context, reportPath) {
   return null;
 }
 
-function setAcceptanceReportPath(session, reportPath) {
-  if (!session) return () => {};
-  const value = reportPath ? path.resolve(String(reportPath)) : '';
-  if (value) acceptanceReportPaths.set(session, value);
-  else acceptanceReportPaths.delete(session);
-  return () => {
-    if (!value || acceptanceReportPaths.get(session) === value) acceptanceReportPaths.delete(session);
-  };
-}
-
 function boundedArgs(name, args) {
   if (!/^ctx_execute(?:_file)?$/.test(name)) return args;
   return { ...args, timeout: guard.contextTimeoutMs(args?.timeout) };
 }
 
-function install(session) {
+function install(session, currentReportPath) {
   if (!session?.agent || installed.has(session)) return;
   installed.add(session);
   const previous = session.agent.beforeToolCall;
   session.agent.beforeToolCall = async function (context, signal) {
-    const reportPath = acceptanceReportPaths.get(session);
-    const reportBlock = reportPathGuard(session, context, reportPath);
+    const reportBlock = reportPathGuard(session, context, currentReportPath?.());
     if (reportBlock) return reportBlock;
     const decision = await previous?.call(this, context, signal);
     if (decision?.block || signal?.aborted) return decision;
@@ -85,4 +76,4 @@ function install(session) {
   };
 }
 
-module.exports = { install, boundedArgs, setAcceptanceReportPath, reportPathGuard };
+module.exports = { install, boundedArgs, reportPathGuard };

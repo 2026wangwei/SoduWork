@@ -104,6 +104,9 @@ test('bot IPC exposes only a confirmed failure of the exact latest accepted revi
       handle.submit=async(text,files,options)=>{
         await options.beforeTurn();
         assert.equal(options.submissionId,submissionId);
+        assert.equal(options.taskId, undefined);
+        assert.equal(path.dirname(options.acceptanceReportPath), handle.cwd);
+        assert.ok(options.promptText.includes(JSON.stringify(options.acceptanceReportPath)));
         return {accepted:true,completion};
       };
       const result=await handlers.get('pi-session-send')(event,handle.ref,'Review',[],{taskId:task.id,submissionId});

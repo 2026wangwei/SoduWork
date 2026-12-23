@@ -5,6 +5,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const script = fs.readFileSync(path.join(__dirname, '../core/i18n.js'), 'utf8');
 
+test('requirement picker search and association labels follow the active locale', () => {
+  const c = client();
+  for (const phrase of ['搜索需求名称或项目名称', '关联项目：', '关联工程：']) {
+    const variants = ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'].map(locale => c.api.translateText(phrase, locale));
+    assert.equal(new Set(variants).size, 4, phrase);
+  }
+});
+
 test('local shared work card actions and notices follow the active chat locale', () => {
   const c = client();
   for (const phrase of ['查看需求', '复制到新对话', '上次提交尚未确认',

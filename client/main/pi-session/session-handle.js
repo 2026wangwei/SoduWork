@@ -55,11 +55,6 @@ activeTaskId: ctx.taskBinding.activeTaskId || ctx.taskRef,
 intent: ctx.goal.intent,
 goal: ctx.goal,
 cwd: ctx.effectiveCwd,
-setAcceptanceReportPath(file) {
-  const lifecycle = require('./tool-lifecycle');
-  lifecycle.install(ctx.piSession);
-  return lifecycle.setAcceptanceReportPath(ctx.piSession, file);
-},
 deliveryWorkspace: ctx.opts?.deliveryWorkspace || null,
 deliveryFileChanges: null,
 get desktopControlScope() { return ctx.desktopControlScope; },

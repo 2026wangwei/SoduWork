@@ -332,11 +332,11 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
     lines.push('本轮已授权自动验收。可使用已选插件协助分析；不得直接调用任务状态或审批接口。',
       '全部标准满足才选择 approve；任一不满足或无法证实选择 reject，并在 evidence 写明可复核依据。',
       '唯一验收报告路径是 ' + JSON.stringify(reportPath) + '。必须逐字符使用这个完整绝对路径写入报告，禁止从附件路径、.soduwork-inputs 或其他 chat-* 目录推导路径，也禁止自行生成报告文件名。',
+      ...((runtime.handle.adapterId || 'pi') === 'pi' ? ['请用 write 工具写入报告、read 工具读回，不要用 Shell 命令或脚本改写报告。'] : []),
       '完成后将下列结构的 UTF-8 JSON 写入上述唯一路径，每条标准恰好一项：\n' + render(example),
       '写入后必须从上述唯一路径读回，确认文件存在且是可解析的 UTF-8 JSON，再结束本轮。',
       '会话完成后 SoduWork 将重新校验权限与版本，并依报告提交验收。当前回复只能说明核验建议，不得声称验收已提交或需求已完成；最终状态以随后返回的验收确认卡为准。');
     result.reportPath = reportPath;
-    let clearReportPath;
     let submitted = false, pending, acknowledged;
     const publish = async () => {
       const report = acknowledged?.report || reportOf(reportPath, criteria, refOptions, deliveryIds, fixedAttachmentIds);
@@ -384,19 +384,9 @@ async function prepare({ identity, taskId, turnId = '', instruction = '', reques
       return reply;
     };
     result.afterTurn = async status => {
-      try {
-        if (status !== 'completed' || submitted) return;
-        if (!pending) pending = publish().finally(() => { pending = undefined; });
-        return pending;
-      } finally {
-        clearReportPath?.();
-        clearReportPath = undefined;
-      }
-    };
-    const beforeTurn = result.beforeTurn;
-    result.beforeTurn = async (...args) => {
-      clearReportPath ||= runtime.handle.setAcceptanceReportPath?.(reportPath);
-      return beforeTurn(...args);
+      if (status !== 'completed' || submitted) return;
+      if (!pending) pending = publish().finally(() => { pending = undefined; });
+      return pending;
     };
   } else {
     lines.push('本轮只分析并提供结论，不提交验收、不改变需求状态；最终由验收人在需求详情中确认或退回。',

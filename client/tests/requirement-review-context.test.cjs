@@ -29,6 +29,18 @@ test('invalid review timestamps remain explicit and valid timestamps are readabl
   assert.equal(review.formatTimestamp('2026-11-15T01:00:00.384918Z'), '2026-11-15 09:00:00（北京时间）');
 });
 
+test('same-second revisions retain Hub microseconds and equal instants stay tied', () => {
+  const text = review.prompt({ schemaVersion: 1, rows: [
+    { kind: 'supplement', at: '2026-11-15T16:00:00.123111+00:00', text: 'Write 300 words.' },
+    { kind: 'rework', at: '2026-11-15T16:00:00.123999Z', text: 'Write 400 words.' },
+    { kind: 'supplement', at: '2026-11-16T00:00:00.123999+08:00', text: 'Write 500 words.' },
+    { kind: 'supplement', at: '2026-11-15T16:00:01.876543Z', text: 'Check spelling.' },
+  ] });
+  assert.match(text, /2026-11-16 00:00:00\.123111（北京时间）】\nWrite 300/);
+  assert.equal(text.match(/2026-11-16 00:00:00\.123999（北京时间）/g)?.length, 2);
+  assert.match(text, /2026-11-16 00:00:01（北京时间）】\nCheck spelling/);
+});
+
 test('a generated acceptance template never becomes a new instruction by being sent again', () => {
   const draft = '【自动验收】\n\nWrite 400 words.\n\nOlder history.';
   assert.equal(review.instruction(draft, { acceptanceDraft: draft }), '');
