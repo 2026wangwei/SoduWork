@@ -1527,13 +1527,42 @@
     if(!row || !/^\/(?:api\/v1\/)?attachments\/[^/?#]+\?/.test(row.url||'')) throw Error('这份成果暂时不可用，请刷新后重试');
     return {...row,url:hub.attachmentUrl(row)};
   }
-  async function readPreview(file, api, ref, mode='read', current = () => true, pending) {
+  const imageRetryDelays = [500, 1800];
+  async function readPreview(file, api, ref, mode='read', current = () => true, pending, enqueue) {
+    const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
+    const valid = () => current() && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
+    const inline = mode === 'image' && typeof enqueue === 'function';
+    const schedule = inline ? enqueue : read => read();
     if (file.cloudPending && !file.processEvidence) {
-      file = await materialize(file, api, ref, { previewOnly: true });
-      if (!current()) return { ok: false };
+      file = await schedule(() => materialize(file, api, ref, { previewOnly: true }));
+      if (!file || !valid()) return { ok: false };
     }
+    // A runtime switch may reauthorize one read. Count it against the same
+    // budget as transient failures, and release the queue slot during backoff.
+    let reauthorized = false;
+    for (let attempt = 0; ; attempt++) {
+      const reply = await schedule(() => readPreviewOnce(file, api, ref, mode, valid, pending));
+      if (reply?.ok !== false || !valid() || attempt >= imageRetryDelays.length) return reply;
+      if (reply.code === 'ARTIFACT_SOURCE_CHANGED' && !reauthorized && file.artifactId && api?.artifactAction &&
+          ['read', 'image', 'image-full', 'preview'].includes(mode)) {
+        reauthorized = true;
+        continue;
+      }
+      if (!inline || reply.code !== 'IMAGE_PREVIEW_TEMPORARY') return reply;
+      await new Promise(resolve => setTimeout(resolve, imageRetryDelays[attempt]));
+      if (!valid()) return { ok: false };
+    }
+  }
+  async function readPreviewOnce(file, api, ref, mode, current, pending) {
     if (file.taskId && file.attachmentId) {
-      const row = await taskAttachment(file,global.SoduWorkAPI, pending);
+      let row;
+      try { row = await taskAttachment(file, global.SoduWorkAPI, pending); }
+      catch (error) {
+        if (mode === 'image' && error?.retryable !== false && [408, 502, 503, 504].includes(error?.status) &&
+            (error.status !== 502 || !error.detail || error.retryable === true))
+          return { ok: false, code: 'IMAGE_PREVIEW_TEMPORARY', reason: error.message };
+        throw error;
+      }
       if (!current()) return { ok: false };
       if (mode === 'preview' && isVideo(file)) {
         const url = String(row.url || '');
@@ -1542,17 +1571,7 @@
       }
       return global.soduWorkAPI.previewAttachment({...row,inlineText:mode==='read',inlineImage:mode!=='read'});
     }
-    if (file.artifactId && api?.artifactAction) {
-      const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
-      const reply = await api.artifactAction(ref,file.artifactId,mode);
-      // A runtime switch can invalidate an in-flight scan. Reauthorize the
-      // same read once; never replay file actions or bypass an access failure.
-      if (reply?.ok === false && reply.code === 'ARTIFACT_SOURCE_CHANGED' &&
-          ['read', 'image', 'image-full', 'preview'].includes(mode) && current() &&
-          scope === global.SoduWorkAPI?.taskStorageKey?.('ops'))
-        return api.artifactAction(ref,file.artifactId,mode);
-      return reply;
-    }
+    if (file.artifactId && api?.artifactAction) return api.artifactAction(ref,file.artifactId,mode);
     if ((mode === 'image-full' || mode === 'image') && file.nativeReference && file.previewRef &&
         /\.svg$/i.test(file.name) && api?.attachmentImage)
       return api.attachmentImage(ref, file.previewRef, mode === 'image' ? 'thumbnail' : 'full');
@@ -1598,11 +1617,12 @@
         const current = () => imageQueue === queue && node.isConnected && node.closest('[data-output-image]') === owner &&
           owner.dataset.outputImage === id && owned();
         owner.onkeydown = event => { if (event.target === owner && ['Enter', ' '].includes(event.key)) { event.preventDefault(); owner.click(); } };
-        global.ChatMedia.load(node, () => current() ? queue.enqueue(node, async () => {
+        const enqueue = read => queue.enqueue(node, async () => current() ? read() : '');
+        global.ChatMedia.load(node, async () => {
           if (!current()) return '';
-          const reply = await readPreview(file, options.api, options.ref, 'image', current, pendingLists);
+          const reply = await readPreview(file, options.api, options.ref, 'image', current, pendingLists, enqueue);
           return current() ? imageUrl(reply) : '';
-        }) : '');
+        });
       });
       return;
     }
