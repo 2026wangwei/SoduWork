@@ -1,6 +1,7 @@
 import * as T from './vendor/three.module.min.mjs'
 import { profile } from './tianqing/Surface.mjs'
 import { joint, tint } from './tabby-forms.mjs'
+import { fringe, plush } from './plush-coat.mjs'
 
 const { smoothstep } = T.MathUtils
 const lidColor = new T.Color(0x5c2517)
@@ -12,10 +13,10 @@ const depth = (x, y) => 246 * sqrt(max(0, 1 - (x / cheek(y/229))**2 - (y/229)**2
 // Draw the stripes and blaze directly in head space. They stay smooth on the
 // compact mesh, with no decal shells, texture transfers or per-frame painting.
 function tabbyPattern(head) {
-  const coat = head.material
-  const face = coat.clone()
+  const face = plush(head.material.clone(),true)
+  const applyCoat = face.onBeforeCompile
   face.onBeforeCompile = shader => {
-    coat.onBeforeCompile(shader)
+    applyCoat(shader)
     shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `
       #include <color_fragment>
       vec2 p = vec2(abs(vCoat.x), vCoat.y);
@@ -31,9 +32,9 @@ function tabbyPattern(head) {
       float muzzle = -98. - .06*p.x + 91.*exp(-p.x*p.x/6250.) + 12.*exp(-pow(abs(p.x-110.)/77.,2.));
       float white = front * (1. - smoothstep(muzzle-23., muzzle+23., p.y));
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1., .94, .88), white);
-      float blush = length((p - vec2(169.,-76.)) / vec2(65.,31.));
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1., .29, .16), .48*front*(1.-smoothstep(.12,1.2,blush)));
-      vec2 socket = (p-vec2(110.,-16.))/vec2(68.,66.);
+      float blush = length((p - vec2(170.,-82.)) / vec2(65.,34.));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1., .25, .22), .59*front*(1.-smoothstep(.12,1.2,blush)));
+      vec2 socket = (p-vec2(110.,-25.))/vec2(72.,71.);
       diffuseColor.rgb *= 1.-.18*front*(1.-smoothstep(.66,1.25,length(socket)));
     `)
   }
@@ -41,10 +42,10 @@ function tabbyPattern(head) {
 }
 
 function ear(head, side, build) {
-  const pivot = joint(head, side*184, 152, -6)
+  const pivot = joint(head, side*181, 151, -6)
   pivot.rotation.y = side*.17
   const edge = new T.CatmullRomCurve3([
-    [94,-107], [96,-8], [76,108], [49,151], [10,148],
+    [94,-107], [96,-8], [76,98], [45,135], [6,131],
     [-65,98], [-121,30], [-121,-49], [-18,-98]
   ].map(([x,y]) => new T.Vector3(side*x,y,0)), true)
   const shell = [
@@ -67,7 +68,7 @@ function ear(head, side, build) {
   return pivot
 }
 
-export function tabbyFace(body, build) {
+export function tabbyFace(body, build, compact) {
   const head = joint(body, 0, 675, 12)
   const ears = [-1,1].map(side => ear(head, side, build))
   const face = build(head, ({ rings }) => {
@@ -78,6 +79,7 @@ export function tabbyFace(body, build) {
     })
   }, true)
   tabbyPattern(face)
+  fringe(face,compact,14)
   build(head, ({ form, oval, stroke }) => {
     // Pink rounded triangle at the end of the raised ivory muzzle.
     form([[-42,1,1,252], [-45,18,11,250], [-54,21,13,248],
@@ -94,7 +96,7 @@ export function tabbyFace(body, build) {
 
   const eyes = [], lids = joint(head), mouth = joint(head, 0, -88, 227)
   for (const side of [-1,1]) {
-    const eye = joint(head, side*110, -18, depth(110,-18)-2)
+    const eye = joint(head, side*110, -25, depth(110,-25)-2)
     eye.rotation.y = side*.27
     build(eye, ({ oval, rings }) => {
       // A single corneal dome with an amber lower iris and a dark upper lid.
@@ -110,7 +112,7 @@ export function tabbyFace(body, build) {
           const shade = tint(0x22151b,0x351c1b,glint).lerp(iris,smoothstep(r,.48,.68))
           const rim = tint(0xffebcd,0x612411,smoothstep(v,-.08,.46))
           shade.lerp(rim, smoothstep(r,.78-.08*v,.87-.08*v)).lerp(lidColor,smoothstep(r,.9,.99)*smoothstep(v,-.42,.22))
-          return [u*54-side*7*(1-r*r), v*52 - 2*(1-r*r), z*.68 - 1, shade]
+          return [u*57-side*7*(1-r*r), v*57 - 2*(1-r*r), z*.68 - 1, shade]
         }
       })
       oval(0xffffff,-15,17,21,11,11,4,0,12)

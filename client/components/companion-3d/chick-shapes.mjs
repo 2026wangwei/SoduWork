@@ -2,6 +2,7 @@
 // Profiles are rings, with no split at the back seam or per-frame geometry work.
 import * as T from './vendor/three.module.min.mjs'
 import { profile } from './tianqing/Surface.mjs'
+import { plush } from './plush-coat.mjs'
 
 const { PI, sin, cos, sign, abs } = Math
 // Character colors stay consistent across desktop themes and exported cards.
@@ -25,9 +26,11 @@ export function shapes(compact) {
     const painted = !!geometry.attributes.color
     const key = painted ? color + '-tint' : color
     if (!materials.has(key)) {
-      materials.set(key, new T.MeshStandardMaterial({
+      const material = new T.MeshStandardMaterial({
         color, vertexColors: painted, roughness: color === kit.ink ? 0.34 : 0.68
-      }))
+      })
+      if (painted && color === kit.down) plush(material)
+      materials.set(key, material)
     }
     const node = new T.Mesh(geometry, materials.get(key))
     parent.add(node)
