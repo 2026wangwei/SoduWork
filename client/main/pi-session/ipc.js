@@ -1695,6 +1695,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     if (creation.containsTemplate(text, rawOptions) ||
         rawAttachments?.length && await require('./attachments').hasCredentialFile(rawAttachments))
       return { ok: false, accepted: false, notSent: true, reason: creation.templateWarning };
+    const refused = creation.rejectPrivateInput(text, rawOptions);
+    if (refused) return refused;
     const effectiveIds = clearing ? [] : selectedPluginIds.length
       ? [...new Set(selectedPluginIds)] : s.snapshot?.().activePlugins || [];
     const creating = creation.selected(effectiveIds);
@@ -1816,8 +1818,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       ...(automationTurn ? { source: 'automation' } : {}),
       ...(!automationTurn && !appRequest && !taskTurn && !taskId && !s.taskRef && !s.taskIds?.length &&
         !s.requirementBotStart && !ownAppId && !rawOptions?.nativeRelayGuard &&
-        (guardFirstSend || ordinaryWorkflowSend(rawOptions))
-        ? { interactiveConnectors: true } : {}),
+        (guardFirstSend || ordinaryWorkflowSend({ ...rawOptions, skills: [] })) ? { interactiveConnectors: true } : {}),
       ...(taskTurn?.acceptanceOnly ? { beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn,
         promptText: taskTurn.text } : {}),
       ...(nativeRework ? { promptText: staged.promptText } : {}),
@@ -1986,7 +1987,18 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     if (!s || typeof s.updateQueue !== 'function') return { ok: false, reason: '会话暂不可用' };
     if (_cloudHandoff.guard(s)) return { ok: false, reason: '请先处理云端交接，再操作本地队列' };
     if (!['resume', 'edit', 'up', 'down', 'before', 'retry-model', 'send-now'].includes(action)) return { ok: false, reason: '不支持的队列操作' };
-    return s.updateQueue(String(id || ''), action, String(value || '').slice(0, 50000));
+    const input = String(value || '').slice(0, 50000);
+    if (action === 'edit') {
+      // Edits retain the original turn's capabilities. Only its attached
+      // desktop may replace the text, subject to the same input checks.
+      if (!require('../access-control/preferences').isTrusted(event) || s.detached || s.attachedWindow?.webContents !== event.sender)
+        return { ok: false, reason: '请在当前会话所属的工作台窗口编辑排队消息。' };
+      const creation = require('./creation-turn.cjs');
+      if (creation.containsTemplate(input)) return { ok: false, reason: creation.templateWarning };
+      const refused = creation.rejectPrivateInput(input);
+      if (refused) return refused;
+    }
+    return s.updateQueue(String(id || ''), action, input);
   });
 
   require('./runtime-selection-ipc').install({ app, ipcMain, session, BrowserWindow, confirmFullAccess,

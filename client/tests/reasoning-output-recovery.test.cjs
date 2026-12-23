@@ -553,22 +553,26 @@ test('new-file recovery uses one remaining slot, then waits for an explicit cont
   const f = await nativeFixture(t);
   f.handle.close();
   await f.open({ resolveConnectors: async () => ({ guide: 'Previous connector context' }) });
-  const request = 'Create a clock.html file.';
+  const request = 'Create a clock.html file using #fixture.';
   f.reply(() => ({ respond: reasoningLength }));
-  assert.equal((await f.handle.submit(request).completion).failureKind, 'output-incomplete');
+  const initial = f.handle.submit(request, [], { interactiveConnectors: true, submissionId: 'file-fixture' });
+  assert.equal((await initial.completion).failureKind, 'output-incomplete');
   assert.equal(f.requests.length, 3);
+  assert.match(JSON.stringify(f.requests[0].messages.at(-1).content), /Previous connector context/);
   assert.equal(f.handle.snapshot().completion.incompleteReason, 'reasoning-limit');
   assert.equal(f.handle.snapshot().tools.length, 0);
   f.handle.close();
-  await f.open({ resolveConnectors: async () => ({ guide: 'Current connector context' }) });
+  const resolveConnectors = t.mock.fn(async () => ({ guide: 'Current connector context' }));
+  await f.open({ resolveConnectors });
   f.reply((_body, count) => count === 4
     ? { tool: 'write', args: { path: 'clock.html', content: '<title>Clock</title>' } }
     : { text: 'Saved clock.html.' });
-  assert.equal(resultState(await f.handle.submit('继续').completion), 'completed');
+  const continuation = f.handle.submit('继续', [], { interactiveConnectors: true, submissionId: 'continue-file' });
+  assert.equal(resultState(await continuation.completion), 'completed');
   const resumed = f.requests[3];
   assert.ok(JSON.stringify(resumed.messages.at(-1).content).includes(request));
-  assert.match(JSON.stringify(resumed.messages.at(-1).content), /Current connector context/);
-  assert.doesNotMatch(JSON.stringify(resumed.messages), /Preserved reasoning checkpoint|Previous connector context/);
+  assert.equal(resolveConnectors.mock.callCount(), 0);
+  assert.doesNotMatch(JSON.stringify(resumed.messages), /Preserved reasoning checkpoint|Previous connector context|Current connector context/);
   assert.deepEqual(resumed.tools, f.requests[2].tools);
   assert.deepEqual(f.requests[4].tools, f.requests[0].tools);
   assert.equal(fs.readFileSync(path.join(f.cwd, 'clock.html'), 'utf8'), '<title>Clock</title>');

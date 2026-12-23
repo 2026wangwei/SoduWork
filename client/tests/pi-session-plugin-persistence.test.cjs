@@ -338,7 +338,10 @@ test('Pi executes inherited plugins with fresh grants, restores selections, cons
     }
     assert.deepEqual(receipts.map(journal => Boolean(journal.mcpStudio)), [false, true]);
     assert.equal(connectorGrants, 0);
-    await send(featureAuthor, '改为普通旅行讨论', { clearPluginSelection: true });
+    await send(featureAuthor, '改为普通旅行讨论', { clearPluginSelection: true, interactiveConnectors: true });
+    assert.equal(connectorGrants, 0);
+    assert.deepEqual(featureAuthor.snapshot().activePlugins, []);
+    await send(featureAuthor, '查询最近的邮件', { interactiveConnectors: true, submissionId: 'post-creator' });
     assert.equal(connectorGrants, 1);
     assert.doesNotMatch(latestUserText(), /"authoring":/);
     assert.doesNotMatch(JSON.stringify(featureAuthor.snapshot().messages), /"authoring":|changing values/);

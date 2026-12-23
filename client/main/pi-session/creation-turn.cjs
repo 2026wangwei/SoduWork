@@ -22,6 +22,28 @@ function containsTemplate(text, turn, open) {
     (Array.isArray(turn?.plugins) && turn.plugins.some(row => Object.values(row?.inputValues || {}).some(secretFile.marked)));
 }
 
+// Match the ordinary composer policy before the first-send journal or runtime
+// receives text. The local creator has already projected any private fields.
+function rejectPrivateInput(text, turn, open) {
+  const plugins = Array.isArray(turn?.plugins) ? turn.plugins : [];
+  const values = new Set([text, turn?.inputPreparation?.userText, open?.sessionTitle]);
+  // Public plugin inputs can contain either a pasted connection string or
+  // a secret split across the field name and value.
+  for (const plugin of plugins) {
+    if (!plugin?.inputValues || typeof plugin.inputValues !== 'object') continue;
+    for (const [key, value] of Object.entries(plugin.inputValues)) {
+      if (typeof value !== 'string' && typeof value !== 'number' || value === '') continue;
+      values.add(value);
+      values.add(key + '=' + value);
+    }
+  }
+  const privateInput = value => credentials.sensitiveSubmission(value) || credentials.configuration(value);
+  const id = plugins.length === 1 && (plugins[0]?.pluginId || plugins[0]);
+  const privateContext = id === BUILDER_ID || id === SKILL_STUDIO_ID ? credentials.sensitiveReference : privateInput;
+  if ([...values].some(privateInput) || (Array.isArray(open?.contextPrompts) && open.contextPrompts.some(privateContext)))
+    return { ok: false, accepted: false, notSent: true, reason: '请先移除凭据或连接配置，授权时再安全填写。' };
+}
+
 function check(ids, turn, text, open) {
   if (!selected(ids)) return;
   if (ids.length !== 1 || turn.skills?.length)
@@ -47,4 +69,4 @@ function checkResolution(ids, plugins, servers) {
 }
 
 module.exports = { BUILDER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID, selected, check, checkResolution, secretWarning,
-  containsTemplate, templateWarning: secretFile.warning };
+  containsTemplate, rejectPrivateInput, templateWarning: secretFile.warning };

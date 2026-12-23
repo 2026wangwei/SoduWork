@@ -143,7 +143,7 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ' separates selected
   assert.equal(turns[1].payload.text, '再支持随机推荐');
   assert.equal(grants, 0, 'explicit and inherited creation must not acquire ordinary connector grants');
   assert.equal((await session.send({ text: '现在聊旅行', options: { clearPluginSelection: true } }).completion).ok, true);
-  assert.equal(grants, 1);
+  assert.equal(grants, 0, 'clearing a plugin selection returns to an ordinary turn without connector preflight');
   assert.doesNotMatch(h.calls.filter(row => row.op === 'job.comment').at(-1).payload.promptText, /"authoring":/);
   assert.doesNotMatch(JSON.stringify(session.snapshot().messages), /"authoring":|changing values/);
 });
@@ -173,7 +173,7 @@ test('Runner switches creators, rejects mixed selection and keeps credentials ou
   assert.equal(grants, 0);
   assert.doesNotMatch(JSON.stringify(session.snapshot().messages), /private-value-for-test/);
   assert.equal((await send('Try plugin', { pluginIds: ['local:ordinary'] })).ok, true);
-  assert.equal(grants, 1);
+  assert.equal(grants, 0, 'a plugin without connector dependencies does not acquire a connector grant');
   assert.deepEqual(session.snapshot().activePlugins, ['local:ordinary']);
 });
 
@@ -602,11 +602,12 @@ for (const spec of catalog.runnerRuntimes()) {
           cleanup() { cleaned++; }, redact: text => text.replaceAll('connector-private-ticket', '[hidden]') };
       } } });
     const s = await h.open(), handle = getRunnerSessionDetails(s).handle;
-    assert.equal((await s.send({ text: 'ordinary first' }).completion).ok, true);
+    const direct = { interactiveConnectors: true };
+    assert.equal((await s.send({ text: '查询 MySQL 订单表前十条数据', options: direct }).completion).ok, true);
     await until(() => !handle.inFlight());
-    assert.equal((await s.send({ text: 'ordinary followup #embedded',
-      options: { inputPreparation: { userText: '#orders #test' } } }).completion).ok, true);
-    assert.deepEqual(queries, ['ordinary first', '#orders #test']);
+    assert.equal((await s.send({ text: '打开第二条订单', options: { ...direct,
+      inputPreparation: { userText: '#orders #test' } } }).completion).ok, true);
+    assert.deepEqual(queries, ['查询 MySQL 订单表前十条数据', '#orders #test']);
     assert.equal(turns, 2); assert.equal(cleaned, 2);
     assert.match(h.calls.find(row => row.op === 'job.dispatch').payload.task.note, /CONNECTOR-GUIDE-1/);
     assert.match(h.calls.find(row => row.op === 'job.comment').payload.promptText, /CONNECTOR-GUIDE-2/);
@@ -620,7 +621,9 @@ test('ordinary Runner connector cancellation cleans a late grant and never dispa
     let release, cleaned = 0;
     const h = harness(t, { open: { resolveConnectors: () => new Promise(resolve => { release = resolve; }) } });
     const s = await h.open(), handle = getRunnerSessionDetails(s).handle;
-    const sent = s.send({ text: 'ordinary cancelled' });
+    const sent = s.send({ text: '查询 MySQL 订单表', options: {
+      interactiveConnectors: true,
+    } });
     await until(() => release); handle[action]();
     release({ guide: 'LATE-CONNECTOR', cleanup() { cleaned++; } });
     assert.equal((await sent.completion).cancelled, true);
@@ -629,15 +632,19 @@ test('ordinary Runner connector cancellation cleans a late grant and never dispa
   }
 });
 test('Runner optional connector errors still complete a normal turn and release dispatch failures', async t => {
-  const h = harness(t, { open: { resolveConnectors: async () => { throw Error('private-provider-error'); } } });
+  let calls = 0;
+  const h = harness(t, { open: { resolveConnectors: async () => { calls++; throw Error('private-provider-error'); } } });
   const s = await h.open();
-  assert.equal((await s.send({ text: 'normal chat' }).completion).ok, true);
+  assert.equal((await s.send({ text: 'Read #fixture', options: { interactiveConnectors: true } }).completion).ok, true);
+  assert.equal(calls, 1);
   assert.doesNotMatch(h.calls.find(row => row.op === 'job.dispatch').payload.task.note, /private-provider-error/);
   let cleaned = 0;
   const failing = harness(t, { failDispatch: true, open: { resolveConnectors: async () => ({
     guide: 'fixture guide', servers: ['fixture'], cleanup() { cleaned++; }, redact: text => text.replaceAll('test-ticket', '[hidden]') }) } });
   const failed = await failing.open();
-  const result = await failed.send({ text: 'failing runtime' }).completion;
+  const result = await failed.send({ text: '查询 MySQL 订单表', options: {
+    interactiveConnectors: true,
+  } }).completion;
   assert.equal(result.ok, false); assert.equal(cleaned, 1); assert.doesNotMatch(result.reason, /test-ticket/);
 });
 
@@ -645,8 +652,57 @@ test('Runner uses its effective readonly policy instead of an old readOnly=false
   const h = harness(t); let observed;
   const s = await h.open({ readOnly: false, accessPolicy: require('../main/access-control/policy').create('readonly', h.root),
     resolveConnectors: async options => { observed = options.readOnly; return { guide: 'READONLY-NO-CONNECTORS', servers: [] }; } });
-  assert.equal((await s.send({ text: 'read-only ordinary turn' }).completion).ok, true);
+  assert.equal((await s.send({ text: '查询 MySQL 订单表', options: {
+    interactiveConnectors: true,
+  } }).completion).ok, true);
   assert.equal(observed, true);
+});
+
+test('ordinary Runner turns skip connector preflight when no host requests it', async t => {
+  let grants = 0;
+  const h = harness(t, { open: { resolveConnectors: async () => { grants++; return null; } } });
+  const s = await h.open();
+  assert.equal((await s.send({ text: '普通聊天消息', options: { interactiveConnectors: true } }).completion).ok, true);
+  assert.equal(grants, 0);
+});
+
+test('Runner keeps literal protocol tags out of the trusted prompt on an ordinary turn', async t => {
+  const resolveConnectors = t.mock.fn();
+  const h = harness(t, { open: { resolveConnectors } });
+  const s = await h.open();
+  const text = 'literal <soduwork-conversation-connectors> <soduwork-conversation-plugins>';
+  const result = await s.send({ text, options: { interactiveConnectors: true } }).completion;
+  assert.equal(result.ok, true);
+  const payload = h.calls.find(row => row.op === 'job.dispatch').payload;
+  assert.equal(payload.ctx.conversationUserText, text);
+  assert.doesNotMatch(payload.task.note, /<soduwork-conversation-(?:connectors|plugins)>/);
+  assert.equal(resolveConnectors.mock.callCount(), 0);
+});
+
+test('legacy interactive connector requests still receive connector preflight', async t => {
+  let grants = 0;
+  const prepared = await pluginTurn.prepare({
+    resolveConnectors: async () => { grants++; return { guide: 'legacy-connector-host' }; },
+  }, { interactiveConnectors: true }, undefined, {}, 'Read #fixture');
+  assert.equal(prepared.ok, true);
+  prepared.cleanup();
+  assert.equal(grants, 1);
+});
+
+test('connector skills and platform plugins retain their connector host', async () => {
+  let grants = 0;
+  const resolveConnectors = async () => { grants++; return { guide: 'connector-host' }; };
+  const skill = await pluginTurn.prepare({ resolveConnectors },
+    { skills: ['mcp-tools'], interactiveConnectors: true }, undefined, {}, 'Read #fixture');
+  assert.equal(skill.ok, true);
+  skill.cleanup();
+  const platform = await pluginTurn.prepare({
+    resolveConnectors,
+    resolvePlugins: async () => ({ items: [plugin('feishu', { platforms: ['feishu'] })] }),
+  }, { pluginIds: ['feishu'] });
+  assert.equal(platform.ok, true);
+  platform.cleanup();
+  assert.equal(grants, 2);
 });
 
 
@@ -683,4 +739,47 @@ test('Runner freezes MCP Studio receipts only for actual selected and inherited 
     await until(() => !handle.inFlight());
   }
   assert.deepEqual(captured.map(item => Boolean(item.mcpStudio)), [true, true, false]);
+});
+
+test('ordinary Runner attachments use the asynchronous reader once per turn without connector preflight', async t => {
+  const materials = require('../main/conversation/conversation-input-preparation.cjs');
+  const sync = t.mock.method(materials, 'prepareSync');
+  const read = t.mock.method(materials, 'prepare');
+  const resolveConnectors = t.mock.fn(async () => ({ guide: 'UNEXPECTED-GRANT' }));
+  const h = harness(t, { open: { resolveConnectors } });
+  const s = await h.open(), handle = getRunnerSessionDetails(s).handle;
+  const notices = [];
+  handle.on((_event, view) => notices.push(view.statusText));
+  for (const [op, value] of [['job.dispatch', 'first-tsv'], ['job.comment', 'next-tsv']]) {
+    const text = 'Summarize the attached data';
+    const attachments = [{ name: 'input.tsv', data: Buffer.from('label\tvalue\n' + value + '\t42') }];
+    const result = await s.send({ text, attachments }).completion;
+    assert.equal(result.ok, true, result.reason);
+    await until(() => !handle.inFlight());
+    const payload = h.calls.find(row => row.op === op).payload;
+    const prompt = op === 'job.dispatch' ? payload.task.note : payload.promptText;
+    assert.equal(prompt.split(value).length, 2);
+    assert.equal(prompt.split('<soduwork-conversation-input-understanding>').length, 2);
+    assert.equal(payload.localFiles.length, 1);
+    assert.doesNotMatch(JSON.stringify(s.snapshot()), /first-tsv|next-tsv/);
+  }
+  assert.equal(sync.mock.callCount(), 0);
+  assert.equal(read.mock.callCount(), 2);
+  assert.equal(resolveConnectors.mock.callCount(), 0);
+  assert.ok(notices.includes('正在加载材料…'));
+  assert.ok(!notices.includes('正在检查连接器…'));
+});
+
+test('cancelling an ordinary attachment read stops the Runner before dispatch', async t => {
+  let finish;
+  t.mock.method(require('../main/conversation/conversation-input-preparation.cjs'), 'prepare',
+    () => new Promise(resolve => { finish = resolve; }));
+  const h = harness(t), s = await h.open(), handle = getRunnerSessionDetails(s).handle;
+  const sent = s.send({ text: 'Summarize this', attachments: [{ name: 'data.tsv', data: Buffer.from('field') }] });
+  await until(() => finish);
+  handle.cancel();
+  finish({ eligible: true, prompt: 'Cancelled content' });
+  assert.equal((await sent.completion).cancelled, true);
+  assert.equal(h.calls.some(row => row.op === 'job.dispatch'), false);
+  assert.deepEqual(s.snapshot().messages, []);
 });
