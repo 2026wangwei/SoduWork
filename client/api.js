@@ -929,12 +929,13 @@
     if (owner !== taskStorageKey('ops')) throw staleTaskScope();
   }
 
-  async function uploadFile(path, file, retried, metadata, requestScope) {
+  async function uploadFile(path, file, retried, metadata, requestScope, isCurrent) {
     if (global.ConnectorSecretFile) await checkUpload(file);
     var startedAt = Date.now();
     var restoration = restoreSavedHub(); if (restoration) await restoration;
     var admission = admitRequest(path, startedAt); if (admission) await admission;
-    if (requestScope && requestScope !== taskStorageKey('ops')) throw staleTaskScope();
+    // Authentication may finish after the preview that requested this upload has closed.
+    if ((requestScope && requestScope !== taskStorageKey('ops')) || (isCurrent && !isCurrent())) throw staleTaskScope();
     var form = new FormData();
     form.append('file', file);
     if (metadata && metadata.purpose === 'requirement_input') {
@@ -957,7 +958,7 @@
     assertRequestAuth(auth, false);
     if (res.status === 401 && !retried) {
       try {
-        if (await refreshDeviceSession(auth.session)) return uploadFile(path, file, true, metadata, requestScope);
+        if (await refreshDeviceSession(auth.session)) return uploadFile(path, file, true, metadata, requestScope, isCurrent);
       } catch (e) { if (registrationBoundaryError(e)) throw e; }
       /* As in jfetch, preserve the original 401 after refresh failure without forcing reauthentication. */
       throw httpError(res, txt);
@@ -2704,10 +2705,10 @@
       return jfetch('/skills/' + encodeURIComponent(name) + '/content?' +
         new URLSearchParams({ checksum, path, offset: offset || 0 }));
     },
-    previewSkillContent(file, path, offset) {
+    previewSkillContent(file, path, offset, isCurrent) {
       var scope = skillMutationScope();
       return uploadFile('/skills/preflight/content?' +
-        new URLSearchParams({ path, offset: offset || 0 }), file, false, null, scope.key);
+        new URLSearchParams({ path, offset: offset || 0 }), file, false, null, scope.key, isCurrent);
     },
     shareSkill(name, body) {
       return jfetch('/skills/' + encodeURIComponent(name) + '/share', {

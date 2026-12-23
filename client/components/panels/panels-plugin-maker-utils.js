@@ -107,15 +107,19 @@
     input.click();
   }
   const repairs = new Set();
-  function confirmSkillPreflight(name, ctx) {
+  function openSkillPreflight(name, ctx) {
     const layer = ctx.openModal('将完整技能包提交到当前 Hub 预检？', '包含全部文件和脚本。预检不会安装、运行或共享技能。',
       '<div class="cap-import-card"><b data-user-content>' + html(name) + '</b></div>',
       '<button class="btn-mini" id="capModalCancel">取消</button><span class="push"></span>' +
       '<button class="btn-mini primary" id="capSkillPreflight">提交 Hub 预检</button>');
+    layer.querySelector('#capModalCancel').onclick = ctx.closeModal;
+    return layer;
+  }
+  function confirmSkillPreflight(name, ctx) {
+    const layer = openSkillPreflight(name, ctx);
     return new Promise(resolve => {
       const marker = { cancel: () => resolve(false) };
       layer._skillView = marker;
-      layer.querySelector('#capModalCancel').onclick = ctx.closeModal;
       layer.querySelector('#capSkillPreflight').onclick = () => {
         if (layer.hidden || layer._skillView !== marker) return;
         layer._skillView = null;
@@ -258,5 +262,5 @@
     }
     finally { if (button) { button.disabled = false; button.textContent = label; } }
   }
-  global.SoduWorkPluginMakerUtils = { html, errorText, values, clone, compareVersions, nextVersion, resourceMarkup, choosePackage, openConversationDraft, openSkillPackage };
+  global.SoduWorkPluginMakerUtils = { html, errorText, values, clone, compareVersions, nextVersion, resourceMarkup, choosePackage, openConversationDraft, openSkillPreflight, openSkillPackage };
 })(window);

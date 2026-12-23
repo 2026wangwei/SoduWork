@@ -1,5 +1,6 @@
 'use strict';
 const { test } = require('node:test');
+const { File } = require('node:buffer');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 
@@ -26,7 +27,8 @@ function fixture() {
     SoduWorkCreation: { current: () => ({ kind: 'connector' }), enabled: () => true,
       restricted: () => !!ctx.locked, pluginId: () => 'local:mcp-studio' },
   };
-  const sandbox = { window, Event, URLSearchParams, setTimeout(fn) { callbacks.add(fn); return timer = fn; }, clearTimeout: fn => callbacks.delete(fn) };
+  const sandbox = { window, Event, URLSearchParams, File, atob,
+    setTimeout(fn) { callbacks.add(fn); return timer = fn; }, clearTimeout: fn => callbacks.delete(fn) };
   for (const file of ['../../core/creator-registry', '../../core/connector-setup', 'connector-config', '../../core/connector-database-input',
     'connector-chat-guide', 'package-chat-guide', 'package-creators', 'mcp-studio-creator', 'creation-dialogue'])
     vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../components/panels/' + file + '.js'), 'utf8'), sandbox);
@@ -270,6 +272,117 @@ test('plugin review closes with its owner and cannot replay a stale click or typ
     assert.equal(f.dialogue.active(f.ctx), false);
     if (done) assert.equal(f.root.isConnected, false);
   }
+});
+
+const flushReview = () => new Promise(resolve => setImmediate(resolve));
+async function skillReview(existing) {
+  const f = fixture(), dialogs = [], uploads = [], installs = [];
+  const skill = { name: 'orders', checksum: 'a'.repeat(64) };
+  const preview = { ok: true, skill, files: [{ path: 'SKILL.md' }] };
+  const skillPackage = { name: 'orders.skill', base64: Buffer.from([0, 128, 255]).toString('base64') };
+  f.window.soduWorkAPI = { conversationSession: { pluginDraft: async () => ({ ok: true, kind: 'skill', skillPackage }) } };
+  Object.assign(f.window.SoduWorkAPI, {
+    async preflightMySkill(file) { uploads.push(file); return preview; },
+    async mySkills() { return { skills: existing ? [{ ...skill, scope: 'personal', ...existing }] : [] }; },
+    async importMySkill(file) { installs.push(file); return { ok: true, enabled: true, skill }; },
+  });
+  f.window.SoduWorkCapabilities = {
+    reviewSkillDraft(review, choose, cancel) {
+      const dialog = { review, choose, cancel, closed: 0 };
+      dialogs.push(dialog);
+      return () => { dialog.closed++; };
+    },
+  };
+  const card = { dataset: { pluginDraftRevision: 'revision', skillPackage: 'true' }, style: {} };
+  const { artifact, pluginId } = f.window.SoduWorkCreatorRegistry.get('skill');
+  f.window.SoduWorkCreation.current = () => ({ kind: 'skill' });
+  f.user.plugins = [pluginId];
+  const button = { dataset: { installPluginDraft: 'artifact', pluginDraftRef: 'local' },
+    closest(selector) {
+      if (selector === '#nchatList') return f.list;
+      if (selector === artifact.selector) return this;
+      return selector === '.nplugin-draft' ? card : null;
+    } };
+  f.list.querySelectorAll = selector => selector === artifact.selector ? [button] : [];
+  assert.ok(f.dialogue.openTarget(f.ctx, button));
+  await flushReview();
+  assert.deepEqual({ ...dialogs[0].review }, { name: skillPackage.name });
+  assert.equal(uploads.length, 0);
+  return { f, dialogs, uploads, installs, preview, card };
+}
+
+test('skill upload and install dialogs each reject late callbacks after cancellation, expiry or navigation', async () => {
+  for (const stage of [0, 1]) for (const mode of ['cancel', 'timeout', 'scope', 'session']) {
+    const { f, dialogs, uploads, installs, card } = await skillReview();
+    if (stage) { dialogs[0].choose(); await flushReview(); }
+    const dialog = dialogs[stage];
+    if (mode === 'cancel') dialog.cancel();
+    if (mode === 'timeout') f.timeout();
+    if (mode === 'scope') f.changeOwner();
+    if (mode === 'session') { f.ctx._ref = 'different'; f.sync(); }
+    dialog.choose();
+    assert.equal(f.send(stage ? '安装并启用' : '同意预检'), false);
+    await flushReview();
+    assert.equal(dialog.closed, 1, mode);
+    assert.equal(uploads.length, stage, mode);
+    assert.equal(installs.length, 0);
+    assert.equal(f.receipts, 0);
+    assert.equal(card.style.display, '');
+    assert.equal(f.callbacks.size, 0);
+  }
+});
+
+test('typed and clicked skill approvals share one consent per step and install only the reviewed bytes', async () => {
+  for (const typed of [true, false]) {
+    const { f, dialogs, uploads, installs, preview } = await skillReview();
+    for (const [index, label] of ['同意预检', '安装并启用'].entries()) {
+      const { choose } = dialogs[index];
+      if (typed) assert.ok(f.send(label));
+      else choose();
+      choose();
+      assert.equal(f.send(label), false);
+      await flushReview();
+      if (index === 0) choose(); // A stale upload button must not approve the install prompt.
+      assert.equal(dialogs[index].closed, 1);
+      assert.equal(uploads.length, 1);
+      assert.equal(installs.length, index);
+    }
+    assert.equal(dialogs[1].review.preview, preview);
+    assert.equal(dialogs[1].review.file, uploads[0]);
+    assert.deepEqual([...new Uint8Array(await uploads[0].arrayBuffer())], [0, 128, 255]);
+    assert.equal(installs[0], uploads[0]);
+    assert.equal(f.receipts, 1);
+  }
+});
+
+test('an installed, disabled or built-in skill opens a read-only review', async () => {
+  for (const [existing, label] of [[{ enabled: true }, '已安装并启用'], [{ enabled: false }, '已安装（未启用）'],
+    [{ builtIn: true }, '不能覆盖内置技能']]) {
+    const { f, dialogs, installs } = await skillReview(existing);
+    dialogs[0].choose();
+    await flushReview();
+    assert.equal(dialogs[1].choose, null);
+    assert.equal(dialogs[1].review.label, label);
+    assert.equal(f.send('安装并启用'), false);
+    dialogs[1].cancel();
+    await flushReview();
+    assert.equal(dialogs[1].closed, 1);
+    assert.equal(installs.length, 0);
+    assert.equal(f.receipts, existing.enabled ? 1 : 0);
+  }
+});
+
+test('closing an installed skill preview cannot confirm a version replaced elsewhere', async () => {
+  const existing = { enabled: true };
+  const { f, dialogs, installs, card } = await skillReview(existing);
+  dialogs[0].choose();
+  await flushReview();
+  existing.checksum = 'b'.repeat(64);
+  dialogs[1].cancel();
+  await flushReview();
+  assert.equal(f.receipts, 0);
+  assert.equal(installs.length, 0);
+  assert.equal(card.style.display, '');
 });
 
 test('verified database drafts receive only the current user address and never borrow an assistant or prior account', () => {
