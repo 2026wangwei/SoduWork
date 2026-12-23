@@ -477,7 +477,8 @@
       ]);
       if (request !== seq || !root) return;
       if (!value?.id) throw new Error('需求已移除或当前账号无权访问');
-      acceptTaskReply(value, taskRead); render({initial:true});
+      acceptTaskReply(value, taskRead);
+      render({initial:true, focusApproval: options.focusApproval === true && !approvalError});
       if (options.reviewSubmission && R.canSubmitReview(task)) {
         const more = root.querySelector('.rq-detail-more');
         more.open = true;
@@ -498,7 +499,7 @@
       else {
         root.querySelector('.rq-detail-content').innerHTML = '<p class="rq-detail-error" role="alert">' +
           esc(errorText(error)) + '</p><button type="button" id="rqLoadRetry">重新加载</button>';
-        root.querySelector('#rqLoadRetry').onclick = () => open(id);
+        root.querySelector('#rqLoadRetry').onclick = () => open(id, {focusApproval: options.focusApproval});
       }
     } finally {
       if (request === seq) { loadController = null; loadTiming = null; }
@@ -631,7 +632,7 @@
     const reset = picker.querySelector('[data-rq-reset-reviewer]');
     if (reset) reset.onclick = () => void setRecipient(null);
   }
-  function render({initial = false} = {}) {
+  function render({initial = false, focusApproval = false} = {}) {
     conflictReload = null;
     global.ForwardSelect?.destroy(root);
     if (task.canViewExecution === false) {
@@ -756,7 +757,7 @@
       '</div><div id="rqAttachments" role="status">正在加载材料…</div><p data-rq-upload-status role="status"' + (pendingUploads.length ? '' : ' hidden') + '>' +
       (pendingUploads.length ? pendingUploads.length + ' 个材料未上传，可直接重试。' : '') + '</p>' +
       '<button type="button" data-rq-retry-files' + (pendingUploads.length ? '' : ' hidden') + '>重试上传</button></section>'));
-    bindApprovalCard(approvalItem, ctx);
+    bindApprovalCard(approvalItem, ctx, focusApproval);
     const instructionsRequest = seq, instructionsTaskId = task.id;
     global.RequirementDispatchInstructions?.mount(root, task,
       () => instructionsRequest === seq && task?.id === instructionsTaskId && task.canViewExecution !== false, instructionsOpen);
@@ -781,19 +782,34 @@
    * Hub cards load authoritative details and submit through decideApproval. Creator-direct
    * cards share the presentation but use directApi for reviewTask and rejectArtifact.
    */
-  function bindApprovalCard(item, ctx) {
+  function bindApprovalCard(item, ctx, focusApproval) {
     const slot = root?.querySelector('[data-rq-approval-card]');
     if (!slot || !global.TaskTraceApproval) return;
     const request = seq;
-    const bindState = (approvals, extra) => global.TaskTraceApproval.bind(slot, {
-      trace: { approvals },
-      refresh: async () => { if (root?.isConnected && request === seq && task?.id) await open(task.id); },
-      opts: { taskId: task.id, taskTitle: R.content(task).title || task.title || '',
-        onAcceptanceOpened: () => request === seq ? close() : undefined,
-        onAcceptanceClosed: () => request === seq ? close() : undefined,
-        onChanged: () => { void global.RequirementsBoard?.refresh?.(); } },
-      ...extra,
-    });
+    const reveal = () => {
+      if (!focusApproval || request !== seq || !slot.isConnected) return;
+      const card = slot.querySelector('[data-tfd-approval-id]');
+      if (!card || card.hidden) return;
+      focusApproval = false;
+      slot.scrollIntoView({ block: 'start' });
+    };
+    const bindState = (approvals, extra) => {
+      global.TaskTraceApproval.bind(slot, {
+        trace: { approvals },
+        refresh: async () => { if (root?.isConnected && request === seq && task?.id) await open(task.id); },
+        opts: { taskId: task.id, taskTitle: R.content(task).title || task.title || '',
+          // The approval component unhides the card just after this permission callback.
+          // Wait for that layout change, without focusing a decision button.
+          onApprovalDetails: focusApproval ? (_id, details) => {
+            if (details?.assignment && !details.myDecision) void Promise.resolve().then(reveal);
+          } : undefined,
+          onAcceptanceOpened: () => request === seq ? close() : undefined,
+          onAcceptanceClosed: () => request === seq ? close() : undefined,
+          onChanged: () => { void global.RequirementsBoard?.refresh?.(); } },
+        ...extra,
+      });
+      reveal(); // Direct reviews are visible immediately.
+    };
     if (!item) {
       /* Use the same directItem predicate for rendering and submission. */
       const waitingNames = R.waitingOn ? R.waitingOn(task, ctx) : [];

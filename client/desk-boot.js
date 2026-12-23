@@ -286,6 +286,7 @@
     if (view === 'history' && payload?.requirementId) {
       const id = payload.requirementId;
       openWorkspace('history', {});
+      if (payload.focusApproval === true) return window.RequirementsDetail?.open(id, { focusApproval: true });
       return window.RequirementsDetail?.open(id);
     }
     const key = WORKSPACE_TARGET[view] ? view : 'aidesk';

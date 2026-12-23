@@ -41,9 +41,7 @@ test('桌宠新建入口进入主工作区的统一创建卡，不再打开历�
   } }]);
 });
 
-test('首次启动主工作区时，新建意图经原生窗口 URL 保留到渲染层', () => {
-  const f = fixture(''); f.scope.openAddEntry();
-  const payload = f.calls[0].payload;
+function startupArgs(payload) {
   const state = require('../main/workspace-state.cjs').create();
   const main = read('main.js'), start = main.indexOf('  const q = { panel: panel };');
   const end = main.indexOf('  attachWorkWindowRecovery', start);
@@ -53,8 +51,35 @@ test('首次启动主工作区时，新建意图经原生窗口 URL 保留到渲
   const scope = { URLSearchParams, location: { search: '?' + new URLSearchParams(query) }, window: {},
     document: { documentElement: { setAttribute() {} }, addEventListener() {} } };
   vm.runInNewContext(read('desk.html').match(/<script>([\s\S]*?)<\/script>/)[1], scope);
-  assert.equal(scope.window.__deskArgs.view, 'history');
-  assert.equal(scope.window.__deskArgs.createRequirement, true);
+  return scope.window.__deskArgs;
+}
+
+test('首次启动主工作区时，新建意图经原生窗口 URL 保留到渲染层', () => {
+  const f = fixture(''); f.scope.openAddEntry();
+  const args = startupArgs(f.calls[0].payload);
+  assert.equal(args.view, 'history');
+  assert.equal(args.createRequirement, true);
+});
+
+test('companion review links open the same card in new and existing workspaces', () => {
+  const overlay = fixture('');
+  const requirementId = 'review-1';
+  overlay.scope.WinSync.routeToWorkWindow('history', { requirementId, focusApproval: true });
+  const payload = overlay.calls[0].payload;
+  for (const args of [payload, startupArgs(payload)]) {
+    const f = fixture('workspace'); f.loadBoot();
+    f.scope.RequirementsDetail.open = (...params) => f.calls.push({ kind: 'detail', params });
+    f.scope.WorkspaceHost.open(args.view, args);
+    assert.deepEqual(plain(f.calls), [
+      { kind: 'pool', opts: {} }, { kind: 'detail', params: [requirementId, { focusApproval: true }] },
+    ]);
+  }
+  const ordinary = startupArgs({ panel: 'workspace', view: 'history', requirementId });
+  assert.equal(ordinary.requirementId, requirementId);
+  assert.equal(ordinary.focusApproval, false);
+  const chat = startupArgs({ ...payload, view: 'create' });
+  assert.equal(chat.requirementId, '');
+  assert.equal(chat.focusApproval, false);
 });
 
 test('主工作区新建入口在需求池打开只保存的创建卡', () => {

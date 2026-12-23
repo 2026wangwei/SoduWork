@@ -37,7 +37,11 @@ function overlay(initial = [], readLive = async () => []) {
     reads: () => reads,
     connected: () => Boolean(notify),
     state: () => changes.at(-1).state,
-    send: (key, state, taskId) => notify?.({ key, state, taskId }),
+    send: (key, state, taskId, chatId) => notify?.({ key, state, taskId, chatId }),
+    action: eventId => {
+      const target = ctx.CompanionActivity.action(eventId);
+      return target && { ...target };
+    },
     runner: (ref, status, seq, taskId = 'task') => event('soduwork-work-execution', {
       type: 'execution.updated', taskId, session: { ref, status, seq },
     }),
@@ -173,6 +177,103 @@ test('Runner revisions do not revive stopped jobs or overwrite another active ru
   h.runner('one', 'failed', 7);
   h.settle();
   assert.equal(h.state(), 'failed');
+});
+
+test('a review target follows the visible notice and then the latest pending notice without reading either', () => {
+  const review = id => ({ id, status: 'done', requirementStage: 'reviewing', canReview: true });
+  const a = review('A'), b = review('B');
+  const h = overlay([a, b, { id: 'running', status: 'doing' }]);
+  h.ctx.Requirements = require('../core/requirements.js');
+  h.ctx.notices = [
+    { taskId: 'obsolete', id: 'old', read: false },
+    { taskId: 'A', folder: 'sent', id: 'sent' },
+    { taskId: 'B', id: 'new', read: false },
+    { taskId: 'A', serverMessageId: 'visible', read: false },
+  ];
+  assert.equal(h.state(), 'working');
+  assert.deepEqual(h.action('mate_notice_visible'), { kind: 'review', id: 'A' });
+  assert.deepEqual(h.action(), { kind: 'review', id: 'B' });
+  assert.equal(h.ctx.notices.some(n => n.read), false);
+  h.tasks([a, { ...b, canReview: false }]);
+  assert.equal(h.action('new').id, 'A');
+  for (const closed of [{ reviewedAt: 'now' }, { archivedAt: 'now' }, { requirementStage: 'closed' },
+    { requirementStage: 'delivered' }, { issueDeliveryCompleted: true }, { origin: 'conversation-handoff' }]) {
+    h.tasks([{ ...a, ...closed }]);
+    assert.equal(h.action(), null);
+  }
+  h.tasks([a, b]);
+  h.event('soduwork-task-source', { state: 'stale' });
+  assert.equal(h.action(), null);
+  h.event('soduwork-task-source', { online: true });
+  assert.equal(h.action().id, 'B');
+  h.event('soduwork-client-auth-required');
+  assert.equal(h.action(), null);
+});
+
+test('a review invitation never opens another task or a superseded review while snapshots catch up', () => {
+  const first = { id: 'first', status: 'done', canReview: true };
+  const second = { id: 'second', status: 'doing', requirementStage: 'reviewing', canReview: true };
+  const h = overlay([first]);
+  h.send('local:session', 'waiting', undefined, 'chat-id');
+  h.ctx.notices = [{ id: 'review:r2', taskId: 'second' }];
+  assert.equal(h.action('review:r2'), null);
+  h.tasks([first, second]);
+  assert.deepEqual(h.action('review:r2'), { kind: 'review', id: 'second' });
+  h.tasks([first, { ...second, reviewRequestId: 'r3' }]);
+  assert.equal(h.action('review:r2'), null);
+  assert.deepEqual(h.action('review:r3'), { kind: 'review', id: 'second' });
+  h.tasks([first]);
+  assert.equal(h.action().id, 'first');
+});
+
+test('older review snapshots require a creator role or a known direct reviewer', () => {
+  const review = { id: 'old', status: 'done', requirementStage: 'reviewing' };
+  const h = overlay([review]);
+  h.ctx.Requirements = require('../core/requirements.js');
+  assert.equal(h.action(), null);
+  h.tasks([{ ...review, myRoles: ['creator'] }]);
+  assert.equal(h.action().id, 'old');
+  h.ctx.__teamCap = { meId: 'me' };
+  h.tasks([{ ...review, createdBy: 'me' }]);
+  assert.equal(h.action().id, 'old');
+  h.tasks([{ ...review, createdBy: 'me', canReview: false }]);
+  assert.equal(h.action(), null);
+});
+
+test('waiting actions use public chat IDs and current task bindings, never runtime keys', async () => {
+  const h = overlay([], async () => [{ key: 'local:ref', state: 'waiting', chatId: 'session-1' }]);
+  await nextTurn();
+  assert.deepEqual(h.action(), { kind: 'chat', id: 'session-1' });
+  h.send('local:ref', 'waiting', undefined, 'session-2');
+  assert.equal(h.action().id, 'session-2');
+  h.send('local:ref', 'working');
+  assert.equal(h.action(), null);
+  h.send('local:ref', 'waiting');
+  assert.equal(h.action(), null);
+  h.runner('job', 'waiting-permission', 1, 'req');
+  assert.equal(h.action(), null);
+  h.tasks([{ id: 'req', status: 'doing' }]);
+  assert.deepEqual(h.action(), { kind: 'task', id: 'req' });
+  h.runner('job', 'running', 2, 'req');
+  assert.equal(h.action(), null);
+  h.tasks([{ id: 'req', status: 'doing', ai: { executionState: 'waiting_human' } }]);
+  h.runner('job', 'done', 3, 'req');
+  h.tasks([]);
+  assert.equal(h.action(), null);
+});
+
+test('a cloud approval opens the conversation instead of its internal execution record', () => {
+  const h = overlay([{ id: 'backing', status: 'doing', origin: 'cloud-conversation' }]);
+  h.ctx.Requirements = require('../core/requirements.js');
+  h.send('cloud:chat', 'waiting', 'backing', 'chat');
+  assert.deepEqual(h.action(), { kind: 'chat', id: 'chat' });
+  h.send('cloud:chat', 'waiting', 'backing');
+  assert.equal(h.action(), null);
+  h.event('soduwork-task-source', { state: 'offline' });
+  h.send('cloud:chat', 'waiting', 'backing', 'chat');
+  assert.equal(h.action(), null);
+  h.send('local:chat', 'waiting', undefined, 'available');
+  assert.deepEqual(h.action(), { kind: 'chat', id: 'available' });
 });
 
 test('a review assigned to someone else does not ask the current user for a decision', () => {

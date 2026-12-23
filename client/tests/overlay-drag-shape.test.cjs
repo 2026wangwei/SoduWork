@@ -443,6 +443,39 @@ test('the unread button has independent exact input and overlap priority outside
   assert.equal(sandbox.isPointInteractive(badge._x + 10, badge._y + 10), false);
 });
 
+test('decisions and their menu stay clickable over the workspace without claiming the pet rectangle', () => {
+  const h = boot();
+  const { sandbox, frame, pet, observer, shapeCalls, priorityCalls } = h;
+  const count = addUnreadBadge(h);
+  const question = makeEl('petActionBadge', pet._x + 2, pet._y + 2, 24, 24);
+  question.parentElement = pet;
+  const menu = makeEl('ctxMenu', pet._x - 155, pet._y, 160, 82);
+  const body = { x: pet._x + 30, y: pet._y + 27, width: 18, height: 28 };
+  sandbox.CompanionHost = { hitRects: () => [body] };
+  const doc = sandbox.document, lookup = doc.getElementById, all = doc.querySelectorAll, query = doc.querySelector;
+  doc.getElementById = id => id === question.id ? question : lookup(id);
+  doc.querySelectorAll = selector => selector === '#petActionBadge' ? [question] : all(selector);
+  let showing = false;
+  doc.querySelector = selector => showing && ['.ctx-menu.show', '.ctx-menu.show.companion-context'].includes(selector) ? menu : query(selector);
+  observer.callback([{ type: 'childList', target: doc.body }]); frame();
+  assert.ok(observer.targets.get(question).attributeFilter.includes('hidden'));
+  for (const badge of [question, count]) {
+    assert.ok(contains(priorityCalls.at(-1), badge));
+    assert.ok(contains(shapeCalls.at(-1), badge));
+  }
+  assert.equal(sandbox.isPointInteractive(question._x + 9, question._y + 9), true);
+  assert.equal(sandbox.isPointInteractive(question._x + 25, question._y + 9), false);
+  showing = true; sandbox.requestOverlayShapeSync(0); frame();
+  assert.ok(contains(priorityCalls.at(-1), menu));
+  assert.ok(contains(shapeCalls.at(-1), menu));
+  showing = false; question.hidden = true;
+  observer.callback([{ type: 'attributes', target: question, attributeName: 'hidden' }]); frame();
+  assert.equal(contains(priorityCalls.at(-1), menu), false);
+  assert.equal(contains(priorityCalls.at(-1), question), false);
+  assert.equal(sandbox.isPointInteractive(question._x + 9, question._y + 9), false);
+  assert.ok(contains(priorityCalls.at(-1), count));
+});
+
 test('overlap priority uses exact targets rather than padded ring, native envelope or whole dock bounds', () => {
   const { sandbox, frame, pet, dock, shapeCalls, priorityCalls } = boot();
   pet.classList.contains = name => name === 'ring-open';

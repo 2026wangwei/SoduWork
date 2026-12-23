@@ -33,6 +33,7 @@ function fixture(overrides = {}) {
     get innerHTML() { return this.html; }
     querySelector(selector) {
       if (selector === '[data-rq-trace]' && !this.html.includes('data-rq-trace')) return null;
+      if (selector === '[data-rq-approval-card]' && !this.children.get('.rq-detail-content')?.html.includes('data-rq-approval-card')) return null;
       if (selector === '[data-rq-extension-error]' && !this.children.has(selector)) return null;
       if (!this.children.has(selector)) this.children.set(selector, new Node());
       return this.children.get(selector);
@@ -80,6 +81,53 @@ test('notification detail loads pending approvals without requiring the board to
  await f.api.open('a');
  assert.equal(loaded,true);
  assert.match(f.content().innerHTML,/current-review:review-a/);
+});
+
+test('companion links reveal only the current authorized review, once the hidden card is ready', async () => {
+  const approvals = deferred(), revealed = [];
+  let authorize;
+  const f = fixture({ getTask: async id => ({ ...task(id), status: 'doing', canReview: true }) });
+  f.context.TaskApprovalInbox = { refresh: () => approvals.promise };
+  f.context.RequirementsBoard.context = () => ({
+    approvals: new Map([['a', { id: 'review-a', action: 'review', status: 'pending' }]]),
+  });
+  f.context.TaskTraceApproval = {
+    html: rows => 'Pending ' + rows[0].id,
+    bind(slot, state) {
+      slot.scrollIntoView = () => revealed.push(slot);
+      const card = slot.querySelector('[data-tfd-approval-id]');
+      card.hidden = true;
+      authorize = details => {
+        state.opts.onApprovalDetails?.('review-a', details);
+        card.hidden = !details?.assignment;
+      };
+    },
+  };
+  const opening = f.api.open('a', { focusApproval: true });
+  await new Promise(setImmediate);
+  assert.equal(revealed.length, 0);
+  approvals.resolve();
+  await opening;
+  assert.equal(revealed.length, 0);
+  authorize({ assignment: {} });
+  await Promise.resolve();
+  assert.deepEqual(revealed, [f.active().querySelector('[data-rq-approval-card]')]);
+  await f.api.refresh('a');
+  await f.api.open('a');
+  authorize({ assignment: {} });
+  await f.api.open('a', { focusApproval: true });
+  authorize(null);
+  await f.api.open('a', { focusApproval: true });
+  const late = authorize;
+  await f.api.open('already-resolved', { focusApproval: true });
+  late({ assignment: {} });
+  assert.doesNotMatch(f.content().innerHTML, /data-rq-approval-card|rqLoadRetry/);
+  f.context.TaskApprovalInbox.refresh = async () => { throw Error('offline'); };
+  await f.api.open('a', { focusApproval: true });
+  authorize({ assignment: {} });
+  await Promise.resolve();
+  assert.match(f.active().querySelector('[data-rq-error]').textContent, /验收状态暂时无法读取/);
+  assert.equal(revealed.length, 1);
 });
 
 test('closing a notification drawer while approvals load prevents late resurrection', async () => {

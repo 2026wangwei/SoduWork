@@ -7,6 +7,7 @@
   const settledTasks = new Set();
   const runnerVersions = new Map();
   let taskStates = new Map();
+  let snapshot = [];
   let openTasks = false;
   let offline = false, signedOut = false, disposed = false;
   let pendingRead = null;
@@ -27,10 +28,11 @@
 
   function taskPhase(task) {
     if (task.archivedAt || task.requirementStage === 'closed' || phase(task.status) === 'stopped') return 'stopped';
+    if (task.requirementStage === 'delivered' || task.issueDeliveryCompleted || (task.status === 'done' && task.reviewedAt)) return 'complete';
     if (task.canReview === true || task.requirementStage === 'reviewing' || task.status === 'reviewing') {
       return task.canReview === false ? 'ready' : 'waiting';
     }
-    if (task.status === 'done' || task.requirementStage === 'delivered') return 'complete';
+    if (task.status === 'done') return 'complete';
     if (task.status === 'paused') return 'ready';
     // A completed turn may leave a requirement open. Its receipt takes
     // precedence over the generic "doing" flag until a new run starts.
@@ -38,6 +40,57 @@
       phase(task.ai?.executionState || task.ai?.state);
     if (execution) return execution;
     return task.status === 'doing' ? 'working' : phase(task.status) || 'ready';
+  }
+
+  // A second run can keep the animation working while a decision is pending.
+  // Match notices to current, actionable records only. Neither unread status
+  // nor an old completion message is evidence of permission to review.
+  function action(eventId) {
+    if (disposed || signedOut) return null;
+    const reviewNotice = eventId?.startsWith('review:');
+    const pending = new Map(), waiting = new Set(), running = new Set();
+    let chat = null, latest = null, latestAt = -Infinity;
+    for (const [key, run] of live) {
+      if (offline && !key.startsWith('local:')) continue;
+      if (run.taskId) (run.state === 'waiting' ? waiting : running).add(String(run.taskId));
+      if (run.state === 'waiting' && run.chatId) chat = { kind: 'chat', id: run.chatId };
+    }
+    for (const task of snapshot) {
+      const id = String(task.id || '');
+      if (!id || (taskStates.get(id) !== 'waiting' && !waiting.has(id))) continue;
+      if (host.Requirements && !host.Requirements.isRequirement(task)) continue;
+      // Recheck the record on click in case it changed before the next render.
+      const state = taskPhase(task);
+      if (state === 'stopped' || state === 'complete' || state === 'failed') continue;
+      const review = task.canReview === true || task.requirementStage === 'reviewing' || task.status === 'reviewing';
+      if (review) {
+        if (task.canReview === false || task.reviewedAt) continue;
+        if (task.canReview !== true && !host.Requirements?.canReview?.(task) &&
+            !(task.status === 'done' && task.createdBy && task.createdBy === host.__teamCap?.meId)) continue;
+      } else if (reviewNotice || task.canViewExecution === false ||
+          (!waiting.has(id) && (state !== 'waiting' || running.has(id)))) continue;
+      const target = { kind: review ? 'review' : 'task', id };
+      // A review invitation may precede its task snapshot or refer to a previous version.
+      if (reviewNotice && task.reviewRequestId) {
+        if ('review:' + task.reviewRequestId === eventId) return target;
+        continue;
+      }
+      pending.set(id, target);
+      const time = Date.parse(task.updatedAt || task.createdAt) || 0;
+      if (time > latestAt) { latestAt = time; latest = target; }
+    }
+    if (pending.size > 1 || (reviewNotice && pending.size)) {
+      const rows = host.MateNoticeSync?.rows?.('received') || (typeof notices !== 'undefined' ? notices : []);
+      let recent;
+      for (const row of rows) {
+        const target = row.folder !== 'sent' && pending.get(String(row.taskId || ''));
+        if (!target) continue;
+        if (eventId && (row.id === eventId || 'mate_notice_' + row.serverMessageId === eventId)) return target;
+        if (!recent) recent = target;
+      }
+      if (!reviewNotice && recent) return recent;
+    }
+    return reviewNotice ? null : latest || chat;
   }
 
   function current() {
@@ -56,6 +109,7 @@
   }
 
   function update(outcome, refresh = false) {
+    host.syncPetAction?.();
     const next = current();
     const active = next === 'working' || next === 'waiting';
     const changed = next !== fallback;
@@ -83,7 +137,8 @@
     const next = new Map();
     let outcome;
     openTasks = false;
-    for (const task of signedOut || offline ? [] : tasks) {
+    snapshot = signedOut || offline ? [] : tasks;
+    for (const task of snapshot) {
       const id = String(task.id);
       const state = taskPhase(task);
       if (!task.archivedAt && task.requirementStage !== 'closed' &&
@@ -111,13 +166,13 @@
     update(outcome, true);
   }
 
-  function receive({ key, state, taskId } = {}) {
+  function receive({ key, state, taskId, chatId } = {}) {
     if (disposed || signedOut || !key) return;
     pendingRead?.add(key);
     const previous = live.get(key);
     if (state === 'working' || state === 'waiting') {
-      if (state === previous?.state && taskId === previous.taskId) return;
-      live.set(key, { state, taskId });
+      if (state === previous?.state && taskId === previous.taskId && chatId === previous.chatId) return;
+      live.set(key, { state, taskId, chatId });
       update();
     } else if (previous && ['complete', 'failed', 'stopped'].includes(state)) {
       live.delete(key);
@@ -160,7 +215,7 @@
       }
       for (const row of rows) {
         if (!row?.key || touched.has(row.key) || !['working', 'waiting'].includes(row.state)) continue;
-        live.set(row.key, { state: row.state, taskId: row.taskId });
+        live.set(row.key, { state: row.state, taskId: row.taskId, chatId: row.chatId });
       }
       update();
     } catch (_) { /* Live events still work if the overlay is being recreated. */ }
@@ -173,6 +228,7 @@
     runnerVersions.clear();
     settledTasks.clear();
     taskStates.clear();
+    snapshot = [];
     openTasks = false;
     update('stopped');
   }
@@ -211,7 +267,7 @@
     }
   }
 
-  host.CompanionActivity = Object.freeze({ sync });
+  host.CompanionActivity = Object.freeze({ sync, action });
   const unsubscribe = api?.onCompanionActivity?.(receive);
   const events = {
     'soduwork-work-execution': execution,

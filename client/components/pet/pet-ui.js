@@ -26,8 +26,13 @@ function _humanErr(e, fallback) {
 let bubbleTimer = null;
 let bubbleUndoTimer = null;
 let bubbleVisible = false;
+let bubbleEventId = '';
 function hidePetBubble() {
   bubbleVisible = false;
+  if (bubbleEventId) {
+    bubbleEventId = '';
+    globalThis.syncPetAction?.();
+  }
   const bubble = document.getElementById('petBubble');
   if (bubbleTimer) { clearTimeout(bubbleTimer); bubbleTimer = null; }
   if (bubbleUndoTimer) { clearTimeout(bubbleUndoTimer); bubbleUndoTimer = null; }
@@ -55,9 +60,19 @@ function _petViewportIntersection(area) {
   return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null;
 }
 
-function showPetNotice(msg, dur = 5000) {
+function showPetNotice(msg, dur = 5000, eventId = '') {
   if (!canShowPetNotice()) { hidePetBubble(); return false; }
-  return _showPetBubble(msg, dur);
+  const shown = _showPetBubble(msg, dur);
+  if (shown && bubbleVisible && typeof eventId === 'string' && eventId) {
+    bubbleEventId = eventId;
+    const target = globalThis.syncPetAction?.();
+    // A newly assigned reviewer may get the invitation without a task update.
+    // The store coalesces reads and only publishes the current account's tasks.
+    if (!target && eventId.startsWith('review:') && typeof Store !== 'undefined') {
+      void Store.refreshTasks?.();
+    }
+  }
+  return shown;
 }
 
 function _showPetBubble(msg, dur) {
@@ -441,15 +456,23 @@ let releasePetPointer = null;
 let dragOX = 0, dragOY = 0;       /* Initial pointer coordinates. */
 let dragPX = 0, dragPY = 0;       /* Initial pet coordinates. */
 let _dragLeft = 0, _dragTop = 0;  /* Fixed layout origin until release. */
-let dragEndTime = 0;
 let _dragBubbleFrame = null;
 let _dragSize = null;
 let _pendX = 0, _pendY = 0;
 let _downOnRing = false;   /* Track whether pointerdown targeted a ring action. */
+let _pressedPetAction = null;
+
+function _isPetControlClick(e) {
+  return e.ctrlKey && /Mac/.test(globalThis.navigator?.platform || '');
+}
 
 function _onPetPointerDown(e) {
-  if (e.button !== 0 || petPointerId !== null) return;
+  if (e.button !== 0 || petPointerId !== null || _isPetControlClick(e)) return;
   if (e.target?.closest?.('#petUnreadBadge')) return;
+  if (e.target?.closest?.('#petActionBadge')) {
+    _pressedPetAction = globalThis.CompanionActivity?.action(bubbleEventId);
+    return;
+  }
   petPointerId = e.pointerId;
   dragOX = e.clientX;
   dragOY = e.clientY;
@@ -546,7 +569,6 @@ function _onPetPointerUp(e) {
   if (wasDragging) {
     if (typeof endOverlayDrag === 'function') endOverlayDrag();
     shrinkFromOverlay();
-    dragEndTime = Date.now();
     globalThis.CompanionHost?.drag(false);
     // Replace the temporary translation with the saved layout position once.
     setPetPos(_pendX, _pendY);
@@ -559,31 +581,51 @@ function _onPetPointerBlur() {
   _onPetPointerUp();
 }
 
-function _openPetNotices() {
-  if (petPointerId !== null || dragging) return;
+function _onPetContextMenu(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  if (petPointerId !== null || dragging || ((e.buttons & 1) && !_isPetControlClick(e)) ||
+      e.target?.closest?.('#petRing, #petUnreadBadge, #petActionBadge')) return;
+  globalThis.CompanionHost?.resetClicks?.();
+  globalThis.CompanionMenu?.open(e);
+}
+
+function _onPetBadgeClick(e) {
+  e.stopPropagation();
+  if (e.currentTarget.hidden || e.detail > 1 || petPointerId !== null || dragging) return;
   globalThis.CompanionHost?.resetClicks?.();
   if (typeof openNoticeEntry === 'function') openNoticeEntry();
   else if (typeof openNoticePanel === 'function') openNoticePanel();
 }
 
-/* Dynamic companions own every left tap, including when reactions are disabled.
-   Keep the original double-click shortcut on static orbs only. */
-function _onPetDblClick(e) {
-  if (Date.now() - dragEndTime < 350 || e.target?.closest?.('#petRing, #petUnreadBadge')) return;
-  if (globalThis.CompanionRegistry && CompanionRegistry.current(cfg).renderer !== 'static') return;
-  _openPetNotices();
+function syncPetAction() {
+  const badge = document.getElementById('petActionBadge');
+  if (!badge) return;
+  const target = globalThis.CompanionActivity?.action(bubbleEventId);
+  if (badge.hidden !== !target) badge.hidden = !target;
+  if (!target) return;
+  const label = target.kind === 'review' ? '查看待验收需求' : target.kind === 'chat' ? '打开待确认会话' : '查看待办';
+  const title = globalThis.SoduWorkI18n?.translateText(label) || label;
+  if (badge.title !== title) {
+    badge.title = title;
+    badge.setAttribute('aria-label', title);
+  }
+  return target;
 }
 
-function _onPetContextMenu(e) {
-  e.preventDefault();
+function _onPetActionClick(e) {
   e.stopPropagation();
-  if (e.target?.closest?.('#petRing') || (e.buttons & 1)) return;
-  _openPetNotices();
-}
-
-function _onPetBadgeClick(e) {
-  e.stopPropagation();
-  if (!e.currentTarget.hidden && e.detail <= 1) _openPetNotices();
+  const pressed = _pressedPetAction;
+  _pressedPetAction = null;
+  if (e.currentTarget.hidden || e.detail > 1 || petPointerId !== null || dragging) return;
+  const target = globalThis.CompanionActivity?.action(bubbleEventId);
+  // If the item disappeared during the press, never send the user to its successor.
+  if (!target || (e.detail && (pressed?.kind !== target.kind || pressed.id !== target.id))) return;
+  globalThis.CompanionHost?.resetClicks?.();
+  if (target.kind === 'chat') globalThis.openPiChatEntry?.(target.id);
+  else if (!globalThis.WinSync?.routeToWorkWindow('history', { requirementId: target.id, focusApproval: true })) {
+    globalThis.openDetailEntry?.(target.id);
+  }
 }
 
 /* Update pet state. */
@@ -682,6 +724,7 @@ function _bindPetEvents() {
     soduWorkAPI.onOverlayWindowBlur(() => {
 
       closeDockMore();
+      globalThis.CompanionMenu?.close();
       const menu = document.querySelector('.ctx-menu.show');
       if (menu) menu.classList.remove('show');
       if (typeof _syncSidebar === 'function') _syncSidebar();
@@ -697,9 +740,9 @@ function _bindPetEvents() {
    * Register document pointer listeners on pointerdown so dragging continues outside the
    * pet's bounds.
    */
-  pet.addEventListener('dblclick', _onPetDblClick);
   pet.addEventListener('contextmenu', _onPetContextMenu);
   document.getElementById('petUnreadBadge')?.addEventListener('click', _onPetBadgeClick);
+  document.getElementById('petActionBadge')?.addEventListener('click', _onPetActionClick);
   /* Prevent native image and selection dragging. */
   pet.addEventListener('dragstart', e => e.preventDefault());
   pet.addEventListener('transitionend', positionPetBubble);

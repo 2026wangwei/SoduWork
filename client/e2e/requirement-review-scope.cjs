@@ -112,6 +112,21 @@ app.whenReady().then(async()=>{
     assert.equal(await js("document.querySelector('[data-rq-approval-card] [data-tfd-approval-id]')?.dataset.tfdApprovalId"),'assigned-gate');
     assert.equal(await js("document.querySelector('[data-rq-execution]')"),null);
     report.checks.push('Moving a review-only task to Delivered opens its assigned approval without an execution write');
+    // In a long requirement the card starts below the fold. Only the companion
+    // shortcut should reveal it, without focusing a decision or submitting one.
+    await js("tasks[0].note='Review the attached evidence. '.repeat(400);RequirementsDetail.open(tasks[0].id)");
+    const reviewPosition = () => js(`(()=>{
+      const card=document.querySelector('[data-rq-approval-card]'), area=document.querySelector('.rq-detail-content');
+      const box=area.getBoundingClientRect(), rect=card.getBoundingClientRect();
+      return {visible:rect.top>=box.top-1 && rect.top+Math.min(rect.height,240)<=box.bottom+1,
+        focused:card.contains(document.activeElement), scroll:area.scrollTop};
+    })()`);
+    assert.deepEqual(await reviewPosition(),{visible:false,focused:false,scroll:0});
+    await js("RequirementsDetail.open(tasks[0].id,{focusApproval:true})");
+    await screenshot('companion-review');
+    const review = await reviewPosition();
+    assert.ok(review.visible && review.scroll>0 && !review.focused,JSON.stringify(review));
+    report.checks.push('The companion reveals the assigned review in a long requirement without focusing an action');
     assert.deepEqual(await js("fixtureCalls.filter(row=>['patch','review','assign'].includes(row[0]))"),[]);
     assert.deepEqual(await js('fixtureErrors'),[]);
     report.checks.push('Returned rework becomes an executor action again; an account switch shows only the new reviewer projection even before the approval inbox refreshes');
