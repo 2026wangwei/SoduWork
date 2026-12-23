@@ -929,13 +929,11 @@
     if (owner !== taskStorageKey('ops')) throw staleTaskScope();
   }
 
-  async function uploadFile(path, file, retried, metadata, requestScope, isCurrent) {
+  async function uploadFile(path, file, retried, metadata) {
     if (global.ConnectorSecretFile) await checkUpload(file);
     var startedAt = Date.now();
     var restoration = restoreSavedHub(); if (restoration) await restoration;
     var admission = admitRequest(path, startedAt); if (admission) await admission;
-    // Authentication may finish after the preview that requested this upload has closed.
-    if ((requestScope && requestScope !== taskStorageKey('ops')) || (isCurrent && !isCurrent())) throw staleTaskScope();
     var form = new FormData();
     form.append('file', file);
     if (metadata && metadata.purpose === 'requirement_input') {
@@ -954,11 +952,10 @@
     } catch (error) { markFromError(error); throw error; }
     mark(true);
     var txt = await res.text();
-    if (requestScope && requestScope !== taskStorageKey('ops')) throw staleTaskScope();
     assertRequestAuth(auth, false);
     if (res.status === 401 && !retried) {
       try {
-        if (await refreshDeviceSession(auth.session)) return uploadFile(path, file, true, metadata, requestScope, isCurrent);
+        if (await refreshDeviceSession(auth.session)) return uploadFile(path, file, true, metadata);
       } catch (e) { if (registrationBoundaryError(e)) throw e; }
       /* As in jfetch, preserve the original 401 after refresh failure without forcing reauthentication. */
       throw httpError(res, txt);
@@ -996,6 +993,41 @@
   var _skillScopeEpoch = 0;
   global.addEventListener?.('soduwork-data-scope-changed', function () { _skillScopeEpoch++; });
   function skillMutationScope() { return { key: taskStorageKey('ops'), epoch: _skillScopeEpoch }; }
+  function checkSkillScope(scope, current) {
+    if (!_clientUser?.id || scope.key !== taskStorageKey('ops') || scope.epoch !== _skillScopeEpoch ||
+        current && !current()) throw staleTaskScope();
+  }
+  async function personalSkill(action, input = {}, scope = skillMutationScope(), file, current) {
+    const invoke = global.soduWorkAPI?.personalSkill;
+    if (!invoke) throw Error('请使用最新版 SoduWork 桌面端在本机检查和安装技能。');
+    checkSkillScope(scope, current);
+    if (file) {
+      if (file.size > 10 * 1024 * 1024) throw Error('技能包为空或超过 10MB');
+      input = { ...input, filename: file.name, bytes: new Uint8Array(await file.arrayBuffer()) };
+      checkSkillScope(scope, current);
+    }
+    const result = await invoke(action, input, { clientId: device(), hub: base(), uid: _clientUser.id });
+    checkSkillScope(scope, current);
+    return result;
+  }
+  async function mergedSkills(remote, scope) {
+    if (!global.soduWorkAPI?.personalSkill) return remote;
+    const local = await personalSkill('list', {}, scope);
+    const rows = remote.skills || [];
+    const reserved = new Set([...(remote.revoked || []), ...rows.filter(row =>
+      row.builtIn || ['builtin', 'company'].includes(row.sourceKey) || row.scope !== 'personal').map(row => row.name)]);
+    const personal = local.skills.filter(row => !reserved.has(row.name));
+    if (!personal.length) return remote;
+    const names = new Set(personal.map(row => row.name));
+    // A local replacement hides the old Hub personal entry on this device only.
+    // Preserve its saved setting when editing unrelated Hub skills.
+    const hidden = new Set(rows.filter(row => row.enabled && names.has(row.name)).map(row => row.name));
+    const skills = [
+      ...personal.map(row => ({ ...row, shadowedHubEnabled: hidden.has(row.name) })),
+      ...rows.filter(row => !names.has(row.name)),
+    ];
+    return { ...remote, skills, enabled: skills.filter(row => row.enabled).map(row => row.name) };
+  }
   function skillsChanged(scope) {
     // A completed mutation for an old account must not invalidate the current
     // account's picker or cause a stale catalog to be published into it.
@@ -2598,35 +2630,72 @@
     },
     async mySkills(options) {
       var strict = options?.strict === true, scope = skillMutationScope();
+      if (options?.deviceOnly) return personalSkill('list', { verifyName: options.verifyName }, scope);
       try {
         var v = await jfetch('/skills', strict ? { taskScope: scope.key } : undefined);
         if (strict && (scope.key !== taskStorageKey('ops') || scope.epoch !== _skillScopeEpoch)) throw staleTaskScope();
         if (strict && (!v || !Array.isArray(v.skills))) throw new Error('技能目录响应无效，请刷新后重试');
-        mark(true); return v || { skills: [] };
+        mark(true); return mergedSkills(v || { skills: [] }, scope);
       } catch (e) { markFromError(e); if (strict) throw e; return { skills: [] }; }
     },
-    async setMySkills(names) {
-      var scope = skillMutationScope();
-      var r = await jfetch('/skills', { method: 'PUT', taskScope: scope.key, body: JSON.stringify({ enabled: names || [] }) });
-      mark(true); skillsChanged(scope); return r;
+    async setMySkills(names, rows) {
+      const scope = skillMutationScope();
+      const selected = new Set(names || []);
+      if (!rows && global.soduWorkAPI?.personalSkill) throw Error('请刷新技能目录后重试');
+      const local = (rows || []).filter(row => row.deviceOnly);
+      const remote = (rows || []).filter(row => !row.deviceOnly);
+      const changed = row => Boolean(row.enabled) !== selected.has(row.name);
+      // Never derive the Hub payload by subtracting a fresh local directory.
+      // A removal or account switch could otherwise disclose a stale local name.
+      const remoteNames = rows ? remote.filter(row => selected.has(row.name)).map(row => row.name) : [...(names || [])];
+      const hidden = new Set(local.filter(row => row.shadowedHubEnabled).map(row => row.name));
+      remoteNames.push(...hidden);
+      let result = { enabled: remoteNames };
+      if (!rows || remote.some(changed)) {
+        result = await jfetch('/skills', { method: 'PUT', taskScope: scope.key, body: JSON.stringify({ enabled: remoteNames }) });
+        mark(true);
+      }
+      if (local.length) {
+        const localNames = local.filter(row => selected.has(row.name)).map(row => row.name);
+        if (local.some(changed)) await personalSkill('enable', {
+          names: localNames, visibleNames: local.map(row => row.name),
+        }, scope);
+        const visibleRemote = (result.enabled || remoteNames).filter(name => !hidden.has(name));
+        result = { ...result, enabled: [...visibleRemote, ...localNames] };
+      }
+      skillsChanged(scope); return result;
     },
     async refreshMySkills(options) {
       var scope = skillMutationScope();
       var r = await jfetch('/skills/refresh', { method: 'POST', taskScope: scope.key, body: '{}' });
       mark(true); if (options?.notify !== false) skillsChanged(scope);
-      return r || { skills: [], mcpTemplates: [], summary: {} };
+      return mergedSkills(r || { skills: [], mcpTemplates: [], summary: {} }, scope);
     },
     async capabilityCatalog() {
-      var r = await jfetch('/capabilities');
-      mark(true); return r || { skills: [], mcpTemplates: [], summary: {} };
+      const scope = skillMutationScope();
+      let remote;
+      try {
+        remote = await jfetch('/capabilities', { taskScope: scope.key });
+        mark(true);
+      } catch (error) {
+        if (!global.soduWorkAPI?.personalSkill || error?.status || error?.code === 'STALE_TASK_SCOPE') throw error;
+        const local = await personalSkill('list', {}, scope);
+        if (!local.skills.length) throw error;
+        return { ...local, mcpTemplates: [], summary: {}, companyUnavailable: true };
+      }
+      return mergedSkills(remote || { skills: [], mcpTemplates: [], summary: {} }, scope);
     },
     async createMySkill(body) {
       var scope = skillMutationScope();
-      var r = await jfetch('/skills/create', { method: 'POST', taskScope: scope.key, body: JSON.stringify(body || {}) });
-      mark(true); skillsChanged(scope); return r;
+      const r = await personalSkill('create', body, scope);
+      skillsChanged(scope); return r;
     },
-    async deleteMySkill(name, checksum) {
+    async deleteMySkill(name, checksum, deviceOnly) {
       var scope = skillMutationScope();
+      if (deviceOnly) {
+        const result = await personalSkill('remove', { name, checksum }, scope);
+        skillsChanged(scope); return result;
+      }
       var r = await jfetch('/skills/' + encodeURIComponent(name), {
         method: 'DELETE', taskScope: scope.key, body: JSON.stringify({ checksum: checksum }) });
       mark(true); skillsChanged(scope); return r;
@@ -2636,37 +2705,41 @@
       var r = await remoteChange('/mcp-servers/' + encodeURIComponent(id), { method: 'DELETE' });
       mark(true); return r;
     },
-    async preflightMySkill(file) {
-      var scope = skillMutationScope();
-      var r = await uploadFile('/skills/preflight', file, false, null, scope.key);
-      mark(true); return r;
+    preflightMySkill(file) {
+      return personalSkill('preflight', {}, skillMutationScope(), file);
     },
     localSkillPreview(name, sourceKey) {
       const bridge = global.soduWorkAPI?.conversationSession;
       return bridge?.localSkillPreview ? bridge.localSkillPreview(name, sourceKey) :
         Promise.resolve({ ok: false, code: 'LOCAL_SKILL_PREVIEW_UNSUPPORTED' });
     },
-    skillDetails(name) { return jfetch('/skills/' + encodeURIComponent(name) + '/details'); },
-    skillContent(name, checksum, path, offset) {
+    skillDetails(name, deviceOnly) {
+      return deviceOnly ? personalSkill('details', { name }) : jfetch('/skills/' + encodeURIComponent(name) + '/details');
+    },
+    skillContent(name, checksum, path, offset, deviceOnly) {
+      if (deviceOnly) return personalSkill('content', { name, checksum, path, offset });
       return jfetch('/skills/' + encodeURIComponent(name) + '/content?' +
         new URLSearchParams({ checksum, path, offset: offset || 0 }));
     },
     previewSkillContent(file, path, offset, isCurrent) {
-      var scope = skillMutationScope();
-      return uploadFile('/skills/preflight/content?' +
-        new URLSearchParams({ path, offset: offset || 0 }), file, false, null, scope.key, isCurrent);
+      return personalSkill('preview', { path, offset }, skillMutationScope(), file, isCurrent);
     },
     shareSkill(name, body) {
       return jfetch('/skills/' + encodeURIComponent(name) + '/share', {
         method: 'POST', body: JSON.stringify(body) });
     },
-    async downloadSkill(name, checksum, path) {
-      await jfetch('/skills/' + encodeURIComponent(name) + '/details');
-      var url = '/skills/' + encodeURIComponent(name) + '/download?' +
-        new URLSearchParams({ checksum, path: path || '' });
-      var res = await _fetch(url, {}, 60000);
-      if (!res.ok) throw httpError(res, await res.text());
-      var blob = await res.blob();
+    async downloadSkill(name, checksum, path, deviceOnly) {
+      let blob;
+      if (deviceOnly) {
+        blob = new Blob([await personalSkill('download', { name, checksum, path })]);
+      } else {
+        await jfetch('/skills/' + encodeURIComponent(name) + '/details');
+        const url = '/skills/' + encodeURIComponent(name) + '/download?' +
+          new URLSearchParams({ checksum, path: path || '' });
+        const res = await _fetch(url, {}, 60000);
+        if (!res.ok) throw httpError(res, await res.text());
+        blob = await res.blob();
+      }
       var link = document.createElement('a');
       var objectUrl = URL.createObjectURL(blob);
       link.href = objectUrl;
@@ -2674,10 +2747,10 @@
       link.click();
       setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
     },
-    async importMySkill(file) {
-      var scope = skillMutationScope();
-      var r = await uploadFile('/skills/import', file, false, null, scope.key);
-      mark(true); skillsChanged(scope); return r;
+    async importMySkill(file, checksum, previous = '') {
+      const scope = skillMutationScope();
+      const result = await personalSkill('install', { checksum, previous }, scope, file);
+      skillsChanged(scope); return result;
     },
     async exportMyMcp(ids) {
       if (!ids?.length || !ids.every(legacyConnector)) {

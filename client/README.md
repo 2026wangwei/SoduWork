@@ -12,7 +12,9 @@ Choose **Build a plugin**, **Create a skill** or **Add connection** in the capab
 
 When a plugin, app or skill is ready, its card stays in the conversation. Choose **Check and install** to start the review. For plugins and apps, choose **Install only** to stay in the chat. **Install and try** selects the plugin in a new chat, and **Install and open** opens the app in its own window. You can configure plugin preferences after installation or later. When you return to the original chat, the card for the installed version shows a disabled **Installed** button.
 
-For a skill, the client asks permission to send the full archive to the current Hub for validation. The **Install skill** dialog then shows the checks, script warnings and package files. Select a file on the left to preview it on the right. Installation and replacement require separate confirmation.
+The desktop checks, previews and installs personal skills and plugins on this device. It never sends the package to the Hub for these steps, even when a local check fails. For skills, **Check and install** opens **Install skill** directly. Review the checks and script warnings, then select a file on the left to preview it on the right. Confirm to install or replace the skill.
+
+New personal skills belong to the current account on this device. Existing Hub skills remain available. Local chats still respect company policy. Publishing a plugin for company review requires a separate submission.
 
 Try “Connect to Gmail”. Choose permissions, then sign in or enter credentials in the private setup card. Feishu and WeCom keep QR sign-in. Check the verification result before enabling the connection. Some services can only verify the configuration.
 

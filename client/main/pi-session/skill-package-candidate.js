@@ -16,16 +16,22 @@ function metadata(bytes, app) {
   return meta;
 }
 
-function read(bytes, app) {
+function read(bytes, app, { includeEntries = false } = {}) {
   if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > MAX_BYTES) throw Error('技能包为空或超过 10MB');
-  const entries = require('../conversation/skill-cache')._entries(bytes).filter(item => !item.name.endsWith('/'));
+  const archive = require('../conversation/skill-cache')._entries(bytes, { verify: includeEntries });
+  if (includeEntries) {
+    const { portablePath } = require('../conversation/portable-workspace');
+    for (const entry of archive) portablePath(entry.name.replace(/\/$/, ''));
+  }
+  const entries = archive.filter(item => !item.name.endsWith('/'));
   if (entries.length > 300) throw Error('技能包文件过多');
   const roots = entries.filter(item => item.name === 'SKILL.md' || item.name.endsWith('/SKILL.md'));
   if (roots.length !== 1) throw Error('一个技能包必须且只能包含一个 SKILL.md');
   const prefix = roots[0].name.slice(0, -'SKILL.md'.length);
   if (entries.some(item => !item.name.startsWith(prefix))) throw Error('技能包根目录之外还有文件');
   const meta = metadata(roots[0].body, app);
-  return { ...meta, bytes, members: entries.map(item => item.name.slice(prefix.length)) };
+  const members = entries.map(item => item.name.slice(prefix.length));
+  return { ...meta, bytes, members, ...(includeEntries ? { entries } : {}) };
 }
 
 // Workspace-relative names of the Skill Studio build outputs. Keep the raw

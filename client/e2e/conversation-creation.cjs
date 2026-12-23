@@ -391,7 +391,7 @@ if (typeof electron === 'string') {
         return { ok: true, plugin: structuredClone(installed) };
       },
       async preflightMySkill(file) {
-        operations.push('skill-upload');
+        operations.push('skill-check');
         await assertSkill(file);
         return { ok: true, skill, checks: [{ key: 'scripts', ok: false, label: '包含脚本' }],
           files: Object.keys(skillFiles).map(path => ({ path, kind: 'text' })) };
@@ -737,17 +737,13 @@ if (typeof electron === 'string') {
     await capture(kind + '-ready');
     await click(review);
     if (skill) {
-      await until('document.getElementById("capSkillPreflight")?.checkVisibility()');
-      assert.match(await js('document.getElementById("capModalTitle").innerText'), /完整技能包/);
-      assert.deepEqual(await calls(), ['skill-read'], 'upload needs consent');
-      await capture('skill-preflight');
+      await until('document.querySelector(".cap-package-content pre")?.checkVisibility()');
+      assert.equal(await js('document.getElementById("capModalTitle").innerText'), '安装技能');
+      assert.equal(await js('!!document.getElementById("capSkillPreflight")'), false);
       await click('#capModalCancel');
       await until('document.getElementById("capModalLayer").hidden && document.querySelector("' + review + '")?.checkVisibility()');
-      assert.deepEqual(await calls(), ['skill-read'], 'cancelling does not upload or install');
+      assert.deepEqual(await calls(), ['skill-read', 'skill-check', 'skill-preview'], 'cancelling does not install');
       await click(review);
-      await until('document.getElementById("capSkillPreflight")?.checkVisibility()');
-      assert.deepEqual(await calls(), ['skill-read', 'skill-read']);
-      await click('#capSkillPreflight');
       await until('document.querySelector(".cap-skill-detail-modal #capImportDo:enabled")?.checkVisibility()');
       assert.equal(await js('document.getElementById("capModalTitle").innerText'), '安装技能');
       assert.equal(await js('document.getElementById("capImportDo").innerText'), '安装并启用');
@@ -762,7 +758,7 @@ if (typeof electron === 'string') {
       assert.match(await js('document.getElementById("capModalBody").innerText'), /网络访问/);
     }
     assert.equal(await js('document.querySelector("' + card + '")?.checkVisibility()'), false);
-    const preview = skill ? ['skill-read', 'skill-read', 'skill-read', 'skill-upload', 'skill-preview'] : ['plugin-read', 'plugin-preview'];
+    const preview = skill ? ['skill-read', 'skill-check', 'skill-preview', 'skill-read', 'skill-check', 'skill-preview'] : ['plugin-read', 'plugin-preview'];
     assert.deepEqual(await calls(), preview);
     await capture(kind + '-review');
     if (skill) {

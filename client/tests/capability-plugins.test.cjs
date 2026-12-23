@@ -82,7 +82,9 @@ test('第三方包先安装为个人插件，确认后再显式上传企业', ()
   const maker = read('components/panels/panels-plugin-maker.js');
   const routes = read('components/panels/plugin-route-directory.js');
   assert.match(source, /SoduWorkPluginMakerUtils\.choosePackage\(SoduWorkAPI/);
-  assert.match(read('components/panels/panels-plugin-maker-utils.js'), /api\.preflightPlugin\(file\)/);
+  const picker = read('components/panels/panels-plugin-maker-utils.js');
+  assert.match(picker, /api\.preflightPluginArchive\(file\)/);
+  assert.doesNotMatch(picker, /api\.preflightPlugin\(file\)/);
   assert.match(source, /preview\.personalDraft/);
   assert.match(source, /SoduWorkAPI\.createPluginDraft\(personalDraft\)/);
   assert.match(source, /安装并试用只保存在本机/);
@@ -95,7 +97,8 @@ test('第三方包先安装为个人插件，确认后再显式上传企业', ()
   assert.match(maker, /templateButton\('workflow'/);
   assert.match(maker, /capMakerStandalone/);
   assert.match(maker, /standaloneNodes/);
-  assert.match(api, /uploadFile\('\/plugins\/preflight'/);
+  assert.doesNotMatch(api, /\/plugins\/(?:preflight|import)\b/);
+  assert.match(api, /uploadFile\('\/plugins\/submissions'/);
   assert.match(api, /publishPersonalPlugin/);
   assert.match(maker, /SoduWorkAPI\.preflightPluginDraft/);
   assert.match(maker, /生成预检/);

@@ -87,7 +87,7 @@
       isActive: skillPanelActive,
       isDirty: dirty,
       selection: function () { return [...enabled]; },
-      saveSelection: function (selection) { return SoduWorkAPI.setMySkills(selection); },
+      saveSelection: function (selection) { return SoduWorkAPI.setMySkills(selection, data?.skills); },
       onSaved: function (selection, result, unchanged) {
         saved = new Set(Array.isArray(result?.enabled) ? result.enabled : selection);
         if (unchanged) enabled = new Set(saved);
