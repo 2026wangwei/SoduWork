@@ -82,7 +82,14 @@ test('explicit selection keeps device guides out of Hub sync, preserving order a
   const prepared = await skills.prepare(options, turn);
   assert.equal(prepared.ok, true, prepared.reason);
   assert.deepEqual(prepared.dirs, [row.path]);
-  assert.equal(prepared.readScope.allows(path.join(row.path, 'SKILL.md'), path.join(row.path, 'SKILL.md')), true);
+  // Windows TEMP can contain a short name. Let the tool policy resolve the native target.
+  const access = rules.create('standard', path.join(root, 'workspace'));
+  const guide = { path: path.join(row.path, 'SKILL.md') };
+  const operation = tool => rules.operation(access, tool, guide, access.workspaceRoot, prepared.readScope);
+  const read = operation('read');
+  assert.equal(read.verdict, 'allow');
+  assert.equal(read.resourceRead, true);
+  assert.equal(operation('write').verdict, 'ask');
   const runner = await skills.prepareRunner(options, turn, { prepareSkills: (_, request) => request });
   assert.deepEqual(runner.items, [{ name: row.name, path: row.path }]);
   assert.deepEqual(synced, []);
