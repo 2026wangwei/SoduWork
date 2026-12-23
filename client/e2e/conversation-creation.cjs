@@ -376,6 +376,7 @@ if (typeof electron === 'string') {
       async createPluginDraft(body) {
         if (body.instructions !== marker) throw Error('Wrong plugin payload');
         operations.push('plugin-install');
+        if (installed.template) fixtureData.pluginCatalog.items.push(structuredClone(installed));
         window.dispatchEvent(new CustomEvent('soduwork:plugins-changed', { detail: { pluginId: installed.pluginId } }));
         return { ok: true, plugin: structuredClone(installed) };
       },
@@ -400,6 +401,22 @@ if (typeof electron === 'string') {
     });
     window.packageTest = {
       operations,
+      opened: [],
+      simplePlugin(template) {
+        // The previous connector scenario used this same synthetic thread.
+        localStorage.removeItem('soduwork.creator.v1:' + SoduWorkAPI.taskStorageKey('ops'));
+        submitted.push({ text: '整理周报', submissionId: 'weekly', sentAt: Date.now() - 1000,
+          plugins: template === 'app' ? [] : [{ pluginId: 'local:plugin-builder' }] });
+        plugin.template = template;
+        Object.assign(installed, { template, name: plugin.name, setup: {}, dependencyReadiness: {}, capabilities: {} });
+        if (template === 'app') installed.ui = { contributions: [
+          { id: 'weekly', slot: 'workspace.navigation', source: { type: 'package', entry: 'ui/index.html' } },
+        ] };
+        window.soduWorkAPI.workPreview.showDetached = async request => {
+          this.opened.push(request.package);
+          return { ok: true, tabId: request.tabId };
+        };
+      },
       publishProjectPolicy() {
         providers.push(projectLogin);
         account.managedBindings.push(project);
@@ -714,18 +731,23 @@ if (typeof electron === 'string') {
       assert.deepEqual(await calls(), ['skill-read'], 'upload needs consent');
       await click(choice('preflight'));
     }
-    await until(dialog + '?.querySelector("[data-creation-choice=install]")?.checkVisibility()');
+    if (skill) await until(dialog + '?.querySelector("[data-creation-choice=install]")?.checkVisibility()');
+    else await until('document.querySelector("#capLocalOnly")?.checkVisibility()');
     assert.equal(await js('document.querySelector("' + card + '")?.checkVisibility()'), false);
-    assert.match(await js(dialog + '.innerText'), skill ? /包含脚本/ : /网络访问/);
+    if (skill) assert.match(await js(dialog + '.innerText'), /包含脚本/);
+    else assert.match(await js('document.getElementById("capModalBody").innerText'), /网络访问/);
     const preview = skill ? ['skill-read', 'skill-read', 'skill-upload'] : ['plugin-read', 'plugin-preview'];
     assert.deepEqual(await calls(), preview);
     await capture(kind + '-review');
     if (skill) {
       await type('#nchatInput', '安装并启用');
       await click('#nchatSend');
-    } else await click(choice('install'));
-    await until(dialog + '?.innerText.includes("' + (skill ? '技能已安装并启用' : '插件已安装到本机') + '")');
-    if (!skill) {
+      await until(dialog + '?.innerText.includes("技能已安装并启用")');
+    } else {
+      await click('#capLocalOnly');
+      await until(dialog + '?.querySelector("[data-creation-choice=setup]")?.checkVisibility()');
+      assert.equal(await js('document.getElementById("capModalLayer").hidden'), true);
+      assert.doesNotMatch(await js(dialog + '.innerText'), /确认安装此插件|仅安装/);
       await until('document.querySelector("' + card + ' button:disabled")?.checkVisibility()');
       assert.equal(await js('document.querySelector("' + card + ' button:disabled").textContent'), '已安装');
       assert.equal(await js('!!document.querySelector("' + review + '")'), false);
@@ -745,7 +767,7 @@ if (typeof electron === 'string') {
     assert.deepEqual(await calls(), [...preview, kind + '-read', kind + '-install']);
     assert.equal(await js('submitted.length'), count);
     assert.equal(await js('NativeChat.sessionInfo()?.sessionId'), 'thread');
-    assert.equal(await js('document.querySelector("#nchatInput").checkVisibility() && !document.querySelector(".cap-modal")'), true);
+    assert.equal(await js('document.querySelector("#nchatInput").checkVisibility() && !document.querySelector(".cap-modal")?.checkVisibility()'), true);
     assert.equal(await js('packageTest.leaked() || mailTest.leaked()'), false);
     await capture(kind + '-installed');
   }
@@ -1540,20 +1562,106 @@ if (typeof electron === 'string') {
     assert.doesNotMatch(await js('JSON.stringify([hookTest.notices, submitted, localStorage, sessionStorage, document.body.innerText])'),
       /private-hook-diagnostic/);
   }
+  async function reloadDesk() {
+    assert.deepEqual(await js('fixtureErrors'), []);
+    await new Promise(resolve => {
+      win.webContents.once('did-finish-load', resolve);
+      win.webContents.reloadIgnoringCache();
+    });
+    await until('fixtureReady && document.querySelector("#cpInput")');
+    await js('SoduWorkI18n.setLocale("zh-CN"); void 0');
+  }
+  async function installActionFlow(template, useNow) {
+    await reloadDesk();
+    const app = template === 'app';
+    const reopen = async () => {
+      await js('WorkspaceHost.open("create", { chatId: "thread" }); void 0');
+      await until('NativeChat.sessionInfo()?.sessionId === "thread" && document.getElementById("nchatList")?.innerText.includes("整理周报")');
+    };
+    await js(`packageTest.simplePlugin(${JSON.stringify(template)})`);
+    await reopen();
+    if (!app) await expectChip('.nbox', 'plugin');
+    await js('packageTest.publish("plugin", false); packageTest.publish("plugin", true)');
+    const review = '#nchatList [data-install-plugin-draft]';
+    const preview = ['plugin-read', 'plugin-preview'];
+    if (!useNow) {
+      await click(review);
+      await until('document.activeElement.id === "capModalClose"');
+      await js('applySkin("box-biz"); void 0');
+      await until('getComputedStyle(document.getElementById("capLocalInstall")).backgroundImage.includes("linear-gradient")');
+      const colors = await js(`(async () => {
+        const button = document.getElementById('capLocalInstall');
+        await Promise.all(button.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {})));
+        const probe = document.createElement('span');
+        probe.style.color = 'var(--action-on-primary)';
+        button.after(probe);
+        const result = { actual: getComputedStyle(button).color, expected: getComputedStyle(probe).color };
+        probe.remove();
+        return result;
+      })()`);
+      assert.equal(colors.actual, colors.expected);
+      const keys = win.webContents.debugger;
+      const press = async (key, windowsVirtualKeyCode) => {
+        for (const type of ['keyDown', 'keyUp'])
+          await keys.sendCommand('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode });
+      };
+      keys.attach('1.3');
+      try {
+        for (const id of ['capLocalCancel', 'capLocalOnly', 'capLocalInstall', 'capModalClose']) {
+          await press('Tab', 9);
+          await until('document.activeElement.matches("#' + id + ':focus-visible")');
+          if (id === 'capLocalInstall') await capture('plugin-install-gradient');
+        }
+        await press('Escape', 27);
+      } finally { keys.detach(); }
+      await until('document.getElementById("capModalLayer").hidden');
+      assert.deepEqual(await js('packageTest.operations'), preview, 'Cancelling does not install the reviewed draft');
+      await js('applySkin("soduwork-logo"); void 0');
+      preview.push('plugin-read', 'plugin-preview');
+    }
+    await click(review);
+    await until('document.querySelector("#capLocalInstall")?.checkVisibility()');
+    assert.equal(await js('document.getElementById("capLocalOnly").innerText'), '仅安装');
+    assert.equal(await js('document.getElementById("capLocalInstall").innerText'), app ? '安装并打开' : '安装并试用');
+    assert.deepEqual(await js('packageTest.operations'), preview);
+    if (useNow) await capture(template + '-install-options');
+    await click(useNow ? '#capLocalInstall' : '#capLocalOnly');
+    await until('document.getElementById("capModalLayer").hidden');
+    const checkInstalled = async () => {
+      await until('document.querySelector("#nchatList .nplugin-draft button:disabled")?.checkVisibility()');
+      assert.deepEqual(await js('Array.from(document.querySelectorAll("#nchatList .nplugin-draft"), card => card.querySelector("button").innerText)'), ['已安装']);
+      assert.equal(await js('!!document.querySelector("#nchatList [data-install-plugin-draft], [data-creation-dialogue=plugin]")'), false);
+      assert.equal(await js('!!document.querySelector(".nbox .nplugin-chip")'), false);
+      assert.equal(await js('NativeChat.sessionInfo()?.sessionId'), 'thread');
+    };
+    if (useNow && !app) {
+      await until('document.querySelector(".cp-box .nplugin-chip > span")?.checkVisibility()');
+      assert.equal(await js('document.querySelector(".cp-box .nplugin-chip > span").innerText'), '周报整理');
+      assert.match(await js('document.getElementById("cpInput").value'), /周报整理/);
+      await capture('plugin-installed-trial');
+    } else {
+      if (useNow) await until('packageTest.opened.length');
+      await checkInstalled();
+      await click('.ws-new-chat [data-view="create"]');
+      await until('document.getElementById("cpInput")?.checkVisibility()');
+    }
+    assert.deepEqual(await js('packageTest.opened'), app && useNow ? [{ pluginId: 'local:weekly-report', contributionId: 'weekly' }] : []);
+    await reopen();
+    await checkInstalled();
+    assert.deepEqual(await js('packageTest.operations'), [...preview, 'plugin-read', 'plugin-install']);
+    assert.equal(await js('submitted.length'), 1, 'Installing or trying must never submit a new message');
+    assert.equal(await js('packageTest.leaked()'), false);
+    await capture((useNow ? template : 'install-only') + '-installed-history');
+  }
   async function upgradeFlow() {
     const connection = { id: 'legacy-pg', name: '周报库', templateKey: 'connector-postgres', enabled: true,
       connectionState: 'verified', type: 'stdio', command: 'soduwork-connector', args: ['postgres'],
       tags: ['财务', '周报'], env: { PG_HOST: '127.0.0.1', PG_PORT: '5433', PG_DATABASE: 'weekly', PG_USER: 'reader' } };
     const history = [{ text: '升级前的一条普通消息', submissionId: 'legacy-message', plugins: [], sentAt: Date.now() - 60000 }];
     const reopen = async (turns, seed = false) => {
-      assert.deepEqual(await js('fixtureErrors'), []);
       upgrade = { connection, history: turns, seed };
-      await new Promise(resolve => {
-        win.webContents.once('did-finish-load', resolve);
-        win.webContents.reloadIgnoringCache();
-      });
-      await until('fixtureReady && document.querySelector("#cpInput")');
-      await js('SoduWorkI18n.setLocale("zh-CN"); WorkspaceHost.open("create", { chatId: "thread" }); void 0');
+      await reloadDesk();
+      await js('WorkspaceHost.open("create", { chatId: "thread" }); void 0');
       await until('NativeChat.sessionInfo()?.sessionId === "thread" && document.querySelector("#nchatList")?.innerText.includes("升级前的一条普通消息")');
       assert.equal(await js('submitted.length'), turns.length);
     };
@@ -1726,6 +1834,9 @@ if (typeof electron === 'string') {
     await pastedMySqlFlow();
     await firstConnectorFlow();
     await pickerConnectorFlow();
+    await installActionFlow('method', false);
+    await installActionFlow('method', true);
+    await installActionFlow('app', true);
     await upgradeFlow();
     assert.deepEqual(await js('fixtureErrors'), []);
     console.log('PASS: creator entries, drafts, continuation, Gmail, custom MCP, managed connectors, policy retry and login, private website preview, self-service login, plugin setup, skill installation and trial, database, JDBC conflict, explicit TLS retry, QR checks, legacy sessions, connection reuse and creator failures');

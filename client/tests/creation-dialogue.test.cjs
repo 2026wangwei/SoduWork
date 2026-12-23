@@ -222,6 +222,56 @@ test('package deliveries wait for a click even after the current turn settles an
   }
 });
 
+test('plugin review closes with its owner and cannot replay a stale click or typed confirmation', async () => {
+  for (const mode of ['scope', 'session', 'timeout', 'cancel', 'typed', 'click']) {
+    const f = fixture(), draft = { key: 'orders', name: 'Orders', version: '1.0.0', template: 'app' };
+    const calls = [];
+    let choose, dismiss;
+    f.window.soduWorkAPI = {
+      conversationSession: { pluginDraft: async () => ({ ok: true, body: draft }) },
+      personalPlugins: { list: async () => ({ items: [] }) },
+    };
+    f.window.SoduWorkAPI.preflightPluginDraft = async manifest => ({ ok: true, manifest, capabilities: { network: true } });
+    f.window.SoduWorkAPI.createPluginDraft = async body => {
+      calls.push('install');
+      return { ok: true, plugin: { ...body, pluginId: 'local:orders' } };
+    };
+    f.window.SoduWorkCapabilities = {
+      reviewPluginDraft(review, accept, cancel) {
+        assert.equal(review.preview.manifest, draft);
+        assert.match(review.access, /网络访问/);
+        choose = accept;
+        dismiss = cancel;
+        return () => calls.push('close');
+      },
+      tryPlugin(item) { calls.push(item.pluginId); },
+    };
+    const card = { dataset: { pluginDraftRevision: 'revision', skillPackage: 'false' }, style: {} };
+    const button = { dataset: { installPluginDraft: 'artifact', pluginDraftRef: 'local' },
+      closest: selector => selector === '#nchatList' ? f.list : card };
+    f.list.querySelectorAll = () => [button];
+    f.dialogue.open(f.ctx, button);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(card.style.display, 'none');
+    if (mode === 'scope') f.changeOwner();
+    if (mode === 'session') { f.ctx._ref = 'different'; f.sync(); }
+    if (mode === 'timeout') f.timeout();
+    if (mode === 'cancel') dismiss();
+    if (mode === 'typed') assert.ok(f.send('仅安装'));
+    if (mode === 'click') choose(true);
+    choose(true);
+    assert.equal(f.send('安装并打开'), false);
+    await new Promise(resolve => setImmediate(resolve));
+    const done = mode === 'typed' || mode === 'click';
+    const expected = mode === 'click' ? ['close', 'install', 'local:orders'] : done ? ['close', 'install'] : ['close'];
+    assert.deepEqual(calls, expected, mode);
+    assert.equal(f.receipts, Number(done));
+    assert.equal(card.style.display, '');
+    assert.equal(f.dialogue.active(f.ctx), false);
+    if (done) assert.equal(f.root.isConnected, false);
+  }
+});
+
 test('verified database drafts receive only the current user address and never borrow an assistant or prior account', () => {
   const f = fixture();
   const earlier = 'jdbc:postgresql://previous.invalid:6432/other?user=previous';

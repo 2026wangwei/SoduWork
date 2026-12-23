@@ -52,16 +52,23 @@ function fixture(skill = false) {
       hooks.forEach(callback => callback());
     },
   };
-  const window = { CreationCredentials: require('../core/creation-credentials'), SoduWorkAPI: api, soduWorkAPI: {
-    conversationSession: { async pluginDraft(...args) {
-      reads.push(args);
-      return structuredClone(state.candidate);
+  const window = { CreationCredentials: require('../core/creation-credentials'), SoduWorkAPI: api,
+    SoduWorkCapabilities: { tryPlugin(item) {
+      (state.launched ||= []).push(item);
+      if (state.launchError) throw Error('private diagnostics');
     } },
-    personalPlugins: { async list(options) {
-      assert.equal(options.includeDisabled, true);
-      return { ok: true, items: state.installed };
-    } },
-  } };
+    petSay: message => { state.notice = message; },
+    soduWorkAPI: {
+      conversationSession: { async pluginDraft(...args) {
+        reads.push(args);
+        return structuredClone(state.candidate);
+      } },
+      personalPlugins: { async list(options) {
+        assert.equal(options.includeDisabled, true);
+        return { ok: true, items: state.installed };
+      } },
+    },
+  };
   vm.runInNewContext(source, { window, File, atob, URL, TextEncoder });
   function choice(id) {
     const action = state.prompt?.choices.find(row => row.id === id);
@@ -84,6 +91,53 @@ test('local plugin permissions and scripts are shown before a single, version-bo
   assert.equal(f.writes.length, 1);
   assert.equal(f.writes[0], f.checks[0]);
   assert.equal(f.closes[0].done, true);
+});
+
+test('install only, open app and try plugin share one verified install and leave no success transcript', async () => {
+  for (const template of ['app', 'workflow']) for (const useNow of [false, true]) {
+    const f = fixture();
+    f.state.candidate.body.template = template;
+    const plugin = { ...f.state.candidate.body, pluginId: 'local:purchase', enabled: true };
+    f.state.result = { ok: true, plugin };
+    await f.start();
+    assert.deepEqual(Array.from(f.state.prompt.choices, row => row.label),
+      ['仅安装', template === 'app' ? '安装并打开' : '安装并试用']);
+    const only = f.choice('install'), use = f.choice('use');
+    await Promise.all(useNow ? [use(), only(), use()] : [only(), use(), only()]);
+    assert.equal(f.writes.length, 1);
+    assert.deepEqual(f.reads, Array(2).fill(['thread', 'artifact', f.input.revision]));
+    assert.deepEqual(f.state.launched || [], useNow ? [plugin] : []);
+    assert.deepEqual(f.closes, [{ title: '', detail: '', done: true }]);
+  }
+});
+
+test('a stale review or lost session cannot start a trial and a launch failure never retries installation', async () => {
+  for (const mode of ['changed', 'scope', 'init', 'wrong-app', 'launch']) {
+    const f = fixture();
+    const plugin = { ...f.state.candidate.body, pluginId: 'local:purchase', enabled: true };
+    f.api.createPluginDraft = async body => {
+      f.writes.push(body);
+      if (mode === 'scope') f.state.owner = 'other account';
+      if (mode === 'init') return { ok: false, installed: true };
+      if (mode === 'wrong-app') plugin.template = 'app';
+      return { ok: true, plugin };
+    };
+    f.state.launchError = true;
+    await f.start();
+    const use = f.choice('use');
+    if (mode === 'changed') f.state.candidate.body.version = '2.0.0';
+    await use();
+    await use();
+    assert.equal(f.writes.length, mode === 'changed' ? 0 : 1);
+    assert.deepEqual(f.state.launched || [], mode === 'launch' ? [plugin] : []);
+    if (mode === 'init') assert.match(f.closes[0].title, /初始化未完成/);
+    if (mode === 'launch' || mode === 'wrong-app') {
+      assert.match(f.state.notice, /已安装/);
+      assert.doesNotMatch(f.state.notice, /private diagnostics/);
+      assert.equal(f.state.prompt, null);
+      assert.equal(f.closes[0].done, true);
+    }
+  }
 });
 
 test('Hub upload requires its own consent, then script warnings and separate skill installation consent', async () => {

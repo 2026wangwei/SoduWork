@@ -416,6 +416,8 @@
     '当前已停用，替换后将启用。': ['Currently disabled. Replacing it will enable it.', '現在は無効です。置き換えると有効になります。', '현재 비활성화되어 있습니다. 교체하면 활성화됩니다.'],
     '确认安装并启用此技能？': ['Install and enable this skill?', 'このスキルをインストールして有効にしますか？', '이 스킬을 설치하고 활성화할까요?'],
     '确认安装此插件？': ['Install this plugin?', 'このプラグインをインストールしますか？', '이 플러그인을 설치할까요?'],
+    '安装并打开': ['Install and open', 'インストールして開く', '설치 후 열기'],
+    '即用已安装，暂时无法打开': ['App installed, but it could not open', 'アプリはインストールされましたが、現在開けません', '앱이 설치되었지만 지금은 열 수 없습니다'],
     '确认替换并启用': ['Confirm replacement and activation', '置き換えて有効にする', '교체 및 활성화 확인'],
     '确认安装': ['Confirm installation', 'インストールを確定', '설치 확인'],
     '已安装，但初始化未完成。': ['Installed. Initialization did not finish.', 'インストール済みですが、初期化は完了していません。', '설치는 완료되었지만 초기화가 끝나지 않았습니다.'],
