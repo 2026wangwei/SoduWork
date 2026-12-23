@@ -47,17 +47,15 @@
       previous: label(existing.version), disabled: !existing.enabled };
   }
 
-  function pluginSummary(preview) {
+  function pluginAccess(preview) {
     const cap = preview.capabilities || {}, manifest = preview.manifest;
     const resources = manifest.resources || cap.resources || [];
     const runtime = { files: '文件', terminal: '运行命令', browser: '浏览器' };
     const permissions = [t(cap.network ? '网络访问' : '无需网络访问'),
       ...(cap.runtime || []).map(key => Object.hasOwn(runtime, key) ? t(runtime[key]) : label(key)),
       ...(cap.skills || []).map(label), ...(cap.mcpServers || []).map(label), ...(cap.platforms || []).map(label)];
-    return join([label(manifest.name), label(manifest.key), 'v' + label(manifest.version),
-      ...permissions, resources.length && (t('随包资源') + ' × ' + resources.length),
-      (cap.hasScript || resources.some(row => row.kind === 'script')) && t('包含脚本，安装时不会运行。'),
-      t('仅安装到本机，不会自动试用或发布。')]);
+    return join([...permissions, resources.length && (t('随包资源') + ' × ' + resources.length),
+      (cap.hasScript || resources.some(row => row.kind === 'script')) && t('包含脚本，安装时不会运行。')]);
   }
 
   function skillSummary(preview) {
@@ -92,7 +90,7 @@
   }
   function setup(plugin, flow, api, current, prompt) {
     const fields = plugin.setup?.preferences;
-    const done = detail => flow.finish('插件已安装到本机。', detail);
+    const done = detail => flow.finish(detail ? '插件已安装到本机。' : '', detail);
     if (plugin.setupConfigured || !fields?.length) return done('');
     if (!plugin.personal || plugin.builtIn || !plugin.enabled || !plugin.pluginId || !plugin.checksum ||
         !Array.isArray(fields) || fields.length > 40 || fields.some(f => !f?.key || !label(f.label) || f.sensitive ||
@@ -178,14 +176,17 @@
       if (current()) flow.finish('成果已变化，请重新打开最新草稿', '', false);
     }
     // Confirmation is single-use even when a click and a typed reply arrive together.
-    function prompt(title, detail, choices, onText) {
+    function prompt(title, detail, choices, onText, review) {
       const token = ++step;
       const once = action => async value => {
         if (!current() || token !== step) return;
         step++;
         await action(value);
       };
-      flow.ask(title, detail, choices.map(choice => ({ ...choice, run: once(choice.run) })), onText && once(onText));
+      const actions = choices.map(choice => ({ ...choice, run: once(choice.run) }));
+      const openReview = review && (cancel => global.SoduWorkCapabilities.reviewPluginDraft(review,
+        useNow => flow.choose(actions[useNow ? 1 : 0]), cancel));
+      flow.ask(title, detail, actions, onText && once(onText), undefined, openReview);
     }
     function ask(title, detail, id, action, run, aliases = []) {
       prompt(title, detail, [{ id, label: action, primary: true, aliases: aliases.flatMap(value => [value, t(value)]), run }]);
@@ -250,16 +251,26 @@
         return;
       }
       const replace = !!status.previous;
-      const detail = join([changed && t('安装状态已变化，请再次确认。'),
-        skill ? skillSummary(candidate.preview) : pluginSummary(candidate.preview),
+      const warning = join([changed && t('安装状态已变化，请再次确认。'),
         status.scoped && t('其他范围有同名技能。本次仅安装个人版本。'),
         replace && (t('将替换当前版本') + ' ' + status.previous),
         status.disabled && t('当前已停用，替换后将启用。')]);
-      ask(skill ? '确认安装并启用此技能？' : '确认安装此插件？', detail,
-        replace ? 'replace' : 'install', replace ? '替换并启用' : skill ? '安装并启用' : '仅安装',
-        () => commit(candidate, status), replace ? ['确认替换并启用'] : ['确认安装']);
+      const alias = replace ? '确认替换并启用' : '确认安装';
+      if (skill) return ask('确认安装并启用此技能？', join([skillSummary(candidate.preview), warning]),
+        replace ? 'replace' : 'install', replace ? '替换并启用' : '安装并启用', () => commit(candidate, status), [alias]);
+      const { preview } = candidate, { manifest } = preview;
+      const access = pluginAccess(preview);
+      const detail = join([label(manifest.name), label(manifest.key), 'v' + label(manifest.version), access, warning]);
+      const modal = global.SoduWorkCapabilities?.reviewPluginDraft && { preview, access, warning, replace };
+      if (!modal) flow.compact?.();
+      prompt('确认安装此插件？', detail, [
+        { id: replace ? 'replace' : 'install', label: replace ? '替换并启用' : '仅安装',
+          aliases: [alias, t(alias)], run: () => commit(candidate, status) },
+        { id: 'use', label: manifest.template === 'app' ? '安装并打开' : '安装并试用',
+          primary: true, run: () => commit(candidate, status, true) },
+      ], null, modal);
     }
-    async function commit(candidate, previous) {
+    async function commit(candidate, previous, useNow = false) {
       flow.busy('正在检查安装状态…');
       let result;
       try {
@@ -284,6 +295,21 @@
         return;
       }
       if (skill) return flow.finish('技能已安装并启用。', '');
+      if (useNow) {
+        // The normal launch path handles preferences, platform connections and MCP.
+        // Complete the originating chat before navigating. A launch failure must never retry the write.
+        flow.finish('', '');
+        if (owner !== api.taskStorageKey('ops')) return;
+        try {
+          if (!result.plugin.pluginId || result.plugin.enabled === false ||
+              (expected.template === 'app') !== (result.plugin.template === 'app')) throw Error();
+          await global.SoduWorkCapabilities.tryPlugin(result.plugin);
+        } catch {
+          if (owner === api.taskStorageKey('ops')) global.petSay?.(t(expected.template === 'app'
+            ? '即用已安装，暂时无法打开' : '插件已安装，暂时无法开始试用'));
+        }
+        return;
+      }
       flow.installed?.(result.plugin);
       setup(result.plugin, flow, api, current, prompt);
     }

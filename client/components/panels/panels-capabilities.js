@@ -939,6 +939,7 @@
   function openModal(title, sub, body, foot) {
     viewRevision++;
     const layer = ensureModal();
+    layer._cancelPluginReview?.();
     layer.classList.remove('cap-hub-drawer');
     layer._publicationClose = null;
     if (layer.pluginPresentationCleanup) layer.pluginPresentationCleanup.abort();
@@ -971,6 +972,7 @@
     if (layer) {
       const publicationClose = layer._publicationClose;
       layer._publicationClose = null;
+      layer._cancelPluginReview?.();
       layer.connectorDirectoryCleanup?.(); layer.connectorDirectoryCleanup = null;
       layer.hidden = true;
       layer._skillView?.cancel?.();
@@ -1083,6 +1085,25 @@
   window.openConversationConnectorDraft = (ref, target, button) =>
     window.SoduWorkMcpManagement.openConversationDraft(ref, target, button, editorContext());
   window.SoduWorkCapabilities = {
+    reviewPluginDraft(review, choose, cancel) {
+      // Use the local import UI only. The conversation owns revalidation and the write.
+      const layer = window.SoduWorkCapabilityPlugins.openLocalReview(review.preview, pluginContext(), review);
+      const only = layer.querySelector('#capLocalOnly'), launch = layer.querySelector('#capLocalInstall');
+      function release() {
+        layer._cancelPluginReview = null;
+        only.onclick = launch.onclick = null;
+      }
+      function dismiss() { release(); cancel(); }
+      layer._cancelPluginReview = dismiss;
+      only.onclick = () => choose(false);
+      launch.onclick = () => choose(true);
+      return () => {
+        if (layer._cancelPluginReview !== dismiss) return;
+        release();
+        closeModal();
+      };
+    },
+    tryPlugin: item => pluginContext().tryPlugin(item),
     openPlatform: (key, item, onConnected) => SoduWorkConnectorDirectory.openPlatform(key, connectorDirectoryContext(), item, onConnected),
     async openConnectorDirectory() {
       const scope = SoduWorkAPI.taskStorageKey();
