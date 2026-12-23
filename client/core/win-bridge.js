@@ -41,6 +41,25 @@
   }
 
   /* Receive invalidations. */
+  // The IPC notice can arrive before Chromium updates the overlay's storage.
+  // Read the latest selection, never a queued older value, without saving it again.
+  global.addEventListener('storage', event => {
+    const host = global.CompanionHost;
+    if (event.key !== LS_CFG || event.storageArea !== global.localStorage ||
+        !host || typeof Store === 'undefined' || !Store._cfg || typeof refreshPetAppearance !== 'function') return;
+    const id = _read(LS_CFG, '{}')?.petStyleId;
+    const item = id && global.CompanionRegistry?.get(id);
+    if (!item) return;
+    // A failed window effect may have interrupted pullCfg after its merge.
+    if (id === Store._cfg.petStyleId) {
+      if (!Store._cfg.petVisible || document.hidden || host.nativeVisible === false) return;
+      const mounted = item.renderer === 'static' ? document.getElementById('pet')?.dataset.companionId : host.activeId;
+      if (id === mounted) return;
+    }
+    Store._cfg.petStyleId = id;
+    refreshPetAppearance();
+  });
+
   /*
    * Reload and reapply configuration. Capture the prior skin ID before merging so its
    * injected variables can be removed.

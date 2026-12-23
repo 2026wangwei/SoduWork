@@ -63,11 +63,51 @@ const adjustedBehavior = { enabled: true, follow: 'fixed', click: false, idle: t
 
 function attachWindowBridge(f) {
   f.run(`
-    window.addEventListener = () => {};
+    window.addEventListener = (name, fn) => { if (name === 'storage') window.storageChanged = fn; };
     window.soduWorkAPI = {onBroadcast(fn) {window.receive = fn;}};
   `);
   f.run(fs.readFileSync(path.join(root, 'core/win-bridge.js'), 'utf8'));
 }
+
+test('the visible pet follows the latest local choice if IPC arrives early, fails or is missed', () => {
+  const f = companionFixture({ petVisible: true, petStyleId: 'box-biz' });
+  attachWindowBridge(f);
+  f.run(`
+    const overlay = { dataset: {}, classList: { add() {}, remove() {} } };
+    document.getElementById = id => id === 'pet' ? overlay : null;
+    CompanionHost.sync = () => {
+      const item = CompanionRegistry.current(cfg);
+      overlay.dataset.companionId = item.id;
+      CompanionHost.activeId = item.renderer === 'static' ? null : item.id;
+      effects.push('host');
+    };
+    receive('cfg');
+    effects.length = 0;
+  `);
+  const notify = () => f.run(`window.storageChanged?.({ key: '${cfgKey}', storageArea: localStorage,
+    newValue: '{"petStyleId":"red-panda"}' })`);
+  for (const id of ['office-hamster', 'box-biz']) {
+    f.values.set(cfgKey, JSON.stringify({ petStyleId: id, petVisible: false, remind: 'off' }));
+    notify();
+    assert.equal(f.pet(), id);
+    assert.equal(f.run('overlay.dataset.companionId'), id);
+    assert.equal(f.Store._cfg.petVisible, true);
+    assert.equal(f.Store._cfg.remind, 'light');
+    assert.deepEqual(Array.from(f.run('effects.splice(0)')), ['visibility', 'update', 'host', 'settings']);
+    notify();
+    assert.equal(f.run('effects.length'), 0);
+  }
+  f.values.set(cfgKey, JSON.stringify({ ...f.Store._cfg, petStyleId: 'office-hamster' }));
+  f.run("window.SoduWorkI18n = { setLocale() { throw Error('interrupted'); } }");
+  assert.throws(() => f.run("receive('cfg')"), /interrupted/);
+  assert.equal(f.pet(), 'office-hamster');
+  assert.equal(f.run('overlay.dataset.companionId'), 'box-biz');
+  notify();
+  assert.equal(f.run('CompanionHost.activeId'), 'office-hamster');
+  assert.equal(f.Store._cfgRevision, 0);
+  assert.equal(f.values.has(cfgKey + '_sync_pending'), false);
+  assert.equal(f.syncs.length, 0);
+});
 
 test('companion defaults remain implicit and only the five behavior preferences survive a restart', () => {
   const f = companionFixture();
