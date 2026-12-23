@@ -373,26 +373,58 @@
 }
 .skin-scene-frame{
   position:relative;display:block;width:100%;aspect-ratio:1.94;overflow:hidden;flex:none;
-  background:var(--scene-bg);border-radius:14px 14px 0 0;
+  background:linear-gradient(150deg,color-mix(in srgb,var(--a) 16%,var(--scene-bg)),var(--scene-bg));
+  border-radius:14px 14px 0 0;
 }
-.skin-choice .skin-scene{
-  height:auto;aspect-ratio:1.94;object-fit:cover;object-position:center bottom;
-}
+/* Fade the original foreground into the card tint so the window can stay
+   full size while the seven marks share a center line and baseline. */
 .skin-scene-frame .skin-scene{
-  width:100%;height:100%;aspect-ratio:auto;
-  transform:translate3d(var(--skin-card-shift-x,0%),var(--skin-card-shift-y,0%),0)
-    scale(var(--skin-card-scale,1));
-  transform-origin:right bottom;border-radius:inherit;
+  object-fit:cover;object-position:center bottom;
+  mask-image:radial-gradient(ellipse 25% 48% at 79% 79%,transparent 98%,black 130%);
 }
+.skin-scene-frame::before,
+.skin-scene-frame::after,
 .skin-scene-frame .skin-glass-ball{
-  position:absolute;z-index:1;pointer-events:none;
-  left:calc(64% + var(--skin-card-shift-x,0%));top:46%;width:24%;height:auto;aspect-ratio:1;object-fit:contain;border-radius:50%;
-  /* theme-allow: Glass sphere depth shadow */
-  filter:saturate(1.08) contrast(1.04) drop-shadow(0 3px 4px rgba(79,129,207,.16));
+  position:absolute;z-index:1;left:74%;bottom:7%;
+  transform:translateX(-50%);pointer-events:none;
 }
-/* The generated card scenes use different object bounds. Normalize the focal
-   object while keeping every card on the same frame and baseline. */
-.skin-choice[data-id="soduwork-logo"]{--skin-card-scale:.84}
+.skin-scene-frame::before{
+  content:"";width:36%;height:10%;transform:translate(-50%,45%);
+  background:radial-gradient(ellipse,color-mix(in srgb,var(--a),var(--ink)),transparent 70%);opacity:.5;
+}
+.skin-scene-frame::after,
+.skin-scene-frame .skin-glass-ball{
+  width:26%;aspect-ratio:1;
+  filter:drop-shadow(0 5px 7px color-mix(in srgb,var(--a) 24%,transparent));
+}
+.skin-scene-frame::after{
+  content:"";background:center / contain no-repeat;
+}
+/* Compensate for the padding around each cutout. The glass ball already
+   has its own transparent image in the card. */
+.skin-scene-frame--bear-vivid::after{content:none}
+.skin-scene-frame--soduwork-logo::after{
+  background-image:url("../../icon.png");
+  width:32.1%;transform:translate(-54.8%,8%);
+}
+.skin-scene-frame .skin-glass-ball,
+.skin-scene-frame--diamond-ice::after,
+.skin-scene-frame--box-biz::after{
+  width:27%;transform:translate(-50%,2%);
+}
+.skin-scene-frame--box-biz::after{
+  background-image:url("previews/featured/box-biz-pet.png");
+  width:28.6%;aspect-ratio:290 / 274;
+}
+.skin-scene-frame--diamond-ice::after{background-image:url("previews/featured/diamond-ice-pet.png")}
+.skin-scene-frame--bear-ruby::after{background-image:url("previews/featured/bear-ruby-pet.png")}
+.skin-scene-frame--jade-orb::after{background-image:url("previews/featured/jade-orb-pet.png")}
+/* The shell occupies y=125..340 of its 714 x 368 scene, centered at x=531. */
+.skin-scene-frame--soduwork-signature::after{
+  background-image:url("previews/featured/soduwork-signature-card.png");
+  width:84.6%;aspect-ratio:714 / 368;transform:translate(-74.4%,7.6%);
+  mask-image:radial-gradient(ellipse 19.7% 32.4% at 74.4% 63%,black 91%,transparent 100%);
+}
 .skin-choice:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .skin-choice:hover{box-shadow:0 5px 18px color-mix(in srgb,var(--ink) 7%,transparent)}
 .skin-choice.active{box-shadow:0 0 0 .5px var(--accent)}
