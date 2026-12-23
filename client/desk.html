@@ -26,8 +26,14 @@
   var v=(requestedView&&T[requestedView]) ? requestedView : '';
   if(p==='workspace'&&!v)v='create';
   if(p==='workspace')document.documentElement.setAttribute('data-workspace-view',v||'create');
+  // A companion click is a one-time destination. Sign-out also reloads this URL.
+  if(q.get('focusApproval')==='1' && window.performance?.getEntriesByType?.('navigation')?.[0]?.type==='reload'){
+    for(const key of ['requirementId','focusApproval','reviewRequestId','reviewArtifactId'])q.delete(key);
+  }
   /* Read initial arguments from the URL because desk-open IPC may precede listener registration. */
   window.__deskArgs={panel:p,view:v,taskId:q.get('taskId')||'',providerId:q.get('providerId')||'',teamEntry:q.get('teamEntry')||'',
+                     requirementId:q.get('requirementId')||'',focusApproval:q.get('focusApproval')==='1',
+                     reviewRequestId:q.get('reviewRequestId')||'',reviewArtifactId:q.get('reviewArtifactId')||'',
                      chatId:q.get('chatId')||'',workspaceRestore:q.get('workspaceRestore')||'',tab:q.get('tab')||'',newSession:q.get('newSession')==='1',
                      approvalId:q.get('approvalId')||'',approvalView:q.get('approvalView')||'',console:q.get('console')==='1',
                      createRequirement:q.get('createRequirement')==='1'};
@@ -394,7 +400,15 @@
       <dl class="companion-shortcuts">
         <div>
           <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 5-2 6-2 8h16c0-2-2-3-2-8M10 20a2.5 2.5 0 0 0 4 0"/></svg>查看通知</dt>
-          <dd>右键点击桌面伙伴，或点击未读角标。</dd>
+          <dd>点击右上角的未读数字，打开消息管理。</dd>
+        </div>
+        <div>
+          <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12.5 12 14M12 17v.1"/></svg>查看待办</dt>
+          <dd>点击左上角的问号，直达待处理的需求或会话。</dd>
+        </div>
+        <div>
+          <dt><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 9h8M8 15h8"/></svg>伙伴菜单</dt>
+          <dd>右键点击伙伴，可以打开设置或隐藏伙伴。</dd>
         </div>
         <div>
           <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18M12 3v18M6 9l-3 3 3 3M18 9l3 3-3 3M9 6l3-3 3 3M9 18l3 3 3-3"/></svg>移动伙伴</dt>

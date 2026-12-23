@@ -466,6 +466,14 @@ function openDeskWindow(payload, sourceWin) {
   if (panel === 'workspace') {
     q.view = _workspaceState.valid(p.view) || 'create';
     if (p.workspaceRestore) q.workspaceRestore = p.workspaceRestore;
+    if (q.view === 'history' && p.requirementId) {
+      q.requirementId = String(p.requirementId);
+      if (p.focusApproval === true) {
+        q.focusApproval = '1';
+        if (p.reviewRequestId) q.reviewRequestId = String(p.reviewRequestId);
+        if (p.reviewArtifactId) q.reviewArtifactId = String(p.reviewArtifactId);
+      }
+    }
   } else if (p.view) q.view = String(p.view);
   if (p.taskId) q.taskId = String(p.taskId);
   if (p.providerId) q.providerId = String(p.providerId);
