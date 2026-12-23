@@ -401,24 +401,30 @@
   function renderPicker(picker, ui) {
     const tasks = Array.isArray(picker.tasks) ? picker.tasks : [];
     const policy = global.RequirementSessionContext, context = picker.context || {};
-    const projects = [...new Map(tasks.filter(t => t.projectId).map(t => [t.projectId, t.projectName || t.project?.name || t.projectId])).entries()];
-    const canScope = Boolean(tasks.length && (context.projectId || context.repoId || projects.length));
+    const projects = new Map();
+    for (const task of tasks) {
+      if (task.projectId && (!projects.has(task.projectId) || task.projectName))
+        projects.set(task.projectId, task.projectName || task.project?.name || task.projectId);
+    }
+    const canScope = Boolean(tasks.length && (context.projectId || context.repoId || projects.size));
+    if (!picker.loading && ui.scope !== 'related' && !projects.has(ui.scope)) ui.scope = 'all';
     if (!tasks.some(task => String(task.id) === ui.selection)) ui.selection = '';
     const selected = tasks.find(task => String(task.id) === ui.selection);
     const busy = Boolean(picker.submitting);
-    const project = task => text(task.projectName || (task.project || {}).name || task.repoName ||
-      (task.workRouting || {}).projectName, '');
     const rows = tasks.map(task => {
-      const title = text(task.title || task.name, '未命名需求'), meta = project(task);
+      const title = text(task.title || task.name, '未命名需求');
+      const project = text(task.projectName || task.project?.name || task.requirementContext?.projectName || task.workRouting?.projectName, '');
+      const repo = text(task.repoName || task.repo?.name, '');
       const reason = policy?.compatibility(task, context) || '', relation = policy?.relation(task,context) || 'unbound';
       const checked = String(task.id) === ui.selection;
       return '<button type="button" class="ncollab-picker-row" role="radio" aria-checked="' + checked +
         '" tabindex="' + (checked || !ui.selection && task === tasks[0] ? 0 : -1) +
-        '" data-collab-task-select="' + esc(task.id) + '" data-task-title="' + esc(title + ' ' + meta) +
+        '" data-collab-task-select="' + esc(task.id) + '" data-task-title="' + esc([title, project, repo].filter(Boolean).join(' ')) +
         '" data-project-id="' + esc(task.projectId || '') + '" data-related="' + (['project','repo'].includes(relation) ? 'true' : 'false') +
         '"' + (busy || reason ? ' disabled' : '') + '><span class="ncollab-picker-radio">' + icon('check') +
-        '</span><span class="ncollab-picker-copy"><b>' + esc(title) +
-        '</b>' + (meta ? '<small>' + esc(meta) + '</small>' : '') +
+        '</span><span class="ncollab-picker-copy"><b data-user-content>' + esc(title) +
+        '</b>' + (project || repo ? '<small class="ncollab-picker-project">' + (project ? '关联项目：' : '关联工程：') +
+          '<span data-user-content>' + esc(project || repo) + '</span></small>' : '') +
         (reason ? '<small class="ncollab-picker-reason">' + esc(reason) + '</small>' : '') + '</span></button>';
     }).join('');
     const submit = '<button type="button" class="ncollab-picker-submit ncollab-picker-submit-head" data-collab-picker-submit' +
@@ -429,12 +435,12 @@
       '</span><div><h2 id="ncollabPickerTitle">选择需求</h2></div>' + submit +
       '<button type="button" class="ncollab-close" data-collab-picker-close aria-label="关闭需求选择">' + icon('close') + '</button></header>' +
       '<label class="ncollab-picker-search">' + icon('search') +
-      '<input type="search" data-collab-search aria-label="搜索待办需求" placeholder="搜索需求名称或工程"' +
+      '<input type="search" data-collab-search aria-label="搜索待办需求" placeholder="搜索需求名称或项目名称"' +
       (busy ? ' disabled' : '') + '></label>' +
       (canScope ? '<div class="ncollab-picker-context"><select data-collab-project-scope aria-label="按项目筛选需求"' + (busy ? ' disabled' : '') + '>' +
       (context.projectId || context.repoId ? '<option value="related"' + (ui.scope === 'related' ? ' selected' : '') + '>本项目 / 本工程</option>' : '') +
       '<option value="all"' + (ui.scope === 'all' ? ' selected' : '') + '>全部需求</option>' +
-      projects.map(([id,name]) => '<option data-user-content value="' + esc(id) + '"' + (ui.scope === id ? ' selected' : '') + '>' + esc(name) + '</option>').join('') + '</select></div>' : '') +
+      [...projects].map(([id,name]) => '<option data-user-content value="' + esc(id) + '"' + (ui.scope === id ? ' selected' : '') + '>' + esc(name) + '</option>').join('') + '</select></div>' : '') +
       (picker.error ? '<div class="ncollab-picker-error" role="alert"><span>' + esc(picker.error) +
         '</span><button type="button" data-collab-picker-retry' + (busy ? ' disabled' : '') + '>重试</button></div>' : '') +
       '<div class="ncollab-picker-list" role="radiogroup" aria-label="选择要加入的待办需求">' +
@@ -532,7 +538,7 @@
     const retry = host.querySelector('[data-collab-picker-retry]');
     const projectScope = host.querySelector('[data-collab-project-scope]');
     if (projectScope) projectScope.addEventListener('change', () => { ui.scope = projectScope.value; ui.selection = ''; ui.selectTask(); });
-    if (retry) retry.addEventListener('click', () => fire && fire('add-task', ui.getState()));
+    if (retry) retry.addEventListener('click', () => fire && fire('picker-retry', ui.getState()));
     host.querySelectorAll('.ncollab-picker-row').forEach(button => button.addEventListener('keydown', event => {
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
       const choices = Array.from(host.querySelectorAll('.ncollab-picker-row')).filter(row => !row.hidden && !row.disabled);
@@ -545,6 +551,8 @@
     const search = host.querySelector('[data-collab-search]');
     if (search) {
       search.value = ui.search;
+      search.addEventListener('compositionstart', () => { ui.composing = search; });
+      search.addEventListener('compositionend', () => ui.endComposition(search));
       search.addEventListener('input', () => { ui.search = search.value; ui.filter(); });
     }
     return true;
@@ -572,8 +580,14 @@
     let pressed = null, pendingPaint = false, paintTimer = null;
     const scrolls = new Map();
     const ui = {
-      tab: 'task', search: '', selection: '', scope: 'all',
+      tab: 'task', search: '', selection: '', scope: 'all', composing: null,
       getState: () => state,
+      endComposition(search) {
+        if (ui.composing !== search) return;
+        ui.composing = null;
+        ui.search = search.value;
+        if (pendingPaint) draw();
+      },
       setMarkup(html) {
         if (markup === html) return false;
         host.innerHTML = html; markup = html; return true;
@@ -628,6 +642,8 @@
     };
     function draw() {
       if (!host || destroyed) return;
+      // A project-name update must not replace the input during IME composition.
+      if (ui.composing) { pendingPaint = true; return; }
       // A list response may change both the DOM and the panel's height while
       // the mouse is held. Finish that click before painting its latest state.
       // Explicit dismissal and a conversation change must still take effect now.
@@ -662,18 +678,22 @@
         const target = Array.from(host.querySelectorAll('[' + focusKey + ']')).find(node => node.getAttribute(focusKey) === focusValue);
         if (target && target.focus) {
           target.focus({ preventScroll: true });
-          if (selection && selection[0] != null && target.setSelectionRange && target.type !== 'search') target.setSelectionRange(...selection);
+          if (selection && selection[0] != null && target.setSelectionRange) target.setSelectionRange(...selection);
         }
       }
     }
     function dismiss(event) {
       if (!pin && !(state.picker && state.picker.open)) return;
       if (event.type === 'keydown') {
-        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
         // Do not consume Escape belonging to another modal or picker.
         if (doc.activeElement && doc.activeElement.closest && doc.activeElement.closest('[aria-modal="true"]')) return;
         event.preventDefault(); event.stopPropagation(); ui.close();
-      } else if (!host.contains(event.target)) ui.close(false);
+      } else if (!host.contains(event.target)) {
+        // Only the open picker defers dismissal to the composer's toggle click.
+        const toggle = event.target?.closest?.('[data-queue-action="add"],[data-chat-requirement]');
+        if (!state.picker?.open || !toggle) ui.close(false);
+      }
     }
     function holdPaint(event) {
       if (!host.contains(event.target)) return;
@@ -705,6 +725,8 @@
         const wasPicker = Boolean(state.picker && state.picker.open);
         state = value || {};
         if (previousId !== state.sessionId) markup = undefined;
+        if (!state.picker?.open || previousId !== state.sessionId) ui.composing = null;
+        if (state.picker?.open) pin = '';
         if (!wasPicker || previousId !== state.sessionId) { ui.search = ''; ui.selection = ''; ui.scope = state.picker?.scope || 'all'; }
         if (previousId && state.sessionId !== previousId) { pin = ''; ui.tab = 'task'; scrolls.clear(); }
         draw();

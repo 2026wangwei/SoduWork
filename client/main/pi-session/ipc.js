@@ -1823,7 +1823,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         !s.requirementBotStart && !ownAppId && !rawOptions?.nativeRelayGuard &&
         (guardFirstSend || ordinaryWorkflowSend({ ...rawOptions, skills: [] })) ? { interactiveConnectors: true } : {}),
       ...(taskTurn?.acceptanceOnly ? { beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn,
-        promptText: taskTurn.text } : {}),
+        promptText: taskTurn.text, ...(taskTurn.reportPath ? { acceptanceReportPath: taskTurn.reportPath } : {}) } : {}),
       ...(nativeRework ? { promptText: staged.promptText } : {}),
       ...(taskLifecycle ? { taskId, taskTitle: taskTurn.task.title || '',
         beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn, beforeRetry: taskTurn.beforeRetry,

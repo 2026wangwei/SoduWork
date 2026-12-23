@@ -477,7 +477,7 @@ async function open(opts) {
       try {
         require('../access-control/pi-tool-selection').restore(next.session, sdk,
           nextResources.settingsManager, effectiveCwd, policy, accessPolicy);
-        await initializeExtensions(next.session, nextResources);
+        await initializeExtensions(next.session, nextResources, currentReportPath);
         return { session: next.session, resources: nextResources };
       } catch (error) { next.session.dispose(); throw error; }
     },
@@ -500,6 +500,8 @@ async function open(opts) {
   // attachment id in memory so a retry cannot create duplicate output files.
   const materializedMedia = new Set();
   const turnQueue = createTurnQueue(undefined, result => result?.summaryOnly ? undefined : handle.captureDelivery?.());
+  // Queue ownership stays in the Pi worker, including during SDK session replacement.
+  const currentReportPath = () => turnQueue.active()?.options.acceptanceReportPath;
   const modelRecovery = require('./model-recovery').create({
     getHistory: () => piSession.messages,
     getTools: () => acc.state.tools,
@@ -755,7 +757,7 @@ async function open(opts) {
           nextResources.settingsManager, effectiveCwd, previous.policy);
         const nextAccess = require('../access-control/pi').install(next.session, previous.policy, effectiveCwd, accessChanged, { readScope, grantStore, checkWorkspace });
         try {
-          await initializeExtensions(next.session, nextResources);
+          await initializeExtensions(next.session, nextResources, currentReportPath);
           return { session: next.session, access: nextAccess };
         } catch (error) { nextAccess?.broker.close(); throw error; }
       } catch (error) { next.session.dispose(); throw error; }
@@ -904,7 +906,7 @@ async function open(opts) {
     try { await accessChanges.apply(); }
     catch (error) { handle.close(); return { ok: false, reason: '权限变更未生效：' + String(error?.message || error) }; }
   }
-  try { await initializeExtensions(piSession, resources); }
+  try { await initializeExtensions(piSession, resources, currentReportPath); }
   catch (error) {
     handle.close();
     return { ok: false, reason: '会话能力加载失败：' + String(error?.message || error) };

@@ -19,7 +19,18 @@ app.whenReady().then(async()=>{
    win.webContents.sendInputEvent({type:'mouseMove',...p});win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...p});win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...p});await wait(120);
   };
   const key=async keyCode=>{win.webContents.sendInputEvent({type:'keyDown',keyCode});if(keyCode==='Return')win.webContents.sendInputEvent({type:'char',keyCode:'\r'});win.webContents.sendInputEvent({type:'keyUp',keyCode});await wait(60)};
-  const choose=async(selector,value)=>{const i=await js(`Array.from(document.querySelector(${JSON.stringify(selector)}).options).findIndex(o=>o.value===${JSON.stringify(value)})`);assert.ok(i>=0);await click(selector);await key('Home');for(let n=0;n<i;n++)await key('Down');await key('Return');assert.equal(await js(`document.querySelector(${JSON.stringify(selector)}).value`),value)};
+  const choose=async(selector,value)=>{
+   const element=`document.querySelector(${JSON.stringify(selector)})`;
+   const i=await js(`Array.from(${element}.options).findIndex(o=>o.value===${JSON.stringify(value)})`);
+   assert.ok(i>=0);
+   if(process.platform==='darwin'){
+    // An offscreen macOS window cannot drive the native select popup.
+    await js(`${element}.selectedIndex=${i};${element}.dispatchEvent(new Event('change',{bubbles:true}))`);
+   }else{
+    await click(selector);await key('Home');for(let n=0;n<i;n++)await key('Down');await key('Return');
+   }
+   assert.equal(await js(`${element}.value`),value);
+  };
   await win.loadFile(path.join(__dirname,'../tests/task-picker.html'));
   await js(`window.errors=[];addEventListener('error',e=>errors.push(e.message));addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
    window.configureProject=()=>{resetFixture();ctx._sessionOptions={adapterId:'pi',projectId:'tea',repoId:'site',cwd:'D:/project/site',modelName:'selected'};ctx._workModel=()=> 'selected';
@@ -27,20 +38,36 @@ app.whenReady().then(async()=>{
     ctx.sessionInfo=()=>({...ctx._sessionOptions,sessionId:ctx._sessionId,title:'示例社区 · 长会话',model:'selected'});};configureProject();`);
   const open=async()=>{await click('#add');await wait(100)};
   const visible=()=>js(`Array.from(document.querySelectorAll('.ncollab-picker-row:not([hidden])')).map(n=>n.dataset.collabTaskSelect)`);
+  const scope='[data-collab-project-scope]';
+  await js(`tasks.find(t=>t.id==='report').projectId='finance';
+    delete tasks.find(t=>t.id==='report').projectName;
+    SoduWorkAPI.getProjects=()=>new Promise(resolve=>{window.resolveProjects=resolve});void 0`);
   await open();assert.deepEqual(await visible(),['design','release']);
   fs.writeFileSync(path.join(output,'choose-project-requirement.png'),(await win.webContents.capturePage()).toPNG());
-  await choose('[data-collab-project-scope]','all');
-  assert.equal((await visible()).length,5);assert.equal(await js(`document.querySelector('[data-collab-task-select="report"]').disabled`),true);
-  await choose('[data-collab-project-scope]','tea');
+  await choose(scope,'all');
+  assert.deepEqual(await visible(),['design','interview','report','long','release']);
+  assert.equal(await js(`document.querySelector('[data-collab-task-select="report"]').disabled`),true);
+  await js(`(()=>{const input=document.querySelector('[data-collab-search]');input.value='经营分析';input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+  assert.deepEqual(await visible(),[]);
+  await js(`resolveProjects([{id:'finance',name:'经营分析'}]);delete SoduWorkAPI.getProjects;void 0`);
+  assert.equal(await js(`document.querySelector('[data-collab-project-scope]').value`),'all');
+  assert.deepEqual(await visible(),['report']);
+  await js(`(()=>{const input=document.querySelector('[data-collab-search]');input.value='';input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+  await choose(scope,'tea');
+  assert.deepEqual(await visible(),['design','release']);
   await click('[data-collab-task-select="design"]');
   await js(`delayDetail=350`);await click('[data-collab-picker-submit]');
   assert.equal(await js(`document.querySelector('[data-collab-picker-submit]').disabled`),true);await wait(400);
   assert.equal(await js('sent.length'),1);assert.equal(await js('sent[0].options.taskExecution.reuseConversation'),true);
+  await js("controller._collabAction('open-task',{taskId:'design'})");
+  assert.ok(await js("!!document.querySelector('[data-collab-dossier]')"));
   await open();assert.deepEqual(await visible(),['release']);
   await click('[data-collab-task-select="release"]');await click('[data-collab-picker-submit]');await wait(450);
+  assert.ok(await js("!document.querySelector('.ncollab-picker,[data-collab-dossier]')"));
   assert.deepEqual(await js('sent.map(s=>s.options.taskId)'),['design','release']);
   assert.equal(await js('ctx._sessionId'),'chat-a');assert.equal(await js('ctx._sessionOptions.cwd'),'D:/project/site');
-  report.checks.push('same-project default, explicit project filter, cross-project explanation, two distinct requirements in the same native session');
+  report.checks.push('same-project default, explicit scope and search preserved during project lookup, cross-project restriction',
+    'adding a second requirement to the same session does not reopen the pinned detail panel');
   await js(`configureProject();window.originalSend=ctx._send;window.failSend=true;ctx._send=async(...args)=>failSend?false:originalSend(...args);void 0`);
   await open();await click('[data-collab-task-select="design"]');await click('[data-collab-picker-submit]');
   assert.equal(await js('ctx._collabPicker.open'),true);

@@ -201,6 +201,7 @@
 
   function _collabAction(action,state) {
     const id=String(state&&state.taskId||ctx._activeCollabTaskId||"");
+    if (action === 'picker-retry' && ctx._collabPicker.open && ctx._collabPicker.error) return _openTaskPicker();
     if(action==="add-task"){
       if(ctx._collabPicker.open){ _collabAction('picker-close'); return; }
       _openTaskPicker(); return;
@@ -261,7 +262,7 @@
     if (!api || ctx._collabPicker.submitting ||
         ctx._collabPicker.open && !ctx._collabPicker.error) return;
     const presentation = options || ctx._collabPicker;
-    const context = presentation.context || _sessionContext();
+    const context = presentation.context ? { ...presentation.context } : _sessionContext();
     const request = { open: true, loading: true, tasks: [], context,
       onClose: presentation.onClose, onConfirm: presentation.onConfirm, canConfirm: presentation.canConfirm,
       render: presentation.render, host: presentation.host,
@@ -273,14 +274,47 @@
         ? await api.getTasksSnapshot() : { online: true, items: await api.getTasks() };
       if (ctx._collabPicker !== request || !current()) return;
       if (!snapshot || snapshot.online !== true || snapshot.stale) throw new Error('TASK_LIST_UNAVAILABLE');
-      Object.assign(request, { loading: false, tasks: _pickerCandidates(snapshot.items) });
-      const matching = request.tasks.find(task => task.projectId === context.projectId);
-      request.context.projectName ||= matching?.projectName || '';
+      request.loading = false;
+      const names = new Map();
+      if (context.projectId && context.projectName) names.set(context.projectId, context.projectName);
+      request.tasks = _pickerCandidates(snapshot.items).map(task => {
+        const execution = task.executionContext || task.workRouting?.executionContext;
+        const projectId = String(task.requirementContext?.projectId || task.projectId || task.project?.id || execution?.projectId || '').trim();
+        const projectName = String(task.projectName || task.project?.name || task.requirementContext?.projectName ||
+          task.workRouting?.projectName || execution?.projectName || '').trim();
+        if (projectId && projectName) names.set(projectId, projectName);
+        return { ...task, projectId, projectName };
+      });
+      _applyPickerProjects(request, names);
     } catch (_) {
       if (ctx._collabPicker !== request || !current()) return;
       Object.assign(request, { loading: false, error: '暂时无法读取待办需求，请检查连接后重试。' });
     }
     _paintPicker();
+    if (typeof api.getProjects === 'function' && request.tasks.some(task => task.projectId && !task.projectName))
+      void _loadPickerProjects(api, request, current);
+  }
+
+  async function _loadPickerProjects(api, request, current) {
+    // The project directory is optional. Never block the task list or replace a newer picker.
+    let rows;
+    try { rows = await api.getProjects(); } catch (_) { return; }
+    if (!Array.isArray(rows) || ctx._collabPicker !== request || !current()) return;
+    const names = new Map(rows.map(row => [String(row?.id || '').trim(), String(row?.name || row?.title || '').trim()]));
+    if (_applyPickerProjects(request, names)) _paintPicker();
+  }
+
+  function _applyPickerProjects(request, names) {
+    if (!names.size) return false;
+    request.context.projectName ||= names.get(request.context.projectId) || '';
+    let changed = false;
+    request.tasks = request.tasks.map(task => {
+      const projectName = !task.projectName && task.projectId && names.get(task.projectId);
+      if (!projectName) return task;
+      changed = true;
+      return { ...task, projectName };
+    });
+    return changed;
   }
 
   async function _addPickerTask(id) {
