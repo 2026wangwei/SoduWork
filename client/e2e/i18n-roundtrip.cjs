@@ -15,8 +15,9 @@ let win;
 const js = code => win.webContents.executeJavaScript(code);
 const tick = () => js('new Promise(resolve => setTimeout(resolve, 35))');
 async function locale(value) { await js(`SoduWorkI18n.setLocale(${JSON.stringify(value)})`); await tick(); }
-async function checkHiddenTeamNavigation() {
-  assert.equal(await js(`document.querySelectorAll('[data-rail-menu="more"], #wsNav [data-view="aidesk"], #wsRail [data-rail-view="aidesk"]').length`), 0);
+async function checkNavigation() {
+  assert.equal(await js(`document.querySelectorAll('[data-rail-menu="more"]').length`), 0);
+  assert.equal(await js(`document.querySelectorAll('#wsNav [data-view="history"]').length`), 1);
 }
 const profileView = `({
   avatars: ['#wsRailMine'].map(selector => {
@@ -133,14 +134,14 @@ async function run() {
       {id:'literal-file',title:'D:/保存/New chat.md',state:'completed',adapterId:'pi'}]);
     WorkspaceShell.setTasks([{id:'task-zh',title:'删除',status:'todo'},{id:'task-en',title:'Settings',status:'done'}]);`);
   await tick();
-  await checkHiddenTeamNavigation();
+  await checkNavigation();
   assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), 'New task');
   assert.equal(await js(`document.querySelector('.ws-new-chat').getAttribute('aria-label')`), 'New task');
   assert.equal(await js(`document.querySelector('[data-i18n="nav.history"]').textContent`), 'Issues');
   assert.equal(await js(`document.querySelector('#wsRecentToggle span').textContent`), 'Recent issues');
   await locale('zh-CN');
-  await checkHiddenTeamNavigation();
-  report.cases.push('AI team and the empty More menu stay hidden in both locales');
+  await checkNavigation();
+  report.cases.push('Both locales show a single issues entry and no empty More menu');
   assert.equal(await js(`document.querySelector('.ws-new-chat [data-view="create"] span').textContent`), '新任务');
   assert.equal(await js(`document.querySelector('.ws-new-chat').getAttribute('aria-label')`), '新任务');
   assert.equal(await js(`document.querySelector('[data-i18n="nav.history"]').textContent`), '需求池');

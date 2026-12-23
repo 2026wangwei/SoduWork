@@ -3,7 +3,7 @@
 const groups = [
   '.plugin-catalog-type-tabs', '.cap-admin-tabs', '.cap-admin-access', '.hubtabs', '.en-tabs',
   '.qm-tabs', '.ugc-detail-tabs', '.ugc-chart-tabs', '.oi-trend-tabs', '.at-counts', '.legal-switch', '.legal-tabs',
-  '.rc-filters', '.og-scope-seg', '.pg-tabs', '.pg-subtabs', '.plugin-detail-tabs', '.plugin-activity-tools > nav',
+  '.rc-filters', '.pg-tabs', '.pg-subtabs', '.plugin-detail-tabs', '.plugin-activity-tools > nav',
   '.at-rhythm', '.seg', '.binding-route-choice', '.rb-summary', '.user-status-summary', '[role="tablist"]',
 ].join(',')
 const selected = ':scope > button:is([aria-selected="true"], [aria-pressed="true"], [aria-checked="true"], [aria-current="page"])'

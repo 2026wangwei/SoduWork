@@ -96,8 +96,6 @@
       tools: '<input type="file" id="cpFile" multiple hidden>' + intentTools,
       sendId: 'cpGo', sendClass: 'cp-go', sendTitle: '开始',
       context,
-      actions: '<button type="button" class="wc-voice" id="cpMic" title="语音输入" aria-label="语音输入">' +
-        WorkComposer.icons.mic + '</button>',
     });
     if (composer && global.ChatSendQueue?.addDock) {
       const dock = document.createElement('div');
@@ -105,19 +103,19 @@
       dock.innerHTML = '<div class="nqueue-toolbar"><div></div>' + ChatSendQueue.addDock() + '</div>';
       composer.before(dock);
     }
-    /* Composer controls: add, permissions, workspace, model, Agent, voice, and send. */
+    /* Composer controls: add, permissions, workspace, model, Agent, and send. */
     const toolbarContext = composer && composer.querySelector('#cpContext');
     const intent = composer && composer.querySelector('.wi-tools');
     const model = old.querySelector('.cp-modelwrap');
     const runtime = composer && composer.querySelector('#cpRuntime');
     const workspace = composer && composer.querySelector('#cpWorkspace');
     const actions = composer && composer.querySelector('.wc-actions');
-    const voice = composer && composer.querySelector('#cpMic');
-    if (model && actions) actions.insertBefore(model, voice || actions.firstChild);
+    const send = composer && composer.querySelector('#cpGo');
+    if (model && actions) actions.insertBefore(model, send);
     if (runtime && actions) {
       const runtimeWrap = document.createElement('span');
       runtimeWrap.className = 'cp-runtimewrap';
-      actions.insertBefore(runtimeWrap, voice || null);
+      actions.insertBefore(runtimeWrap, send);
       runtimeWrap.appendChild(runtime);
       const runtimePop = composer.querySelector('#cpRuntimePop');
       const runtimeAvailability = composer.querySelector('#cpRuntimeAvailability');
@@ -178,9 +176,6 @@
                   '<input type="file" id="cpFile" multiple hidden>' +
                   '<button class="cp-tool" id="cpAtt" title="添加附件">' +
                     '<svg viewBox="0 0 24 24"><path d="M21 12.5l-8.4 8.4a5 5 0 0 1-7.1-7.1l9-9a3.4 3.4 0 0 1 4.8 4.8l-9 9a1.8 1.8 0 0 1-2.5-2.5l8.3-8.3"/></svg>' +
-                  '</button>' +
-                  '<button class="cp-tool" id="cpMic" title="说话输入">' +
-                    '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>' +
                   '</button>' +
                   /*
                    * Reuse the conversation's compact model button/menu rather than a native Windows select
@@ -280,10 +275,6 @@
       onChange: () => { ctx._pluginMention?.refresh?.(); ctx._rememberComposeDraft(); },
     });
     _restoreComposeDraft();
-    p.querySelector('#cpMic').addEventListener('click', (event) => {
-      if (global.ComposeVoice) ComposeVoice.toggle(event.currentTarget, input,
-        (message) => { if (typeof petSay === 'function') petSay(message); });
-    });
     if (global.ComposeModelPicker) {
       ComposeModelPicker.bind({
         api: ctx._setupApi,

@@ -338,22 +338,6 @@ test('ordinary local lifecycle cannot publish completion after signout', async t
   const access = require('../main/conversation/history-access');
   assert.throws(() => access.assertOwner(f.app, f.row.id, access.actor(f.app, null), retained), /登录/);
 });
-test('legacy outbox recovery preserves sparse positions with bounded batches before metadata-only sync', async t => {
-  const f = setup(t), original = f.store.cache.bind(f.store); let writes = 0;
-  f.store.cache = (...args) => { writes++; return original(...args); };
-  const messages = Array.from({ length: 250 }, (_, i) => ({ position: i < 150 ? i : i + 10,
-    role: 'user', text: 'retained-' + i }));
-  const job = { hub: identity().hub, ownerKey: 'original', body: {
-    sourceSessionId: 'orphan', sourceEpoch: 'first', title: 'Recovered', messages } };
-  await f.history.preserveLegacyOutbox(job, identity());
-  const recovered = (await f.history.list({ archived: true })).items[0];
-  assert.equal(writes, 3);
-  const first = await f.store.messages(recovered.id, { limit: 200 });
-  const last = await f.store.messages(recovered.id, { after: first.next, limit: 200 });
-  assert.deepEqual([...first.items, ...last.items].map(row => [row.position, row.text]), messages.map(row => [row.position, row.text]));
-  await f.history.preserveLegacyOutbox(job, identity());
-  assert.equal((await f.history.list({ archived: true })).items.length, 1);
-});
 test('local lifecycle never calls cloud or account mutation endpoints', async t => {
   const f = setup(t), events = [];
   const action = require('../main/pi-session/local-history-actions.cjs').create({ ...f,

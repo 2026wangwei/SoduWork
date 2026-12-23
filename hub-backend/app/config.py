@@ -194,10 +194,6 @@ class Settings(BaseSettings):
     # a dedicated bounded cap so document uploads stay small.
     video_max_mb: int = Field(default=256, ge=20, le=2048)
 
-    # Automatic daily personal reports at REPORT_HOUR when enabled.
-    # When disabled, reports remain available through explicit user or administrator actions.
-    report_auto: bool = True
-
     # Automatic issue batching through services/autobatch.py.
     # Disabled by default because automatic dispatch can change code without an individual approval.
     # Preview batches through GET /api/v1/admin/autobatch before enabling execution.

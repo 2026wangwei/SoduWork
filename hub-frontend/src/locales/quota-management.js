@@ -132,7 +132,6 @@ const rows = [
   ['批量管理', 'Manage in bulk', '一括管理', '일괄 관리'],
   ['退出批量管理', 'Exit bulk management', '一括管理を終了', '일괄 관리 종료'],
   ['{0} 个顶级部门', '{0} top-level departments', '最上位の部署 {0} 件', '최상위 부서 {0}개'],
-  ['客户端「团队」模块可见范围', 'Team visibility in the client', 'クライアントの「チーム」の公開範囲', '클라이언트 팀 공개 범위'],
   ['选择部门继续向下查看组织和成员。', 'Select a department to view its teams and members.', '部署を選択して下位の部署とメンバーを確認します。', '부서를 선택하여 하위 조직과 구성원을 확인하세요.'],
   ['这里只展示直接归属当前部门的成员。', 'Only direct members of this department appear here.', 'この部署に直接所属するメンバーのみ表示します。', '이 부서에 직접 소속된 구성원만 표시합니다.'],
   ['员工注册', 'Employee registration', '従業員登録', '직원 가입'],

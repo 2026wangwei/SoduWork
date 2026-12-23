@@ -229,12 +229,7 @@
   function routeToWorkWindow(panel, extra) {
     /* The main workspace owns business detail pages so users keep navigation context.
        Only terminal tools and task creation remain separate native windows. */
-    const standalone = panel === 'console' || panel === 'multi' ||
-                       panel === 'add';
-
-
-
-
+    const standalone = panel === 'console' || panel === 'add';
 
     if (!standalone && (global.__deskPanel === 'workspace' || global.__deskPanel === 'preferences') && global.WorkspaceHost) {
       global.WorkspaceHost.open(panel, extra || {});
@@ -267,10 +262,6 @@
   global.openAddEntry = function () {
     if (routeToWorkWindow('history', { createRequirement: true })) return;
     return global.WorkEntrySheet?.openTask({ source: '需求池', requirement: true, saveOnly: true, triageStage: 'intake' });
-  };
-  /* Open the multi-terminal console in a separate native window. */
-  global.openMultiEntry = function () {
-    if (!routeToWorkWindow('multi') && typeof openMultiConsole === 'function') openMultiConsole();
   };
   global.openNoticeEntry = function () {
     if (!routeToWorkWindow('notices') && typeof openNoticePanel === 'function') openNoticePanel();
@@ -346,23 +337,6 @@
     const routed = routeToWorkWindow('history');
     if (!routed && typeof openTaskCenter === 'function') openTaskCenter();
     else if (!routed && typeof openHistoryBoard === 'function') openHistoryBoard();
-  };
-  /* Employees and leaders read work briefs in the client; administration manages their rules. */
-  global.openBriefsEntry = function (extra) {
-    if (!routeToWorkWindow('briefs', extra || {}) && typeof openBriefsPanel === 'function') {
-      openBriefsPanel(extra || {});
-    }
-  };
-  /* Keep team and inbox entry points and redirect legacy daily reports to work briefs. */
-  global.openTeamEntry = function (entry) {
-    const e = entry || 'team';
-    if (e === 'daily') {
-      global.openBriefsEntry({ period: 'daily', scope: 'mine' });
-      return;
-    }
-    if (!routeToWorkWindow(e, { teamEntry: e }) && typeof openTeamPanel === 'function') {
-      openTeamPanel({ entry: e });
-    }
   };
 
   /* Synchronize desktop visibility preferences with the main process. */

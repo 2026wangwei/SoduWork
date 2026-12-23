@@ -139,7 +139,7 @@
   .model-provider, .cap-panel,
   .at-card, .plugin-card, .plugin-catalog-policy,
   .binding-row, .publisher-row, .idp-row, .typecard, .og-workbench,
-  .og-scope-card, .cr-head, .cr-list, .cr-attempts, .pg-readiness, .pg-work-panel,
+  .cr-head, .cr-list, .cr-attempts, .pg-readiness, .pg-work-panel,
   .pg-owner-panel, .pg-task-summary, .pg-integration, .pg-repo-editor, .pg-flow-panel,
   .plugin-card-shell) { border-color: var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: none; }
 .app .content :is(.card-head, .gov-section > header, .en-panel > header, .rb-card > header) {

@@ -58,7 +58,7 @@ test('automation and UI really call the same chat open/send pipeline; internal c
       assert.fail('Opening local chats must not open or replay the legacy account outbox');
     } },
     '../conversation/account-sync': { create(options) {
-      assert.equal(options.enabled, false, 'production native chats must not publish even directory metadata');
+      assert.equal(options.legacyOnly, true, 'desktop history is limited to saved copies on the source device');
       return realRequire('../conversation/account-sync').create(options);
     } },
     electron: { shell: {}, clipboard: {}, nativeImage: {}, dialog: {} },
@@ -89,8 +89,7 @@ test('automation and UI really call the same chat open/send pipeline; internal c
       ipcMain: { handle: (name, listener) => handlers.set(name, listener), on() {} },
       BrowserWindow: { fromWebContents: () => owner, getAllWindows: () => [] }, identityOf: async () => identity,
     });
-    const syncResult = await service.sync();
-    assert.equal(syncResult.disabled, true);
+    assert.equal(service.sync, undefined);
     assert.equal(typeof service.captureAutomationAccess, 'function', 'manual runs must use a main-process preference source');
     assert.equal(typeof service.openAutomation, 'function', 'worker access context needs a dedicated non-IPC entry');
     assert.equal(typeof handlers.get('pi-session-automation-open'), 'function',

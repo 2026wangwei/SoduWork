@@ -74,14 +74,6 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
   display:grid;place-items:center;flex:none;cursor:pointer;transition:transform .13s ease,background-color .13s ease,opacity .13s ease}
 .wc-send:hover{background:var(--bg-3);color:var(--ink);filter:none;transform:translateY(-1px)}.wc-send:active{transform:translateY(0)}
 .wc-send svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-.wc-voice{appearance:none;border:0;background:transparent;color:var(--ink-4);width:30px;height:30px;padding:0;border-radius:9px;
-  display:grid;place-items:center;transition:background-color .13s ease,color .13s ease}
-.wc-voice:hover{background:var(--bg-2);color:var(--ink-2)}
-.wc-voice svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-.wc-voice.on{color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,transparent);position:relative}
-.wc-voice.on::after{content:"";position:absolute;right:4px;top:4px;width:5px;height:5px;border-radius:50%;background:#e5484d}
-/* Voice recognition remains wired for a later re-enable, but its composer entry is temporarily hidden. */
-.wc-voice{display:none!important}
 .wc-send:focus-visible,.wc-context-button:focus-visible,.wc-pop-row:focus-visible{
   outline:2px solid color-mix(in srgb,var(--accent) 38%,transparent);outline-offset:2px}
 .cp-more-button:focus-visible,.cp-modelbtn:focus-visible,.wc-more-row:focus-visible,
@@ -115,7 +107,7 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .work-composer #cpPermissionPop [data-mode="full"].on>svg,.work-composer #cpPermissionPop [data-mode="full"].on i,.work-composer .nchat-access-options [data-access-mode="full"][aria-pressed="true"] small,.work-composer .nchat-access-options [data-access-mode="full"][aria-pressed="true"] svg{color:var(--wc-access-risk);stroke:currentColor}
 .wc-chevron{font-size:max(var(--font-min-readable, 14.5px), 11px);color:var(--ink-5);margin-left:0}
 
-/* Shared order: add, access, workspace | model, Agent, voice, send. */
+/* Shared order: add, access, workspace | model, Agent, send. */
 .compose-panel .wc-toolbar{flex-wrap:nowrap;gap:4px}
 .compose-panel .wc-tools{flex:0 0 auto}
 .compose-panel .cp-toolbar-context{flex:1 1 auto;overflow:visible;gap:2px;padding-left:0;margin-left:0;border-left:0}
@@ -177,7 +169,6 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 .cp-more-pop .wi-tools .wi-tool-label{max-width:none}
 .cp-more-pop .wi-tool>svg{width:18px;height:18px}
 .cp-more-pop .wi-tool.on::after{content:'✓';margin-left:auto;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px))}
-.compose-panel .wc-actions .wc-voice{margin-right:8px}
 
 .wc-popover{display:none;position:absolute;left:0;bottom:calc(100% + 8px);z-index:27;
   width:min(360px,calc(100vw - 48px));box-sizing:border-box;padding:7px;
@@ -319,7 +310,6 @@ html[data-flow-visible] #cpTask .cp-box:focus-within::after{opacity:1}
 .compose-panel .cp-toolbar-context>#cpPermission{flex:none;width:auto;max-width:none}
 .compose-panel #cpPermission .wc-context-copy{display:flex}
 .compose-panel .cp-box .wc-actions{min-width:0;max-width:100%}
-.work-composer .wc-voice{flex:none}
 .nbox.work-composer .nmodel{max-width:120px}
 @container start-composer (max-width:680px){
   .compose-panel .cp-toolbar-context>#cpWorkspace{width:30px;min-width:30px;max-width:30px;flex:0 0 30px;padding:0;justify-content:center}

@@ -446,16 +446,10 @@ test('a slower earlier click cannot overwrite the newer navigation',async()=>{
  const first=f.api.open('a');await f.api.open('b');finish({id:'a'});await first;
  assert.equal(f.calls.length,1);assert.equal(f.calls[0].payload.taskId,'b');
 });
-test('all AI workbench conversation entries avoid the legacy task chat',()=>{
- const office=fs.readFileSync(path.join(__dirname,'../components/panels/panels-aidesk-office.js'),'utf8');
- const bind=office.slice(office.indexOf('function _dkOfficeBindScene'),office.indexOf('function _dkOfficePatchScene'));
- assert.match(bind,/openTaskConversation/);assert.doesNotMatch(bind,/_dkView = 'task'/);
- const boot=fs.readFileSync(path.join(__dirname,'../desk-boot.js'),'utf8');
- assert.doesNotMatch(boot,/function _taskConversationPayload/);
-});
 
 test('Escape dismisses an active popover without a workspace close action',()=>{
  const boot=fs.readFileSync(path.join(__dirname,'../desk-boot.js'),'utf8');
+ assert.doesNotMatch(boot,/function _taskConversationPayload/);
  const esc=boot.slice(boot.indexOf("if (e.key !== 'Escape') return;"));
  assert.ok(esc.includes("'[popover]:popover-open'"));
  assert.doesNotMatch(esc,/closeWindow\(\)/);

@@ -9,43 +9,6 @@ import { useAsync, ErrorState, Loading, Icon, Modal, Confirm, toast, SelectMenu 
 import { animateTreeChange } from '../admin-motion.js'
 import './org-governance.css'
 
-
-function TeamModuleScopeCard({ children }) {
-  useLocale()
-  const scope = useAsync(() => api.teamModuleScope())
-  const [busy, setBusy] = useState(false)
-  const value = scope.data?.scope
-  async function apply(next) {
-    if (busy || next === value) return
-    setBusy(true)
-    try {
-      await api.setTeamModuleScope(next)
-      toast(next === 'everyone' ? tx("「团队」已对全员开放") : tx("「团队」已收口为负责人及以上可见"))
-      await scope.reload()
-    } catch (e) { toast(tx("没改成：") + (e.message || tx("请稍后再试"))) }
-    setBusy(false)
-  }
-  return <section className="og-scope-card">
-    <div className="og-scope-copy">
-      <b>{tx("客户端「团队」模块可见范围")}</b>
-      <span>{tx("团队看板（成员、负载、安排执行）是管理视角；口径改动实时生效，客户端下次拉取能力时应用。")}</span>
-    </div>
-    {children}
-    <div className="og-scope-settings" aria-busy={busy || scope.loading}>
-      {scope.error ? <div className="og-load-error" role="alert">
-        {scope.error.message}<button className="btn btn-ghost btn-sm" onClick={scope.reload}>{tx("重试")}</button>
-      </div> : <div className="og-scope-seg" role="group" aria-label={tx("团队模块可见范围")}>
-        <button className={!scope.loading && value === 'managers' ? 'on' : ''} disabled={busy || scope.loading}
-          aria-pressed={!scope.loading && value === 'managers'}
-          onClick={() => apply('managers')}>{tx("部门负责人及以上")}</button>
-        <button className={!scope.loading && value === 'everyone' ? 'on' : ''} disabled={busy || scope.loading}
-          aria-pressed={!scope.loading && value === 'everyone'}
-          onClick={() => apply('everyone')}>{tx("全员可见")}</button>
-      </div>}
-    </div>
-  </section>
-}
-
 const AVATAR_COLORS = ['var(--accent)', 'var(--ok)', 'var(--warn)', 'var(--crit)', 'var(--text-purple)']
 function avatarColor(value) {
   let hash = 0
@@ -180,14 +143,12 @@ export default function Orgs() {
     </div>
   }
 
-  const summary = <dl className="og-summary" aria-label={tx("组织汇总")}>
+  return <div className="org-governance">
+    <dl className="og-summary" aria-label={tx("组织汇总")}>
       <div><dt><Icon name="tree" />{tx("部门")}</dt><dd>{list.length}</dd></div>
       {showMembers && <div><dt><Icon name="users" />{tx("成员")}</dt><dd>{people.length}</dd></div>}
       {showMembers && <div><dt><Icon name="check" />{tx("启用账号")}</dt><dd>{activePeople}</dd></div>}
     </dl>
-
-  return <div className="org-governance">
-    {can('org.manage') ? <TeamModuleScopeCard>{summary}</TeamModuleScopeCard> : summary}
     {users.error && <div className="og-load-error" role="alert">
       {tx("直属成员")} · {users.error.message}
       <button className="btn btn-ghost btn-sm" onClick={users.reload}>{tx("重试")}</button>

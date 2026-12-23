@@ -41,8 +41,6 @@
   const lineGlyph = (paths) => '<g fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' + paths + '</g>';
   const BELL_BODY = 'M4.75 17.25c1.35-1.4 1.75-3.4 1.75-6.25V9.75a5.5 5.5 0 0 1 11 0V11c0 2.85.4 4.85 1.75 6.25Z';
   const BELL_CLAPPER = '<path d="M9.75 20a2.6 2.6 0 0 0 4.5 0"/>';
-  const PEOPLE_HEADS = '<circle cx="8" cy="7.75" r="2.75"/><circle cx="17" cy="8.5" r="2.25"/>';
-  const PEOPLE_SHOULDERS = '<path d="M3.25 20v-1.5a4.75 4.75 0 0 1 9.5 0V20M15.75 14.75a4.5 4.5 0 0 1 5 4.5V20"/>';
   const SETTINGS_TRACKS = '<path d="M3.5 7h2M10.5 7h10M3.5 17h10M18.5 17h2"/>';
   const SETTINGS_KNOBS = '<circle cx="8" cy="7" r="2.5"/><circle cx="16" cy="17" r="2.5"/>';
   /* A common upper-left light for the small surfaces. Map the rim to the
@@ -78,13 +76,10 @@
   const APP_PAGE_GIFT_MARKUP = '<g stroke="none"><rect x="5" y="12.75" width="14" height="7.5" rx="1.5" fill="#7c5cf0"/><rect x="3.75" y="9.5" width="16.5" height="3.9" rx="1.4" fill="#4f8df7"/><path d="M11.25 13.4v7.4a.75.75 0 0 0 1.5 0v-7.4Z" fill="#ffffff" opacity=".85"/><rect x="5.35" y="4.35" width="3.2" height="3.2" rx=".9" fill="#f59e0b"/><rect x="10.55" y="2.6" width="2.9" height="2.9" rx=".8" fill="#ec4899"/><circle cx="17.35" cy="5.6" r="1.6" fill="#22d3ee"/></g><path d="M12 7.25V5.9" stroke="#7c5cf0" stroke-width="1.5" stroke-linecap="round"/>';
   const ICONS = {
     home: lineGlyph('<path d="M9 7.5V5.75A2.75 2.75 0 0 1 11.75 3h5.5A2.75 2.75 0 0 1 20 5.75v3.5A2.75 2.75 0 0 1 17.25 12h-2.85"/><path d="M4.1 10.25A2.75 2.75 0 0 1 6.85 7.5h4.8a2.75 2.75 0 0 1 2.75 2.75v5.5a2.75 2.75 0 0 1-2.75 2.75H8.6l-3.45 2.25a.65.65 0 0 1-1.05-.55Z"/><path d="M7.4 11.55h3.7"/>'),
-    aidesk: lineGlyph(PEOPLE_HEADS + PEOPLE_SHOULDERS),
     pichat: lineGlyph('<path d="M7.5 4h9a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4H9l-5 3v-4.5a4 4 0 0 1-.5-2V8a4 4 0 0 1 4-4Z"/><path d="M8 9h8M8 13h5"/>'),
     create: lineGlyph('<path d="M13 4.5H6.5a2 2 0 0 0-2 2V18a2 2 0 0 0 2 2H18a2 2 0 0 0 2-2v-7"/><path d="m9.5 14.5.75-3.25L18 3.5A1.77 1.77 0 0 1 20.5 6l-7.75 7.75Z"/>'),
     history: lineGlyph('<circle cx="6.9" cy="5.6" r="1.2"/><path d="M16.2 3h1.8a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2h-1.8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z"/><path d="M4.1 12.4a2.3 2.3 0 0 1 2.3-2.3h5.5a2.3 2.3 0 0 1 2.3 2.3v4.1a2.3 2.3 0 0 1-2.3 2.3H8.7l-3.35 2.2a.6.6 0 0 1-.95-.45Z"/><path d="M7.2 13.4h3.9"/>'),
     add: lineGlyph('<path d="M12 4.5v15M4.5 12h15"/>'),
-    briefs: lineGlyph('<path d="M14 3.5H6.5A1.5 1.5 0 0 0 5 5v14a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19V8.5Z"/><path d="M14 3.5v5h5M8.5 12h7M8.5 16h5"/>'),
-    team: lineGlyph(PEOPLE_HEADS + PEOPLE_SHOULDERS),
     schedules: lineGlyph('<g transform="translate(12 12) scale(1.14) translate(-12 -12.575)"><path d="m12 4.9 8.2 4.05L12 13.05 3.8 8.95Z"/><path d="m3.8 12.55 8.2 4.1 8.2-4.1"/><path d="m3.8 16.15 8.2 4.1 8.2-4.1"/></g>'),
     skills: lineGlyph('<g transform="translate(12 12) scale(1.13) translate(-12 -12)"><path d="M9.25 8.75V7A2.75 2.75 0 0 1 12 4.25h5A2.75 2.75 0 0 1 19.75 7v5.5a2.75 2.75 0 0 1-2.75 2.75h-2.25"/><path d="M4.25 11.5A2.75 2.75 0 0 1 7 8.75h5a2.75 2.75 0 0 1 2.75 2.75v5.5A2.75 2.75 0 0 1 12 19.75H7a2.75 2.75 0 0 1-2.75-2.75Z"/></g>'),
     apps: lineGlyph(APP_BOX + APP_CIRCLE + APP_DIAMOND + APP_STAR + APP_TRAILS),
@@ -100,7 +95,6 @@
     account: lineGlyph('<circle cx="12" cy="8" r="4"/><path d="M4.5 21v-2a7.5 7.5 0 0 1 15 0v2"/>'),
     settings: lineGlyph(SETTINGS_TRACKS + SETTINGS_KNOBS),
     shortcuts: lineGlyph('<path d="M4 5.5h16v13H4z"/><path d="M7 9h2M11 9h2M15 9h2M7 13h2M11 13h6"/>'),
-    more: '<g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></g>',
     archive: lineGlyph('<path d="M4 8h16v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19Z"/><rect x="3" y="3.5" width="18" height="4.5" rx="1"/><path d="M9 12h6"/>'),
     rename: lineGlyph('<path d="m4 16.75-.8 3.9 3.9-.8L18.9 8.05a2.1 2.1 0 0 0-3-3Z"/><path d="m14.5 6.5 3 3"/>'),
     move: lineGlyph('<path d="M4 7h9M9 3l4 4-4 4M20 17h-9M15 13l-4 4 4 4"/>'),
@@ -114,19 +108,15 @@
     skills: ICONS.skills,
     history: ICONS.history,
     library: ICONS.library,
-    aidesk: lineGlyph('<g fill="currentColor">' + PEOPLE_HEADS + '</g>' + PEOPLE_SHOULDERS),
     account: ICONS.account,
     settings: lineGlyph(SETTINGS_TRACKS + '<g fill="currentColor">' + SETTINGS_KNOBS + '</g>'),
-    more: ICONS.more,
     archive: ICONS.archive,
   };
   const META = {
-    aidesk: ['AI 团队', '实时查看 AI 员工、需求进展与交付'],
     create: ['新任务', '交给它做一件事，或者先聊一聊'],
     pichat: ['新建对话', '直接问它，不用先建需求'],
     history: ['需求池', '收集需求，安排执行，跟进交付'], add: ['创建需求', '把目标交给团队或 AI'],
-    briefs: ['简报', '查看个人日报、周报与团队概况'],
-    team: ['团队', '查看成员、负载与协作需求'], schedules: ['自动化', '让重复工作按计划自动执行'],
+    schedules: ['自动化', '让重复工作按计划自动执行'],
     skills: ['插件', '使用技能、连接器与企业插件扩展能力'], apps: ['即用', '点开就是工作界面；本地安装免审核免提交'], models: ['我的模型', '配置个人模型与调用额度'],
     agents: ['Agent 管理', '管理 Agent、Runner 与可用状态'], codeacct: ['代码账号', '管理代码提交身份与访问凭据'],
     cloud: ['云端环境', '管理负责执行会话的云端服务器'],
@@ -172,12 +162,6 @@
   /* Primary destinations stay in one predictable order. Keep the rail flat so
      the first six icons are the product's main navigation, not two visual
      groups with a separator in between. */
-  /* Primary destinations stay in one predictable order. Keep the rail flat so
-     the first six icons are the product's main navigation, not two visual
-     groups with a separator in between. */
-  /* Primary destinations stay in one predictable order. Keep the rail flat so
-     the first six icons are the product's main navigation, not two visual
-     groups with a separator in between. */
   const RAIL_ITEMS = [
     ['create', '主页', 'home'],
     ['apps', '即用', 'apps'],
@@ -186,10 +170,6 @@
     ['schedules', '自动化', 'schedules'],
     ['library', '资料库', 'library'],
   ];
-  /* AI team, team and briefs stay registered while their menu entries are temporarily hidden. */
-  const RAIL_MORE_ITEMS = [
-  ];
-  const RAIL_MORE_KEYS = new Set(RAIL_MORE_ITEMS.map(([key]) => key));
   const CONVERSATION_KEYS = new Set(['create', 'pichat']);
 
   const icon = (key) => '<svg viewBox="0 0 24 24">' + (ICONS[key] || ICONS.history) + '</svg>';
@@ -345,7 +325,7 @@
     return;
   }
 
-  let root = null, active = '', nav = null, rail = null, railMoreMenu = null, recent = null, chats = null, pinnedChats = null, chatItems = [];
+  let root = null, active = '', nav = null, rail = null, recent = null, chats = null, pinnedChats = null, chatItems = [];
   // The chat list subscribes to account changes and needs the workspace state above.
   const { isDeviceHistory, prefetchLocalHistory, mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, legacyPinnedIds,
     updateChatState, renameChat, closeChatMenu, _paintChatLocale, renderChats,
@@ -362,7 +342,6 @@
   let mode = 'home';              // home | settings
   let collaborationCollapsed = true; // Start collapsed; preserve expansion during navigation and permission refreshes.
   let lastHomeView = '';
-  let railMoreOpen = false;
   function reportWorkspaceView(key) {
     if (global.WorkspaceNavigation) { global.WorkspaceNavigation.record(key); return; }
     try { global.soduWorkAPI?.reportWorkspaceView?.(key); } catch (_) {}
@@ -404,19 +383,10 @@
     else html.style.removeProperty('--ws-main-left');
   }
 
-  /* Team navigation requires the server-provided management capability.
-     Wait for asynchronous capabilities before showing the entry. */
-  function teamAllowed() {
-    const cap = global.__teamCap;
-    if (!cap) return false;
-    return cap.teamModuleVisible !== undefined ? !!cap.teamModuleVisible : !!cap.canManage;
-  }
-
   function navHtml(groups) {
     return groups.map(([label, items, group]) => {
-      const shown = items.filter((key) => key !== 'team' || teamAllowed());
-      if (!shown.length) return '';
-      const children = shown.map((key) => '<button class="ws-nav-item" data-view="' + key + '">' + menuIcon(key) +
+      if (!items.length) return '';
+      const children = items.map((key) => '<button class="ws-nav-item" data-view="' + key + '">' + menuIcon(key) +
         navLabelHtml(key) + (key === 'history' ? '<em id="wsApprovalBadge" title="待我确认"></em>' : '') +
         '</button>').join('');
       if (group === 'collaboration') return '<div class="ws-nav-group">' +
@@ -436,17 +406,10 @@
       '</button>';
     };
     const primary = RAIL_ITEMS.map(([key, label, iconKey]) => button(key, label, iconKey)).join('');
-    const more = RAIL_MORE_ITEMS
-      .filter(([key]) => key !== 'team' || teamAllowed())
-      .map(([key, label, iconKey]) => '<button type="button" data-rail-view="' + key + '"><span class="ws-rail-popover-icon">' + icon(iconKey) + '</span><span>' + navLabel(key) + '</span></button>')
-      .join('');
-    const moreText = wsT('rail.more', '更多');
     const settingsText = wsT('nav.settings.settings', '通用设置');
     const accountText = navLabel('account');
     const noticeText = navLabel('notices');
-    const moreMenu = more && '<div class="ws-rail-more-wrap"><button class="ws-rail-button ws-rail-menu-button" type="button" data-rail-menu="more" aria-label="' + moreText + '" aria-expanded="false" title="' + moreText + '">' + railIcon('more') + '<span>' + moreText + '</span></button>' +
-      '<div class="ws-rail-popover ws-rail-more-popover" id="wsRailMoreMenu" hidden><div class="ws-rail-popover-title">' + moreText + '</div>' + more + '</div></div>';
-    return '<div class="ws-rail-top">' + primary + '<div id="wsSidebarApps" class="ws-sidebar-apps"></div>' + moreMenu + '</div>' +
+    return '<div class="ws-rail-top">' + primary + '<div id="wsSidebarApps" class="ws-sidebar-apps"></div></div>' +
       '<div class="ws-rail-bottom">' +
         '<button class="sw-btn ws-rail-button ws-rail-settings" type="button" data-rail-view="settings" aria-label="' + settingsText + '" title="' + settingsText + '">' + railIcon('settings') + '<span>' + settingsText + '</span></button>' +
         '<button class="ws-update ws-rail-update" id="wsUpdate" hidden title="有新版本已就绪，点一下重启更新" aria-label="重启并更新">' +
@@ -468,27 +431,10 @@
       if (selected) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     });
-    const moreButton = rail.querySelector('[data-rail-menu="more"]');
-    const moreMenu = railMoreMenu;
-    const moreActive = railMoreOpen || RAIL_MORE_KEYS.has(active);
-    if (moreButton) {
-      moreButton.classList.toggle('active', moreActive);
-      moreButton.setAttribute('aria-expanded', String(railMoreOpen));
-      if (moreActive) moreButton.setAttribute('aria-current', 'page');
-      else moreButton.removeAttribute('aria-current');
-    }
-    if (moreMenu) moreMenu.hidden = !railMoreOpen;
-    if (railMoreOpen) positionRailMoreMenu();
-  }
-
-  function setRailMoreOpen(open) {
-    railMoreOpen = Boolean(open);
-    syncRail();
   }
 
   function openWorkspaceView(key) {
     if (!global.WorkspaceHost) return;
-    setRailMoreOpen(false);
     global.WorkspaceHost.open(key, key === 'create'
       ? (global.WorkspaceShell && typeof global.WorkspaceShell.newSessionPayload === 'function'
         ? global.WorkspaceShell.newSessionPayload()
@@ -496,37 +442,9 @@
       : {});
   }
 
-  function onRailMoreMenuClick(e) {
-    const button = e.target.closest('button[data-rail-view]');
-    if (!button) return;
-    openWorkspaceView(button.dataset.railView);
-  }
-
-  function positionRailMoreMenu() {
-    if (!railMoreMenu || !railMoreOpen || railMoreMenu.hidden || !rail) return;
-    const button = rail.querySelector('[data-rail-menu="more"]');
-    if (!button) return;
-    const buttonRect = button.getBoundingClientRect();
-    const menuHeight = railMoreMenu.getBoundingClientRect().height || 160;
-    const top = Math.max(8, Math.min(buttonRect.top, window.innerHeight - menuHeight - 8));
-    const left = Math.max(8, Math.min(buttonRect.right - 1, window.innerWidth - 176));
-    railMoreMenu.style.top = Math.round(top) + 'px';
-    railMoreMenu.style.left = Math.round(left) + 'px';
-  }
-
   function renderRail() {
     if (!rail) return;
-    if (railMoreMenu) {
-      railMoreMenu.removeEventListener('click', onRailMoreMenuClick);
-      railMoreMenu.remove();
-      railMoreMenu = null;
-    }
     rail.innerHTML = railHtml();
-    railMoreMenu = rail.querySelector('#wsRailMoreMenu');
-    if (railMoreMenu) {
-      document.body.appendChild(railMoreMenu);
-      railMoreMenu.addEventListener('click', onRailMoreMenuClick);
-    }
     syncRail();
     global.WorkspaceSidebarApps?.mount();
     refreshNoticeBadge();
@@ -754,12 +672,6 @@
     });
 
     document.addEventListener('pointerdown', (e) => {
-      if (!railMoreOpen) return;
-      const target = e.target;
-      if (target && (target.closest?.('.ws-rail') || target.closest?.('#wsRailMoreMenu'))) return;
-      setRailMoreOpen(false);
-    });
-    document.addEventListener('pointerdown', (e) => {
       if (!openChatMenu) return;
       const target = e.target;
       if (target?.closest?.('.ws-chat-menu,.ws-chat-more')) return;
@@ -768,18 +680,11 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && openChatMenu) { e.preventDefault(); closeChatMenu(true); }
     });
-    window.addEventListener('resize', positionRailMoreMenu);
 
     root.addEventListener('click', (e) => {
       const railMine = e.target.closest('#wsRailMine');
       if (railMine) {
         openPersonalAccount();
-        return;
-      }
-      const railMore = e.target.closest('[data-rail-menu="more"]');
-      if (railMore) {
-        e.stopPropagation();
-        setRailMoreOpen(!railMoreOpen);
         return;
       }
       const toggle = e.target.closest('#wsCollaborationToggle');
@@ -791,11 +696,7 @@
         return;
       }
       const button = e.target.closest('button[data-view],button[data-rail-view]');
-      if (!button) {
-        if (railMoreOpen && !e.target.closest('.ws-rail')) setRailMoreOpen(false);
-        return;
-      }
-      if (!global.WorkspaceHost) return;
+      if (!button || !global.WorkspaceHost) return;
       const key = button.dataset.view || button.dataset.railView;
       /* New chat is an action: selecting it while viewing a conversation creates a fresh draft.
          Other pages use ordinary navigation; archived chats retain their explicit chatId. */
@@ -811,7 +712,6 @@
     setMode(SETTINGS_KEYS.has(key) ? 'settings' : 'home');
     syncWorkspaceLayout(key);
     if (!SETTINGS_KEYS.has(key) && key !== 'detail') lastHomeView = key;
-    railMoreOpen = false;
     syncMenuItems(root, key);
     syncRail();
     root.dataset.view = key;

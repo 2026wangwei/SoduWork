@@ -1343,30 +1343,6 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     }
     return bindInputDirectory(view, row, captured);
   }
-  async function preserveLegacyOutbox(job, identity) {
-    const id = 'recovered-' + require('node:crypto').createHash('sha256').update(
-      JSON.stringify([job.hub, job.ownerKey, job.body.sourceSessionId, job.body.sourceEpoch])).digest('hex');
-    const [row] = await register([{ id, cached: true, archived: true, title: job.body.title,
-      source: { hub: job.hub, id: job.body.sourceSessionId, account: accountId(identity) } }]);
-    if (row.deleted) return;
-    const messages = [...(job.body.messages || [])].sort((a, b) => a.position - b.position);
-    let batch = [], start = 0, bytes = 0;
-    async function save() {
-      if (!batch.length) return;
-      const saved = await store.cache(id, batch, { start, expectedRevision: row.replicaRevision });
-      if (!saved.ok) throw Error('Local recovery copy changed during migration');
-      batch = []; bytes = 0;
-    }
-    for (const message of messages) {
-      const size = Buffer.byteLength(JSON.stringify(message));
-      if (batch.length && (message.position !== start + batch.length || batch.length >= 100 || bytes + size > 8 * 1024 * 1024)) await save();
-      if (!batch.length) start = message.position;
-      batch.push(message);
-      bytes += size;
-    }
-    await save();
-    if (job.body.deleted) await store.lifecycle(id, 'delete', { account: accountId(identity), hub: job.hub });
-  }
   async function recordDialogue(row, snapshot, original, actor, retry = true) {
     if (row?.id !== original.id || row.deleted || row.cached || row.deviceTransferId) return;
     const evidence = mergeNativeEvidence(row, original.taskProjectionId ? { ...original, taskId: original.taskProjectionId } : original);
@@ -1678,7 +1654,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     scoped.guard(captured);
     return scoped.directory(after, limit, captured);
   }
-  return { resolve, read, open, openRequirementPreview, prepareSavedContinuation, promoteSavedCopy, register, projectRows, lifecycle, deleteCloudCaches, remoteLifecycle, accountDisplayLinks, capture, observe, store, directory, preserveLegacyOutbox,
+  return { resolve, read, open, openRequirementPreview, prepareSavedContinuation, promoteSavedCopy, register, projectRows, lifecycle, deleteCloudCaches, remoteLifecycle, accountDisplayLinks, capture, observe, store, directory,
     transferSources: deviceHistory.transferSources, exportPortable: deviceHistory.exportPortable, importPortable: deviceHistory.importPortable,
     deliveryWorkspaceReady(handle) {
       if (!observed.has(handle)) throw Error('本机会话尚未登记');

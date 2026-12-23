@@ -385,61 +385,6 @@ async def list_repos_for_box(
     return {"repos": repos}
 
 
-@router.get("/daily-report")
-async def get_daily_report(
-    date: str = "", client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)
-):
-    """Read the user's report for the requested date, defaulting to today; return report=None and
-    source counts when absent.
-    """
-    from ..services import daily_report as dr
-    u = await _actor_user(session, client)
-    if u is None:
-        raise HTTPException(status_code=400, detail="本 SoduWork 未绑定用户，请让管理员分配归属")
-    from datetime import date as _date
-    day = (date or "").strip() or dr.today_str()
-    try:
-        parsed_date = _date.fromisoformat(day)
-    except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="非法日期，请使用 YYYY-MM-DD 格式")
-    if parsed_date > _date.today():
-        raise HTTPException(status_code=400, detail="日报只能查询今天或之前的日期")
-    from sqlalchemy import select as _sel
-    from ..models import DailyReport
-    rep = (await session.execute(
-        _sel(DailyReport).where(DailyReport.user_id == u.id, DailyReport.date == day,
-                                DailyReport.period_type == "daily")
-    )).scalars().first()
-    mat = await dr.collect(session, u.id, day)
-    return {"date": day, "report": (dr.to_api(rep) if rep else None),
-            "hasMaterial": bool(mat["items"] or mat.get("open")), "activeCount": len(mat["items"]),
-            "progressCount": mat["progressCount"], "doneCount": len(mat["done"])}
-
-
-@router.post("/daily-report/generate")
-async def gen_daily_report(
-    body: dict = Body(default_factory=dict),
-    client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)
-):
-    """Generate or regenerate the user's report immediately for the requested day."""
-    from ..services import daily_report as dr
-    u = await _actor_user(session, client)
-    if u is None:
-        raise HTTPException(status_code=400, detail="本 SoduWork 未绑定用户，请让管理员分配归属")
-    from datetime import date as _date
-    day = (body.get("date") or "").strip() or dr.today_str()
-    try:
-        parsed_date = _date.fromisoformat(day)
-    except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="非法日期，请使用 YYYY-MM-DD 格式")
-    if parsed_date > _date.today():
-        raise HTTPException(status_code=400, detail="不允许为未来日期生成日报")
-    rep = await dr.generate_for(session, u, day, notify=False)
-    if rep is None:
-        raise HTTPException(status_code=400, detail="今天还没有进展记录，先在需求里写一条再生成")
-    return {"ok": True, "report": dr.to_api(rep)}
-
-
 @router.get("/tasks/{tid}/events")
 async def task_events_timeline(
     tid: str, client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)
@@ -450,63 +395,6 @@ async def task_events_timeline(
     from ..services import task_access, task_events as ev
     await task_access.view_task(session, client, tid)
     return {"events": await ev.timeline(session, tid)}
-
-
-@router.get("/ai-desks")
-async def ai_desks(
-    client: Client = Depends(current_client),
-    session: AsyncSession = Depends(get_session),
-):
-    """Aggregate direct AI assignments and plugin workflows for the workbench; load live details on
-    demand.
-    """
-    import asyncio as _aio
-    from ..services import ai_exec, aidesk_view, live_view_cache
-
-    async def _build():
-        ctx = await ai_exec.load(session)
-        ctx = ai_exec.with_client_runner_scope(ctx, client.id)
-        roster = {"agents": [], "squads": []}
-        reason = ""
-        if ai_exec.available(ctx):
-            try:
-                roster = await _aio.to_thread(ai_exec.list_assignees_sync, ctx) or roster
-            except Exception:  # noqa: BLE001  Roster lookup failure must not prevent the workbench from loading.
-                reason = "智能体名单没拉到"
-        else:
-            reason = "AI 执行还没配好"
-        return await aidesk_view.build(session, client, ctx, roster, reason)
-
-    return await live_view_cache.get_or_build("ai-desks", client.id, "", _build, ttl=3.0, actor=client)
-
-
-@router.post("/ai-desks/cleanup-abnormal")
-async def cleanup_ai_desk_abnormal(
-    client: Client = Depends(current_client),
-    session: AsyncSession = Depends(get_session),
-):
-    """Clear failed AI-team cards without deleting their task evidence.
-
-    The view is rebuilt from the same durable execution tables used by GET
-    /ai-desks.  Only tasks projected as ``failed`` are eligible; active,
-    dispatching and human-review work is never cancelled by this bulk action.
-    """
-    from ..services import ai_exec, aidesk_cleanup, aidesk_view, live_view_cache
-
-    ctx = await ai_exec.load(session)
-    ctx = ai_exec.with_client_runner_scope(ctx, client.id)
-    view = await aidesk_view.build(
-        session,
-        client,
-        ctx,
-        {"agents": [], "squads": []},
-        "",
-    )
-    result = await aidesk_cleanup.cleanup_abnormal(session, client, view)
-    # Even an idempotent/no-op cleanup must not leave a stale failed snapshot
-    # in this client's short-lived workbench cache.
-    live_view_cache.invalidate(client.id)
-    return result
 
 
 @router.get("/ai-consoles")

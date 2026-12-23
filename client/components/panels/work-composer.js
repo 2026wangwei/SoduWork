@@ -28,7 +28,6 @@
     send: '<svg viewBox="0 0 24 24"><path d="M12 19V6M6.5 11.5 12 6l5.5 5.5"/></svg>',
     attach: '<svg viewBox="0 0 24 24"><path d="M21 12.5l-8.4 8.4a5 5 0 0 1-7.1-7.1l9-9a3.4 3.4 0 0 1 4.8 4.8l-9 9a1.8 1.8 0 0 1-2.5-2.5l8.3-8.3"/></svg>',
     screenshot: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/><rect x="7" y="7" width="10" height="10" rx="1"/></svg>',
-    mic: '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
     plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   });
 
@@ -726,9 +725,7 @@
         '<span class="wc-runtime-availability" id="nchatRuntimeAvailability" hidden>' +
           '<span class="wc-runtime-missing" id="nchatRuntimeMissing" role="img" aria-label="' + esc(tx('缺失的执行底座')) + '"></span>' +
           '<button type="button" class="wc-runtime-more" id="nchatRuntimeMore" data-runtime-more hidden title="' + esc(tx('打开 Agent 管理')) + '">' + esc(tx('更多')) + '</button>' +
-        '</span>' +
-        '<button type="button" class="wc-voice" id="nchatMic" title="语音输入" aria-label="语音输入">' +
-        ICONS.mic + '</button>',
+        '</span>',
     });
     const morePop = next && next.querySelector('#nchatMorePop');
     ['nchatAbility'].forEach((id) => {

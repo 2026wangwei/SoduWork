@@ -165,8 +165,8 @@ if (typeof electron === 'string') {
       'components/panels/chat-plugin-mention.js']) await js(read(file) + '\nvoid 0;');
     await js(read('components/panels/panels-chat-chrome.js') + '\nvoid 0;');
     await js(`NativeChat.enter('','resize-fixture',{adapterId:'codex-harness'})`); await until(`NativeChat.sessionInfo().ref==='resize-fixture'`);
-    assert.equal(await js(`document.querySelector('#nchatMic').checkVisibility()`), false,
-      'the existing unsupported voice control stays hidden');
+    assert.equal(await js(`!!document.querySelector('#nchatMic')`), false,
+      'the retired microphone control is absent');
     if (!baseline) {
       await until(`document.querySelector('#nchatList table') && document.querySelector('#nchatList pre')`);
       await js(`document.querySelector('#nchatScroll').dataset.scrollFollow='paused';void 0;`);

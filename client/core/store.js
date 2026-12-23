@@ -539,7 +539,7 @@ const Store={
       if(window.MateNoticeSync)void MateNoticeSync.present(ev).then(notice=>{if(notice?.isCurrent())this._alertIncoming();}).catch(()=>{});
       return;
     }
-    if(ev.type==='command'){ this._applyCommand(ev.action,ev.payload); return; }
+    if(ev.type==='command'){ this._applyCommand(ev.action); return; }
     if(ev.type==='task.comment'){
       window.dispatchEvent(new CustomEvent('soduwork-requirement-comment', {detail:ev.comment}));
       return;
@@ -680,12 +680,11 @@ const Store={
     if(typeof playOpenBox==='function')playOpenBox();
   },
   /* Remote commands. */
-  _applyCommand(action,payload){
+  _applyCommand(action){
     if(action==='reload'){ if(typeof petSay==='function')petSay('管理员触发了刷新～'); setTimeout(()=>location.reload(),400); }
     else if(action==='toggle-tasks'){ if(typeof _toggleTasks==='function')_toggleTasks(); }
     /* Route settings through Entry into the workspace so the desktop overlay retains its stacking behavior. */
     else if(action==='open-settings'){ if(typeof openSettingsEntry==='function')openSettingsEntry(); }
-    else if(action==='set-skin'){ if(payload&&payload.skinId&&typeof applySkin==='function')applySkin(payload.skinId,{remote:true}); }
     else if(action==='apply-update'){ if(typeof _otaUpdate==='function')_otaUpdate(); }
   }
 };

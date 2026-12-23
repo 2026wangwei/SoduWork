@@ -563,7 +563,7 @@ html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shad
 .nctx-pop>span{display:block}
 .nctx-pop .nctx-total{color:var(--ink);overflow-wrap:anywhere}
 @keyframes nctx-in{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
-.nbox .wc-actions{gap:3px}.nbox .wc-voice{margin-right:8px}
+.nbox .wc-actions{gap:3px}
 .nmodel{position:relative;min-width:0;max-width:164px;flex:0 1 auto}
 .nmodel-button{appearance:none;box-sizing:border-box;min-width:0;max-width:100%;border:0;background:transparent;display:flex;align-items:center;gap:5px;height:32px;padding:5px 7px;border-radius:10px;color:var(--ink-3);font:inherit;font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px));line-height:1.35;cursor:pointer;transition:background-color .16s ease,color .16s ease,box-shadow .16s ease}
 .nmodel-button>span{flex:1;min-width:0;max-width:118px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

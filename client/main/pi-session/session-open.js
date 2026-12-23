@@ -99,7 +99,7 @@ async function open(opts) {
     get unsub() { return unsub; },
     get updatedAt() { return updatedAt; }, set updatedAt(value) { updatedAt = value; },
   };
-  const { _persistScope, _beginGoalTurn, _beginAudit, _beginFinalAnswer, _endGoalTurn, _checkpoint, _setHarness, _captureDirectDelivery, _runContext, _execution, _thinkingView, _snapshot, _stopForLimit, _stopProtocolIssue, beginTurnJournal, finishTurnJournal, onPiEvent } = require('./session-events').create(state);
+  const { _beginGoalTurn, _beginAudit, _beginFinalAnswer, _endGoalTurn, _checkpoint, _setHarness, _captureDirectDelivery, _runContext, _snapshot, beginTurnJournal, finishTurnJournal, onPiEvent } = require('./session-events').create(state);
 
   const openStarted = performance.now();
   _openTiming('open-start', openStarted);

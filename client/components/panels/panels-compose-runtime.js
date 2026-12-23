@@ -409,7 +409,7 @@
     const valid = () => generation === probeGeneration && owner === ownerScope();
     const task = probeOnce(adapterId, options, announce, key, valid).finally(() => {
       if (pendingProbes.get(key) === task) pendingProbes.delete(key);
-      if (valid()) { options.refresh(); global.FirstChatReadiness?.checked(); }
+      if (valid()) { options.refresh(); global.FirstChatReadiness?.paint(); }
     });
     pendingProbes.set(key, task);
     options.refresh();

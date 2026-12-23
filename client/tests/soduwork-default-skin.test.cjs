@@ -209,12 +209,10 @@ test('choosing an already saved option in a stale window refreshes its behavior 
   assert.deepEqual(Array.from(f.run('effects')), ['host', 'settings']);
 });
 
-test('a theme-only Hub patch preserves newer companion choices still awaiting WinSync', () => {
+test('merging personal theme conflicts preserves newer companion choices still awaiting WinSync', () => {
   const f = companionFixture({ petStyleId: 'office-hamster', petBehavior: behaviorDefaults });
   f.values.set(cfgKey, JSON.stringify({ ...f.saved(), petStyleId: 'red-panda', petBehavior: adjustedBehavior }));
-  f.Store.applyServerEvent({ type: 'config.patch', patch: {
-    _lastSkinId: 'box-biz', character: 'box', theme: 'vivid'
-  } });
+  f.Store._mergeConfigPatch({ _lastSkinId: 'box-biz', character: 'box', theme: 'vivid' });
   assert.equal(f.run('currentSkinId()'), 'box-biz');
   assert.deepEqual(new Set(f.run('effects')), new Set(['settings', 'host', 'update', 'visibility']));
   assert.equal(f.saved().petStyleId, 'red-panda');
@@ -401,7 +399,7 @@ test('a legacy Hub theme without a companion pins the logo locally without overw
   assert.equal(f.saved().petStyleId, 'soduwork-logo');
   assert.equal(f.run('currentSkinId()'), 'bear-ruby');
   assert.equal(f.broadcasts(), 0);
-  f.Store._applyConfigPatch({_lastSkinId: 'box-biz'});
+  f.select('box-biz');
   assert.equal(f.pet(), 'soduwork-logo');
   f.Store._applyConfigPatch({petStyleId: 'office-hamster', petVisible: true});
   assert.equal(f.pet(), 'office-hamster');
@@ -410,11 +408,12 @@ test('a legacy Hub theme without a companion pins the logo locally without overw
   assert.deepEqual(new Set(f.run('effects')), new Set(['settings', 'host', 'update', 'visibility']));
 });
 
-test('a live theme patch preserves the previous local choice before the first Hub restore', () => {
+test('a legacy live theme patch cannot override the local choice before the first Hub restore', () => {
   const f = companionFixture({_lastSkinId: 'soduwork-signature'});
   f.Store._applyConfigPatch({_lastSkinId: 'box-biz'});
-  assert.equal(f.saved().petStyleId, 'soduwork-signature');
-  assert.equal(f.run('currentSkinId()'), 'box-biz');
+  assert.deepEqual(f.saved(), {_lastSkinId: 'soduwork-signature'});
+  assert.equal(f.run('currentSkinId()'), 'soduwork-signature');
+  assert.equal(f.broadcasts(), 0);
 });
 
 test('a delayed config response cannot undo a new companion selection in the same window', async () => {
@@ -461,11 +460,19 @@ test('fresh installs show the new default without queuing a config write', () =>
   assert.equal(f.broadcasts(), 0);
 });
 
-test('remote skin configuration refreshes this window, clears old CSS and survives reopening', () => {
+test('only a personal skin choice clears the previous CSS and survives reopening', () => {
   const f = fixture();
   f.select('soduwork-signature');
   assert.ok(f.styles.has('--soduwork-pet-blue'));
-  f.run("Store.applyServerEvent({type:'config.patch',patch:{character:'box',theme:'vivid',tube:'glass',_lastSkinId:'box-biz',_defaultLogoVersion:1}})");
+  const before = f.saved(), broadcasts = f.broadcasts();
+  f.Store.applyServerEvent({type:'command', action:'set-skin', payload:{skinId:'box-biz'}});
+  f.Store.applyServerEvent({type:'config.patch', patch:{character:'box', theme:'vivid',
+    tube:'glass', _lastSkinId:'box-biz', _defaultLogoVersion:1, remind:'strong'}});
+  assert.deepEqual(f.saved(), before);
+  assert.equal(f.broadcasts(), broadcasts);
+  assert.equal(f.run('currentSkinId()'), 'soduwork-signature');
+  assert.ok(f.styles.has('--soduwork-pet-blue'));
+  f.select('box-biz');
   assert.equal(f.run('currentSkinId()'), 'box-biz');
   assert.equal(f.attributes['data-character'], 'box');
   assert.equal(f.styles.has('--soduwork-pet-blue'), false);
@@ -608,7 +615,9 @@ test('switches silently and resolves loaded extensions through the same picker c
   assert.equal(f.run('notices.length'), 0);
   assert.equal(f.saved()._lastSkinId, 'bear-ruby');
   f.run("Store.applyServerEvent({type:'config.patch',patch:{_lastSkinId:'retired'}})");
-  assert.equal(f.saved()._lastSkinId, 'soduwork-logo');
+  assert.equal(f.saved()._lastSkinId, 'bear-ruby');
+  f.select('custom-fox');
+  assert.equal(f.saved()._lastSkinId, 'custom-fox');
 });
 
 test('the theme picker restores all seven skins without changing scale', () => {

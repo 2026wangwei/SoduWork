@@ -25,7 +25,8 @@ test('new composer groups add/access/workspace separately from compact model and
   assert.match(composer, /toolbarContext\.insertBefore\(permission, workspace\)/);
   assert.match(composer, /morePop\.appendChild\(intent\)/);
   assert.match(composer, /runtimeWrap\.appendChild\(runtime\)/);
-  assert.match(composer, /actions\.insertBefore\(model, voice \|\| actions\.firstChild\)/);
+  assert.match(composer, /actions\.insertBefore\(model, send\)/);
+  assert.match(composer, /actions\.insertBefore\(runtimeWrap, send\)/);
   assert.doesNotMatch(composer, /toolbarContext\.insertBefore\(model,/);
   assert.match(css, /\.wc-actions>\.cp-modelwrap\{[^}]*max-width:100%/);
   assert.match(css, /\.wc-actions>\.cp-modelwrap>\.cp-modelbtn>span\{[^}]*text-overflow:clip[^}]*white-space:normal/);

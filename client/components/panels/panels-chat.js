@@ -76,7 +76,6 @@
     get _messageFooter() { return _messageFooter; },
     get _finalReplyIndexes() { return _finalReplyIndexes; },
     get _restoreRetryDraft() { return _restoreRetryDraft; },
-    get _speech() { return _speech; }, set _speech(value) { _speech = value; },
     get _draftKey() { return _draftKey; }, set _draftKey(value) { _draftKey = value; },
     get _draftScopeEpoch() { return _draftScopeEpoch; }, set _draftScopeEpoch(value) { _draftScopeEpoch = value; },
     get _conversationDrafts() { return _conversationDrafts; },
@@ -218,7 +217,6 @@
   let _submitTail = Promise.resolve();
   let _model = null;
   let _composerControls = null;
-  let _speech = null;
   let _sessionOptions = {};  // Session capabilities are fixed; model and permission changes apply only to later turns.
   let _pending = '';
   let _pendingSentAt = 0;

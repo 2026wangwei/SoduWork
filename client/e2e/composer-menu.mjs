@@ -75,7 +75,7 @@ try{
     const a=controls[i],b=controls[j];if(Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1)overlaps.push([a.selector,b.selector]);}
    return{controls,overlaps,box:{left:box.left,right:box.right,top:box.top,bottom:box.bottom,width:box.width},width:innerWidth,
     overflow:document.documentElement.scrollWidth>innerWidth+1,goalInMenu:!!document.querySelector('#cpMorePop #cpIntentMenu'),
-    micWidth:document.querySelector('#cpMic').getBoundingClientRect().width,
+    hasMic:!!document.querySelector('#cpMic'),
     label:label.innerText,clipped:!label.checkVisibility()||label.scrollWidth>label.clientWidth+1||label.scrollHeight>label.clientHeight+1,
     draft:document.querySelector('#cpInput').value,acceptance:document.querySelector('#cpIntentAcceptance').value};
   });
@@ -89,7 +89,7 @@ try{
   assert.ok(runtime.right<=send.left+1&&Math.abs(runtime.top-send.top)<3,name+' Agent before send');
   if(result.box.width<=620)assert.ok(model.bottom<=runtime.top,name+' model above Agent');
   else assert.ok(model.right<=runtime.left+1&&Math.abs(model.top-runtime.top)<3,name+' model before Agent');
-  assert.equal(result.micWidth,0,name+' hidden voice control reserves no space');
+  assert.equal(result.hasMic,false,name+' microphone control is absent');
   assert.equal(result.label,'企业默认模型 · 超长名称验证工具栏收缩');
   assert.equal(result.clipped,false,name+' full model name');
  }
