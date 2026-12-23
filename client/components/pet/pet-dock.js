@@ -89,6 +89,7 @@
 
   /* Refresh pet and dock badges together without rebuilding their SVG or menus. */
   function paintPetUnread() {
+    global.syncPetAction?.();
     const unread = typeof noticeUnread === 'function' ? Number(noticeUnread()) || 0 : 0;
     if (global.WorkspaceShell && typeof global.WorkspaceShell.setNoticeCount === 'function') {
       global.WorkspaceShell.setNoticeCount(unread);

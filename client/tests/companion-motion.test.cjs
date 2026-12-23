@@ -27,6 +27,55 @@ async function clock(canSit = true) {
   };
 }
 
+test('plush animals keep balanced head proportions in the picker and on screen', async t => {
+  installFaceCanvas(t);
+  const { createStage, loadModel, disposeScene } = await import('../components/companion-3d/scene.mjs');
+  const { Vector3 } = await import('../components/companion-3d/vendor/three.module.min.mjs');
+  const point = new Vector3();
+  for (const id of ['soduwork-signature', 'red-panda', 'basketball-chick', 'office-hamster']) {
+    const { Model, aspect } = await loadModel(id);
+    const { scene, camera, fit } = createStage(aspect);
+    fit(Math.round(aspect * 152), 152);
+    camera.updateMatrixWorld();
+    // Use the visible silhouette in the actual camera, including ears and
+    // feet. Hidden props and the rig's local pivots are not body landmarks.
+    function bounds(root) {
+      const min = new Vector3(Infinity, Infinity, Infinity);
+      const max = new Vector3(-Infinity, -Infinity, -Infinity);
+      root.traverseVisible(mesh => {
+        if (!mesh.isMesh) return;
+        const count = mesh.geometry.attributes.position.count;
+        for (let i = 0; i < count; i++) {
+          mesh.getVertexPosition(i, point);
+          point.applyMatrix4(mesh.matrixWorld).project(camera);
+          min.min(point);
+          max.max(point);
+        }
+      });
+      return { min, max };
+    }
+    const ratios = [];
+    for (const compact of [true, false]) {
+      const pet = new Model({ compact });
+      scene.add(pet.object3D);
+      for (let frame = 0; frame < 30; frame++) pet.update(1 / 30, { state: 'listening' });
+      pet.object3D.updateMatrixWorld(true);
+      const body = bounds(pet.object3D);
+      const head = bounds(pet.head);
+      const ratio = (head.max.y - head.min.y) / (body.max.y - body.min.y);
+      // Include the crest, ears and fur. Keep the face readable while leaving
+      // room at the sides for the paws, wings and work props.
+      const widthFraction = (head.max.x - head.min.x) / 2;
+      assert.ok(ratio > .60 && ratio < .64, id + ' head height fraction ' + ratio);
+      assert.ok(widthFraction > .58 && widthFraction < .66, id + ' head width fraction ' + widthFraction);
+      assert.ok(body.min.x > -1 && body.max.x < 1 && body.min.y > -1 && body.max.y < 1, id + ' fits');
+      ratios.push(ratio);
+      disposeScene(scene);
+    }
+    assert.ok(Math.abs(ratios[0] - ratios[1]) < .01, id + ' matching silhouettes');
+  }
+});
+
 test('compact animals reuse their meshes and keep finite geometry across pose transitions', async t => {
   installFaceCanvas(t);
   const { loadModel } = await import('../components/companion-3d/scene.mjs');
@@ -317,7 +366,7 @@ test('the seated kitten brings paws between its feet and lies on both paws to sl
   }
 });
 
-test('ready chick looks around without lifting the ball or clipping a sleeve or shoe', async () => {
+test('ready chick looks around without lifting the ball or clipping a wing or shoe', async () => {
   const { BasketballChick } = await import('../components/companion-3d/basketball-chick.mjs');
   const { Vector3 } = await import('../components/companion-3d/vendor/three.module.min.mjs');
   for (const compact of [true, false]) {
@@ -326,7 +375,7 @@ test('ready chick looks around without lifting the ball or clipping a sleeve or 
     const point = new Vector3();
     const limbs = bird.rig.arms.flatMap(({ upper, lower, palm }) => [upper, lower, palm]);
     const feet = bird.rig.legs.map(({ foot }) => foot);
-    // Use the actual vertices, including seams, fingers and the soles.
+    // Use the actual vertices, including seams, feather tips and the soles.
     function minimum(nodes, project) {
       let value = Infinity;
       for (const node of nodes) for (const mesh of node.children) {
@@ -349,6 +398,50 @@ test('ready chick looks around without lifting the ball or clipping a sleeve or 
       assert.ok(Math.abs(bottom - minimum(feet, p => p.y)) < .015, 'ball and soles meet the court');
       const radius = -minimum([bird.ball], p => -p.distanceTo(center));
       assert.ok(minimum([...limbs, ...feet], p => p.distanceTo(center)) > radius, 'no clipping');
+    }
+  }
+});
+
+test('chick wings clear the cheeks and basketball through dribbles, a shot and a nap', async () => {
+  const { BasketballChick } = await import('../components/companion-3d/basketball-chick.mjs');
+  const { Vector3 } = await import('../components/companion-3d/vendor/three.module.min.mjs');
+  for (const compact of [true, false]) {
+    const bird = new BasketballChick({ compact });
+    const host = await clock();
+    const elbows = bird.rig.arms.map(arm => arm.lower.position.clone());
+    const wings = bird.rig.arms.flatMap(({ upper, lower, palm }) =>
+      [...upper.children, ...lower.children, ...palm.children]);
+    const point = new Vector3(), ball = new Vector3();
+    const inverse = bird.head.matrixWorld.clone();
+    for (const [state, frames, sleeping = false] of [
+      ['ready', 60], ['working', 151], ['complete', 141], ['resting', 90], ['resting', 90, true],
+    ]) {
+      host.setState(state);
+      host.advance(frames, { sleeping }, pose => {
+        const action = state === 'working' ? 'thinking' : state === 'ready' ? 'listening' : 'idle';
+        bird.update(1 / 60, { ...pose, state: action });
+        bird.object3D.updateMatrixWorld(true);
+        inverse.copy(bird.head.matrixWorld).invert();
+        bird.ball.getWorldPosition(ball);
+        for (const [i, { lower }] of bird.rig.arms.entries()) {
+          assert.ok(lower.position.distanceTo(elbows[i]) < 40, state + ' elbow moves smoothly at 60 Hz');
+          elbows[i].copy(lower.position);
+        }
+        let cheek = Infinity, leather = Infinity;
+        for (const mesh of wings) {
+          const vertices = mesh.geometry.attributes.position;
+          for (let i = 0; i < vertices.count; i++) {
+            point.fromBufferAttribute(vertices, i).applyMatrix4(mesh.matrixWorld);
+            leather = Math.min(leather, point.distanceToSquared(ball));
+            // A conservative ellipsoid inside the solid cheeks excludes the loose down.
+            point.applyMatrix4(inverse);
+            cheek = Math.min(cheek, (point.x/265)**2 + ((point.y+20)/212)**2 + (point.z/211)**2);
+          }
+        }
+        assert.ok(cheek > 1, state + ' wing entered the face');
+        // Ball radius is 129. Allow one model unit for contact at a feather tip.
+        assert.ok(leather >= (128 * bird.object3D.scale.x)**2, state + ' wing entered the ball');
+      });
     }
   }
 });
@@ -471,7 +564,7 @@ test('hamster alternates paws over the keyboard and reaches the keys on both det
   }
 });
 
-test('hamster blinks on a cached face texture and keeps its sleeves joined at the wrist', async t => {
+test('hamster blinks on a cached face texture and keeps its forelegs joined at the wrist', async t => {
   installFaceCanvas(t);
   const { Hamster } = await import('../components/companion-3d/office-pets.mjs');
   const { Vector3 } = await import('../components/companion-3d/vendor/three.module.min.mjs');
@@ -497,7 +590,7 @@ test('hamster blinks on a cached face texture and keeps its sleeves joined at th
         for (const { arm, hand } of animal.limbs) {
           const attr = arm.geometry.attributes.position;
           const end = new Vector3().fromBufferAttribute(attr, attr.count - 1);
-          assert.ok(end.distanceTo(hand.position) < 36, 'cuff touches the palm');
+          assert.ok(end.distanceTo(hand.position) < 36, 'foreleg touches the palm');
         }
       }
     }

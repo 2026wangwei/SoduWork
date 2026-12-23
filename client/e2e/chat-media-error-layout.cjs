@@ -258,6 +258,18 @@ if (typeof electron === 'string') {
       assert.equal(ready.retry.w, 0); assert.equal(ready.overflow, false);
       report.cases.push({ width, loading, failed, ready });
     }
+    await check('transient output previews recover on the same card without flashing a retry button', async () => {
+      await run('paint(); window.originalCard = list.querySelector(".nmedia-item"); void 0;');
+      await until('typeof finishPreview === "function"');
+      const calls = await run('calls');
+      await run('finishPreview({ ok: false, code: "IMAGE_PREVIEW_TEMPORARY" }); void 0;');
+      assert.equal((await metrics()).state, 'loading');
+      await until('calls === ' + (calls + 1));
+      await run(`finishPreview({ ok: true, mimeType: 'image/png', data: ${JSON.stringify(png(48, 32))} }); void 0;`);
+      await until('originalCard.dataset.mediaState === "ready"');
+      assert.equal(await run('originalCard === list.querySelector(".nmedia-item")'), true);
+      assert.equal((await metrics()).retry.w, 0);
+    });
     for (const [width, height] of [[1200, 400], [400, 1200]]) {
       await run('list.style.width = "600px"; finishPreview = null; paint(); void 0;');
       await until('typeof finishPreview === "function"');

@@ -260,6 +260,8 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     try {
       return await artifactRuntime.action(await resolveSession(s), ref, artifactId, action, { shell, nativeImage });
     } catch (error) {
+      if (action === 'image' && ['EBUSY', 'EAGAIN', 'ETIMEDOUT'].includes(error?.code))
+        return { ok: false, code: 'IMAGE_PREVIEW_TEMPORARY', reason: error.message };
       return { ok: false, reason: String((error && error.message) || error),
         ...(error?.code === 'ARTIFACT_SOURCE_CHANGED' ? { code: error.code } : {}) };
     }

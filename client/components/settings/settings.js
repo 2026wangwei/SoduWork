@@ -86,6 +86,7 @@ function applyPetVisible() {
   const on = cfg.petVisible === true;
   globalThis.syncCompanionLayer?.();
   p.style.display = on ? '' : 'none';
+  if (!on) globalThis.CompanionMenu?.close();
   if (!on && typeof hidePetBubble === 'function') hidePetBubble();
   if (typeof SoduWorkPetSkin !== 'undefined') SoduWorkPetSkin.sync();
   globalThis.CompanionHost?.sync?.();
