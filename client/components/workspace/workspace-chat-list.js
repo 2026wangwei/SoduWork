@@ -510,8 +510,9 @@
         localError = 'unavailable'; ctx.chatsLoading = false; ctx.renderChats(); return;
       }
       nativeRefreshStarted = true;
-      void refreshLocalHistory({ refresh: true });
-      void refreshAccountHistory();
+      const initial = beginInitialHistory();
+      void refreshLocalHistory({ refresh: true, initial });
+      void refreshAccountHistory({ initial });
     }
   });
   global.addEventListener?.('beforeunload', () => {
@@ -1446,10 +1447,12 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
       ctx.renderChats();
       return false;
     }).finally(() => {
-      if (ctx.historyLoad !== job) return;
+      // A lifecycle row can invalidate the load slot while applying this very
+      // response. Only a newer request or owner should skip its completion.
+      if (requestId !== accountRequestId || epoch !== historyEpoch) return;
       ctx.historyLoad = null;
       clearSlowTimer('account'); accountSlow = false; accountLoadAppend = false;
-      if (initial) settleInitialHistory('account', epoch);
+      settleInitialHistory('account', epoch);
       ctx.renderChats();
       // Local indexing can finish after the account snapshot was prepared.
       // Recheck its display associations once, without racing a newer account.
@@ -1590,6 +1593,13 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
     const remote = refreshAccountHistory({ initial });
     return local ? Promise.all([local, remote]).then(values => values.some(Boolean)) : remote;
   }
+  function accountHistoryLimit(current, item) {
+    // Reserve the fetched window while drafts are pending. On a first-page
+    // refresh let reconciliation expire missing rows using its usual grace period.
+    const drafts = current.filter(row => row.pending).length + (item?.pending ? 1 : 0);
+    return Math.max(ctx.MAX_CHAT_ITEMS, current.length, accountRows.length + drafts);
+  }
+
   /* Insert an optimistic row on the first message, then replace it by title and time once Pi's archive index is available. */
   function setChats(items) {
     if (historyViewReady) ctx.chatsLoading = false;
@@ -1599,10 +1609,12 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
     items = (items || []).map(rememberChatName);
     if (localReady) {
       const currentLocal = ctx.chatItems.filter(row => isLocalId(row.id)), incomingLocal = items.filter(row => isLocalId(row.id));
+      const currentAccount = ctx.chatItems.filter(row => !isLocalId(row.id));
       const limit = Math.max(1, new Set([...currentLocal, ...incomingLocal].map(row => row.id)).size);
       ctx.chatItems = [...ctx._reconcileChats(currentLocal, incomingLocal, Date.now(), { limit, canonicalId: canonicalLocalId }),
-        ...ctx._reconcileChats(ctx.chatItems.filter(row => !isLocalId(row.id)), items.filter(row => !isLocalId(row.id)), Date.now())];
-    } else ctx.chatItems = ctx._reconcileChats(ctx.chatItems, items, Date.now());
+        ...ctx._reconcileChats(currentAccount, items.filter(row => !isLocalId(row.id)), Date.now(),
+          { limit: accountHistoryLimit(currentAccount) })];
+    } else ctx.chatItems = ctx._reconcileChats(ctx.chatItems, items, Date.now(), { limit: accountHistoryLimit(ctx.chatItems) });
     renderChats();
   }
 
@@ -1611,11 +1623,18 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
     if (needsHistoryConfirmation(item)) { void refreshConversationHistory(); return; }
     const local = localReady && isLocalId(item.id);
     const current = localReady ? ctx.chatItems.filter(row => isLocalId(row.id) === local) : ctx.chatItems;
-    const options = { deferUnconfirmedCloudTasks: true, ...(local ? { limit: Math.max(1, current.length + 1), canonicalId: canonicalLocalId } : {}) };
+    const options = { deferUnconfirmedCloudTasks: true, ...(local
+      ? { limit: Math.max(1, current.length + 1), canonicalId: canonicalLocalId }
+      : { limit: accountHistoryLimit(current, item) }) };
     const next = ctx._upsertChatItems(current, rememberChatName(item), options);
     if (next === null) {
       void refreshConversationHistory();
       return;
+    }
+    if (!local && accountReady) {
+      // Later pages reuse the first page. Do not replay its stale live state.
+      const index = accountRows.findIndex(row => row.id === item.id);
+      if (index >= 0) accountRows[index] = { ...accountRows[index], ...item };
     }
     if (!localReady) ctx.chatItems = next;
     else if (local) ctx.chatItems = [...next, ...ctx.chatItems.filter(row => !isLocalId(row.id))];
