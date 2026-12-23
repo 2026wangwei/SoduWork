@@ -165,7 +165,6 @@
   "切换到": "Switch to",
   "累计": "Cumulative",
   "健康": "Healthy",
-  "全部成员": "All members",
   "未分配": "Unassigned",
   "生成中…": "Generating…"
 };

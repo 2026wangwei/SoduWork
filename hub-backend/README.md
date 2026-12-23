@@ -6,8 +6,6 @@ Command examples use `sh start.sh` on macOS/Linux. On Windows, use `.\start.cmd`
 
 Hub provides identity, authorization, execution governance, plugins, shared materials, and desktop connectivity. It uses FastAPI and asynchronous SQLAlchemy with PostgreSQL; local development can use SQLite.
 
-The first-chat checklist combines the available model catalog with the signed-in administrator’s latest desktop report. The device sends two readiness flags for its runtime and model selection. After five minutes without a fresh report, the Hub shows those steps as awaiting the desktop.
-
 ## Changing account email settings
 
 Only a super administrator can save the platform's SMTP settings. To set or change the SMTP host or sender address, enter the current administrator login password. API clients send it as `currentPassword` in the same `PUT /api/v1/admin/mail-settings` request. The separate `password` field is the SMTP provider's credential. A save that retains the same host and sender address does not need a new confirmation.
@@ -623,7 +621,7 @@ When posting usage to `POST /api/v1/usage/events`, omit `occurredAt` to use the 
 
 Omitting `sourceType` selects `chat`. Supported categories are `chat`, `task`, `workflow`, `automation` and `system`. Use the lowercase names as shown. Task and workflow reports require a task the device owns or its account is assigned. Invalid categories return HTTP 422. Each event receipt includes the cumulative stored counters and a `status` of `created`, `updated` (a counter increased), or `duplicate` (no counter increased).
 
-For chat usage, supply the local session ID in `sourceId` or `conversationId`. If both are present, they must match. A receipt keeps its original session on retries. Conflicting references return HTTP 422 for the batch. A report containing only an idempotency key can still count toward usage. Receipts and usage details expose the session ID with `sourceVerification: "verified"` when the Hub conversation directory matches the account, device and session. Until then they return empty IDs and `"unverified"`. Usage reported before conversation sync becomes attributable on the next read.
+For chat usage, supply the local session ID in `sourceId` or `conversationId`. If both are present, they must match. A receipt keeps its original session on retries. Conflicting references return HTTP 422 for the batch. A report containing only an idempotency key can still count toward usage. Receipts and usage details expose the session ID with `sourceVerification: "verified"` when the Hub conversation directory matches the account, device and session. Otherwise they return empty IDs and `"unverified"`. Only existing matching records can verify local sessions. Usage reporting does not upload chat history.
 
 - A new installation can connect before sign-in. The Hub saves its device ID and key digest after the employee signs in or an administrator pairs the device. Trusted devices renew their short-lived sessions with `POST /api/v1/clients/enroll`. Existing pre-v1 clients can use compatibility mode with an established credential. A fresh pre-v1 installation needs the current desktop client.
 - To pair a device, the employee copies a pairing code from the sign-in screen or Account Security and gives it directly to the administrator. In the device fleet, choose **Pair device**, select the employee and paste the code within ten minutes. The employee can then select **Retry connection** on the desktop. The Hub also requires a fresh code when activating a pending device or changing its owner. Reset a revoked device before requesting a new code.
@@ -634,7 +632,7 @@ For chat usage, supply the local session ID in `sourceId` or `conversationId`. I
 
 Disabling an account invalidates its existing device sessions and AI/tool tickets, returns devices to pending sign-in, and closes their event, terminal and Runner channels. Device keys, configuration and historical ownership are retained. Another active account can sign in on the same device; re-enabling the original account requires a new sign-in and never restores old sessions. Explicit administrator device bans remain revoked and block every account. Devices already revoked by older account-disable behavior require an administrator to review and activate them; account re-enablement does not automatically lift device bans.
 
-PC history and its directory belong to the owning device. The retired `POST /api/v1/account-conversations/sync` returns HTTP 410 with `LOCAL_CONVERSATION_SYNC_DISABLED`. Access to retained legacy titles, messages, lifecycle operations and change notifications requires the original account and device. Explicit recovery delivers old Hub archives to that device. The old branch route returns HTTP 410. A user can still explicitly hand a conversation to a cloud environment. The Hub rejects legacy endpoint history reads before contacting a desktop, and plugin receipts contain only plugin data. Cloud conversations and verified cloud project members remain shared with authorized devices on the account.
+PC history and its directory belong to the owning device. The retired `POST /api/v1/account-conversations/sync` returns HTTP 410 with `LOCAL_CONVERSATION_SYNC_DISABLED`. Access to retained legacy titles, messages, lifecycle operations and change notifications requires the original account and device. Explicit recovery delivers old Hub archives to that device. On the original device, the owner can explicitly branch from a retained Hub transcript. Device-only content uses direct transfer or explicit cloud handoff. The Hub rejects legacy endpoint history reads before contacting a desktop, and plugin receipts contain only plugin data. Cloud conversations and verified cloud project members remain shared with authorized devices on the account.
 
 Legacy `personal-conversation-relay` lookup, creation and claim routes return HTTP 410. Compatibility polls return an empty result, including for requests prepared before upgrade. Authorized historical receipts can still be reconciled. When the original PC explicitly imports an old Hub archive, the server accepts a fixed receipt containing the identity, checksum and size.
 
@@ -682,6 +680,18 @@ python3 -B tests/unified_requirements_upgrade.py
 The second command creates and tears down an isolated local PostgreSQL instance. Do not point it at a business database. `test_unified_requirements_acl.py` exercises access controls through authenticated HTTP identities and WebSocket projections after real migration.
 
 See [release scope](../docs/release-scope.en.md) for distribution boundaries.
+
+## Desktop rollout and existing work scenarios
+
+Upgrade the Hub first. It rejects remote `set-skin` commands and the entire `config.patch` if it includes `character`, `theme`, `tube`, `_lastSkinId`, `_defaultLogoVersion` or `remind`. Personal settings still sync. Previously stored settings have no source marker and remain in place. New desktops use `GET /api/v1/team/inbox`. Keep the deprecated read-only `GET /api/v1/team` and `GET /api/v1/team/tasks` during rollout. They return only the permission flag and eligible member directory respectively.
+
+If a custom profile or scenario prevents department cleanup, use the following operations under `/api/v1/admin`. Nothing moves automatically. Both departments must be active, in your scope, in the same company and on the same side of the test data boundary.
+
+1. With `work.catalog.manage`, use `GET /positions?orgId=src&includeManaged=true` to see the department’s own profiles, including archived and test records. Default assignment lists still exclude these records. Send `PATCH /positions/{pid}` with `{"orgId":"dest"}` to move an active custom profile. Resolve name conflicts and any employee or scenario references that would lose access first.
+2. Scenario maintenance also requires `org.manage`. Use `GET /orgs/{oid}/scenario-references` to list local overrides, including disabled ones. Add `?positionId=p` to find managed scenarios in the company that reference this department's custom profile `p`.
+3. Use the scenario's current department in `POST /orgs/{oid}/scenario-references/move`. For example, `{"scenarioId":"legacy","targetOrgId":"dest","positionReplacements":{"p":"p2"}}` moves the row and replaces a reference. Omit the mapping to keep all references or keep the same department to replace references only. Check inheritance for both subtrees first. A disabled override can mask an ancestor's rule. The operation preserves the enabled flag and rejects conflicting keys or unavailable destination profiles. Check `profession.update` and `work_scenario.update` in the audit log.
+
+If a historical reference points to a missing profile or one in another company, only a super administrator can replace that reference in place. Use a profile available to the scenario's current department. This changes only the local reference.
 
 ## Non-Pi task continuation
 

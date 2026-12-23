@@ -7,8 +7,6 @@ import ListPager from '../ListPager.jsx'
 import { useViewportHeight } from '../viewport-height.js'
 import { Icon, Modal, toast, Confirm, SelectMenu, takeNav } from '../ui.jsx'
 import RunnerBoard from './RunnerBoard.jsx'
-// Keep the legacy appearance serializer reachable for compatibility with existing device payloads.
-import '../client-appearance.js'
 import './client-updates.css'
 import './execution-network.css'
 
@@ -330,7 +328,7 @@ function ClientDetail({ client, onClose, onChanged }) {
     setPendingActions([])
     api.clientDetail(client.id)
       .then((next) => { if (alive && !scope.revision) { setD(next); setOwner(next.ownerUserId || '') } })
-      .catch(() => { if (alive && !scope.revision) setD({ ...client, config: {} }) })
+      .catch(() => { if (alive && !scope.revision) setD(client) })
     return () => { alive = false; if (detailScope.current === scope) detailScope.current = null }
   }, [client.id])
 
@@ -379,18 +377,9 @@ function ClientDetail({ client, onClose, onChanged }) {
     try {
       const r = await api.pushClient(client.id, body)
       if (detailScope.current !== scope) return false
-      // Only a persisted config change supersedes a pending detail read.
-      if (body?.type === 'config.patch') {
-        ++scope.revision
-        setD(previous => ({ ...(previous || client),
-          config: { ...(previous?.config || {}), ...body.patch } }))
-      }
       const delivered = Boolean(r?.delivered)
       if (delivered) {
         toast(tx("已下发（在线，已送达）"))
-      } else if (body?.type === "config.patch") {
-        // Configuration patches are persisted by the server and applied when the device reconnects.
-        toast(tx("已保存（离线，上线后生效）"))
       } else if (body?.type === "notice") {
         // Realtime notices are not queued by the server; keep the draft so the operator can retry.
         toast(tx("设备当前离线，通知未送达，请设备上线后重试"))
@@ -398,7 +387,7 @@ function ClientDetail({ client, onClose, onChanged }) {
         toast(tx("设备当前离线，指令未送达，请设备上线后重试"))
       }
       onChanged && onChanged()
-      return body?.type === 'config.patch' || delivered
+      return delivered
     } catch (e) {
       if (detailScope.current === scope) toast(tx("失败：") + e.message)
       return false

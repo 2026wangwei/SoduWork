@@ -233,7 +233,7 @@
     '打开插件、技能或通知用户': 'Open plugins, skills or notify a user', '打开本次会话的工作文件夹': 'Open this chat’s work folder', '接着说…': 'Continue the conversation…',
     '文件和图片': 'Files and images', '权限在会话开始时确定': 'Permissions are set when the chat starts', '查看上下文用量': 'View context usage', '查看团队已经发布的工作能力': 'Browse your team’s published capabilities',
     '添加内容与插件': 'Add content and plugins', '添加内容与能力': 'Add content and capabilities', '添加内容和能力': 'Add content and capabilities', '用户发送消息': 'Message a user',
-    '粘贴文件或图片，补充任务背景': 'Paste files or images to add context', '能力在会话开始时确定': 'Capabilities are set when the chat starts', '语音输入': 'Voice input',
+    '粘贴文件或图片，补充任务背景': 'Paste files or images to add context', '能力在会话开始时确定': 'Capabilities are set when the chat starts',
     '输入“继续”，恢复上一轮工作': 'Enter “Continue” to resume the previous turn', '选择会话模型': 'Choose chat model', '选择文件，或直接粘贴到输入框': 'Choose a file or paste it into the composer',
     '项目工作区': 'Project workspace', '{percent}% 已用': '{percent}% used', '已用 {used} 标记，共 {total}': '{used} of {total} tokens used',
     '模型：{name} · 用于之后发送的消息': 'Model: {name} · Used for subsequent messages', '目标模式 · 验收与继续执行': 'Goal mode · Review and continue',

@@ -21,16 +21,6 @@
        * Clients may start approved project plugins only for their own tasks. Plugin import,
        * trust, and project binding remain administrative operations.
        */
-      async workCatalog() {
-        var r = await jfetch('/work-catalog');
-        mark(true); return r || { professions: [], scenarios: [], recommendation: {} };
-      },
-      async recommendWorkScenario(body) {
-        var r = await jfetch('/work-catalog/recommend', {
-          method: 'POST', body: JSON.stringify(body || {})
-        });
-        mark(true); return r || {};
-      },
       async taskPlugins(taskId) {
         var r = await jfetch('/tasks/' + encodeURIComponent(taskId) + '/plugins');
         mark(true); return r || { items: [] };

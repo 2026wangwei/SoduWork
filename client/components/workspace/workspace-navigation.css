@@ -47,7 +47,6 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
 .workspace-app-status p{margin:0;font-size:var(--ui-font-14, 14px)}
 .workspace-app-mark{width:64px;height:64px;display:grid;place-items:center;border-radius:16px;background:var(--bg-1);font-size:var(--ui-font-24, 24px)}
 .workspace-app-mark img{width:56px;height:56px;object-fit:contain;border-radius:12px}
-.ws-rail-more-wrap{position:relative;width:100%;display:flex;justify-content:center}
 
 .ws-rail-account,.ws-rail-button{position:relative;appearance:none;box-sizing:border-box;flex:none;width:36px;height:36px;padding:0;display:grid;place-items:center;border:1px solid transparent;border-radius:50%;background:transparent;cursor:pointer}
 .ws-rail-button{border-color:var(--ws-rail-edge);background:linear-gradient(160deg,var(--ws-rail-face-hi),var(--ws-rail-face-lo));color:var(--ink-3);
@@ -141,16 +140,6 @@ html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{d
   padding:0 3px;min-width:calc(1em + 3px);height:calc(1em + 3px);
 }
 .ws-rail-notices .ui-count-badge:not(.show){display:none}
-.ws-rail-popover{position:fixed;left:0;top:0;width:168px;padding:8px;border:1px solid color-mix(in srgb,var(--line) 82%,transparent);border-radius:12px;background:var(--bg-0);
-  box-shadow:0 16px 38px -18px rgba(24,39,64,.38);color:var(--ink);z-index:1200}
-.ws-rail-popover[hidden]{display:none}
-.ws-rail-popover-title{padding:5px 9px 7px;color:var(--ink-4);font-size:max(var(--font-min-readable, 14.5px), 11px);font-weight:650;letter-spacing:.08em}
-.ws-rail-popover>button{appearance:none;width:100%;height:36px;display:flex;align-items:center;gap:9px;padding:0 9px;border:0;border-radius:8px;background:transparent;color:var(--ink-2);font:400 var(--ui-font-14-5, 14.5px)/1 var(--font-ui);text-align:left;cursor:pointer}
-.ws-rail-popover>button:hover{background:var(--accent-soft);color:var(--accent)}
-.ws-rail-popover>button:focus-visible{outline:2px solid color-mix(in srgb,var(--accent) 58%,transparent);outline-offset:-2px}
-.ws-rail-popover-icon{display:grid;place-items:center;width:22px;height:22px;color:color-mix(in srgb,var(--ink-3) 50%,var(--ink-4))}
-.ws-rail-popover>button:hover .ws-rail-popover-icon{color:var(--accent)}
-.ws-rail-popover-icon svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;stroke-miterlimit:10;shape-rendering:geometricPrecision;overflow:visible}
 @media(prefers-reduced-motion:reduce){.ws-rail-button{transition:none}}
 .ws-side{position:relative;z-index:90;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--ws-side);
   padding:18px 10px 10px;overflow:hidden}
@@ -547,9 +536,9 @@ html[data-desk-panel="workspace"][data-workspace-layout="settings"] #personalAcc
   outline:2px solid var(--accent);
   outline-offset:-2px;
 }
-html[data-desk-panel="workspace"] :is(#aiDeskPanel,#historyBoard,#settingsPanel,#shortcutsPanel,#companionsPanel,#skinManager,#noticePanel,#teamPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#sessionMemoryPanel,#composePanel,#libraryPanel,#archivePanel,#personalAccountPanel,#briefPanel:where(.workspace-hosted),#addMask:where(.workspace-hosted)){
+html[data-desk-panel="workspace"] :is(#historyBoard,#settingsPanel,#shortcutsPanel,#companionsPanel,#skinManager,#noticePanel,#inboxPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#sessionMemoryPanel,#composePanel,#libraryPanel,#archivePanel,#personalAccountPanel,#addMask:where(.workspace-hosted)){
   top:var(--ws-panel-top)!important;bottom:var(--ws-frame-bottom)!important;border-radius:var(--ws-frame-radius)!important}
-html[data-desk-panel="workspace"] :is(#aiDeskPanel,#historyBoard,#settingsPanel,#shortcutsPanel,#companionsPanel,#skinManager,#noticePanel,#teamPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#sessionMemoryPanel,#composePanel,#libraryPanel,#archivePanel){
+html[data-desk-panel="workspace"] :is(#historyBoard,#settingsPanel,#shortcutsPanel,#companionsPanel,#skinManager,#noticePanel,#inboxPanel,#schPanel,#skPanel,#capPanel,#appsPanel,#mdPanel,#agPanel,#cloudEnvironmentPanel,#caPanel,#usagePanel,#sessionMemoryPanel,#composePanel,#libraryPanel,#archivePanel){
   --window-main:1;position:fixed!important;left:var(--ws-main-left,220px)!important;right:var(--ws-frame-right)!important;
   width:auto!important;height:auto!important;max-width:none!important;max-height:none!important;margin:0!important;transform:none!important;
   background:var(--ws-main-bg)!important;
@@ -568,7 +557,7 @@ html[data-desk-panel="workspace"][data-workspace-layout][data-flow-visible] {
   & .workspace-shell{position:absolute;z-index:auto}
   & .ws-side{z-index:10}
   & .ws-rail{z-index:11;background:transparent}
-  & :is(#historyBoard,#schPanel,#skPanel,#capPanel,#appsPanel,#libraryPanel,#noticePanel,#aiDeskPanel,#teamPanel,#briefPanel,
+  & :is(#historyBoard,#schPanel,#skPanel,#capPanel,#appsPanel,#libraryPanel,#noticePanel,#inboxPanel,
       #personalAccountPanel,#sessionMemoryPanel,#usagePanel,#agPanel,#mdPanel,#cloudEnvironmentPanel,#caPanel,#archivePanel,#settingsPanel,#skinManager,#shortcutsPanel,#companionsPanel){
     &, & .ws-page-head{background:transparent!important}
   }
@@ -586,4 +575,4 @@ html[data-desk-panel="workspace"][data-workspace-view="add"] #addMask .modal{--w
   max-width:none!important;max-height:none!important;transform:none!important;border:0!important;border-radius:0!important;box-shadow:none!important;
   overflow-y:auto!important;padding:26px 28px!important;background:var(--ws-main-bg)!important}
 html[data-desk-panel="workspace"][data-workspace-view="add"] #addMask .modal>*{max-width:960px;margin-left:auto;margin-right:auto}
-html[data-desk-panel="workspace"] :is(.np-close,.panel-close,.hb-close,.dk-close,.mc-x,.sm-close,.tp-close,.tp-max){display:none!important}
+html[data-desk-panel="workspace"] :is(.np-close,.panel-close,.hb-close,.sm-close,.tp-close,.tp-max){display:none!important}

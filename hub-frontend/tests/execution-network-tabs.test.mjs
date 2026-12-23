@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createComponentHarness } from './helpers/react-harness.mjs'
-import * as appearance from '../src/client-appearance.js'
 
 test('execution network honors a direct runner link once and defaults to employee devices on normal visits', async (t) => {
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
@@ -17,7 +16,6 @@ test('execution network honors a direct runner link once and defaults to employe
   let pendingNav = null
   const mount = () => createComponentHarness(new URL('../src/screens/Clients.jsx', import.meta.url), {
     dependencies: {
-      '../client-appearance.js': appearance,
       '../api.js': { api: {}, can: () => true },
       '../FilterControls.jsx': { FilterInput: 'FilterInput', FilterSelect: 'FilterSelect' },
       '../ListPager.jsx': 'ListPager',
@@ -99,7 +97,6 @@ test('employee device sort and export use the same filtered inventory across pag
   const page = await createComponentHarness(new URL('../src/screens/Clients.jsx', import.meta.url), {
     exportName: 'DeviceFleet', privateExports: ['DeviceFleet'],
     dependencies: {
-      '../client-appearance.js': appearance,
       '../api.js': { api, can: () => true },
       '../FilterControls.jsx': { FilterInput: 'FilterInput', FilterSelect: 'FilterSelect' },
       '../ListPager.jsx': 'ListPager',

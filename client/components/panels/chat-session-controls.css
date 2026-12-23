@@ -60,7 +60,6 @@
   .nbox.work-composer .wc-toolbar{column-gap:2px;padding-inline:6px}
   .nbox.work-composer #nchatContext{gap:2px;padding-left:0}
   .nbox.work-composer .wc-actions{gap:2px}
-  .nbox.work-composer .wc-actions>.wc-voice{margin-right:0}
   .nbox.work-composer #nchatModel{flex:0 0 30px;width:30px;max-width:30px}
   .nbox.work-composer .nmodel-button{position:relative;width:30px;height:30px;padding:0;justify-content:center}
   .nbox.work-composer .nmodel-button>span,.nbox.work-composer .nmodel-button>svg:not(.nmodel-icon){display:none}

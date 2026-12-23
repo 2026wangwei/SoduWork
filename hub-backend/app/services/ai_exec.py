@@ -775,19 +775,6 @@ def console_list_sync(ctx: dict, task_ids: list[str] | None = None) -> dict:
         return {"ok": True, "runs": []}
 
 
-def local_workdir(ref: str) -> str:
-    """Return the local execution directory from memory without network access or directory scans.
-    Return empty when no local directory exists.
-    """
-    if not ref:
-        return ""
-    try:
-        run = getattr(_ai_local, "_RUNS", {}).get(ref)
-        return (run or {}).get("ws") or ""
-    except Exception:  # noqa: BLE001
-        return ""
-
-
 def raw_tail_sync(ctx: dict, ref: str, limit: int = 60000) -> dict:
     """Return optional raw terminal output for diagnostics."""
     p = _by_ref(ref) or _p(ctx)

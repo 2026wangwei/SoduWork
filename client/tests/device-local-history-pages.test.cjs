@@ -555,7 +555,7 @@ test('legacy account directory and explicitly imported replica remain separate t
   auth.identity = () => current; auth.session = () => current?.session || ''; auth.profiles = () => [];
   auth.localOwner = () => current ? require('../main/platform-connections/runtime.cjs').scope(current) : '';
   t.after(() => Object.assign(auth, previous));
-  const sync = require('../main/conversation/account-sync').create({ app: f.app, store: { jobs: () => [] },
+  const sync = require('../main/conversation/account-sync').create({ app: f.app,
     identityOf: () => current, localIdentityOf: () => current,
     resolveNativeSource: async () => { nativeLookups++; return null; },
     fetch: async () => {
@@ -642,12 +642,19 @@ test('desktop history IPC does not require a retired registration for local chat
   t.mock.method(auth, 'profiles', () => [{ hub: account.hub, clientId: 'still-enrolled' }]);
   const hub = account.hub, backup = 'backup-client', origin = 'source-client', viewer = 'viewer-client';
   const scope = (hub, uid, clientId) => JSON.stringify([hub, 'account:' + uid, clientId]);
-  const outbox = require('../main/conversation/account-sync-store').create(path.join(root, 'account-conversations-sync', 'outbox.json'));
-  outbox.saveDirectory(scope(hub, 'one', viewer), [{ id: 'account-row', sourceClientId: origin }], 1);
-  outbox.setSession(JSON.stringify([hub, 'account:one', 'checkpoint-client', 'old-chat']), {});
-  outbox.saveDirectory(scope(otherHub, 'one', 'other-hub-client'), [{ id: 'other-hub' }], 1);
-  outbox.saveDirectory(scope(hub, 'two', 'other-account-client'), [{ id: 'other-account' }], 1);
-  outbox.close();
+  const directoryFile = path.join(root, 'account-conversations-sync', 'outbox.json');
+  const directory = require('../main/conversation/account-sync-store').create(directoryFile);
+  directory.saveDirectory(scope(hub, 'one', viewer), [{ id: 'account-row', sourceClientId: origin }], 1);
+  directory.saveDirectory(scope(otherHub, 'one', 'other-hub-client'), [{ id: 'other-hub' }], 1);
+  directory.saveDirectory(scope(hub, 'two', 'other-account-client'), [{ id: 'other-account' }], 1);
+  directory.close();
+  // Seed the pre-upgrade checkpoint directly. Current clients never write it.
+  const previous = new (require('node:sqlite').DatabaseSync)(directoryFile + '.sqlite');
+  try {
+    previous.exec('CREATE TABLE checkpoints(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    previous.prepare('INSERT INTO checkpoints VALUES (?, ?)').run(
+      JSON.stringify([hub, 'account:one', 'checkpoint-client', 'old-chat']), '{}');
+  } finally { previous.close(); }
   fs.writeFileSync(path.join(root, 'device-auth.json.bak'), JSON.stringify({ v: 1, profiles: {
     [crypto.createHash('sha256').update(hub).digest('hex').slice(0, 24)]: { hub, clientId: backup } } }));
   const dir = path.join(root, 'session-memory-bindings');

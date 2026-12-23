@@ -316,7 +316,7 @@ function openFirstChatSettings(link) {
   else openDeskWindow({ panel: 'workspace', view: _firstChatLinks.view(link) }, null);
 }
 
-/* panel -> BrowserWindow. Standard application entries route to workspace; console and multi remain separate. */
+/* Standard application entries route to the workspace. Task consoles open separately. */
 const _workWindows = new Map();
 const _fileOpenModule = require('./main/file-open.cjs');
 const _fileOpen = _fileOpenModule.create({
@@ -477,13 +477,11 @@ function openDeskWindow(payload, sourceWin) {
   } else if (p.view) q.view = String(p.view);
   if (p.taskId) q.taskId = String(p.taskId);
   if (p.providerId) q.providerId = String(p.providerId);
-  if (p.teamEntry) q.teamEntry = String(p.teamEntry);
   if (p.chatId) q.chatId = String(p.chatId);
   if (p.tab) q.tab = String(p.tab);
   if (p.newSession) q.newSession = '1';
   if (p.createRequirement === true) q.createRequirement = '1';
   if (p.approvalId) q.approvalId = String(p.approvalId);
-  if (p.console) q.console = '1';
   // Deliver a prefilled draft over IPC once the new workspace can receive it.
   if (panel === 'workspace' && ((p.newSession && typeof p.prefill === 'string' && p.prefill) ||
       (p.view === 'agents' && p.runnerId && p.agentKey && ['model', 'account', 'cli'].includes(p.mode)))) win._pendingDeskTarget = p;
@@ -820,8 +818,8 @@ app.on('window-all-closed', () => {
  */
 
 /*
- * Open or focus a native workspace or terminal window. Workspace pages use panel=workspace
- * and view; terminals use console or multi. taskId optionally selects a task.
+ * Open or focus a native window. Workspace pages use panel=workspace and view.
+ * Task consoles use panel=console and taskId.
  */
 ipcMain.on('open-desk-window', (event, payload) => {
   try {

@@ -750,7 +750,7 @@
       } finally {
         global.clearTimeout(timer);
       }
-      global.FirstChatReadiness?.checked();
+      global.FirstChatReadiness?.paint();
       render();
       notify();
       return;
@@ -794,7 +794,7 @@
         nativeModels = []; nativeCatalogAvailable = false; nativeDefaultAvailable = false; nativeRetryable = true;
         nativeReason = '本机 Codex 模型目录暂时无法读取，请刷新重试。';
       }
-      global.FirstChatReadiness?.checked();
+      global.FirstChatReadiness?.paint();
       nativeLoading = false;
       render();
       notify();

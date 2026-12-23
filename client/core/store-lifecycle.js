@@ -20,7 +20,9 @@
     catch (_) { return {}; }
   }
   const hasSkinChoice = config => 'theme' in config || 'character' in config || '_lastSkinId' in config;
-  const appearanceFields = ['theme', 'character', 'tube', '_lastSkinId', '_defaultLogoVersion', 'petVisible'];
+  const skinFields = ['theme', 'character', 'tube', '_lastSkinId', '_defaultLogoVersion'];
+  const appearanceFields = [...skinFields, 'petVisible'];
+  const personalConfigFields = [...skinFields, 'remind'];
   // Older settings identified the skin only by character and palette. Do not
   // let the current window's ID override that choice when merging a snapshot.
   function mergeCfg(target, incoming) {
@@ -268,7 +270,10 @@
         catch (_) { done(false); finish(); }
       },
       _applyConfigPatch(patch) {
-        if (!patch || typeof patch !== 'object') return;
+        if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return;
+        // Reject the entire administrative push from older Hubs. Personal config
+        // reads and conflict resolution still merge these preferences normally.
+        if (personalConfigFields.some(field => Object.hasOwn(patch, field))) return;
         this._mergeConfigPatch(patch);
         global.petSay?.('管理员更新了设置～');
       },

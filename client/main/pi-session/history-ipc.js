@@ -214,7 +214,7 @@ function install({ app, ipcMain, session, BrowserWindow, dialog, shell, cloudHis
       } : accountOnly ? {
         title: '删除聊天',
         message: '删除“' + String(runnerRow.title || '这条会话') + '”？',
-        detail: '该会话将从当前账号的会话列表中删除，其他设备也会同步；需求和成果文件不会删除。',
+        detail: '该会话将从当前账号的会话列表中删除。需求和成果文件会保留。',
         buttons: ['取消', '删除会话'],
       } : switched ? {
         title: '删除聊天',

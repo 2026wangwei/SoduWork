@@ -100,9 +100,9 @@ export default {
   "当前{0}主题，切换为{1}": "Current theme: {0}. Switch to {1}",
   "SoduWork 管理端是管理端": "SoduWork Admin is for administration",
   "你好，": "Hello,",
-  "。日常需求、收件箱认领和工作日报都在": ". Manage everyday issues, claim inbox items and view work reports in",
+  "。日常需求和收件箱认领都在": ". Manage everyday issues and claim inbox items in ",
   "桌面端「SoduWork」": "the SoduWork desktop app",
-  "里完成；": ".",
+  "里完成。": ".",
   "这里是负责人与管理员使用的管理控制台。如需管理权限，请联系管理员为你的角色开通。": "This console is for owners and administrators. Contact your administrator to request management permissions for your role.",
   "退出登录": "Sign out"
 }
@@ -208,9 +208,9 @@ export const ja = {
   "当前{0}主题，切换为{1}": "現在のテーマ: {0}。{1}に切り替え",
   "SoduWork 管理端是管理端": "SoduWork の管理画面",
   "你好，": "こんにちは、",
-  "。日常需求、收件箱认领和工作日报都在": "。日々の課題、受信箱の引き受け、日報は、",
+  "。日常需求和收件箱认领都在": "。日々の課題の管理と受信箱の項目の引き受けは、",
   "桌面端「SoduWork」": "デスクトップ版「SoduWork」",
-  "里完成；": "で行います。",
+  "里完成。": "で行います。",
   "这里是负责人与管理员使用的管理控制台。如需管理权限，请联系管理员为你的角色开通。": "この管理コンソールは担当責任者と管理者向けです。管理権限が必要な場合は、管理者にロールへの権限付与を依頼してください。",
   "退出登录": "ログアウト"
 }
@@ -316,9 +316,9 @@ export const ko = {
   "当前{0}主题，切换为{1}": "현재 테마: {0}. {1} 테마로 전환",
   "SoduWork 管理端是管理端": "SoduWork 관리 화면",
   "你好，": "안녕하세요, ",
-  "。日常需求、收件箱认领和工作日报都在": "님. 일상 이슈, 수신함 항목 수락 및 업무 일지는 ",
+  "。日常需求和收件箱认领都在": "님. 일상 이슈 관리와 수신함 항목 수락은 ",
   "桌面端「SoduWork」": "데스크톱용 SoduWork",
-  "里完成；": "에서 처리합니다. ",
+  "里完成。": "에서 처리합니다. ",
   "这里是负责人与管理员使用的管理控制台。如需管理权限，请联系管理员为你的角色开通。": "이 관리 콘솔은 책임자와 관리자를 위한 화면입니다. 관리 권한이 필요하면 관리자에게 역할 권한 부여를 요청하세요.",
   "退出登录": "로그아웃"
 }

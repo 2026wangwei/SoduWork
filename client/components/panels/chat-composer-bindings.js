@@ -748,8 +748,6 @@ function _bind(el) {
       if (_canStop()) { ctx._cancel(); return; }
       ctx._send();
     });
-    const mic = el.querySelector('#nchatMic');
-    if (mic) mic.addEventListener('click', _toggleChatMic);
     const draftControls = createDraftControls(ctx);
     // The access picker can be opened with a keyboard or pointer. Do not probe
     // installed agents just because the transcript or its footer is visible.
@@ -1274,27 +1272,7 @@ function _bind(el) {
     });
   }
 
-function _toggleChatMic() {
-    const button = document.getElementById('nchatMic');
-    const SR = global.SpeechRecognition || global.webkitSpeechRecognition;
-    if (!SR) { if (typeof petSay === 'function') petSay('这台机器上没有可用的语音识别'); return; }
-    if (ctx._speech) { try { ctx._speech.stop(); } catch (e) {} ctx._speech = null; if (button) button.classList.remove('on'); return; }
-    try {
-      const rec = new SR();
-      const input = document.getElementById('nchatInput');
-      const base = input ? input.value : '';
-      rec.lang = 'zh-CN'; rec.interimResults = true; rec.continuous = true;
-      rec.onresult = (event) => {
-        let text = ''; for (let i = 0; i < event.results.length; i += 1) text += event.results[i][0].transcript;
-        if (input) { input.value = base + text; input.dispatchEvent(new Event('input', { bubbles: true })); }
-      };
-      rec.onerror = () => { if (typeof petSay === 'function') petSay('语音识别没有连上，请改用键盘输入'); };
-      rec.onend = () => { ctx._speech = null; if (button) button.classList.remove('on'); };
-      ctx._speech = rec; rec.start(); if (button) button.classList.add('on');
-    } catch (error) { ctx._speech = null; if (button) button.classList.remove('on'); }
-  }
-
-  return { _bind, _bindWorkbenchReference, _mount, _loadChatSkills, _openPluginBuilder, _toggleChatMic };
+  return { _bind, _bindWorkbenchReference, _mount, _loadChatSkills, _openPluginBuilder };
   }
   global.ChatComposerBindings = { create, createDraftControls, refreshDeviceLabels, outputPreviewButton, _nextMessageWindowSize: nextMessageWindowSize };
 })(window);

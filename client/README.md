@@ -106,7 +106,7 @@ These prompts apply to recognized requests in ordinary desktop chat. Explicit pl
 
 While the first message in a new local chat is starting, you can queue one more plain-text message. Type it in the chat and press Enter. Editing it cancels the pending send. If startup fails or you leave the chat before it connects, the second message stays in the draft.
 
-Before your first message, the composer checks the selected runtime and chat model. Use the action beside a missing setting, then return to your draft. The Hub overview can open runtime and model settings in the installed desktop app. While the composer is open, it reports whether those selections are ready for the signed-in account.
+Before your first message, the desktop app checks the selected runtime and chat model. Use the action beside a missing setting, then return to your draft.
 
 The chat model picker retries a timed-out catalog read once and shows a reload action if loading fails or no models are available. A send timeout preserves your input; a later catalog response can update the picker but never sends the message automatically. Reload the list, select an available model, and send again.
 
@@ -169,13 +169,13 @@ In `client/`, run `node e2e/conversation-creation.cjs` to exercise a new databas
 | `index.html` | Transparent pet and shortcut overlay |
 | `core/` | State, synchronization, localization, and shared utilities |
 | `components/requirements/` | Requirement pool, requirement drawer, dispatch lifecycle, and shared fields |
-| Other `components/` directories | Conversations, AI team, and business views; runtime selectors also live under `panels/` |
+| Other `components/` directories | Conversations, the shared inbox and business views. Runtime selectors also live under `panels/` |
 | `theme/`, `assets/`, `vendor/` | Themes, assets, and licensed renderer dependencies |
 | `tests/`, `e2e/` | Unit/contract checks and Electron validation; excluded from product packaging |
 | `scripts/`, `build/` | Runtime preparation and native packaging |
 | `runner/`, `dist/`, `.runtime/` | Generated Runner, release packages, and runtime resources |
 
-Conversations and task execution share the same session path: `panels-chat` → `conversationSession` → main-process IPC → `agent-runtime` → Pi or Runner. AI team assignments open the corresponding conversation. Requirement drawers expand task traces; legacy detail links resolve the same requirement rather than creating duplicate records.
+Conversations and task execution both use `panels-chat` → `conversationSession` → main-process IPC → `agent-runtime` → Pi or Runner. The inbox supports claiming and assigning requirements. The requirement drawer shows task progress, and legacy detail links open the same requirement.
 
 The desktop history catalog uses three modules in `main/conversation/`. `history-scope.cjs` handles viewer changes and pagination. `history-catalog-policy.cjs` lists the trusted metadata readers and checks visibility. `history-catalog-index.cjs` merges changes in memory and rechecks account-specific entries when the viewer changes. Rebuilding this index leaves stored conversations intact.
 

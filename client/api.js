@@ -1514,12 +1514,6 @@
     connectHub: connectHub,
     normalizeHub: normalizeHub,
     taskStorageKey: taskStorageKey,
-    async reportFirstChatReadiness(scope, runtimeReady, modelReady) {
-      if (!hasValidDeviceSession() || !_clientUser || scope !== taskStorageKey('ops')) return false;
-      await jfetch('/first-chat-readiness', { method: 'PUT', taskScope: scope, sessionRead: true,
-        body: JSON.stringify({ runtimeReady, modelReady }) });
-      return true;
-    },
     adoptVerifiedTaskOperations: adoptVerifiedTaskOperations,
 
     /*
@@ -1595,18 +1589,7 @@
       catch (e) { markFromError(e); return lsCfg(); }
     },
 
-    /*
-     * Fetch the device department's team overview. Return null on failure so team.js can
-     * display its offline fallback.
-     */
-    async getTeam() {
-      try { var t = await jfetch('/team'); mark(true); return t; }
-      catch (e) { markFromError(e); return null; }
-    },
-    /*
-     * Probe assigned, canManage, orgName, and meName to control team navigation. On failure,
-     * return null and hide the entry until the next probe.
-     */
+    /* Resolve the bound user, permissions and inbox count for this device. */
     async getTeamCapability() {
       var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       if (_teamCapabilityFlight && _teamCapabilityFlight.scope === scope && _teamCapabilityFlight.epoch === epoch) return _teamCapabilityFlight.promise;
@@ -1622,46 +1605,6 @@
       try { return await flight.promise; }
       finally { if (_teamCapabilityFlight === flight) _teamCapabilityFlight = null; }
     },
-    /* Return the team board's canManage, tasks, and members; return null on failure. */
-    async getTeamTasks() {
-      try { var t = await jfetch('/team/tasks'); mark(true); return t; }
-      catch (e) { markFromError(e); return null; }
-    },
-    /* Let a team manager update a member's task status, including acceptance; propagate backend rejection details. */
-    async setTeamTaskStatus(tid, status) {
-      var res = await hubFetch(apiUrl('/team/tasks/' + encodeURIComponent(tid) + '/status'),
-        { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ status: status }) });
-      var txt = await res.text();
-      var data = parseJSON(txt);
-      if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw new Error((data && data.detail) || ('HTTP ' + res.status)); }
-      mark(true); return data;
-    },
-    /* Reassign a task to another team member's SoduWork; propagate backend rejection details. */
-    async reassignTeamTask(tid, assigneeUserId) {
-      var res = await hubFetch(apiUrl('/team/tasks/' + encodeURIComponent(tid) + '/reassign'),
-        { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ assigneeUserId: assigneeUserId }), signal: _abortSignal(DEFAULT_TIMEOUT) });
-      var txt = await res.text();
-      var data = parseJSON(txt);
-      if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw new Error((data && data.detail) || ('HTTP ' + res.status)); }
-      mark(true); return data;
-    },
-    /* Send a manager's reminder from the desktop pet; the recipient sees a bubble and attention animation. */
-    async nudgeTeamTask(tid, note) {
-      var res = await hubFetch(apiUrl('/team/tasks/' + encodeURIComponent(tid) + '/nudge'),
-        { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ note: note || '' }), signal: _abortSignal(DEFAULT_TIMEOUT) });
-      var txt = await res.text(); var data = parseJSON(txt);
-      if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw new Error((data && data.detail) || ('HTTP ' + res.status)); }
-      mark(true); return data;
-    },
-    /* Assign tasks using title, assigneeUserIds/assigneeUserId, priority, due, tags, and note; propagate backend error details. */
-    async createTeamTask(body) {
-      var res = await hubFetch(apiUrl('/team/tasks'),
-        { method: 'POST', headers: authHeaders(true), body: JSON.stringify(body || {}), signal: _abortSignal(DEFAULT_TIMEOUT) });
-      var txt = await res.text();
-      if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw httpError(res, txt); }
-      mark(true); return parseJSON(txt);
-    },
-
     /* Atomic coworker assignment: create on the recipient device, never create locally then hand off. */
     async createAssignedTask(body) {
       var result, requestScope = taskStorageKey('ops');
@@ -1691,25 +1634,6 @@
       if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== 'string' || !row.id.trim() ||
           typeof row.name !== 'string')) throw new Error('项目列表响应不完整，请重试');
       return rows;
-    },
-
-    /* Personal and team daily/weekly reports, with client reading and confirmation. */
-    async getWorkReports(period, anchor, scope, orgId) {
-      var q = new URLSearchParams({
-        period: period || 'daily', anchor: anchor || '', scope: scope || 'mine'
-      });
-      if (orgId) q.set('orgId', orgId);
-      return await jfetch('/reports?' + q.toString());
-    },
-    async generateWorkReports(body) {
-      return await jfetch('/reports/generate', {
-        method: 'POST', body: JSON.stringify(body || {})
-      });
-    },
-    async confirmTeamReport(reportId, note) {
-      return await jfetch('/reports/team/' + encodeURIComponent(reportId) + '/confirm', {
-        method: 'POST', body: JSON.stringify({ note: note || '' })
-      });
     },
 
     /* Task collaboration: comments and mentions. */
@@ -1770,8 +1694,28 @@
     /* Team inbox: enqueue, claim, and return tasks. */
     /* Return unclaimed inbox items with assignment and organization metadata; return null on failure. */
     async getTeamInbox() {
-      try { var r = await jfetch('/team/inbox'); mark(true); return r; }
+      const scope = taskStorageKey('ops'), epoch = _registrationEpoch;
+      const current = () => scope === taskStorageKey('ops') && epoch === _registrationEpoch;
+      let inbox;
+      try { inbox = await jfetch('/team/inbox', { taskScope: scope }); mark(true); }
       catch (e) { markFromError(e); return null; }
+      if (!current()) return null;
+      // Older Hubs omit members. An explicit empty list is an authoritative scope decision.
+      if (!inbox || Object.hasOwn(inbox, 'members') || inbox.ok === false ||
+          !Array.isArray(inbox.items) || !inbox.items.some(item => item?.id && !item.repositoryIssue)) return inbox;
+      let members = [];
+      try {
+        const capability = await SoduWorkAPI.getTeamCapability();
+        if (!current()) return null;
+        if (capability?.canManage === true && capability.ok !== false) {
+          const roster = await jfetch('/team/tasks', { taskScope: scope });
+          if (roster?.canManage === true && roster.ok !== false && Array.isArray(roster.members)) {
+            members = roster.members.filter(m => m?.hasBox === true && typeof m.userId === 'string' && m.userId)
+              .map(m => ({ userId: m.userId, name: m.name, hasBox: true }));
+          }
+        }
+      } catch (_) { /* Roster failures must leave inbox items claimable. */ }
+      return current() ? { ...inbox, members } : null;
     },
     /* Claim a task for this SoduWork instance; HTTP 409 means another member already claimed it. */
     async claimInboxTask(tid) {
@@ -1813,9 +1757,11 @@
     },
     /* Let a manager assign an inbox task directly; 403 means unauthorized and 409 means already claimed. */
     async assignInboxTask(tid, userId) {
+      var scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var res = await hubFetch(apiUrl('/team/inbox/' + encodeURIComponent(tid) + '/assign'),
         { method: 'POST', headers: authHeaders(true), body: JSON.stringify({ userId: userId }), signal: _abortSignal(DEFAULT_TIMEOUT) });
       var txt = await res.text();
+      if (epoch !== _registrationEpoch || scope !== taskStorageKey('ops')) throw staleTaskScope();
       var data = parseJSON(txt);
       if (!res.ok) { markFromError(new Error('HTTP ' + res.status)); throw new Error((data && data.detail) || ('HTTP ' + res.status)); }
       mark(true); return acceptTaskResult(data, 'self');
@@ -3174,38 +3120,6 @@
         var r = await jfetch('/tasks/' + encodeURIComponent(tid) + '/ai-raw');
         mark(true); return r || { ok: false, text: '' };
       } catch (e) { markFromError(e); return { ok: false, text: '', error: '拿不到（后台没连上）' }; }
-    },
-
-    /*
-     * Fetch the agent workbench overview from local tables in one request; load live events
-     * and outputs only when opening a station.
-     */
-    async aiDesks() {
-      try {
-        var r = await jfetch('/ai-desks');
-        mark(true); return r || { desks: [] };
-      } catch (e) { markFromError(e); return { desks: [], offline: true, reason: '后台没连上' }; }
-    },
-    async aiDeskCleanupAbnormal() {
-      var r = await jfetch('/ai-desks/cleanup-abnormal', { method: 'POST', body: '{}' });
-      mark(true); return r || { ok: true, cleaned: [], skipped: [] };
-    },
-
-    /*
-     * Paginate agent task history. scope selects done (default), live, or all.
-     */
-    async aiAgentTasks(agent, opts) {
-      opts = opts || {};
-      var q = '?agent=' + encodeURIComponent(agent || '') +
-        '&scope=' + (opts.scope || 'done') +
-        '&offset=' + (opts.offset || 0) + '&limit=' + (opts.limit || 20);
-      try {
-        var r = await jfetch('/ai-agent-tasks' + q);
-        mark(true); return r || { items: [], total: 0, hasMore: false };
-      } catch (e) {
-        markFromError(e);
-        return { items: [], total: 0, hasMore: false, offline: true };
-      }
     },
 
     /*
