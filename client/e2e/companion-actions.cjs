@@ -19,7 +19,7 @@ const read = file => fs.readFileSync(path.join(client, file), 'utf8');
 const index = read('index.html');
 const settings = read('components/settings/settings.js');
 const scripts = [...index.matchAll(/<script src="([^"]+)"><\/script>/g)]
-  .filter(([, file]) => /^(components\/(pet|companion-3d)\/|core\/(electron|win-bridge|requirements|skin-registry)\.js|components\/(panels\/panels-misc|skin-manager\/skin-art)\.js)/.test(file))
+  .filter(([, file]) => /^(components\/(pet|companion-3d)\/|core\/(electron|win-bridge|requirements|skin-registry)\.js|components\/(panels\/panels-misc|skin-manager\/skin-(?:art|model))\.js)/.test(file))
   .map(([tag]) => tag).join('\n');
 app.setPath('userData', path.join(root, 'profile'));
 const html = path.join(root, 'index.html');
@@ -35,7 +35,7 @@ fs.writeFileSync(html, `<!doctype html><html lang="zh-CN"><head><meta charset="u
     const tasks = [{id:'req-2',status:'doing',requirementStage:'reviewing',canReview:true}];
     const notices = [{id:'latest',taskId:'req-2'}, {id:'review:shown',taskId:'req-1'}];
     let refreshes = 0;
-    const Store = { refreshTasks: async () => { refreshes++; } };
+    const Store = { _cfg: cfg, refreshTasks: async () => { refreshes++; } };
     const noticeUnread = () => notices.length;
     const saveCfg = (...fields) => saved.push(fields);
     let priority = [], notify;
@@ -84,6 +84,30 @@ async function run() {
     await pause(1300);
     assert.deepEqual(await js('errors'), []);
     await capture('badges');
+    // Separate renderers share storage. Deliberately omit the usual IPC notification.
+    const settingsPage = path.join(root, 'settings.html');
+    fs.writeFileSync(settingsPage, `<!doctype html><base href="${pathToFileURL(client + path.sep).href}">
+      <script>const cfg = {}; function saveCfg() { localStorage.setItem('soduwork_work_cfg_v5', JSON.stringify(cfg)); }</script>
+      <script src="components/pet/companion-registry.js"></script>
+      <script src="components/skin-manager/skin-model.js"></script>`);
+    const picker = new BrowserWindow({ show: false, webPreferences: { sandbox: true, offscreen: true } });
+    try {
+      await picker.loadFile(settingsPage);
+      for (const id of ['box-biz', 'office-hamster']) {
+        assert.equal(await picker.webContents.executeJavaScript(`applyPetStyle(${JSON.stringify(id)})`), true);
+        const mounted = () => js("cfg.petVisible && pet.dataset.companionId === cfg.petStyleId && " +
+          "(CompanionHost.activeId || pet.dataset.companionId) === " + JSON.stringify(id));
+        for (let attempt = 0; attempt < 80 && !await mounted(); attempt++) await pause(25);
+        assert.ok(await mounted(), 'The active overlay must follow ' + id + ' without reopening');
+        const dynamic = id === 'office-hamster';
+        assert.equal(await js("pet.classList.contains('companion-active')"), dynamic);
+        assert.equal(await js('CompanionHost.activeId'), dynamic ? id : null);
+        // Let Chromium present the new companion before capturing the offscreen frame.
+        await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+        await capture('live-' + id);
+      }
+      assert.deepEqual(await js('saved'), []);
+    } finally { picker.destroy(); }
     await click('#petActionBadge');
     assert.deepEqual(await js('routes.splice(0)'), [{ panel:'workspace', view:'history', requirementId:'req-1',
       focusApproval:true, reviewRequestId:'shown', reviewArtifactId:'v1' }]);
