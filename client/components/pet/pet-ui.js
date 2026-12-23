@@ -619,13 +619,15 @@ function _onPetActionClick(e) {
   _pressedPetAction = null;
   if (e.currentTarget.hidden || e.detail > 1 || petPointerId !== null || dragging) return;
   const target = globalThis.CompanionActivity?.action(bubbleEventId);
-  // If the item disappeared during the press, never send the user to its successor.
-  if (!target || (e.detail && (pressed?.kind !== target.kind || pressed.id !== target.id))) return;
+  // A new delivery can replace the pending review without changing the task ID.
+  if (!target || (e.detail && (pressed?.kind !== target.kind || pressed.id !== target.id ||
+      pressed.reviewRequestId !== target.reviewRequestId || pressed.reviewArtifactId !== target.reviewArtifactId))) return;
   globalThis.CompanionHost?.resetClicks?.();
-  if (target.kind === 'chat') globalThis.openPiChatEntry?.(target.id);
-  else if (!globalThis.WinSync?.routeToWorkWindow('history', { requirementId: target.id, focusApproval: true })) {
-    globalThis.openDetailEntry?.(target.id);
-  }
+  if (target.kind === 'chat') return void globalThis.openPiChatEntry?.(target.id);
+  const route = { requirementId: target.id, focusApproval: true };
+  if (target.reviewRequestId) route.reviewRequestId = target.reviewRequestId;
+  if (target.reviewArtifactId) route.reviewArtifactId = target.reviewArtifactId;
+  if (!globalThis.WinSync?.routeToWorkWindow('history', route)) globalThis.openDetailEntry?.(target.id);
 }
 
 /* Update pet state. */

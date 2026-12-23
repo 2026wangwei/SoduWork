@@ -26,9 +26,14 @@
   var v=(requestedView&&T[requestedView]) ? requestedView : '';
   if(p==='workspace'&&!v)v='create';
   if(p==='workspace')document.documentElement.setAttribute('data-workspace-view',v||'create');
+  // A companion click is a one-time destination. Sign-out also reloads this URL.
+  if(q.get('focusApproval')==='1' && window.performance?.getEntriesByType?.('navigation')?.[0]?.type==='reload'){
+    for(const key of ['requirementId','focusApproval','reviewRequestId','reviewArtifactId'])q.delete(key);
+  }
   /* Read initial arguments from the URL because desk-open IPC may precede listener registration. */
   window.__deskArgs={panel:p,view:v,taskId:q.get('taskId')||'',providerId:q.get('providerId')||'',teamEntry:q.get('teamEntry')||'',
                      requirementId:q.get('requirementId')||'',focusApproval:q.get('focusApproval')==='1',
+                     reviewRequestId:q.get('reviewRequestId')||'',reviewArtifactId:q.get('reviewArtifactId')||'',
                      chatId:q.get('chatId')||'',workspaceRestore:q.get('workspaceRestore')||'',tab:q.get('tab')||'',newSession:q.get('newSession')==='1',
                      approvalId:q.get('approvalId')||'',approvalView:q.get('approvalView')||'',console:q.get('console')==='1',
                      createRequirement:q.get('createRequirement')==='1'};

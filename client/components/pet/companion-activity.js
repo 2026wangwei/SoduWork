@@ -26,12 +26,18 @@
     }
   }
 
+  function isReview(task) {
+    return task.canReview === true || task.requirementStage === 'reviewing' || task.status === 'reviewing';
+  }
+
   function taskPhase(task) {
     if (task.archivedAt || task.requirementStage === 'closed' || phase(task.status) === 'stopped') return 'stopped';
-    if (task.requirementStage === 'delivered' || task.issueDeliveryCompleted || (task.status === 'done' && task.reviewedAt)) return 'complete';
-    if (task.canReview === true || task.requirementStage === 'reviewing' || task.status === 'reviewing') {
-      return task.canReview === false ? 'ready' : 'waiting';
+    if (task.issueDeliveryCompleted || (task.status === 'done' && task.reviewedAt)) return 'complete';
+    // Hub reports delivered before the creator accepts a direct review.
+    if (task.requirementStage === 'delivered') {
+      return task.status === 'done' && task.canReview === true ? 'waiting' : 'complete';
     }
+    if (isReview(task)) return task.canReview === false ? 'ready' : 'waiting';
     if (task.status === 'done') return 'complete';
     if (task.status === 'paused') return 'ready';
     // A completed turn may leave a requirement open. Its receipt takes
@@ -62,21 +68,26 @@
       // Recheck the record on click in case it changed before the next render.
       const state = taskPhase(task);
       if (state === 'stopped' || state === 'complete' || state === 'failed') continue;
-      const review = task.canReview === true || task.requirementStage === 'reviewing' || task.status === 'reviewing';
+      const review = isReview(task);
+      const target = { kind: review ? 'review' : 'task', id };
       if (review) {
         if (task.canReview === false || task.reviewedAt) continue;
         if (task.canReview !== true && !host.Requirements?.canReview?.(task) &&
             !(task.status === 'done' && task.createdBy && task.createdBy === host.__teamCap?.meId)) continue;
+        for (const key of ['reviewRequestId', 'reviewArtifactId']) {
+          if (typeof task[key] === 'string' && task[key]) target[key] = task[key];
+        }
+        // Use the drawer's synthetic ID so a direct review cannot turn into a formal one in transit.
+        if (!target.reviewRequestId && task.requirementStage === 'delivered') target.reviewRequestId = 'direct:' + id;
       } else if (reviewNotice || task.canViewExecution === false ||
           (!waiting.has(id) && (state !== 'waiting' || running.has(id)))) continue;
-      const target = { kind: review ? 'review' : 'task', id };
       // A review invitation may precede its task snapshot or refer to a previous version.
-      if (reviewNotice && task.reviewRequestId) {
-        if ('review:' + task.reviewRequestId === eventId) return target;
+      if (reviewNotice && target.reviewRequestId) {
+        if ('review:' + target.reviewRequestId === eventId) return target;
         continue;
       }
       pending.set(id, target);
-      const time = Date.parse(task.updatedAt || task.createdAt) || 0;
+      const time = new Date(task.updatedAt || task.createdAt || task.created || 0).getTime() || 0;
       if (time > latestAt) { latestAt = time; latest = target; }
     }
     if (pending.size > 1 || (reviewNotice && pending.size)) {

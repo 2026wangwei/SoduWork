@@ -197,7 +197,7 @@ test('a review target follows the visible notice and then the latest pending not
   h.tasks([a, { ...b, canReview: false }]);
   assert.equal(h.action('new').id, 'A');
   for (const closed of [{ reviewedAt: 'now' }, { archivedAt: 'now' }, { requirementStage: 'closed' },
-    { requirementStage: 'delivered' }, { issueDeliveryCompleted: true }, { origin: 'conversation-handoff' }]) {
+    { requirementStage: 'delivered', canReview: false }, { issueDeliveryCompleted: true }, { origin: 'conversation-handoff' }]) {
     h.tasks([{ ...a, ...closed }]);
     assert.equal(h.action(), null);
   }
@@ -210,6 +210,32 @@ test('a review target follows the visible notice and then the latest pending not
   assert.equal(h.action(), null);
 });
 
+test('a delivered task stays actionable for direct review until the creator accepts it', () => {
+  const task = { id: 'D', status: 'done', requirementStage: 'delivered', canReview: true, reviewedAt: null };
+  const h = overlay([task]);
+  h.ctx.Requirements = require('../core/requirements.js');
+  assert.equal(h.ctx.Requirements.stage(task), 'reviewing');
+  assert.equal(h.state(), 'waiting');
+  assert.deepEqual(h.action(), { kind: 'review', id: 'D', reviewRequestId: 'direct:D' });
+  assert.equal(h.action('review:previous'), null);
+  for (const closed of [{ reviewedAt: 1700000000000 }, { issueDeliveryCompleted: true },
+    { archivedAt: 1700000000000 }, { canReview: false }, { canReview: undefined }]) {
+    h.tasks([{ ...task, ...closed }]);
+    assert.equal(h.action(), null);
+  }
+});
+
+test('without a matching notice the latest pending task wins for Hub timestamps and legacy dates', () => {
+  const first = { id: 'first', status: 'doing', canReview: true, updatedAt: 1700000000000 };
+  const h = overlay();
+  h.ctx.Requirements = require('../core/requirements.js');
+  for (const time of [{ updatedAt: 1800000000000 }, { created: 1800000000000 },
+    { createdAt: new Date(1800000000000).toISOString() }]) {
+    h.tasks([first, { id: 'second', status: 'done', canReview: true, ...time }]);
+    assert.equal(h.action().id, 'second');
+  }
+});
+
 test('a review invitation never opens another task or a superseded review while snapshots catch up', () => {
   const first = { id: 'first', status: 'done', canReview: true };
   const second = { id: 'second', status: 'doing', requirementStage: 'reviewing', canReview: true };
@@ -219,9 +245,9 @@ test('a review invitation never opens another task or a superseded review while 
   assert.equal(h.action('review:r2'), null);
   h.tasks([first, second]);
   assert.deepEqual(h.action('review:r2'), { kind: 'review', id: 'second' });
-  h.tasks([first, { ...second, reviewRequestId: 'r3' }]);
+  h.tasks([first, { ...second, reviewRequestId: 'r3', reviewArtifactId: 'a3' }]);
   assert.equal(h.action('review:r2'), null);
-  assert.deepEqual(h.action('review:r3'), { kind: 'review', id: 'second' });
+  assert.deepEqual(h.action('review:r3'), { kind: 'review', id: 'second', reviewRequestId: 'r3', reviewArtifactId: 'a3' });
   h.tasks([first]);
   assert.equal(h.action().id, 'first');
 });

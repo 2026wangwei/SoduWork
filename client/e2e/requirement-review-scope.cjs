@@ -106,8 +106,8 @@ app.whenReady().then(async()=>{
     assert.deepEqual(await ids(),personal);
     await js("fixtureIdentity='fixture:reviewer:tasks';tasks=[{...tasks.find(row=>row.id==='submitted-manual'),myRoles:['creator'],canReview:true}];fixtureApprovals=[];dispatchEvent(new Event('soduwork-data-scope-changed'))");
     assert.deepEqual(await ids(),['submitted-manual']);
-    await js(`Object.assign(tasks[0],{myRoles:[],readOnly:true,canViewExecution:false});
-      fixtureApprovals=[{id:'assigned-gate',taskId:tasks[0].id,action:'review',status:'pending'}];
+    await js(`Object.assign(tasks[0],{myRoles:[],readOnly:true,canViewExecution:false,reviewRequestId:'assigned-gate',reviewArtifactId:'v1'});
+      fixtureApprovals=[{id:'assigned-gate',taskId:tasks[0].id,action:'review',status:'pending',artifactVersionId:'v1'}];
       RequirementsBoard.render(true);RequirementsBoard.move(tasks[0].id,'delivered')`);
     assert.equal(await js("document.querySelector('[data-rq-approval-card] [data-tfd-approval-id]')?.dataset.tfdApprovalId"),'assigned-gate');
     assert.equal(await js("document.querySelector('[data-rq-execution]')"),null);
@@ -127,6 +127,19 @@ app.whenReady().then(async()=>{
     const review = await reviewPosition();
     assert.ok(review.visible && review.scroll>0 && !review.focused,JSON.stringify(review));
     report.checks.push('The companion reveals the assigned review in a long requirement without focusing an action');
+    // A task update can replace the card while the first permission read is in flight.
+    await js(`const readApproval = SoduWorkAPI.approvalDetail, pendingReads = [];
+      SoduWorkAPI.approvalDetail = id => new Promise(resolve => pendingReads.push(() => resolve(readApproval(id))));
+      RequirementsDetail.open(tasks[0].id,{focusApproval:true,reviewRequestId:'assigned-gate',reviewArtifactId:'v1'})`);
+    await until("pendingReads.length===1",'initial review read');
+    await js("RequirementsDetail.refresh(tasks[0].id)");
+    await until("pendingReads.length===2",'replacement review read');
+    assert.equal((await reviewPosition()).scroll,0);
+    await js("pendingReads.splice(0).forEach(resolve=>resolve()); SoduWorkAPI.approvalDetail=readApproval; void 0");
+    await until("document.querySelector('[data-tfd-approval-id]')?.dataset.approvalAccess==='allowed'",'verified replacement');
+    const refreshed = await reviewPosition();
+    assert.ok(refreshed.visible && refreshed.scroll>0 && !refreshed.focused,JSON.stringify(refreshed));
+    report.checks.push('A refresh during verification reveals the replacement card for the same delivery');
     assert.deepEqual(await js("fixtureCalls.filter(row=>['patch','review','assign'].includes(row[0]))"),[]);
     assert.deepEqual(await js('fixtureErrors'),[]);
     report.checks.push('Returned rework becomes an executor action again; an account switch shows only the new reviewer projection even before the approval inbox refreshes');

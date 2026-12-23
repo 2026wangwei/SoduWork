@@ -80,12 +80,13 @@ async function run() {
     await wc.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled:true });
     await js("applyPetVisible(); updatePet(); showPetNotice('需求已交付，请验收。', 15000, 'review:shown')");
     assert.ok(await js('petActionBadge.hidden && refreshes === 1'));
-    await js("tasks.push({id:'req-1',status:'done',canReview:true,canViewExecution:false,reviewRequestId:'shown'}); updatePet()");
+    await js("tasks.push({id:'req-1',status:'done',canReview:true,canViewExecution:false,reviewRequestId:'shown',reviewArtifactId:'v1'}); updatePet()");
     await pause(1300);
     assert.deepEqual(await js('errors'), []);
     await capture('badges');
     await click('#petActionBadge');
-    assert.deepEqual(await js('routes.splice(0)'), [{ panel:'workspace', view:'history', requirementId:'req-1', focusApproval:true }]);
+    assert.deepEqual(await js('routes.splice(0)'), [{ panel:'workspace', view:'history', requirementId:'req-1',
+      focusApproval:true, reviewRequestId:'shown', reviewArtifactId:'v1' }]);
     await click('#petUnreadBadge');
     assert.deepEqual(await js('routes.splice(0)'), [{ panel:'workspace', view:'notices' }]);
     await click('#pet', 'right');
@@ -103,6 +104,10 @@ async function run() {
     assert.equal(await js("document.activeElement.matches(':focus-visible')"), true);
     await click('[data-companion-action=settings]');
     assert.deepEqual(await js('routes.splice(0)'), [{ panel:'workspace', view:'companions' }]);
+    await js("hidePetBubble(); tasks.splice(0,tasks.length,{id:'req-3',status:'done',requirementStage:'delivered',canReview:true,reviewedAt:null}); updatePet()");
+    await click('#petActionBadge');
+    assert.deepEqual(await js('routes.splice(0)'), [{ panel:'workspace', view:'history', requirementId:'req-3',
+      focusApproval:true, reviewRequestId:'direct:req-3' }]);
     await js("tasks.length=0; notices.length=0; hidePetBubble(); updateNoticeBadge(); updatePet()");
     assert.ok(await js('petActionBadge.hidden && petUnreadBadge.hidden'));
     await js("notify({key:'local:runtime',state:'waiting',chatId:'chat-123'})");

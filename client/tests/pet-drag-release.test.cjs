@@ -180,6 +180,24 @@ test('the question mark opens the pressed decision, never a replacement, a notic
   assert.deepEqual(opened, [['history', 'A', true], ['chat', 'chat-A']]);
 });
 
+test('the question mark cancels a replaced review on the same task and forwards a stable review identity', () => {
+  const f = fixture(), opened = [];
+  let action = { kind: 'review', id: 'A', reviewRequestId: 'r1', reviewArtifactId: 'a1' };
+  f.sandbox.CompanionActivity = { action: () => ({ ...action }) };
+  f.sandbox.WinSync = { routeToWorkWindow: (panel, extra) => {
+    opened.push([panel, { ...extra }]); return true;
+  } };
+  const target = { hidden: false, closest: s => s.includes('#petActionBadge') };
+  for (const update of [{ reviewRequestId: 'r2' }, { reviewArtifactId: 'a2' }, {}]) {
+    f.sandbox._onPetPointerDown(f.event(10, 10, { target }));
+    action = { ...action, ...update };
+    f.sandbox._onPetActionClick({ currentTarget: target, detail: 1, stopPropagation() {} });
+  }
+  assert.deepEqual(opened, [['history', {
+    requirementId: 'A', focusApproval: true, reviewRequestId: 'r2', reviewArtifactId: 'a2',
+  }]]);
+});
+
 test('drag updates immediately and uses the release point even without a final move', () => {
   const f = fixture();
   const steps = [];

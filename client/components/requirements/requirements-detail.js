@@ -9,6 +9,7 @@
   let pendingConfirmation = null, evidenceReturnFocus = null, evidenceRequest = 0, editBaseline = null, saving = false;
   let refreshRequest = 0, refreshFlight = null, editVersion = null, mountedTrace = null, refreshPending = false;
   let approvalState = '';
+  let pendingReveal = null;
   let summaryExport = null;
   let projectPicker = null;
   let conflictReload = null;
@@ -22,7 +23,7 @@
   }
   function approvalSignature() {
     const context = global.RequirementsBoard?.context?.(), item = task && R.approval(task, context);
-    return JSON.stringify([task?.id, item?.id, item?.status, item?.myDecision, task && R.waitingOn(task, context)]);
+    return JSON.stringify([task?.id, item?.id, item?.artifactVersionId, item?.status, item?.myDecision, task && R.waitingOn(task, context)]);
   }
   function reviewOnly() {
     return task?.canViewExecution === false && task?.canReview === true;
@@ -180,7 +181,7 @@
     if (task) global.TaskPluginInput?.suspend?.(task.id);
     const journey = root?.querySelector('[data-rq-trace]');
     if (journey) global.TaskExecutionJourney?.unmount(journey);
-    mountedTrace = null; refreshPending = false; refreshFlight = null;
+    mountedTrace = null; refreshPending = false; refreshFlight = null; pendingReveal = null;
     seq++; downloadStates.clear(); task = null; busy = false; saving = false; editing = false; editBaseline = null; editVersion = null; files = []; pendingUploads = [];
     if (root) { root.remove(); root = null; }
     const origin = returnFocus?.isConnected ? returnFocus : [...document.querySelectorAll('[data-rq-open]')]
@@ -478,7 +479,10 @@
       if (request !== seq || !root) return;
       if (!value?.id) throw new Error('需求已移除或当前账号无权访问');
       acceptTaskReply(value, taskRead);
-      render({initial:true, focusApproval: options.focusApproval === true && !approvalError});
+      if (options.focusApproval === true && !approvalError) {
+        pendingReveal = { taskId: id, requestId: options.reviewRequestId, artifactId: options.reviewArtifactId };
+      }
+      render({initial:true});
       if (options.reviewSubmission && R.canSubmitReview(task)) {
         const more = root.querySelector('.rq-detail-more');
         more.open = true;
@@ -499,7 +503,7 @@
       else {
         root.querySelector('.rq-detail-content').innerHTML = '<p class="rq-detail-error" role="alert">' +
           esc(errorText(error)) + '</p><button type="button" id="rqLoadRetry">重新加载</button>';
-        root.querySelector('#rqLoadRetry').onclick = () => open(id, {focusApproval: options.focusApproval});
+        root.querySelector('#rqLoadRetry').onclick = () => open(id, options.focusApproval ? options : {});
       }
     } finally {
       if (request === seq) { loadController = null; loadTiming = null; }
@@ -632,7 +636,7 @@
     const reset = picker.querySelector('[data-rq-reset-reviewer]');
     if (reset) reset.onclick = () => void setRecipient(null);
   }
-  function render({initial = false, focusApproval = false} = {}) {
+  function render({initial = false} = {}) {
     conflictReload = null;
     global.ForwardSelect?.destroy(root);
     if (task.canViewExecution === false) {
@@ -757,7 +761,7 @@
       '</div><div id="rqAttachments" role="status">正在加载材料…</div><p data-rq-upload-status role="status"' + (pendingUploads.length ? '' : ' hidden') + '>' +
       (pendingUploads.length ? pendingUploads.length + ' 个材料未上传，可直接重试。' : '') + '</p>' +
       '<button type="button" data-rq-retry-files' + (pendingUploads.length ? '' : ' hidden') + '>重试上传</button></section>'));
-    bindApprovalCard(approvalItem, ctx, focusApproval);
+    bindApprovalCard(approvalItem, ctx);
     const instructionsRequest = seq, instructionsTaskId = task.id;
     global.RequirementDispatchInstructions?.mount(root, task,
       () => instructionsRequest === seq && task?.id === instructionsTaskId && task.canViewExecution !== false, instructionsOpen);
@@ -778,19 +782,38 @@
       if (journey) mountEvidence(journey);
     }
   }
+  // Keep the request on the drawer while a task refresh replaces its card.
+  // A new token for each render also disarms callbacks from the previous card.
+  function revealTarget(item) {
+    const target = pendingReveal;
+    if (!target || target.taskId !== task.id || task.archivedAt || task.requirementStage === 'closed' ||
+        task.reviewedAt || task.issueDeliveryCompleted ||
+        item?.myDecision || (item?.status && item.status !== 'pending')) return null;
+    const requestId = String(item ? item.id || item.requestId || '' : task.reviewRequestId || 'direct:' + task.id);
+    const artifactId = item?.artifactVersionId || item?.artifact?.id || task.reviewArtifactId;
+    if (!requestId || (target.requestId && target.requestId !== requestId) ||
+        (task.reviewRequestId && task.reviewRequestId !== requestId) ||
+        (target.artifactId && target.artifactId !== artifactId) ||
+        (task.reviewArtifactId && task.reviewArtifactId !== artifactId)) return null;
+    return { taskId: task.id, requestId, artifactId };
+  }
   /*
    * Hub cards load authoritative details and submit through decideApproval. Creator-direct
    * cards share the presentation but use directApi for reviewTask and rejectArtifact.
    */
-  function bindApprovalCard(item, ctx, focusApproval) {
+  function bindApprovalCard(item, ctx) {
     const slot = root?.querySelector('[data-rq-approval-card]');
+    // The task projection can identify the assigned review before its inbox item arrives.
+    const awaitingInbox = !item && task.canReview === true && task.requirementStage === 'reviewing' && task.reviewRequestId;
+    pendingReveal = slot || awaitingInbox ? revealTarget(item) : null;
     if (!slot || !global.TaskTraceApproval) return;
     const request = seq;
+    const target = pendingReveal;
     const reveal = () => {
-      if (!focusApproval || request !== seq || !slot.isConnected) return;
+      if (!target || pendingReveal !== target || !slot.isConnected) return;
       const card = slot.querySelector('[data-tfd-approval-id]');
       if (!card || card.hidden) return;
-      focusApproval = false;
+      pendingReveal = null;
       slot.scrollIntoView({ block: 'start' });
     };
     const bindState = (approvals, extra) => {
@@ -800,21 +823,27 @@
         opts: { taskId: task.id, taskTitle: R.content(task).title || task.title || '',
           // The approval component unhides the card just after this permission callback.
           // Wait for that layout change, without focusing a decision button.
-          onApprovalDetails: focusApproval ? (_id, details) => {
-            if (details?.assignment && !details.myDecision) void Promise.resolve().then(reveal);
+          onApprovalDetails: target ? (id, details) => {
+            if (pendingReveal !== target || !slot.isConnected) return;
+            const artifactId = details?.artifactVersionId || details?.artifact?.id;
+            if (id !== target.requestId || !details?.assignment || details.myDecision ||
+                (details.status && details.status !== 'pending') ||
+                (artifactId && target.artifactId && artifactId !== target.artifactId)) {
+              pendingReveal = null;
+              return;
+            }
+            void Promise.resolve().then(reveal);
           } : undefined,
           onAcceptanceOpened: () => request === seq ? close() : undefined,
           onAcceptanceClosed: () => request === seq ? close() : undefined,
           onChanged: () => { void global.RequirementsBoard?.refresh?.(); } },
         ...extra,
       });
-      reveal(); // Direct reviews are visible immediately.
+      if (target?.requestId.startsWith('direct:')) reveal();
     };
     if (!item) {
-      /* Use the same directItem predicate for rendering and submission. */
       const waitingNames = R.waitingOn ? R.waitingOn(task, ctx) : [];
-      const direct = task.status === 'done' && canReviewDirect(task) && !waitingNames.length;
-      if (!direct) return;
+      if (!hasDirectReview(task, waitingNames)) return;
       bindState([{ id: 'direct:' + task.id, action: 'review', status: 'pending',
         confirmation: { title: '交付验收' } }], {
         directApi: {
@@ -838,6 +867,12 @@
     if (item?.canReview === false) return false;
     return item?.status === 'done' && !item?.reviewedAt &&
       item?.createdBy === global.__teamCap?.meId;
+  }
+  function hasDirectReview(item, waitingNames) {
+    // A formal assignment can still be loading even when execution is done.
+    return item.status === 'done' && !item.reviewedAt && !item.issueDeliveryCompleted &&
+      (!item.reviewRequestId || item.reviewRequestId === 'direct:' + item.id) &&
+      canReviewDirect(item) && !waitingNames.length;
   }
   function executionHtml(ctx, delivery, recoveryAction) {
     if (reviewOnly()) {
@@ -895,7 +930,7 @@
     const approvalItem = R.approval(task, ctx);
     const normalized = approvalItem ? { ...approvalItem, status: approvalItem.status || 'pending' } : null;
     const waitingNames = R.waitingOn ? R.waitingOn(task, ctx) : [];
-    const directItem = task.status === 'done' && canReview && !normalized && !waitingNames.length ? {
+    const directItem = !normalized && hasDirectReview(task, waitingNames) ? {
       id: 'direct:' + task.id, action: 'review', status: 'pending',
       confirmation: { title: '交付验收' },
     } : null;
@@ -1415,6 +1450,8 @@
     if (!root || !task || editing) return;
     const latest = approvalSignature();
     if (latest === approvalState) return;
+    const item = R.approval(task, global.RequirementsBoard?.context?.());
+    pendingReveal = item ? revealTarget(item) : null;
     approvalState = latest;
     // Inbox and task responses can arrive in either order. Refresh only when
     // this task's approval changes, preserving notes during unrelated updates.
