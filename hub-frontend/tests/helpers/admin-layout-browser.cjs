@@ -5,7 +5,8 @@ async function checkAdminLayout({ win, js, waitFor, sleep, screenshot, changeLoc
   const navigate = async (screen, selector) => {
     await win.loadURL(origin + '/?screen=' + screen)
     await waitFor(`!!document.querySelector(${JSON.stringify(selector)})`, screen + ' fixture')
-    await sleep(180)
+    // Measure settled geometry, not fractional coordinates during the page transition.
+    await waitFor('!document.getAnimations().some(a => a.animationName === "hub-fade")', screen + ' page transition')
   }
   const pagerStyle = () => js(`(() => {
     const b = document.querySelector('.list-pager button'), s = getComputedStyle(b);
@@ -109,6 +110,26 @@ async function checkAdminLayout({ win, js, waitFor, sleep, screenshot, changeLoc
     await waitFor('!document.querySelector(".profile-menu")', 'Escape on the profile trigger')
   }
   win.setSize(1440, 900)
+  const catalog = fixtures['/admin/plugins/governance']
+  const originalItems = catalog.items
+  catalog.items = Array.from({ length: 12 }, (_, i) => ({ id: 'plugin-' + i, name: 'Plugin ' + (i + 1) }))
+  await navigate('plugins', '.plugin-card-shell')
+  catalog.items = originalItems
+  await js(`document.querySelector('.side-foot').click()`)
+  await waitFor('document.querySelector(".profile-menu")?.getAnimations().length === 0', 'profile menu over plugins')
+  await screenshot('user-menu-over-plugins')
+  const edge = await js(`(() => {
+    const menu = document.querySelector('.profile-menu')
+    const { right, top, bottom } = menu.getBoundingClientRect()
+    let overlaps = 0, covered = 0
+    for (let y = top + 16; y < bottom - 16; y += 8) {
+      const stack = document.elementsFromPoint(right - 4, y)
+      if (stack.some(el => el.matches('.plugin-card-shell'))) overlaps++
+      if (!menu.contains(stack[0])) covered++
+    }
+    return { overlaps, covered }
+  })()`)
+  record('profile menu edge receives pointer events above plugin cards', edge.overlaps > 0 && edge.covered === 0, edge)
   await navigate('usage', '.ugc-filterbar .select-menu-trigger')
   const usageSelect = await selectStyle('.ugc-filterbar .select-menu-trigger')
   record('project group matches usage dropdown typography and height', JSON.stringify(projectSelect)===JSON.stringify(usageSelect), { projectSelect, usageSelect })
