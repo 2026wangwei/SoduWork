@@ -35,6 +35,9 @@ const schema = `
     replica TEXT NOT NULL REFERENCES local_history_version(replica) ON DELETE CASCADE,
     position INTEGER NOT NULL, digest TEXT NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY(replica,position)) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS local_history_plain(
+    replica TEXT PRIMARY KEY REFERENCES local_history_version(replica) ON DELETE CASCADE,
+    digest TEXT NOT NULL);
   CREATE TRIGGER IF NOT EXISTS retire_local_history AFTER UPDATE OF deleted ON replicas WHEN NEW.deleted=1
     BEGIN DELETE FROM local_history_version WHERE replica=NEW.id; END;`;
 
@@ -146,6 +149,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
   const tip = db.prepare('SELECT position,digest,presentation FROM conversation_transcript WHERE replica=? ORDER BY position DESC LIMIT 1');
   const snapshotSize = db.prepare('SELECT octet_length(data) AS bytes FROM device_history WHERE replica=?');
   const version = db.prepare('SELECT * FROM local_history_version WHERE replica=?');
+  const plain = db.prepare('SELECT digest FROM local_history_plain WHERE replica=?');
   const externalVersion = db.prepare('PRAGMA data_version');
   const workspace = db.prepare("SELECT value FROM metadata WHERE key='workspace'");
   const transcriptPage = pageReader(db, 'conversation_transcript');
@@ -207,6 +211,14 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
     const model = snapshotModel(body);
     putVersion.run(id, digest, last?.digest || null, visible.length, Number(incomplete(body)), model.modelName || null,
       model.modelLabel || null, model.modelProviderId || null, model.previewAccessMode || null);
+    // Only skip the authorized preview when this exact snapshot is known to
+    // contain no additional records. Older writers have no such marker.
+    if (body.snapshot.tools?.length || body.localArtifactHistory || body.snapshot.messages.some(message =>
+      message?.attachments?.length || message?.historyTools?.length || message?.plugins?.length)) {
+      db.prepare('DELETE FROM local_history_plain WHERE replica=?').run(id);
+    } else {
+      db.prepare('INSERT OR REPLACE INTO local_history_plain VALUES(?,?)').run(id, digest);
+    }
     let previous = '';
     for (let i = 0; i < visible.length; i++) {
       const data = JSON.stringify(visible[i]);
@@ -246,9 +258,11 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
       const digest = historyVersion.get(row.id)?.digest;
       const header = digest && version.get(row.id);
       const indexed = header && header.digest === digest ? header : undefined;
+      const hasDetails = digest ? plain.get(row.id)?.digest !== digest || (last?.digest ?? null) !== indexed?.checkpoint
+        : Boolean(row.path || row.cwd || row.runtimeConversationId || row.deviceHistory);
       const pageRevision = hash('', JSON.stringify([
         workspace.get().value, row.id, row.revision, row.replicaRevision, externalVersion.get().data_version,
-        last?.position, last?.digest, last?.presentation, digest, indexed?.checkpoint, indexed?.total,
+        last?.position, last?.digest, last?.presentation, digest, indexed?.checkpoint, indexed?.total, hasDetails,
       ]));
       if (!expand && ifRevision === pageRevision) return { row, pageRevision, unchanged: true };
 
@@ -275,7 +289,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
       }
       const fromTranscript = () => {
         try {
-          return { row, pageRevision, source: 'transcript', ...modelFields(indexed), ...(damaged ? { partial: true } : {}),
+          return { row, pageRevision, hasDetails, source: 'transcript', ...modelFields(indexed), ...(damaged ? { partial: true } : {}),
             ...transcriptPage(row.id, last.position + 1, before, limit, expand, legacy) };
         } catch {
           damaged = true;
@@ -291,7 +305,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
       }
       if (indexed?.total > 0) {
         try {
-          return { row, pageRevision, source: 'snapshot', indexed: true, ...modelFields(indexed),
+          return { row, pageRevision, hasDetails, source: 'snapshot', indexed: true, ...modelFields(indexed),
             partial: !!indexed.partial, ...snapshotPage(row.id, indexed.total, before, limit, expand, legacy) };
         } catch {
           damaged = true;
@@ -309,7 +323,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
             const recent = visible.slice(Math.max(0, end - limit), end).reverse();
             const page = pageOf(row.id, visible.length, end, recent, expand);
             const userIndex = visible.findLastIndex((item, i) => i < page.start && item.role === 'user');
-            return { row, pageRevision, source: 'snapshot', ...page, ...snapshotModel(body), partial: incomplete(body),
+            return { row, pageRevision, hasDetails, source: 'snapshot', ...page, ...snapshotModel(body), partial: incomplete(body),
               userIndex: userIndex < 0 ? undefined : userIndex, turnStartedAt: visible[userIndex]?.presentation.sentAt,
               nextIsUser: visible[end]?.role === 'user' };
           }

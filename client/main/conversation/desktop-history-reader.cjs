@@ -258,9 +258,11 @@ function create({ app, session, store, trusted = require('../access-control/pref
       },
     });
     check(event);
+    const live = row.live === true || activeStates.has(row.state) || activeStates.has(row.status);
     const snapshot = workCards.workOnly
       ? { status: 'idle', messages: [], tools: [], workOnly: true, devicePage: true, adapterId: row.adapterId || 'pi' }
-      : { ...view.snapshot(), ...labels, devicePage: true };
+      : { ...view.snapshot(), ...labels, devicePage: true,
+          ...(live ? { deviceLive: true } : hasBody && (page.hasDetails || recovered?.length) ? { hasDeviceDetails: true } : {}) };
     const views = readers(event.sender);
     if (!hasBody && !workCards.workOnly) snapshot.historyRecovery = { incomplete: true, mode: 'metadata-only',
       bodyMissing: true, reason: '暂无可预览的本机正文，可尝试加载原始记录' };
@@ -280,7 +282,7 @@ function create({ app, session, store, trusted = require('../access-control/pref
     else await view.close();
     return { ok: true, ref, sessionId: row.id, title: titles.decorate(app, row).title, snapshot, workCards,
       ...(view.pendingLabels ? { labelsPending: true } : {}),
-      live: row.live === true || activeStates.has(row.state) || activeStates.has(row.status),
+      live,
       timing: { readMs, totalMs: performance.now() - start, source: page.hit ? 'cache' : recovered?.length ? 'archive' : page.source } };
   }
   async function request(event, id, options) {

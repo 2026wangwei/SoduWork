@@ -520,6 +520,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     const trusted = raw?.chatId && event && !expectedIdentity && !automationContext &&
       require('../access-control/preferences').isTrusted(event) && !raw.nativeRelay && !raw.appRequestId &&
       !require('../work-preview').appContextFor(event.sender);
+    if (raw?.previewOnly && (!trusted || raw.historyIntent !== 'view' ||
+        Object.keys(raw).some(key => !['chatId', 'historyIntent', 'previewOnly'].includes(key)))) return { ok: false };
     if (typeof raw?.chatId === 'string' && raw.chatId.startsWith('rq-view-'))
       return { ok: false, reason: '请切回原账号打开需求会话' };
     if (trusted) {
@@ -589,6 +591,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         ? resolvedLocal : null;
       const desktopContinuation = Boolean(event && preferences.isTrusted(event) && !opts.nativeRelay &&
         !automationContext && !expectedIdentity && !appPluginId);
+      // Automatic details must never navigate to an app, resume a live runtime
+      // or fall through to a native/account open when no local view exists.
+      if (opts.previewOnly && (!desktopContinuation || !local || local.cached || local.deleted || local.workOnly ||
+          require('../conversation/app-origin.cjs').exists(app, local.id))) return { ok: false };
       const fork = opts.localForkId || opts.chatId
         ? _sharedHistory?.localForks?.prepare(requestActor, event, opts, firstIntent, desktopContinuation) : null;
       if (opts.localForkId && !fork) throw Error('聊天分支暂不可用。');
@@ -684,11 +690,13 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           app, opts.chatId, historyAccess.actor(app), local); }
         catch (_) { executable = false; }
         const blocked = session.deviceTransfer?.()?.blocked(local.id);
+        if (opts.previewOnly && (!executable || blocked)) return { ok: false };
         if (startDeviceSegment && (blocked || local.deleted || !executable))
           return { ok: false, reason: '当前会话无法在此设备继续，请重新打开历史' };
         if (ownerRequirementView && executable && !blocked) {
           const live = session.findBySessionId(local.id);
           if (live && !live.localReplica && live.adapterId !== 'account-sync' && !_cloudHandoff.guard?.(live)) {
+            if (opts.previewOnly) return { ok: false };
             historyAccess.assertOwner(app, local.id, requestActor, local, { readOnly: true });
             // This runtime is already authenticated and may still be streaming. Browsing
             // reattaches the renderer without starting a turn or refreshing the task.
@@ -729,6 +737,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
               (!switching.busy(live) && !switching.goalSwitchBlocked(live.snapshot())))
             return await openLocalHistory(true, executable && !blocked);
         }
+        if (opts.previewOnly) return { ok: false };
         if (local.deleted || (local.cached && !startSavedCopy) || !executable || blocked ||
             (!startDeviceSegment && Object.hasOwn(require('../agent-runtime/retired-runtimes.cjs'), local.adapterId))) return await openLocalHistory();
         // Canonical local identity wins over stale renderer projection flags.
@@ -1487,7 +1496,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   ipcMain.handle('pi-session-open', async (event, raw) => {
     // Only foreground history navigation redirects. Runner, automation and
     // requirement binding calls retain their execution/open contracts.
-    if (raw?.chatId && !raw.taskRef && !raw.taskSession && !raw.requireTaskBinding && !raw.appRequestId) {
+    if (raw?.chatId && !raw.previewOnly && !raw.taskRef && !raw.taskSession && !raw.requireTaskBinding && !raw.appRequestId) {
       try {
         const result = await applicationEntries.navigate(event, raw.chatId);
         if (!result.ok || result.handled) return { ...result, applicationOpened: result.handled === true };

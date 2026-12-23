@@ -45,6 +45,7 @@ test('desktop only pages device history without identity, private runtime state 
   assert.equal(first.sessionId, 'device');
   assert.match(first.ref, /^device-page-/);
   assert.equal(first.snapshot.execution.readOnly, true);
+  assert.equal(first.snapshot.hasDeviceDetails, true);
   assert.equal(first.snapshot.messages.length, 40);
   assert.equal(first.snapshot.history.messageStart, 58);
   assert.doesNotMatch(JSON.stringify(first), /private/);
@@ -80,6 +81,7 @@ test('desktop replay keeps the preceding turn anchor without reopening the runti
     coverage: { complete: true } }, guard(row));
   const { ref, snapshot } = await reader.request(event, row.id);
   assert.equal(snapshot.history.messageStart, 3);
+  assert.equal(snapshot.hasDeviceDetails, undefined);
   assert.equal(snapshot.history.leadingUserSentAt, 2000);
   assert.equal(snapshot.messages[0].completedAt, 7000);
   assert.equal(snapshot.messages.at(-2).stopReason, 'toolUse');

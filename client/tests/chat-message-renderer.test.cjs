@@ -1212,6 +1212,64 @@ for (const withUser of [true, false]) test('ordinary Agent attribution precedes 
   assert.doesNotMatch(list.innerHTML,/data-output-agent="qwen"/);
 });
 
+test('device details load once after text paints, with manual retry only on failure', async () => {
+  const { renderer, ctx, list, sandbox } = setupRender();
+  const frames = [], calls = [];
+  sandbox.document.documentElement = { classList: { contains: () => false } };
+  sandbox.requestAnimationFrame = callback => frames.push(callback);
+  ctx._pending = ''; ctx._sessionOptions = {}; ctx._sessionId = 'saved';
+  ctx._snap = { localReplica: true, devicePage: true, status: 'idle', tools: [],
+    messages: [{ role: 'user', text: 'Create a skill' }], execution: { canContinueOnDevice: true } };
+  ctx._ensure = async (...args) => { calls.push(args); throw Error('Unavailable'); };
+  renderer._render();
+  assert.equal(frames.length, 0, 'plain text has no details to load');
+  ctx._snap.hasDeviceDetails = true;
+  renderer._render();
+  renderer._render();
+  assert.match(list.innerHTML, /Create a skill/);
+  assert.doesNotMatch(list.innerHTML, /data-device-details/);
+  assert.equal(calls.length, 0);
+  assert.equal(frames.length, 1);
+  await frames.shift()();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'saved');
+  assert.equal(calls[0][1], ctx._ref);
+  assert.equal(calls[0].at(-1).previewOnly, true);
+  assert.match(list.innerHTML, /data-device-details>加载工具记录和附件/);
+  assert.equal(frames.length, 0, 'failure must not schedule a retry loop');
+  ctx._ref = 'another-page';
+  renderer._render();
+  ctx._viewEpoch = 2;
+  await frames.shift()();
+  assert.equal(calls.length, 1, 'navigation cancels a queued preview');
+  ctx._ref = 'missing-page';
+  ctx._snap.historyRecovery = { bodyMissing: true };
+  renderer._render();
+  assert.match(list.innerHTML, /data-device-details>加载原始记录/);
+  assert.equal(frames.length, 0);
+});
+
+test('a device page painted behind login requests details only under the newly signed-in owner', async () => {
+  const { renderer, ctx, sandbox } = setupRender();
+  const frames = [], calls = [];
+  let pending = true, login, owner = 'guest';
+  sandbox.document.documentElement = { classList: { contains: () => pending } };
+  sandbox.MutationObserver = class { constructor(callback) { login = callback; } observe() {} disconnect() {} };
+  sandbox.requestAnimationFrame = callback => frames.push(callback);
+  ctx._pending = ''; ctx._sessionOptions = {}; ctx._sessionId = 'saved';
+  ctx._snap = { devicePage: true, hasDeviceDetails: true, status: 'idle', tools: [],
+    messages: [{ role: 'user', text: 'Saved' }], execution: { canContinueOnDevice: true } };
+  ctx._draftOwnerScope = () => owner;
+  ctx._ensure = async () => { calls.push(owner); return true; };
+  renderer._render();
+  await frames.shift()();
+  assert.deepEqual(calls, []);
+  owner = 'signed-in'; ctx._viewEpoch = 2; ctx._draftScopeEpoch = 2;
+  pending = false; login();
+  await frames.shift()();
+  assert.deepEqual(calls, ['signed-in']);
+});
+
 test('compact history keeps progress visible when a tool or page break follows the last text', () => {
   for (const state of ['tool', 'cut', 'untimed']) {
     const { renderer, ctx, list } = setupRender();

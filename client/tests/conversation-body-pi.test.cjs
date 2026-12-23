@@ -10,6 +10,23 @@ const { publicSnapshot } = require('../main/conversation/device-history-native.c
 const stream = require('../main/pi-session/event-stream');
 const { seed } = require('../main/pi-session/history-seed');
 
+test('automatic archive details can only open an authorized local view, never a native runtime', async t => {
+  const { f, id, admissions, close } = await archivedPiChat(t);
+  const request = extra => f.handlers.get('pi-session-open')(f.event,
+    { chatId: id, historyIntent: 'view', previewOnly: true, ...extra });
+  const view = await request();
+  assert.equal(view.ok, true, view.reason);
+  assert.equal(view.localReplica, true);
+  assert.equal(view.snapshot.execution.readOnly, true);
+  assert.ok(view.snapshot.tools.length);
+  await close(view.ref);
+  for (const options of [{ chatId: 'not-local' }, { historyIntent: 'continue' }, { restoreRef: 'live' }])
+    assert.equal((await request(options)).ok, false);
+  assert.equal(f.engine.open.mock.callCount(), 0);
+  assert.deepEqual(admissions, []);
+  assert.deepEqual(f.turns, []);
+});
+
 test('IPC reports incomplete history without starting a turn or changing the saved delivery', async t => {
   const { f, id, row, file, artifact, archiveBytes, admissions, openView, continueChat, close } = await archivedPiChat(t);
   const preview = await openView();

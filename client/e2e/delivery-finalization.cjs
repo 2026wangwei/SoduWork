@@ -382,15 +382,27 @@ if (typeof electron === 'string') {
       document.documentElement.classList.add('soduwork-auth-pending');
       page('device-page-signed-out');
       await paint();
-      const manual = !!nchatList.querySelector('.nmsg.ai [data-device-details]') &&
-        !nchatList.querySelector('[data-media-diagnostic="pending"]');
+      const beforeSignIn = requests.length;
       document.documentElement.classList.remove('soduwork-auth-pending');
-      const state = [plain, waiting, requests, photo?.naturalWidth, manual];
+      await paint();
+      ctx._snap.historyRecovery = { bodyMissing:true };
+      page('device-page-missing');
+      await paint();
+      const manual = nchatList.querySelector('[data-device-details]')?.textContent;
+      delete ctx._snap.historyRecovery;
+      ctx._ensure = async (id, ref) => { requests.push([id, ref]); return false; };
+      page('device-page-unavailable');
+      await paint();
+      const retry = !!nchatList.querySelector('[data-device-details]') &&
+        !nchatList.querySelector('[data-media-diagnostic="pending"]');
+      const state = [plain, waiting, beforeSignIn, requests, photo?.naturalWidth, manual, retry];
       ctx._api = previous; delete ctx._ensure; delete ctx._sessionId; delete ctx._outAt;
       return state;
     })()`);
-    assert.deepEqual(device, [0, 1, [['synthetic', 'device-page-photo']], 1024, true]);
-    report.cases.push('A static device page requests its verified preview once for local evidence, without opening plain text history');
+    assert.deepEqual(device, [0, 1, 1, [
+      ['synthetic', 'device-page-photo'], ['synthetic', 'device-page-signed-out'], ['synthetic', 'device-page-unavailable'],
+    ], 1024, '加载原始记录', true]);
+    report.cases.push('Device previews wait for sign-in, skip plain text and missing bodies, and offer a manual retry on failure');
     const evidence = '.soduwork/evidence/tree.png';
     const deviceImage = async (text, relative = evidence) => js(`(async () => {
       renderer.reset(); nchatList.innerHTML = '';

@@ -56,8 +56,16 @@
       function dismissIfStale() {
         if (current() && (!previewRef || ctx._ref === previewRef)) {
           if (!previewRef || sameArchiveOptions(originalOptions, ctx._sessionOptions)) return false;
-          const message = '会话设置已变化，请重新发送';
-          global.petSay?.(global.SoduWorkI18n?.translateText?.(message) || message);
+          // Model labels may arrive after the text page. A read-only preview
+          // does not depend on those labels, but must respect user selections.
+          if (options.previewOnly && !ctx._sessionOptions.deviceModelSelected && !ctx._sessionOptions.deviceRuntimeSelected) {
+            const { archivedModelName, modelName, modelProviderId } = ctx._sessionOptions;
+            if (sameArchiveOptions({ ...originalOptions, archivedModelName, modelName, modelProviderId }, ctx._sessionOptions)) return false;
+          }
+          if (!options.previewOnly) {
+            const message = '会话设置已变化，请重新发送';
+            global.petSay?.(global.SoduWorkI18n?.translateText?.(message) || message);
+          }
         }
         dismiss();
         return true;
@@ -144,7 +152,11 @@
       function request() {
         const turn = ++generation;
         clearTimeout(timer);
-        timer = setTimeout(() => { if (wait.pending && current()) show(false); }, ctx.OPEN_TIMEOUT_MS);
+        timer = setTimeout(() => {
+          if (!wait.pending) return;
+          if (options.previewOnly) dismiss();
+          else if (current()) show(false);
+        }, ctx.OPEN_TIMEOUT_MS);
         Promise.resolve().then(() => api.open(options)).then(reply => {
           if (!wait.pending || turn !== generation) { discard(reply); return; }
           if (dismissIfStale()) { discard(reply); return; }
@@ -161,7 +173,9 @@
     });
   }
 
-  async function _ensure(chatId, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId) {
+  async function _ensure(chatId, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId, { previewOnly = false } = {}) {
+    if (previewOnly && (!previewRef || !ctx._snap?.devicePage || ctx._snap.deviceLive || ctx._snap.workOnly ||
+        ctx._openingTask || ctx._busy || ctx._sendPreflight || ctx._taskOpenPending || global.WorkEntrySheet?.active?.())) return false;
     // Form-only conversations have persistent archives; the first ordinary message continues that session.
     chatId = chatId || ctx._sessionId || undefined;
     if (previewRef) {
@@ -176,14 +190,14 @@
     }
     const epoch = ctx._viewEpoch;
     const owner = ctx._draftOwnerScope?.() || '';
+    const scope = ctx._draftScopeEpoch;
     let task;
     const current = () => epoch === ctx._viewEpoch && owner === (ctx._draftOwnerScope?.() || '') &&
-      (!task || ctx._openingTask === task);
+      (!previewOnly || scope === ctx._draftScopeEpoch) && (!task || ctx._openingTask === task);
     if (ctx._openingTask && ctx._openingEpoch === epoch && ctx._openingTask.ownerScope === owner &&
         ctx._openingTask.archiveTarget === (chatId || '') && (!chatId || sameArchiveOptions(ctx._openingTask.archiveOptions, ctx._sessionOptions)) &&
         ctx._openingTask.previewRef === previewRef && ctx._openingTask.firstIntentId === firstIntentId &&
-        ctx._openingTask.firstAttemptId === firstAttemptId &&
-        (!chatId || sameArchiveOptions(ctx._openingTask.archiveOptions, ctx._sessionOptions))) return ctx._openingTask;
+        ctx._openingTask.firstAttemptId === firstAttemptId && ctx._openingTask.previewOnly === previewOnly) return ctx._openingTask;
     // Retain the requested archive even when its native handle cannot open.
     // A failed resume must never turn a later composer send into a fresh chat.
     if (chatId) {
@@ -191,8 +205,8 @@
       if (!ctx._draftKey || ctx._draftKey === 'new' || ctx._draftKey === 'file-input') ctx._draftKey = String(chatId);
     }
     // Recovery must use this attempt's structured result, never a prior error.
-    if (ctx._snap) { delete ctx._snap.sessionOpenCode; delete ctx._snap.sessionNotFound; }
-    ctx._busy = true;
+    if (!previewOnly && ctx._snap) { delete ctx._snap.sessionOpenCode; delete ctx._snap.sessionNotFound; }
+    if (!previewOnly) ctx._busy = true;
     ctx._openingEpoch = epoch;
     task = (async () => {
       if (ctx._snap?.workOnly && ctx._workCards?.ensureDraftSelectionSaved) {
@@ -211,10 +225,11 @@
         }
         if (!await ctx._workCards.ensureDraftSelectionSaved() || !current() || draftId !== ctx._sessionId) return false;
       }
-      return _ensureOnce(chatId, epoch, owner, current, previewRef, firstIntentId, firstAttemptId);
+      return _ensureOnce(chatId, epoch, owner, current, previewRef, firstIntentId, firstAttemptId, previewOnly);
     })();
     task.archiveTarget = chatId || ''; task.ownerScope = owner;
     task.previewRef = previewRef; task.firstIntentId = firstIntentId; task.firstAttemptId = firstAttemptId;
+    task.previewOnly = previewOnly;
     if (chatId) task.archiveOptions = { ...ctx._sessionOptions };
     ctx._openingTask = task;
     try { return await task; }
@@ -224,7 +239,7 @@
          skeleton must never be the terminal state in that case.  Keep stale
          opens silent after a navigation, but turn a current failure into the
          same explicit, retryable UI used by structured open errors. */
-      if (current()) {
+      if (current() && !previewOnly) {
         const reason = String((error && error.message) || error || '');
         if (chatId && !previewRef) {
           const previousSnapshot = ctx._snap || {};
@@ -239,7 +254,10 @@
     finally {
       if (ctx._openingTask === task) {
         ctx._openingTask = null;
-        if (ctx._openingEpoch === epoch) { ctx._busy = false; ctx._openingEpoch = -1; }
+        if (ctx._openingEpoch === epoch) {
+          if (!previewOnly) ctx._busy = false;
+          ctx._openingEpoch = -1;
+        }
       }
     }
   }
@@ -257,9 +275,12 @@
       execution: { ...ctx._snap?.execution, canContinueOnDevice: false } };
   }
 
-  async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() || '', isCurrent, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId) {
+  async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() || '', isCurrent, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId, previewOnly = false) {
     const current = () => epoch === ctx._viewEpoch && ownerScope === (ctx._draftOwnerScope?.() || '') && (!isCurrent || isCurrent());
     const previewSnapshot = previewRef && ctx._snap, previousListener = ctx._off;
+    // A requirement editor can add a card without changing the conversation id.
+    const cardState = () => JSON.stringify(ctx._workCards?.timeline?.(ctx._snap?.messages));
+    const cards = previewOnly && cardState(), taskSeq = ctx._taskOpenSeq, taskSession = ctx._taskSession;
     const draftModel = ctx._historyDraftModel;
     if (draftModel && (draftModel.chatId !== chatId || draftModel.epoch !== epoch || draftModel.owner !== ownerScope))
       ctx._historyDraftModel = null;
@@ -270,8 +291,10 @@
         void Promise.resolve().then(() => api.release(failedRef)).catch(() => {});
       if (!current()) return false;
       if (previewRef) {
+        if (previewOnly && ctx._ref === previewRef) return false;
         if (ctx._off !== previousListener) ctx._off?.();
         ctx._ref = previewRef; ctx._off = previousListener; ctx._snap = previewSnapshot;
+        if (previewOnly) return false;
         // A newer archive check invalidates the preview's permission to continue.
         // Keep the transcript and unsent draft for the explicit reopen action.
         if (recheckHistory(failure?.code) && previewSnapshot.modelSelection?.name && !previewSnapshot.execution?.requirementPreview) {
@@ -315,7 +338,8 @@
         !selected.taskRef && !selected.attachTask && !selected.requireTaskBinding && !selected.relocateWorkspace;
       const readingDevice = previewSnapshot?.devicePage === true;
       const openOptions = readingDevice
-        ? { chatId, historyIntent: 'view', ...(selected.restoreRef ? { restoreRef: selected.restoreRef } : {}) }
+        ? { chatId, historyIntent: 'view', ...(previewOnly ? { previewOnly: true } :
+          selected.restoreRef ? { restoreRef: selected.restoreRef } : {}) }
         : requirementActivation
         ? { ...selected, chatId, taskSession: true, requireTaskBinding: Boolean(selected.taskRef) }
         : passiveOpen ? { chatId, historyIntent: 'view', ...(selected.restoreRef ? { restoreRef: selected.restoreRef } : {}) }
@@ -381,6 +405,18 @@
       }
       const openedRef = String(got.ref || '').trim();
       const openedSessionId = String(got.sessionId || chatId || '').trim();
+      // A failed or late preview must not erase the readable page, move the
+      // user back to the latest turn, or take over an explicit send.
+      const scroll = previewOnly && ctx._mount?.()?.querySelector?.('#nchatScroll');
+      if (previewOnly && (got.localReplica !== true || got.snapshot?.execution?.readOnly !== true ||
+          !got.snapshot?.messages?.length || got.snapshot.historyRecovery?.bodyMissing ||
+          scroll?.__soduworkScrollFollow?.follow === false || scroll?.querySelector?.('.nchat-archive') ||
+          !ctx._snap?.devicePage || ctx._snap.messages !== previewSnapshot.messages || ctx._sessionId !== chatId ||
+          ctx._sendPreflight || ctx._busy || ctx._taskOpenPending || global.WorkEntrySheet?.active?.() ||
+          ctx._taskOpenSeq !== taskSeq || ctx._taskSession !== taskSession || cardState() !== cards)) {
+        if (openedRef && openedRef !== previewRef) await api.release?.(openedRef);
+        return false;
+      }
       if (previewRef && (openedRef === previewRef || openedSessionId !== chatId || !got.sessionId || (!readingDevice && (got.localReplica || got.snapshot?.execution?.readOnly)))) {
         if (openedRef && openedRef !== previewRef) await api.release?.(openedRef);
         return failOpen('无法继续会话', got.snapshot?.historyRecovery?.reason || '这条历史当前仅可查看');

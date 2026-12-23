@@ -1,7 +1,7 @@
 'use strict';
 
 // Real workspace, preload, SQLite worker, local history and work-card IPC.
-// Only account selection and unrelated desktop services are synthetic.
+// Account selection, read-only preview handles and unrelated desktop services are synthetic.
 const electron = require('electron');
 const { isolateProfile, withTemporaryRoot } = require('./lib/isolated-profile.cjs');
 if (typeof electron === 'string') {
@@ -41,25 +41,46 @@ async function run() {
   const id = 'form-only', chat = 'with-transcript';
   const common = { adapterId: 'pi', historyProtection: 'account', workOwner: scope(current),
     creator: { account: 'one', hub: current.hub } };
-  const [, row, ordinary] = await store.register([
+  const sentAt = 1792700000000;
+  const question = { role: 'user', text: 'Check the skill', sentAt };
+  const answer = { role: 'assistant', blocks: [{ kind: 'text', text: 'Check completed', done: true }],
+    done: true, completedAt: sentAt + 23000 };
+  // Each detail must trigger a preview independently, with no image or media hint in the text.
+  const archives = new Map([
+    ['tool-history', { snapshot: { messages: [question,
+      { role: 'assistant', blocks: [{ kind: 'text', text: 'Reading the skill', done: true }], done: true, stopReason: 'toolUse' }, answer],
+      tools: [{ id: 'read-doc', name: 'read', toolKind: 'read', args: { path: 'SKILL.md' },
+        state: 'done', after: 1, result: 'Saved tool reply' }] } }],
+    ['file-history', { snapshot: { messages: [
+      { ...question, attachments: [{ name: 'guide.pdf', type: 'application/pdf', size: 100 }] }, answer], tools: [] } }],
+    ['skill-history', { snapshot: { messages: [question, answer], tools: [] }, localArtifactHistory: { artifacts: [
+      { artifactId: 'skill-package', name: 'demo.skill', relative: 'demo.skill', at: sentAt + 10000, size: 100,
+        pluginDraft: true, skillPackage: true, pluginIdentity: 'demo', pluginName: 'Demo', pluginValidation: { state: 'ready' } },
+    ] } }],
+  ]);
+  const [, row, ordinary, ...detailRows] = await store.register([
     { ...common, id, title: 'Saved work form', workOnly: true, count: 0 },
     { ...common, id: chat, title: 'Requirement chat', count: 2 },
     { id: 'ordinary', adapterId: 'pi', title: 'Ordinary conversation', count: 4 },
+    ...Array.from(archives, ([id, body]) => ({ id, adapterId: 'pi', title: id, count: body.snapshot.messages.length })),
   ]);
+  for (const entry of detailRows) {
+    const data = { ...archives.get(entry.id), coverage: { complete: true } };
+    assert.ok((await store.saveDeviceHistory(entry.id, data, { expectedRevision: entry.replicaRevision })).ok);
+  }
   const messages = [{ role: 'user', text: 'Original request' }, { role: 'assistant', text: 'Original reply' }];
   const turnMetrics = [{ fromMessage: 0, toMessage: 1, elapsedMs: 17000 }];
   assert.ok((await store.saveDeviceHistory(chat, { snapshot: { messages, tools: [], turnMetrics }, coverage: { complete: true } },
     { expectedRevision: row.replicaRevision })).ok);
   // A transcript-only conversation uses its own message times. A later tool
   // preamble also has a timestamp but must never become a completed answer.
-  const sentAt = 1792700000000;
   assert.ok((await store.saveConversationTranscript(ordinary.id, [
     { role: 'user', text: 'Check my work', sentAt },
     { role: 'assistant', text: 'All done', done: true, completedAt: sentAt + 23000 },
     { role: 'user', text: 'Check again', sentAt: sentAt + 30000 },
     { role: 'assistant', text: 'Checking files', done: true, completedAt: sentAt + 36000, stopReason: 'toolUse' },
   ], { expectedRevision: ordinary.replicaRevision, expectedCatalogRevision: ordinary.revision, expectedTransferId: '' })).ok);
-  const calls = [], actions = [], reads = [];
+  const calls = [], actions = [], reads = [], previews = [], outputs = new Map();
   const unexpectedCalls = () => calls.filter(name => /^pi-session-(open|send|work-cards|save-work|reserve-work)/.test(name));
   let releaseEdit, authorizations = 0;
   const handlers = new Map();
@@ -110,6 +131,15 @@ async function run() {
   for (const name of new Set(Array.from(channels, match => match[1]))) {
     ipcMain.handle(name, async (event, ...args) => {
       calls.push(name);
+      if (name === 'pi-session-open' && archives.has(args[0]?.chatId)) {
+        previews.push(args[0]);
+        const sessionId = args[0].chatId, ref = 'preview-' + sessionId;
+        const body = await store.deviceHistory(sessionId);
+        outputs.set(ref, body.localArtifactHistory?.artifacts || []);
+        return { ok: true, sessionId, ref, localReplica: true, snapshot: { ...body.snapshot,
+          status: 'idle', adapterId: 'pi', localReplica: true, execution: { readOnly: true, canContinueOnDevice: true } } };
+      }
+      if (name === 'pi-session-outputs' && outputs.has(args[0])) return { ok: true, artifacts: outputs.get(args[0]) };
       if (!use.has(name)) return name.startsWith('pi-first-send-') ? [] : { ok: false };
       if (name === 'pi-session-history' && args[0]?.source === 'account') return { ok: true, chats: [] };
       const reply = await handlers.get(name)(event, ...args);
@@ -130,7 +160,7 @@ async function run() {
       (_request, done) => done({ cancel: true }));
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     await win.loadFile(path.join(client, 'desk.html'), { query: { panel: 'workspace', view: 'create' } });
-    await until('document.querySelectorAll("#wsChats .ws-chat").length === 3');
+    await until('document.querySelectorAll("#wsChats .ws-chat").length === ' + (3 + archives.size));
     assert.equal(await js('document.querySelector("#wsChats").checkVisibility({visibilityProperty:true})'), false);
   }
   await openWorkspace();
@@ -255,7 +285,22 @@ async function run() {
   }
   assert.deepEqual(unexpectedCalls(), []);
   assert.deepEqual(await receipt(), original);
-  console.log('PASS local work-card history, receipt layout after switching and reopening, passive reading and denied edits without mutations');
+  // Selecting the chat is the only user gesture. Completed tool details stay folded by default.
+  for (const [key, selector] of [
+    ['tool-history', '.ntool'],
+    ['file-history', '.nuser-att[title="guide.pdf"]'],
+    ['skill-history', '[data-skill-package="true"] [data-install-plugin-draft="skill-package"]'],
+  ]) {
+    await js(`document.querySelector('[data-chat-id="${key}"]').click()`);
+    const node = 'document.querySelector(' + JSON.stringify('#nchatList ' + selector) + ')';
+    await until(node + (key === 'tool-history' ? '?.textContent.includes("SKILL.md")' : '?.checkVisibility({visibilityProperty:true})'));
+    assert.equal(await js('document.querySelectorAll("#nchatList [data-device-details]").length'), 0);
+    assert.equal(await js('document.querySelector("#nchatList").innerText.includes("Check completed")'), true);
+  }
+  assert.deepEqual(previews, Array.from(archives.keys(), chatId => ({ chatId, historyIntent: 'view', previewOnly: true })));
+  assert.deepEqual(unexpectedCalls(), Array(archives.size).fill('pi-session-open'));
+  assert.deepEqual(await receipt(), original);
+  console.log('PASS passive local history, automatic tool, file and skill previews, receipt layout and denied edits without mutations');
 }
 
 app.whenReady().then(run).then(() => finish(0), async error => {
