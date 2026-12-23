@@ -1727,9 +1727,23 @@
   }
   async function load(api, ref, taskIds, previous, hub, options = {}) {
     const index = options.requirementDeliveryReceipts;
+    const historyFirst = Boolean(options.historyOnly && !index && !previous?.length && options.onHistoryFiles && options.onReplyFiles);
     let local;
-    try { local = options.onReplyFiles ? await api.outputs(ref, { replyFiles: true }) : await api.outputs(ref); }
-    catch (error) { if (!index) throw error; }
+    try {
+      local = options.onReplyFiles
+        ? await api.outputs(ref, historyFirst ? { replyFiles: true, historyFirst: true } : { replyFiles: true })
+        : await api.outputs(ref);
+      if (historyFirst && local?.ok !== false && local?.pendingPackages === true) {
+        // Only the complete index may reconcile task receipts and plugin packages.
+        const first = await withTaskOutputs(local, []);
+        if (options.isCurrent?.() === false) return [];
+        options.onReplyFiles(asFiles(local.replyFiles));
+        options.onHistoryFiles(first);
+        if (options.isCurrent?.() === false) return [];
+        local = await api.outputs(ref, { replyFiles: true });
+      }
+    } catch (error) { if (!index) throw error; }
+    if (historyFirst && options.isCurrent?.() === false) return [];
     if (!local || local.ok === false) {
       // An unavailable working directory does not invalidate delivery receipts
       // already read from the selected conversation's independent local index.

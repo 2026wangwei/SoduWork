@@ -328,7 +328,7 @@
   let root = null, active = '', nav = null, rail = null, recent = null, chats = null, pinnedChats = null, chatItems = [];
   // The chat list subscribes to account changes and needs the workspace state above.
   const { isDeviceHistory, prefetchLocalHistory, mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, legacyPinnedIds,
-    updateChatState, renameChat, closeChatMenu, _paintChatLocale, renderChats,
+    updateChatState, renameChat, closeChatMenu, _paintChatLocale, renderChats, chatRuntimes,
     subscribeConversationPresence, refreshConversationHistory } = global.WorkspaceChatList.create(chatContext);
   let openChatMenu = null;
   let updateStatus = null;
@@ -485,6 +485,7 @@
       if (label) label.textContent = navLabel('create');
     }
     root.querySelectorAll('.ws-chat').forEach(_paintChatLocale);
+    global.ChatChrome?.refreshRuntimes?.();
   }
 
   /* Switch sidebar and header modes while retaining the same content container. */
@@ -883,7 +884,7 @@
     if (btn) global.ClientUpdateView?.present(status, btn);
   }
 
-  global.WorkspaceShell = { mount, isDeviceHistory, prefetchLocalHistory, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, renameChat,
+  global.WorkspaceShell = { mount, isDeviceHistory, prefetchLocalHistory, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, chatRuntimes, renameChat,
                             searchChats: () => chatItems.filter(row => !row.pending).map(row => ({ ...row })),
                             searchProjects: () => sidebarProjects?.searchProjects() || [],
                             openSearchProject: id => sidebarProjects?.openSearchProject(id),
