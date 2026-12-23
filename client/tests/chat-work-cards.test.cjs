@@ -839,6 +839,30 @@ test('成功创建自己的需求加入当前待办，转交和自动化不会�
   }
 });
 
+test('a new receipt in resumable history queues once without binding a reader', async () => {
+  for (const mode of ['preview', 'locked', 'live', 'changed']) {
+    const h = boot(), bound = [];
+    Object.assign(h.ctx, { _sessionId: 'history', _ref: mode, _collabTasks: new Map(),
+      _snap: { messages: [{ role: 'user', text: 'Earlier message' }], localReplica: mode !== 'live',
+        execution: { readOnly: mode !== 'live', canContinueOnDevice: mode !== 'locked' } },
+      _bindCollaborationTask(id, title, options) {
+        bound.push([id, options.persist]);
+        this._collabTasks.set(id, {});
+      } });
+    const seed = await h.cards.prepare(command, {});
+    seed.onCardState({phase:'succeeded', receipt:{id:'new-task', title:'New task'}});
+    if (mode === 'changed') h.g.SoduWorkAPI.getTask = async id => {
+      h.ctx._snap.execution.canContinueOnDevice = false;
+      return {id, title:'New task', status:'todo'};
+    };
+    await seed.onCreated('new-task', 'New task');
+    await seed.onCreated('new-task', 'New task');
+    await h.cards.flush();
+    assert.deepEqual(bound, ['locked', 'changed'].includes(mode) ? [] : [['new-task', mode === 'live']], mode);
+    assert.equal(h.calls.saved.at(-1).state.receipt.id, 'new-task');
+  }
+});
+
 test('创建时切走只保存来源回执，回来恢复待办且不重复覆盖已有需求', async () => {
   const h=boot(), bound=[]; h.ctx._bindCollaborationTask=(...args)=>bound.push(args);
   h.ctx._collabTasks=new Map();

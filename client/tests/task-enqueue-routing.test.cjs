@@ -554,6 +554,42 @@ for (const alreadyOpen of [true, false]) test('first dispatch activates an ordin
   assert.equal(f.sent.length, 1);
 });
 
+test('device history verifies the archive before attaching a pending requirement', async () => {
+  const task = { id:'new-requirement', title:'Pending', status:'todo', triageStage:'ready', workRouting:{} };
+  const chatId = 'existing';
+  const preview = {status:'idle', localReplica:true, execution:{readOnly:true, canContinueOnDevice:true}};
+  for (const mode of ['send', 'retry', 'locked', 'shared', 'retry-locked', 'retry-shared', 'switched', 'account', 'same-ref']) {
+    let owner = 'first';
+    const f = nativeOpeningFixture(task, {open: options => {
+      if (options.historyIntent !== 'view') return {...openedNative(options), sessionId:chatId};
+      if (mode === 'switched') f.ctx._viewEpoch++;
+      if (mode === 'account') owner = 'second';
+      return {...openedNative(options), sessionId:chatId, ref:mode === 'same-ref' ? 'reader' : 'checked',
+        localReplica:true, snapshot:{ ...preview, sharedOnDevice:mode.endsWith('shared'),
+          execution:{readOnly:true, canContinueOnDevice:!mode.endsWith('locked')} }};
+    }});
+    f.window.SoduWorkAPI.taskStorageKey = () => owner;
+    Object.assign(f.ctx, {_ref:'reader', _sessionId:chatId, _snap:{...preview, devicePage:true}});
+    f.api._bindCollaborationTask(task.id, task.title, { taskMeta:task });
+    assert.equal(f.ctx._taskOpenError || '', '');
+    assert.equal(f.ctx._sessionOptions.taskRef, undefined);
+    assert.deepEqual(f.bound, []);
+    assert.equal(f.nativeOpens.length, 0);
+    const result = mode.startsWith('retry')
+      ? await f.api._openTask(task.id, task.title, {source:'task-retry'})
+      : await f.api._startTask(task, {fromComposer:true});
+    const allowed = mode === 'send' || mode === 'retry';
+    assert.equal(result, allowed, mode);
+    assert.deepEqual(f.nativeOpens.map(row => row.historyIntent), allowed ? ['view', 'continue'] : ['view'], mode);
+    assert.deepEqual(f.bound.map(([ref,id]) => [ref,id]), allowed ? [['fresh-native-ref', task.id]] : [], mode);
+    assert.equal(f.sent.length, mode === 'send' ? 1 : 0, mode);
+    if (mode.endsWith('locked') || mode.endsWith('shared')) {
+      assert.ok(f.ctx._taskOpenError, mode);
+      assert.ok(!f.ctx._taskOpenPending, mode);
+    }
+  }
+});
+
 for (const mode of ['manual', 'auto']) for (const missing of [true, false]) {
   test(`review ${mode} creates a replacement only after authoritative absence (${missing})`, async () => {
     const task = {id:'review', status:'reviewing', workRouting:{conversationTurn:{conversationId:'original'}}};

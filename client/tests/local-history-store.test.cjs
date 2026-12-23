@@ -34,6 +34,32 @@ const guard = row => ({ expectedRevision: row.replicaRevision, expectedTransferI
   expectedCatalogRevision: row.revision });
 const archive = (messages, complete = true) => ({ snapshot: { messages, tools: [] }, coverage: { complete } });
 
+test('a text-only hint is valid only for the exact snapshot and transcript it describes', t => {
+  const { store, update } = fixture(t);
+  const [row] = store.register([{ id: 'archive', cwd: '/missing' }]);
+  const messages = [user('Read the attachment'), reply('Reviewed')];
+  const save = body => assert.equal(store.saveDeviceHistory(row.id, body, guard(row)).ok, true);
+  const page = () => store.localHistoryWindow(row.id);
+  save(archive(messages));
+  assert.equal(page().hasDetails, false);
+  // A pre-upgrade archive has no marker. Reading must not silently drop its records.
+  update('DELETE FROM local_history_plain WHERE replica=?', row.id);
+  assert.equal(page().hasDetails, true);
+  for (const body of [
+    archive([{ ...messages[0], attachments: [{ name: 'private.txt' }] }, messages[1]]),
+    { snapshot: { messages, tools: [{ name: 'private-tool', after: 1 }] }, coverage: { complete: true } },
+    { ...archive(messages), localArtifactHistory: { root: '/private-path' } },
+  ]) {
+    save(body);
+    assert.equal(page().hasDetails, true);
+    assert.doesNotMatch(JSON.stringify(page().items), /private/);
+  }
+  save(archive(messages));
+  assert.equal(page().hasDetails, false);
+  store.saveConversationTranscript(row.id, [...messages, user('Follow up')], guard(row));
+  assert.equal(page().hasDetails, true);
+});
+
 test('local keyset pages include private, task and card rows, exclude copies and preserve alias lifecycle', t => {
   const { store } = fixture(t);
   const protectedRows = [

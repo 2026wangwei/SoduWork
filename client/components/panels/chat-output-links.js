@@ -1335,13 +1335,6 @@
           if (!explicit && !historyMedia && entries.every(file => !file)) return;
           const group = doc.createElement('div');
           group.className = 'noutput-gallery nmedia-group';
-          if (snapshot.devicePage && !historyImagesLoading && snapshot.execution?.canContinueOnDevice) {
-            const retry = doc.createElement('button');
-            retry.type = 'button'; retry.className = 'sw-btn'; retry.dataset.deviceDetails = '';
-            retry.textContent = global.SoduWorkI18n?.translateText?.('加载工具记录和附件') || '加载工具记录和附件';
-            (code.hasAttribute('data-local-media-declaration') ? code : code.parentElement).replaceWith(retry);
-            return;
-          }
           if (declaration.type === 'gallery' && entries.length > 1) group.classList.add('nmedia-grid');
           const revisions = [];
           const shown = messageMedia(seen, message);

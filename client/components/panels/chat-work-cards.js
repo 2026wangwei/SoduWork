@@ -244,7 +244,8 @@
     async function restoreRequirement(record) {
       const state = record.state || {}, receipt = state.receipt;
       const epoch = ctx._viewEpoch, nav = navigation;
-      const eligible = () => !record.sharedOnDevice && current(record) && epoch === ctx._viewEpoch && nav === navigation &&
+      const eligible = () => !record.sharedOnDevice && !ctx._snap?.sharedOnDevice &&
+        (!ctx._snap?.localReplica || ctx._snap.execution?.canContinueOnDevice === true) && current(record) && epoch === ctx._viewEpoch && nav === navigation &&
         record.actionId === 'work.requirement.create' && state.phase === 'succeeded' && receipt?.id && !receipt.gone &&
         (!state.ownerScope || state.ownerScope === scope()) && !ctx._collabTasks?.has(receipt.id) &&
         !global.ChatCollaborationStore?.isQueueRemoved?.(record.sessionId, receipt.id);
@@ -269,11 +270,10 @@
       const session = {...ctx._sessionOptions, ...ctx.sessionInfo?.(), sessionId:ctx._sessionId,
         model:ctx._workModel?.() || ctx._sessionOptions?.modelName || '', ...ctx._snap?.requirementContext};
       if (global.RequirementSessionContext?.compatibility(task, session)) return;
-      // A saved receipt supplies pending work, never an execution request. Live
-      // conversations persist via the existing authorized bind API; drafts
-      // acquire their native binding only when their first Agent opens.
+      // A receipt only queues work. Drafts and resumable history previews
+      // acquire a native binding on explicit dispatch, never on save.
       ctx._bindCollaborationTask?.(receipt.id, task.title || receipt.title || state.draft?.title || '',
-        {persist:Boolean(ctx._ref), taskMeta:task});
+        {persist:Boolean(ctx._ref && !ctx._snap?.localReplica), taskMeta:task});
     }
     async function restoreRequirements() {
       // Passive readers already display saved receipts and any authorized task bindings.

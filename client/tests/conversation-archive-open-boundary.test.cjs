@@ -39,6 +39,80 @@ test('metadata-only local history can explicitly request original details withou
   assert.equal(sends.length,0);
 });
 
+function deviceDetails(options) {
+  const request = deferred();
+  const f = fixture((_, n) => n === 1 ? request.promise : opened('original'), options);
+  const page = { devicePage: true, localReplica: true, messages: [{ role: 'user', text: 'Saved' }],
+    execution: { readOnly: true, canContinueOnDevice: true } };
+  const preview = { ...opened('original'), localReplica: true, ref: 'details',
+    snapshot: { ...page, devicePage: false, tools: [{ name: 'write' }] } };
+  const cards = [];
+  Object.assign(f.ctx, { _sessionId: 'original', _ref: 'device-page', _snap: page,
+    _workCards: { timeline: () => cards }, _sessionOptions: { restoreRef: 'live' } });
+  const pending = f.controller._ensure('original', 'device-page', '', '', { previewOnly: true });
+  return { ...f, request, page, preview, cards, pending };
+}
+
+test('a background preview replaces the text view with a read-only handle, without restoring the runtime', async () => {
+  const f = deviceDetails();
+  await tick();
+  assert.equal(f.ctx._busy, false);
+  assert.deepEqual(f.opens, [{ chatId: 'original', historyIntent: 'view', previewOnly: true }]);
+  Object.assign(f.ctx._sessionOptions, { archivedModelName: 'saved', modelName: 'saved', modelProviderId: 'local' });
+  f.request.resolve(f.preview);
+  assert.equal(await f.pending, true);
+  assert.equal(f.ctx._ref, 'details');
+  assert.equal(f.ctx._snap.tools[0].name, 'write');
+  assert.deepEqual(f.released, ['device-page']);
+  assert.deepEqual(f.sends, []);
+  assert.equal(f.input.value, 'Retained review draft');
+});
+
+test('a failed or timed out preview retains the page and draft, allowing explicit retry', async () => {
+  for (const timeout of [false, true]) {
+    let expire;
+    const f = deviceDetails({ setTimeout: callback => { expire = callback; } });
+    await tick();
+    if (timeout) expire();
+    else f.request.resolve({ ok: false, code: 'HISTORY_INCOMPLETE' });
+    assert.equal(await f.pending, false);
+    assert.equal(f.ctx._snap, f.page);
+    assert.equal(f.ctx._ref, 'device-page');
+    assert.equal(f.input.value, 'Retained review draft');
+    assert.deepEqual(f.failures, []);
+    assert.deepEqual(f.released, []);
+    assert.equal(await f.controller._ensure('original', 'device-page'), true);
+    f.request.resolve(f.preview);
+    await tick();
+    assert.equal(f.ctx._ref, 'ref-original');
+    assert.deepEqual(f.released, timeout ? ['device-page', 'details'] : ['device-page']);
+  }
+});
+
+test('a late preview cannot overwrite a different owner, an older page, a new requirement or an explicit activation', async () => {
+  for (const change of ['owner', 'epoch', 'scroll', 'editor', 'card', 'task', 'model', 'empty', 'writable', 'activation']) {
+    const f = deviceDetails();
+    await tick();
+    if (change === 'owner') f.owner('other');
+    if (change === 'epoch') f.ctx._draftScopeEpoch++;
+    if (change === 'scroll') f.input.__soduworkScrollFollow = { follow: false };
+    if (change === 'editor') f.window.WorkEntrySheet = { active: () => true };
+    if (change === 'card') f.cards.push({ id: 'new-requirement', index: 1 });
+    if (change === 'task') f.ctx._taskOpenSeq++;
+    if (change === 'model') f.ctx._sessionOptions.deviceModelSelected = true;
+    if (change === 'empty') f.preview.snapshot.messages = [];
+    if (change === 'writable') f.preview.snapshot.execution = { readOnly: false };
+    if (change === 'activation') assert.equal(await f.controller._ensure('original', 'device-page'), true);
+    f.request.resolve(f.preview);
+    assert.equal(await f.pending, false, change);
+    await tick();
+    assert.equal(f.ctx._ref, change === 'activation' ? 'ref-original' : 'device-page', change);
+    if (change !== 'activation') assert.equal(f.ctx._snap, f.page, change);
+    assert.deepEqual(f.released, change === 'activation' ? ['device-page', 'details'] : ['details'], change);
+    assert.deepEqual(f.failures, [], change);
+  }
+});
+
 function attachDrafts({ ctx, window, input }) {
   ctx._conversationDrafts = new Map();
   ctx._failedConversationDrafts = new Map();
