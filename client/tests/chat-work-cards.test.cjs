@@ -168,6 +168,28 @@ test('newly created work cards join the current local transcript without revivin
   assert.equal(h.calls.selections.length,0);
 });
 
+test('a late save cannot add a card to another local conversation on account change', async () => {
+  const h = localCardPage();
+  h.makeHistory();
+  const seed = await h.cards.prepare(command);
+  seed.onCardState({phase:'draft', draft:{title:'First conversation'}});
+  const save = h.api.saveWorkCard;
+  h.api.saveWorkCard = async (...args) => {
+    const result = await save(...args);
+    return {...result, display:result.card};
+  };
+  // Open the second page before the asynchronous save started by detach resolves.
+  h.cards.detach();
+  h.ctx._viewEpoch++;
+  h.ctx._sessionId = 'second';
+  h.cards.showLocalHistory({sessionId:'second', workOnly:true, cards:[h.ok('other').card]});
+  await h.cards.flush();
+  assert.equal(h.calls.saved[0].id, seed.cardId);
+  h.account('bob');
+  h.cards.clearScope();
+  assert.deepEqual([...h.cards.timeline([])].map(item => item.id), ['other']);
+});
+
 test('a closed editor reverts to saved text and requires fresh authorization after revocation', async () => {
   const h=localCardPage();
   h.makeHistory(); h.cards.paint();
