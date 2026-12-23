@@ -244,8 +244,7 @@
     const context = presentation.context || _sessionContext();
     const request = { open: true, loading: true, tasks: [], context,
       onClose: presentation.onClose, onConfirm: presentation.onConfirm, canConfirm: presentation.canConfirm,
-      render: presentation.render, host: presentation.host,
-      scope: context.projectId || context.repoId ? 'related' : 'all' };
+      render: presentation.render, host: presentation.host };
     const current = _viewGuard();
     ctx._collabPicker = request; _paintPicker();
     try {
@@ -253,7 +252,26 @@
         ? await api.getTasksSnapshot() : { online: true, items: await api.getTasks() };
       if (ctx._collabPicker !== request || !current()) return;
       if (!snapshot || snapshot.online !== true || snapshot.stale) throw new Error('TASK_LIST_UNAVAILABLE');
-      Object.assign(request, { loading: false, tasks: _pickerCandidates(snapshot.items) });
+      const candidates = _pickerCandidates(snapshot.items);
+      const projectIds = new Set(candidates.map(task => String(task?.projectId || '').trim()).filter(Boolean));
+      let projectNames = new Map();
+      if (projectIds.size && typeof api.getProjects === 'function') {
+        try {
+          const rows = await api.getProjects();
+          projectNames = new Map((Array.isArray(rows) ? rows : [])
+            .map(project => [String(project?.id || '').trim(), String(project?.name || project?.title || '').trim()])
+            .filter(([id, name]) => id && name));
+        } catch (_) {
+          // A project lookup failure should not hide otherwise usable requirements.
+        }
+      }
+      if (ctx._collabPicker !== request || !current()) return;
+      Object.assign(request, { loading: false, tasks: candidates.map(task => {
+        if (task.projectName || task.project?.name || task.requirementContext?.projectName ||
+            task.repoName || task.repo?.name || task.workRouting?.projectName) return task;
+        const projectName = projectNames.get(String(task.projectId || '').trim());
+        return projectName ? { ...task, projectName } : task;
+      }) });
       const matching = request.tasks.find(task => task.projectId === context.projectId);
       request.context.projectName ||= matching?.projectName || '';
     } catch (_) {

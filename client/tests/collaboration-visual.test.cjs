@@ -88,6 +88,17 @@ test('detail uses accessible non-modal tabs and releases dismissal listeners',()
  assert.equal((host.innerHTML.match(/role="tabpanel"/g)||[]).length,3);
  assert.ok(listeners.size);view.destroy();assert.equal(listeners.size,0);assert.equal(host.innerHTML,'');
 });
+test('the add toggle does not trigger outside dismissal before its click handler',()=>{
+ const {doc,view,actions}=interactiveMount();
+ view.render(pickerState('loaded'));
+ const add=eventTarget();add.closest=selector=>/data-queue-action="add"|data-chat-requirement/.test(selector)?add:null;
+ doc.dispatch('pointerdown',{target:add});
+ assert.deepEqual(actions,[]);
+ const outside=eventTarget();outside.closest=()=>null;
+ doc.dispatch('pointerdown',{target:outside});
+ assert.deepEqual(actions,['picker-close']);
+ view.destroy();
+});
 test('source typography enforces the readable floor and modal geometry stays stable',()=>{
  const css=fs.readFileSync(path.join(__dirname,'../components/panels/chat-collaboration.css'),'utf8');
  const declarations=[...css.matchAll(/font-size:\s*([^;}]+)/g)].map(([,value])=>value.trim());

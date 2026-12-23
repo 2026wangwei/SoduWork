@@ -35,6 +35,9 @@ test('task picker stays concise and keeps its own 12px readable floor',()=>{
  assert.doesNotMatch(pickerSource,/data-collab-selection-title/);
  assert.doesNotMatch(pickerSource,/data-collab-match-count/);
  assert.doesNotMatch(pickerSource,/ncollab-picker-caption/);
+ assert.doesNotMatch(pickerSource,/data-collab-project-scope/);
+ assert.match(pickerSource,/placeholder="搜索需求名称或项目名称"/);
+ assert.match(pickerSource,/关联项目：/);
  assert.match(pickerSource,/ncollab-picker-submit-head/);
  assert.doesNotMatch(pickerSource,/在本会话执行'\s*\+\s*icon\('arrow'\)/);
  assert.match(pickerSource,/ncollab-picker-radio.*ncollab-picker-copy/s);

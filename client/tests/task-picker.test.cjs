@@ -47,6 +47,12 @@ test('offline list is a recoverable error, not a false empty state',async()=>{
   assert.match(ctx._collabPicker.error,/重试/);
   assert.equal(ctx._collabPicker.loading,false);
 });
+test('picker resolves project names before rendering associated requirements',async()=>{
+  const task={id:'t',title:'编写项目说明',projectId:'project-a',status:'todo'};
+  const {ctx,controller}=harness([task],{getProjects:async()=>[{id:'project-a',name:'客户体验项目'}]});
+  await controller._openTaskPicker();
+  assert.equal(ctx._collabPicker.tasks[0].projectName,'客户体验项目');
+});
 
 test('starter close returns only once and a task-list retry retains its return callback', async () => {
   let closes = 0, reads = 0;
@@ -200,7 +206,7 @@ test('two project requirements preserve native conversation, model, directory an
   ctx._workModel=()=> 'chosen';
   for(const row of rows){
     await controller._openTaskPicker();
-    assert.equal(ctx._collabPicker.scope,'related');
+    assert.equal('scope' in ctx._collabPicker,false);
     assert.equal(await controller._collabAction('select-task',{taskId:row.id}),true);
   }
   assert.deepEqual(sent.map(row=>row.options.taskId),['a','b']);

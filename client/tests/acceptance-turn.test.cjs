@@ -14,13 +14,19 @@ function fixture(t, overrides = {}) {
     criteria: [{ id: 'c1', label: '字数400字' }], evidence: [{ id: 'file-a' }],
     attachmentIds: ['file-a'], canDecide: true, ...overrides };
   const calls = [], notices = [];
+  let acceptanceReportPath = '';
   const runtime = { handle: { cwd, sessionId: 'chat', adapterId: 'pi',
-    appendTaskMessage: (...args) => notices.push(args) } };
+    appendTaskMessage: (...args) => notices.push(args),
+    setAcceptanceReportPath: file => {
+      acceptanceReportPath = file;
+      return () => { if (acceptanceReportPath === file) acceptanceReportPath = ''; };
+    } } };
   const request = async (identity, route, body) => {
     calls.push({ route, body });
     return body ? { ok: true, verdict: body.report.verdict === 'approve' ? 'approved' : 'rejected', closed: true } : context;
   };
-  return { context, calls, notices, runtime, request, cwd };
+  return { context, calls, notices, runtime, request, cwd,
+    acceptanceReportPath: () => acceptanceReportPath };
 }
 
 test('a version replaced between opening the draft and sending cannot become its review target', async t => {
@@ -236,6 +242,21 @@ test('automatic review offers bound evidence references to the model and retains
   assert.deepEqual(f.calls.find(call => call.body).body.report.checks[0].evidenceRefs, refs);
   assert.ok(turn.text.includes('"evidenceRefs": [\n        {\n          "kind": "file"'));
   assert.match(turn.text, /不要填附件 ID 字符串/);
+  assert.match(turn.text, /不要给 ref 增加 artifact: 前缀或 :files 后缀/);
+});
+
+test('artifact-wrapped attachment refs normalize only to the exact current fixed choice', async t => {
+  const id = '00000000-0000-4000-8000-000000000001';
+  const ref = { kind: 'file', ref: id, fingerprint: 'a'.repeat(64) };
+  const f = fixture(t, { attachmentIds: [id], attachments: [{ id, filename: '春天短文.html' }], evidenceRefOptions: [ref] });
+  const turn = await prepare({ identity: {}, taskId: 't', requested: { acceptanceMode: 'auto' },
+    runtime: f.runtime, request: f.request });
+  fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict: 'approve', summary: '已核验', checks: [{
+    criterion: 'c1', result: 'pass', evidence: '已读取成果',
+    evidenceRefs: [{ ...ref, ref: 'artifact:' + id + ':files' }],
+  }] }));
+  await turn.afterTurn('completed');
+  assert.deepEqual(f.calls.find(call => call.body).body.report.checks[0].evidenceRefs, [ref]);
 });
 
 test('legacy attachment-ID strings become the unique Hub-issued fixed-version references for every criterion', async t => {
@@ -603,6 +624,44 @@ test('自动验收不会从上轮报告或不完整检查项中推断通过', as
   assert.notEqual(a.reportPath, b.reportPath);
   fs.writeFileSync(b.reportPath, JSON.stringify({ verdict: 'approve', summary: '有附件', checks: [] }));
   await assert.rejects(b.afterTurn('completed'), /验收报告/);
+  assert.ok(f.calls.every(c => !c.body));
+});
+
+test('automatic review binds the report to the current acceptance directory', async t => {
+  const f = fixture(t);
+  const turn = await prepare({ identity: {}, taskId: 't', requested: { acceptanceMode: 'auto' },
+    runtime: f.runtime, request: f.request });
+  assert.ok(turn.text.includes(JSON.stringify(turn.reportPath)));
+  assert.match(turn.text, /唯一验收报告路径/);
+  assert.match(turn.text, /禁止从附件路径.*\.soduwork-inputs.*chat-\*/);
+  assert.match(turn.text, /从上述唯一路径读回/);
+});
+
+test('automatic review binds and clears the client report path around execution', async t => {
+  const f = fixture(t);
+  const turn = await prepare({ identity: {}, taskId: 't', requested: { acceptanceMode: 'auto' },
+    runtime: f.runtime, request: f.request });
+  assert.equal(f.acceptanceReportPath(), '');
+  await turn.beforeTurn();
+  assert.equal(f.acceptanceReportPath(), turn.reportPath);
+  fs.writeFileSync(turn.reportPath, JSON.stringify({ verdict: 'approve', summary: 'Checked',
+    checks: [{ criterion: 'c1', result: 'pass', evidence: 'Read the submitted file' }] }));
+  await turn.afterTurn('completed');
+  assert.equal(f.acceptanceReportPath(), '');
+});
+
+test('automatic review reports a missing report without scanning another directory', async t => {
+  const f = fixture(t);
+  const turn = await prepare({ identity: {}, taskId: 't', requested: { acceptanceMode: 'auto' },
+    runtime: f.runtime, request: f.request });
+  const wrongDirectory = path.join(f.cwd, 'attachment-workspace');
+  fs.mkdirSync(wrongDirectory);
+  fs.writeFileSync(path.join(wrongDirectory, path.basename(turn.reportPath)), JSON.stringify({
+    verdict: 'approve', summary: 'Valid report in the wrong directory',
+    checks: [{ criterion: 'c1', result: 'pass', evidence: 'Read the submitted file' }],
+  }));
+  await assert.rejects(turn.afterTurn('completed'), error =>
+    error.code === 'ACCEPTANCE_REPORT_MISSING' && /未写入指定路径/.test(error.message));
   assert.ok(f.calls.every(c => !c.body));
 });
 

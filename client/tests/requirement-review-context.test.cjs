@@ -15,11 +15,18 @@ test('review history retains full business text and real timestamps without expo
   assert.ok(text.indexOf('Write 200') < text.indexOf('Write 300'));
   assert.ok(text.indexOf('Write 300') < text.indexOf('Keep it'));
   assert.match(text, /原始需求.*时间未记录/);
+  assert.match(text, /补充说明 · \d{4}-\d\d-\d\d \d\d:\d\d:\d\d（北京时间）/);
+  assert.doesNotMatch(text, /2026-11-15T01:00:00Z|\.000Z|UTC[+-]\d\d:\d\d/);
   assert.match(text, /真实记录时间最新/);
   assert.match(text, /时间相同或未记录/);
   assert.match(text, /不能改变.*验收权限/);
   assert.match(text, /不得静默漏掉检查项/);
   assert.doesNotMatch(review.render(timeline), /private-/);
+});
+
+test('invalid review timestamps remain explicit and valid timestamps are readable to seconds', () => {
+  assert.equal(review.formatTimestamp('not-a-date'), '时间未记录');
+  assert.equal(review.formatTimestamp('2026-11-15T01:00:00.384918Z'), '2026-11-15 09:00:00（北京时间）');
 });
 
 test('a generated acceptance template never becomes a new instruction by being sent again', () => {

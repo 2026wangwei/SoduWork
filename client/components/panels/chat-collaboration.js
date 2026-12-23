@@ -401,24 +401,22 @@
   function renderPicker(picker, ui) {
     const tasks = Array.isArray(picker.tasks) ? picker.tasks : [];
     const policy = global.RequirementSessionContext, context = picker.context || {};
-    const projects = [...new Map(tasks.filter(t => t.projectId).map(t => [t.projectId, t.projectName || t.project?.name || t.projectId])).entries()];
-    const canScope = Boolean(tasks.length && (context.projectId || context.repoId || projects.length));
     if (!tasks.some(task => String(task.id) === ui.selection)) ui.selection = '';
     const selected = tasks.find(task => String(task.id) === ui.selection);
     const busy = Boolean(picker.submitting);
-    const project = task => text(task.projectName || (task.project || {}).name || task.repoName ||
+    const project = task => text(task.projectName || (task.project || {}).name ||
+      (task.requirementContext || {}).projectName || task.repoName || (task.repo || {}).name ||
       (task.workRouting || {}).projectName, '');
     const rows = tasks.map(task => {
       const title = text(task.title || task.name, '未命名需求'), meta = project(task);
-      const reason = policy?.compatibility(task, context) || '', relation = policy?.relation(task,context) || 'unbound';
+      const reason = policy?.compatibility(task, context) || '';
       const checked = String(task.id) === ui.selection;
       return '<button type="button" class="ncollab-picker-row" role="radio" aria-checked="' + checked +
         '" tabindex="' + (checked || !ui.selection && task === tasks[0] ? 0 : -1) +
         '" data-collab-task-select="' + esc(task.id) + '" data-task-title="' + esc(title + ' ' + meta) +
-        '" data-project-id="' + esc(task.projectId || '') + '" data-related="' + (['project','repo'].includes(relation) ? 'true' : 'false') +
         '"' + (busy || reason ? ' disabled' : '') + '><span class="ncollab-picker-radio">' + icon('check') +
         '</span><span class="ncollab-picker-copy"><b>' + esc(title) +
-        '</b>' + (meta ? '<small>' + esc(meta) + '</small>' : '') +
+        '</b>' + (meta ? '<small class="ncollab-picker-project">关联项目：' + esc(meta) + '</small>' : '') +
         (reason ? '<small class="ncollab-picker-reason">' + esc(reason) + '</small>' : '') + '</span></button>';
     }).join('');
     const submit = '<button type="button" class="ncollab-picker-submit ncollab-picker-submit-head" data-collab-picker-submit' +
@@ -429,12 +427,8 @@
       '</span><div><h2 id="ncollabPickerTitle">选择需求</h2></div>' + submit +
       '<button type="button" class="ncollab-close" data-collab-picker-close aria-label="关闭需求选择">' + icon('close') + '</button></header>' +
       '<label class="ncollab-picker-search">' + icon('search') +
-      '<input type="search" data-collab-search aria-label="搜索待办需求" placeholder="搜索需求名称或工程"' +
+      '<input type="search" data-collab-search aria-label="搜索待办需求" placeholder="搜索需求名称或项目名称"' +
       (busy ? ' disabled' : '') + '></label>' +
-      (canScope ? '<div class="ncollab-picker-context"><select data-collab-project-scope aria-label="按项目筛选需求"' + (busy ? ' disabled' : '') + '>' +
-      (context.projectId || context.repoId ? '<option value="related"' + (ui.scope === 'related' ? ' selected' : '') + '>本项目 / 本工程</option>' : '') +
-      '<option value="all"' + (ui.scope === 'all' ? ' selected' : '') + '>全部需求</option>' +
-      projects.map(([id,name]) => '<option data-user-content value="' + esc(id) + '"' + (ui.scope === id ? ' selected' : '') + '>' + esc(name) + '</option>').join('') + '</select></div>' : '') +
       (picker.error ? '<div class="ncollab-picker-error" role="alert"><span>' + esc(picker.error) +
         '</span><button type="button" data-collab-picker-retry' + (busy ? ' disabled' : '') + '>重试</button></div>' : '') +
       '<div class="ncollab-picker-list" role="radiogroup" aria-label="选择要加入的待办需求">' +
@@ -530,8 +524,6 @@
       if (!submit.disabled && ui.selection) fire && fire('select-task', Object.assign({}, ui.getState(), { taskId: ui.selection }));
     });
     const retry = host.querySelector('[data-collab-picker-retry]');
-    const projectScope = host.querySelector('[data-collab-project-scope]');
-    if (projectScope) projectScope.addEventListener('change', () => { ui.scope = projectScope.value; ui.selection = ''; ui.selectTask(); });
     if (retry) retry.addEventListener('click', () => fire && fire('add-task', ui.getState()));
     host.querySelectorAll('.ncollab-picker-row').forEach(button => button.addEventListener('keydown', event => {
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -572,7 +564,7 @@
     let pressed = null, pendingPaint = false, paintTimer = null;
     const scrolls = new Map();
     const ui = {
-      tab: 'task', search: '', selection: '', scope: 'all',
+      tab: 'task', search: '', selection: '',
       getState: () => state,
       setMarkup(html) {
         if (markup === html) return false;
@@ -583,8 +575,7 @@
         const needle = ui.search.trim().toLocaleLowerCase();
         let matches = 0;
         host.querySelectorAll('[data-task-title]').forEach(button => {
-          const inScope = ui.scope === 'all' || (ui.scope === 'related' ? button.getAttribute('data-related') === 'true' : button.getAttribute('data-project-id') === ui.scope);
-          button.hidden = !inScope || !button.getAttribute('data-task-title').toLocaleLowerCase().includes(needle);
+          button.hidden = !button.getAttribute('data-task-title').toLocaleLowerCase().includes(needle);
           if (!button.hidden) matches++;
         });
         const empty = host.querySelector('[data-collab-no-match]');
@@ -640,7 +631,7 @@
       if (scroll) scrolls.set(drawKey, scroll.scrollTop);
       const focus = doc && doc.activeElement;
       const focusInside = focus && host.contains && host.contains(focus);
-      const attributes = ['data-collab-tab', 'data-collab-task-select', 'data-collab-action', 'data-collab-search', 'data-collab-project-scope', 'data-collab-close', 'data-collab-add', 'data-collab-picker-close', 'data-collab-picker-submit', 'data-collab-picker-retry'];
+      const attributes = ['data-collab-tab', 'data-collab-task-select', 'data-collab-action', 'data-collab-search', 'data-collab-close', 'data-collab-add', 'data-collab-picker-close', 'data-collab-picker-submit', 'data-collab-picker-retry'];
       const focusKey = focusInside && attributes.find(key => focus.hasAttribute(key));
       const focusValue = focusKey ? focus.getAttribute(focusKey) : '';
       const selection = focusKey === 'data-collab-search' ? [focus.selectionStart, focus.selectionEnd] : null;
@@ -673,7 +664,12 @@
         // Do not consume Escape belonging to another modal or picker.
         if (doc.activeElement && doc.activeElement.closest && doc.activeElement.closest('[aria-modal="true"]')) return;
         event.preventDefault(); event.stopPropagation(); ui.close();
-      } else if (!host.contains(event.target)) ui.close(false);
+      } else if (!host.contains(event.target)) {
+        // The composer add button is a toggle. Let its click handler close an
+        // open picker so one pointer gesture cannot close and reopen it.
+        const toggle = event.target?.closest?.('[data-queue-action="add"],[data-chat-requirement]');
+        if (!toggle) ui.close(false);
+      }
     }
     function holdPaint(event) {
       if (!host.contains(event.target)) return;
@@ -705,7 +701,7 @@
         const wasPicker = Boolean(state.picker && state.picker.open);
         state = value || {};
         if (previousId !== state.sessionId) markup = undefined;
-        if (!wasPicker || previousId !== state.sessionId) { ui.search = ''; ui.selection = ''; ui.scope = state.picker?.scope || 'all'; }
+        if (!wasPicker || previousId !== state.sessionId) { ui.search = ''; ui.selection = ''; }
         if (previousId && state.sessionId !== previousId) { pin = ''; ui.tab = 'task'; scrolls.clear(); }
         draw();
       },

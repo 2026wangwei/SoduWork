@@ -15,6 +15,7 @@ try{
  const before=await page.run(()=>{const r=document.querySelector('#nchatInput').getBoundingClientRect();return{x:r.x,width:r.width}});
  await open();
  check('仅显示待办，排除执行中、完成、已排队',await page.run(()=>document.querySelectorAll('.ncollab-picker-row').length===5&&!document.querySelector('[data-collab-task-select="running"]')));
+ check('需求选择使用搜索，不显示项目下拉筛选',await page.run(()=>!document.querySelector('[data-collab-project-scope]')));
  check('打开时搜索自动获得焦点，未选择不能提交',await page.run(()=>document.activeElement.matches('[data-collab-search]')&&document.querySelector('[data-collab-picker-submit]').disabled));
  check('非模态选择面板不改变对话宽度',await page.run(b=>{const r=document.querySelector('#nchatInput').getBoundingClientRect();return r.x===b.x&&r.width===b.width&&document.querySelector('.ncollab-picker').getAttribute('aria-modal')==='false'},before));
  await click('[data-collab-task-select="design"]');check('选择只预览确认，不直接派活',await page.run(()=>sent.length===0&&!document.querySelector('[data-collab-picker-submit]').disabled&&document.querySelector('[data-collab-task-select="design"]').getAttribute('aria-checked')==='true'));
@@ -93,7 +94,7 @@ try{
  check('第二项沿用同一会话和原任务发送入口',await page.run(()=>sent[1].options.taskId==='interview'&&ctx._collabTasks.get('interview').queueState==='queued'&&ctx._sessionId==='chat-a'));
  await page.run(()=>{resetFixture();offline=true});await open();check('断网显示重试，不伪装空列表',await page.run(()=>Boolean(document.querySelector('[data-collab-picker-retry]'))));await shot('offline');
  await page.run(()=>offline=false);await click('[data-collab-picker-retry]');await page.waitFor(()=>document.querySelectorAll('.ncollab-picker-row').length===5);check('重试恢复待办列表',true);
- await page.run(()=>{resetFixture();tasks=tasks.filter(t=>t.status!=='todo')});await open();check('无待办明确空态',await page.run(()=>document.querySelector('.ncollab-picker').textContent.includes('暂无需求')));check('无待办空态隐藏无用筛选',await page.run(()=>!document.querySelector('[data-collab-project-scope]')));await shot('no-pending');
+ await page.run(()=>{resetFixture();tasks=tasks.filter(t=>t.status!=='todo')});await open();check('无待办明确空态',await page.run(()=>document.querySelector('.ncollab-picker').textContent.includes('暂无需求')));await shot('no-pending');
  await page.run(()=>{resetFixture();tasks=Array.from({length:45},(_,i)=>({id:'many-'+i,title:'后续待办 '+i,status:'todo'}))});await open();await type('后续待办 44');
  check('超过20条的任务也能搜索到',await page.run(()=>document.querySelectorAll('.ncollab-picker-row:not([hidden])').length===1&&document.querySelector('.ncollab-picker-row:not([hidden])').textContent.includes('44')));
  await page.run(()=>resetFixture());await open();await click('[data-collab-task-select="design"]');await page.run(()=>failDetail=true);await click('[data-collab-picker-submit]');await page.waitFor(()=>document.querySelector('.ncollab-picker-error'));
