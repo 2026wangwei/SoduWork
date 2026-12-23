@@ -218,7 +218,7 @@ router_names = (
     "attachments", "ingest", "library", "plugins", "plugin_publishers", "plugin_client_catalog",
     "plugin_client_runs", "plugin_activity", "plugin_permissions", "client_updates", "updates", "download",
     "ws", "term", "agents", "runner_ws", "usage", "ai_proxy", "trace", "evolution", "task_mcp",
-    "operations", "reports", "cloud_environments", "cloud_conversations", "conversation_handoffs",
+    "operations", "cloud_environments", "cloud_conversations", "conversation_handoffs",
     "session_memory", "memory_records", "retired_endpoints",
 )
 for module_name in router_names:
