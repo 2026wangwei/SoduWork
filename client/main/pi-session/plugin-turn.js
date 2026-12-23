@@ -1,5 +1,6 @@
 'use strict';
 const context = require('./plugin-context');
+const connectorContext = require('./connector-context.cjs');
 const connectorTurn = require('./connector-turn.cjs');
 const creation = require('./creation-turn.cjs');
 const RESOURCE_BUNDLES = Symbol('trusted-plugin-resource-bundles');
@@ -10,6 +11,13 @@ function requestedIds(turn) {
   return [...new Set((Array.isArray(input.pluginIds) ? input.pluginIds :
     (input.plugins || []).map(item => item && item.pluginId))
     .map(value => String(value || '').trim()).filter(Boolean))].slice(0, context.MAX_PLUGINS);
+}
+
+function needsPreparation(options, turn, text) {
+  // Even a plain-text turn must escape literal protocol delimiters.
+  return Boolean(requestedIds(turn).length || turn.skills?.length ||
+    [context.START, context.END, connectorContext.START, connectorContext.END].some(marker => text.includes(marker)) ||
+    connectorTurn.request(options, turn, text));
 }
 
 // Pi checks the selection before it changes session state. Interactive connector
@@ -92,4 +100,4 @@ async function prepare(options, turn, cancelled = () => false, turnContext = {},
   // its prepared turn, including a rejection that has already been cleaned up.
   return result.cleanup ? result : { ...result, cleanup() {}, redact: value => String(value || '') };
 }
-module.exports = { authorize, prepare, requestedIds, RESOURCE_BUNDLES };
+module.exports = { authorize, prepare, requestedIds, needsPreparation, RESOURCE_BUNDLES };

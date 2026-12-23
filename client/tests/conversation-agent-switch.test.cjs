@@ -798,7 +798,7 @@ test('retired runtime switches preserve the active runtime and transcript withou
 
 const options = f => ({ app: f.app, ref: 'chat-switch', cwd: f.root, identity: identity('alice'), adapterId: 'pi', modelName: 'model-a',
   resolvePlugins: async ids => ({ items: ids.map(pluginId => ({ pluginId, name: 'Meeting', context: 'Fixture plugin context' })) }) });
-async function send(handle, text) { const sent = handle.submit(text, [], {}); assert.equal(sent.accepted, true); const done = await sent.completion; assert.equal(done.ok, true, JSON.stringify(done)); }
+async function send(handle, text, turn = {}) { const sent = handle.submit(text, [], turn); assert.equal(sent.accepted, true); const done = await sent.completion; assert.equal(done.ok, true, JSON.stringify(done)); }
 
 test('a pending Pi archive read cannot publish after the logical conversation switches to another native Agent', async t => {
   const f = fixture(t), opened = await f.bridge.open(options(f)), handle = opened.session;
@@ -1496,7 +1496,7 @@ test('ordinary connector resolver survives Pi -> OpenCode -> Qwen -> Pi without 
   const h = opened.session;
   for (const agent of ['opencode', 'qwen']) {
     assert.equal((await h.selectAgent(agent)).ok, true);
-    await send(h, 'Read without selecting a plugin ' + agent);
+    await send(h, 'Read #fixture', { interactiveConnectors: true, submissionId: 'read-' + agent });
   }
   const notes = f.requests.filter(row => row.op === 'job.dispatch').map(row => row.input.task.note);
   assert.match(notes[0], /SWITCH-CONNECTOR-1/); assert.match(notes[1], /SWITCH-CONNECTOR-2/);

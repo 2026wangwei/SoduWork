@@ -143,8 +143,6 @@ function create(ctx) {
         if (!selection.ok) return selection;
         const continuing = Boolean(turn.continuing);
         if (interrupted() || ctx.closed) return { ok: true, cancelled: true, manualStop: true };
-        // A rejected preflight must not make later plain messages inherit an unusable plugin.
-        if (turn.clearPluginSelection !== true && requestedPluginIds.length) ctx.persistPluginSelection(effectivePluginIds);
         const internal = Boolean(turn.internal);
         if (!internal || !ctx.desktopControlScope) {
           ctx.desktopControlScope = 'pi:' + ctx.ref + ':' + require('node:crypto').randomUUID();
@@ -156,10 +154,6 @@ function create(ctx) {
         }
         const runAsGoal = typeof turn.goalMode === 'boolean'
           ? turn.goalMode : Boolean(ctx.goalEnabled && !ctx.limitRequest);
-        if (runAsGoal) {
-          ctx.goalPluginIds = effectivePluginIds.slice();
-          ctx.goalPluginProjectId = String(turn.projectId || '').slice(0, 36);
-        }
         ctx.goalCancelled = false;
         if (!internal) {
           ctx.displayTitle = ctx.displayTitle || titleForTurn(rawText);
@@ -227,6 +221,13 @@ function create(ctx) {
           const prepared = await selection.activate(stopped, rawText);
           if (stopped()) return { ok: true, cancelled: true, manualStop: true };
           if (!prepared.ok || prepared.cancelled) return prepared;
+          // Activation can still reject a fixed binding. Only accepted selections
+          // may be inherited by later messages or goal recovery.
+          if (turn.clearPluginSelection !== true && requestedPluginIds.length) ctx.persistPluginSelection(effectivePluginIds);
+          if (runAsGoal) {
+            ctx.goalPluginIds = effectivePluginIds.slice();
+            ctx.goalPluginProjectId = String(turn.projectId || '').slice(0, 36);
+          }
           restoreSkills = skillTurn.installPi(ctx.piSession, ctx.resources, selectedSkills, creating);
           ctx.turnReadScope = ctx.resourceReads.combine(ctx.resourceReads.create(prepared.readRoots), selectedSkills.readScope);
           if (runAsGoal && !continuing && profile.kind !== 'conversation') {

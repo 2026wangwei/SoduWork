@@ -261,6 +261,7 @@ app.whenReady().then(async () => {
     activePluginIds: ['isolated-process-plugin'],
     async resolveConnectors(turn) {
       assert.equal(await turn.cancelled(), false, 'connector cancellation callback crosses back into the worker');
+      assert.deepEqual(turn.excludeServers, ['isolated-fixture']);
       grantCounts.connectors.issued++;
       return require('../main/agent-runtime/process-grants').attach({
         guide: 'This isolated connector fixture supplies no external tools.', servers: [],
@@ -269,8 +270,9 @@ app.whenReady().then(async () => {
     },
     async resolvePlugins(ids) {
       assert.deepEqual(ids, ['isolated-process-plugin']); grantCounts.plugins.issued++;
-      return { items: [{ pluginId: ids[0], name: 'Isolated process fixture', context: 'Follow the user instruction; this fixture authorizes no external operation.' }],
-        grant: require('../main/agent-runtime/process-grants').attach({ guide: '', servers: [],
+      return { items: [{ pluginId: ids[0], name: 'Isolated process fixture', capabilities: { mcpServers: ['isolated-fixture'] },
+          context: 'Follow the user instruction; this fixture authorizes no external operation.' }],
+        grant: require('../main/agent-runtime/process-grants').attach({ guide: '', servers: ['isolated-fixture'],
           cleanup() { grantCounts.plugins.cleaned++; } }) };
     },
   };

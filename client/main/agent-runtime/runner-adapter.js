@@ -27,7 +27,6 @@ const skillTurn = require('../pi-session/skill-turn');
 const TURN_SKILLS = Symbol('trusted-turn-skills');
 const creation = require('../pi-session/creation-turn.cjs');
 const taskOutputJournal = require('../conversation/task-output-journal');
-const conversationInputPreparation = require('../conversation/conversation-input-preparation.cjs');
 const fileChangeJournal = require('../conversation/file-change-journal');
 const deliveryWorkspaces = require('../conversation/delivery-workspace.cjs');
 const messageTime = require('../conversation/message-time');
@@ -1650,7 +1649,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const { skills, automaticSkills } = turnSkills(next);
     const taskContext = taskJournal.context();
     const note = [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
-      next.materialUnderstandingPrompt, agentContract.originalRequest(text, next.inputPreparation),
+      agentContract.originalRequest(text, next.inputPreparation),
       ...(opts.contextPrompts || []), taskContext, _goalBrief(state), _languageContract()].filter(Boolean).join('\n\n');
     const completion = waitForTurn();
     const dispatchedModelId = executionModelId(state.model);
@@ -1805,7 +1804,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       sentAt: messageTime.epoch(next.sentAt),
       plugins: publicPluginBadges(next.plugins),
       promptText: [next.promptText || _conversationPrompt(text, { ...opts, intent: state.intent, accessPolicy: turnPolicy }, state.messages, state.messages.length - 1),
-        next.materialUnderstandingPrompt, agentContract.originalRequest(text, next.inputPreparation),
+        agentContract.originalRequest(text, next.inputPreparation),
         ...(opts.contextPrompts || []),
         taskContext, _languageContract()].filter(Boolean).join('\n\n'),
       cfg: { ...runnerConfig, skillSelection: skills, automaticSkills,
@@ -2109,23 +2108,14 @@ async function createRunnerHandle(request, defaults, initialSession) {
           ? _nativeExecution(adapterId, { modelName: state.model.id, reasoningEffort: effort })
           : { ...(effort ? { reasoningEffort: effort } : {}) };
         skillSelectionFailure = null;
-        const materialUnderstanding = next.attachments?.length
-          ? conversationInputPreparation.prepareSync({
-            text: Object.prototype.hasOwnProperty.call(next.options.inputPreparation || {}, 'userText')
-              ? next.options.inputPreparation.userText : next.text,
-            files: next.attachments, fallback: Boolean(next.options.inputPreparation?.fallback),
-          }) : { eligible: false, prompt: '' };
-        const preparedOptions = materialUnderstanding.eligible && materialUnderstanding.prompt
-          ? { ...next.options, materialUnderstandingPrompt: materialUnderstanding.prompt }
-          : next.options;
         const selectedImage = creation.selected(next.options.pluginIds) ? null
           : require('./image-generation-grant.cjs').selected(state, opts, next);
-        // Preserve the synchronous start/cancel contract of ordinary turns.
-        if (!selectedImage && !pluginTurn.requestedIds(preparedOptions).length && !preparedOptions.skills?.length && typeof opts.resolveConnectors !== 'function') {
-          appendUser(next.text, next.attachments, [], preparedOptions.sentAt, preparedOptions.submissionId);
+        // Keep plain text synchronous. All attachments share the same asynchronous reader.
+        if (!selectedImage && !next.attachments?.length && !pluginTurn.needsPreparation(opts, next.options, next.text)) {
+          appendUser(next.text, next.attachments, [], next.options.sentAt, next.options.submissionId);
           emit('turn-dequeued', { queueId: next.id, taskId: next.options.taskId || '' });
           return sendWithGenerationGate(state.started ? continueTurn : dispatch,
-            next.text, next.attachments, preparedOptions, () => next.stopRequested);
+            next.text, next.attachments, next.options, () => next.stopRequested);
         }
         return sendWithPlugins(selectedImage);
       };
