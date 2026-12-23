@@ -221,6 +221,25 @@ function taskFixture(listAttachments) {
   return f;
 }
 
+test('history paints verified local results while a task list is pending and ignores a late reply after leaving', async () => {
+  const picture = { artifactId: 'local', name: 'day.png', processEvidence: true };
+  const f = fixture(() => ({ ok: true, artifacts: [picture] }));
+  f.ctx.ChatOutputLinks = f.ctx.global.ChatOutputLinks = ChatOutputLinks;
+  let complete;
+  f.ctx.global.SoduWorkAPI = { listAttachments: () => new Promise(resolve => { complete = resolve; }) };
+  f.ctx._snap = { localReplica: true, historyOutputTaskIds: ['task'], messages: [] };
+  const pending = f.ctx._pullOuts();
+  await f.tick();
+  assert.equal(typeof complete, 'function');
+  assert.equal(f.paints(), 1);
+  assert.equal(f.ctx._outs[0].artifactId, 'local');
+  f.ctx._ref = 'other'; f.ctx._viewEpoch++;
+  complete([{ ...delivery, evidenceMeta: { conversationId: 'logical-a', identifier: 'turn' } }]);
+  await pending;
+  assert.equal(f.paints(), 1);
+  assert.equal(f.ctx._outs.length, 1);
+});
+
 const delivery = { id: 'report', taskId: 'task', role: 'output', filename: 'report.md', size: 10 };
 
 test('reopening an empty delivery history reads the latest Hub receipts', async () => {

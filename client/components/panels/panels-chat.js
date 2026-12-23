@@ -358,9 +358,10 @@
       if (ref === _ref && epoch === _viewEpoch) void _pullOuts();
     }, 150);
   }
-  function paintOutputs(files, replyFiles) {
-    const key = JSON.stringify(replyFiles.length ? [files, replyFiles] : files);
-    if (key !== _outAt) { _outAt = key; _outs = files.slice(); _replyFiles = replyFiles; _render(); }
+  function paintOutputs(files, replyFiles, partial = false) {
+    // Leave unmatched media pending until the remote inventory arrives.
+    const key = partial ? '' : JSON.stringify(replyFiles.length ? [files, replyFiles] : files);
+    if (partial || key !== _outAt) { _outAt = key; _outs = files.slice(); _replyFiles = replyFiles; _render(); }
   }
   let pluginChanges = 0;
   async function checkInstalled(files, isCurrent) {
@@ -430,9 +431,11 @@
     const requirementPreview = _snap?.execution?.requirementPreview === true;
     const isCurrent = () => request === _outRequest && ref === _ref && epoch === _viewEpoch;
     let replyFiles = [];
-    const paint = files => {
+    const paint = (files, partial = false) => {
       if (!isCurrent()) return;
-      paintOutputs(files, replyFiles);
+      // A plugin draft still needs its installed state from the local catalog.
+      if (partial && (_outAt || files.some(file => global.ChatPluginDraftPlacement?.installChecksum(file)))) return;
+      paintOutputs(files, replyFiles, partial);
     };
     let shouldRetry = false;
     const latestUser = (_snap?.messages || []).findLastIndex(message => message?.role === 'user');
@@ -468,7 +471,7 @@
           ...(requirementPreview ? {
             requirementDeliveryReceipts: _snap.requirementDeliveryReceipts || {},
             onLocal: files => { if (files.length) paint(files); }, isCurrent,
-          } : {}),
+          } : { onHistoryFiles: files => paint(files, true) }),
         })
         : await api.outputs(ref).then(r => {
           if (!r || r.ok === false) throw Error('成果索引暂时不可用');
