@@ -10,7 +10,7 @@ const { automaticAccountCache } = require('./history-cache-policy.cjs');
 const { assignOrigins } = require('./history-catalog-index.cjs');
 const { readLabels } = require('./desktop-history-labels.cjs');
 const { visibleDeviceBranch } = require('./requirement-partitions.cjs');
-const { conversationTranscriptMessages } = require('./conversation-transcript.cjs');
+const { conversationTranscriptEntries } = require('./conversation-transcript.cjs');
 
 const compare = (a, b) => b.replicaUpdatedAt - a.replicaUpdatedAt || Buffer.compare(Buffer.from(b.id), Buffer.from(a.id));
 const activeStates = new Set(['starting', 'streaming', 'running', 'queued', 'waiting', 'waiting-user', 'compacting']);
@@ -79,7 +79,8 @@ async function readDesktopArchive(app, row, guard, native = require('./device-hi
   const data = await native.read({ app, row, guard, session: require('../pi-session/session'),
     runtime: { rpc: async () => ({ ok: false }) } });
   guard();
-  return conversationTranscriptMessages(data.snapshot.messages);
+  const { messages, turnMetrics, tools } = data.snapshot;
+  return conversationTranscriptEntries(messages, { includePresentation: true, turnMetrics, tools });
 }
 
 function create({ app, session, store, trusted = require('../access-control/preferences').isTrusted,
@@ -234,8 +235,16 @@ function create({ app, session, store, trusted = require('../access-control/pref
       if (!recovered?.length) return next;
       const end = Math.min(before ?? recovered.length, recovered.length);
       const { pageOf } = require('./local-history-store.cjs');
-      return { ...pageOf(row.id, recovered.length, end, recovered.slice(Math.max(0, end - limit), end).reverse(), expand),
-        nextIsUser: recovered[end]?.role === 'user' };
+      const result = pageOf(row.id, recovered.length, end, recovered.slice(Math.max(0, end - limit), end).reverse(), expand);
+      if (result.items[0]?.role === 'assistant') {
+        for (let i = result.start - 1; i >= Math.max(0, result.start - 64); i--) {
+          if (recovered[i].role !== 'user') continue;
+          result.userIndex = i;
+          result.turnStartedAt = recovered[i].presentation?.sentAt || recovered[i].sentAt;
+          break;
+        }
+      }
+      return { ...result, nextIsUser: recovered[end]?.role === 'user' };
     }
     let first = true;
     const view = await createView({

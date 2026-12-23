@@ -391,6 +391,39 @@ if (typeof electron === 'string') {
     })()`);
     assert.deepEqual(device, [0, 1, [['synthetic', 'device-page-photo']], 1024, true]);
     report.cases.push('A static device page requests its verified preview once for local evidence, without opening plain text history');
+    const evidence = '.soduwork/evidence/tree.png';
+    const deviceImage = async (text, relative = evidence) => js(`(async () => {
+      renderer.reset(); nchatList.innerHTML = '';
+      const previous = ctx._api, requests = [];
+      ctx._sessionId = 'synthetic'; ctx._ref = 'device-page-tree'; ctx._outAt = ''; ctx._outs = [];
+      ctx._api = () => ({ ...previous(), outputs: () => {} });
+      ctx._ensure = async (id, ref) => {
+        requests.push([id, ref]);
+        ctx._ref = 'verified-tree'; ctx._snap = { ...ctx._snap, devicePage: false };
+        ctx._outAt = 'verified';
+        ctx._outs = [{...catVersion, relative:${JSON.stringify(relative)}, name:${JSON.stringify(path.basename(relative))}, processEvidence:true}];
+        render(); return true;
+      };
+      ctx._snap = { localReplica:true, devicePage:true, status:'idle', tools:[],
+        execution:{readOnly:true,canContinueOnDevice:true},
+        messages:[{...user('Draw [tree](tree.png)'),submissionId:'cat'},answer(${JSON.stringify(text)})] };
+      render(); render(); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const photo = nchatList.querySelector('[data-output-image] img');
+      if (photo) await decodeDrawing(photo);
+      ctx._api = previous; delete ctx._ensure; delete ctx._sessionId; delete ctx._outAt;
+      return [requests, photo?.naturalWidth || 0];
+    })()`);
+    for (const reply of ['[tree.png](' + evidence + ')', '![](' + evidence + ')', '成品在 `' + evidence + '`。']) {
+      assert.deepEqual(await deviceImage(reply), [[['synthetic', 'device-page-tree']], 1024], reply);
+    }
+    const spaced = '.soduwork/evidence/Spring Tree.png';
+    assert.deepEqual(await deviceImage('`' + spaced + '`', spaced), [[['synthetic', 'device-page-tree']], 1024]);
+    assert.deepEqual(await deviceImage('![](' + evidence + ')', 'assets/tree.png'), [[['synthetic', 'device-page-tree']], 0]);
+    assert.deepEqual(await deviceImage([
+      'tree.png', '`cat tree.png`', '![tree](https://example.invalid/tree.png)', '[tree](../tree.png)',
+      '[`tree.png`](https://example.invalid/)', '[notes](notes.txt)', '```\ntree.png\n```',
+    ].join('\n\n')), [[], 0]);
+    report.cases.push('Explicit local Markdown images, links and inline paths load only verified evidence, ignoring prose, examples and remote links');
     const drawings = [
       { agent: 'deepseek', request: '画一只可爱的熊猫', name: 'panda.png', status: 'idle', wrapped: true },
       { agent: 'opencode', request: '画一个蜻蜓', name: 'art/蜻蜓_01.png', status: 'incomplete', wrapped: false },

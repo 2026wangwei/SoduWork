@@ -41,13 +41,24 @@ async function run() {
   const id = 'form-only', chat = 'with-transcript';
   const common = { adapterId: 'pi', historyProtection: 'account', workOwner: scope(current),
     creator: { account: 'one', hub: current.hub } };
-  const [, row] = await store.register([
+  const [, row, ordinary] = await store.register([
     { ...common, id, title: 'Saved work form', workOnly: true, count: 0 },
     { ...common, id: chat, title: 'Requirement chat', count: 2 },
+    { id: 'ordinary', adapterId: 'pi', title: 'Ordinary conversation', count: 4 },
   ]);
   const messages = [{ role: 'user', text: 'Original request' }, { role: 'assistant', text: 'Original reply' }];
-  assert.ok((await store.saveDeviceHistory(chat, { snapshot: { messages, tools: [] }, coverage: { complete: true } },
+  const turnMetrics = [{ fromMessage: 0, toMessage: 1, elapsedMs: 17000 }];
+  assert.ok((await store.saveDeviceHistory(chat, { snapshot: { messages, tools: [], turnMetrics }, coverage: { complete: true } },
     { expectedRevision: row.replicaRevision })).ok);
+  // A transcript-only conversation uses its own message times. A later tool
+  // preamble also has a timestamp but must never become a completed answer.
+  const sentAt = 1792700000000;
+  assert.ok((await store.saveConversationTranscript(ordinary.id, [
+    { role: 'user', text: 'Check my work', sentAt },
+    { role: 'assistant', text: 'All done', done: true, completedAt: sentAt + 23000 },
+    { role: 'user', text: 'Check again', sentAt: sentAt + 30000 },
+    { role: 'assistant', text: 'Checking files', done: true, completedAt: sentAt + 36000, stopReason: 'toolUse' },
+  ], { expectedRevision: ordinary.replicaRevision, expectedCatalogRevision: ordinary.revision, expectedTransferId: '' })).ok);
   const calls = [], actions = [], reads = [];
   const unexpectedCalls = () => calls.filter(name => /^pi-session-(open|send|work-cards|save-work|reserve-work)/.test(name));
   let releaseEdit, authorizations = 0;
@@ -119,7 +130,7 @@ async function run() {
       (_request, done) => done({ cancel: true }));
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     await win.loadFile(path.join(client, 'desk.html'), { query: { panel: 'workspace', view: 'create' } });
-    await until('document.querySelectorAll("#wsChats .ws-chat").length === 2');
+    await until('document.querySelectorAll("#wsChats .ws-chat").length === 3');
     assert.equal(await js('document.querySelector("#wsChats").checkVisibility({visibilityProperty:true})'), false);
   }
   await openWorkspace();
@@ -188,6 +199,7 @@ async function run() {
   assert.equal(actions.at(-1).code, 'WORK_CARD_FORBIDDEN');
   assert.equal(await js('document.querySelectorAll("#cpCreate, #wazForm").length'), 0);
 
+  const durations = () => js('Array.from(document.querySelectorAll("#nchatList .nturn-summary-values"), node => node.textContent.trim())');
   // Switch back, then reopen a fresh renderer against the same device archive.
   for (const reopen of [false, true]) {
     if (reopen) {
@@ -196,8 +208,15 @@ async function run() {
       await signIn('two');
     }
     const beforeRead = authorizations, previousActions = actions.length;
+    await js(`document.querySelector('[data-chat-id="${ordinary.id}"]').click()`);
+    await until('document.querySelector("#nchatList")?.innerText.includes("Checking files")');
+    assert.deepEqual(await durations(), ['用时 23s']);
+    assert.deepEqual(await js('Array.from(document.querySelectorAll("#nchatList .nmsg.ai[data-delivery-final]"), node => node.dataset.deliveryFinal)'),
+      ['true', 'false']);
+    assert.doesNotMatch(await js('document.querySelector("#nchatList").innerText'), /用时\s*未记录/);
     await js(`document.querySelector('[data-chat-id="${chat}"]').click()`);
     await until('!!document.querySelector("[data-work-card-slot=requirement]")?.childElementCount');
+    assert.deepEqual(await durations(), ['用时 17s']);
     const read = reads.at(-1);
     assert.equal(read.sessionId, chat);
     assert.doesNotMatch(JSON.stringify(read), /private-(task|file|schedule)/);

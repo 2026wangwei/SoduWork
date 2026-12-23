@@ -34,7 +34,7 @@ async function create({ row, read, readWindow, initialLimit, historyPreview = fa
     pendingUserDigest: pendingUserTail.marker.digest,
     reason: '发送未确认' };
   else if (value.execution.canContinueOnDevice && retiredTools) value.historyRecovery = {
-    mode: 'device-history', reasonCode: 'HISTORY_RETIRED_TOOL_RECEIPT', reason: '早先执行已结束，部分工具的结果未确认。可以发送新消息。' };
+    mode: 'device-history', reasonCode: 'HISTORY_RETIRED_TOOL_RECEIPT', reason: '部分工具的执行结果未确认。可以继续发送消息，重试前请先核对已有成果。' };
   else if (unconfirmedUserTail) value.historyRecovery = { mode: 'device-history', incomplete: true,
     reasonCode: 'HISTORY_UNCONFIRMED_USER_TAIL', reason: '已保留最后一条用户消息，暂时无法确认执行底座是否收到。为避免重复执行，当前只能查看。' };
   else if (['missing', 'partial', 'unresolved-tools'].includes(row.historyContentState)) value.historyRecovery = {
@@ -57,7 +57,7 @@ async function create({ row, read, readWindow, initialLimit, historyPreview = fa
       const evicted = [];
       const old = messages.get(entry.index);
       if (old?.historyDisplayTruncated && item.delta === true) return evicted;
-      const input = { ...item, id: entry.id, done: true,
+      const input = { ...item, id: entry.id, done: !displayOptions.wholeNativeMessage || item.done !== false,
         text: item.delta === true ? (old?.text || '') + (item.text || '') : item.text || '' };
       if (deriveInputRefs && input.role === 'user' && Array.isArray(input.attachments)) {
         input.attachments = input.attachments.map(file => !file?.previewRef && typeof file?.path === 'string' && inputAttachments.openable(file)
@@ -159,6 +159,7 @@ async function create({ row, read, readWindow, initialLimit, historyPreview = fa
     const result = output.snapshot(page.end, page.pageRevision);
     if (page.toolPageBefore) result.history.toolPageBefore = page.toolPageBefore;
     if (page.turnMetrics) result.turnMetrics = page.turnMetrics;
+    else delete result.turnMetrics;
     return result;
   }
   async function loadHistory(options = {}) {

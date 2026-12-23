@@ -99,7 +99,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       CREATE TABLE IF NOT EXISTS messages(replica TEXT NOT NULL REFERENCES replicas(id),position INTEGER NOT NULL,
         data TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(replica,position));
       CREATE TABLE IF NOT EXISTS conversation_transcript(replica TEXT NOT NULL REFERENCES replicas(id),position INTEGER NOT NULL,
-        data TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(replica,position));
+        data TEXT NOT NULL,digest TEXT NOT NULL,presentation TEXT,PRIMARY KEY(replica,position));
       CREATE TABLE IF NOT EXISTS artifact_archive_review(replica TEXT PRIMARY KEY REFERENCES replicas(id), digest TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS history_turn_index(replica TEXT NOT NULL, position INTEGER NOT NULL,
         PRIMARY KEY(replica,position)) WITHOUT ROWID;
@@ -124,6 +124,9 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         action TEXT NOT NULL,actor TEXT NOT NULL,created INTEGER NOT NULL,acked INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS operations_pending ON operations(acked,revision);
       PRAGMA user_version=1;`);
+    // The display metadata is optional. Upgrades preserve the original text and recovery digest.
+    if (!db.prepare('PRAGMA table_info(conversation_transcript)').all().some(column => column.name === 'presentation'))
+      db.exec('ALTER TABLE conversation_transcript ADD COLUMN presentation TEXT');
     db.prepare("INSERT OR IGNORE INTO metadata VALUES('workspace',?)").run(crypto.randomUUID());
     // A copied database keeps its digests, but its archived files may have new
     // identities. Recheck them through the normal account-scoped history list.
@@ -645,7 +648,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         if (transcriptTail && expectedTransferId === '' && id === row.id && expectedCatalogRevision === row.catalog_revision &&
             value.coverage?.complete && !value.nativeConflict && !value.historyProtection && !value.imported &&
             !value.coverage.unresolvedTools?.length)
-          reconcileNativeTail(id, transcriptTail, value.snapshot.messages);
+          reconcileNativeTail(id, transcriptTail, value.snapshot);
         const digest = crypto.createHash('sha256').update(data).digest('hex');
         db.prepare(`INSERT INTO device_history VALUES(?,?,?,?) ON CONFLICT(replica)
           DO UPDATE SET data=excluded.data,digest=excluded.digest,updated=excluded.updated

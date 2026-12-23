@@ -1108,7 +1108,8 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue || canContinueCopy, choice,
       deriveInputRefs: historyPreview && !shared && !content?.historyProtection && require('./requirement-history-preview.cjs').localRow(row),
       historyOutputTaskIds,
-      pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null, retiredTools: Boolean(retired),
+      pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null,
+      retiredTools: Boolean(retired) && require('./tool-terminal-receipts.cjs').hasUnresolvedToolsInLatestTurn(content.snapshot),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
       canForkOnDevice: access.isDeviceChat(row, local),
       previewReasonCode, previewReason: reason,
@@ -1384,6 +1385,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     // projection. Preserve the native messages for archive and tool checks.
     const recovery = snapshot.historyRecovery;
     const messages = conversationTranscriptEntries(snapshot.messages, {
+      includePresentation: true, turnMetrics: snapshot.turnMetrics, tools: snapshot.tools,
       piDisplayRanges: recovery?.piDisplayRanges, prefixLength: recovery?.prefixMessageCount || 0,
     });
     if (!messages.length) return;
