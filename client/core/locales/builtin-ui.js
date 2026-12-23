@@ -1,6 +1,7 @@
 /* System-authored capability and requirement copy, shared by renderer and main process. */
 (function (global) {
   const rows = {
+    '请使用最新版 SoduWork 桌面端在本机检查和安装插件。': ['Use the latest SoduWork desktop app to check and install plugins locally.', '最新版の SoduWork デスクトップアプリでプラグインをローカルで確認し、インストールしてください。', '최신 SoduWork 데스크톱 앱에서 플러그인을 로컬로 확인하고 설치하세요.'],
     '本机连接器不可用，请更新或重启桌面客户端': ['Local connectors are unavailable. Update or restart the desktop app.', 'ローカルコネクタを利用できません。デスクトップアプリを更新または再起動してください。', '로컬 커넥터를 사용할 수 없습니다. 데스크톱 앱을 업데이트하거나 다시 시작하세요.'],
     '历史 Hub 连接': ['Legacy Hub connection', '既存の Hub 接続', '기존 Hub 연결'],
     '在本机重新连接': ['Reconnect on this device', 'この端末で再接続', '이 기기에서 다시 연결'],

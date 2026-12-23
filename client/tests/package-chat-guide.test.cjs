@@ -140,33 +140,31 @@ test('a stale review or lost session cannot start a trial and a launch failure n
   }
 });
 
-test('Hub upload requires its own consent, then script warnings and separate skill installation consent', async () => {
+test('local review shows script warnings before a single installation confirmation', async () => {
   const f = fixture(true);
   f.state.checks = [{ key: 'scripts', ok: false }];
   await f.start();
-  assert.match(f.state.prompt.title, /Hub/);
-  assert.deepEqual(f.checks, []);
-  await f.choice('preflight')();
+  assert.doesNotMatch(f.state.prompt.title, /Hub/);
   assert.equal(await f.checks[0].text(), 'fixture');
   assert.match(f.state.prompt.detail, /脚本.*不会运行/);
   assert.equal(f.writes.length, 0);
   await f.choice('install')();
   assert.equal(f.writes[0], f.checks[0]);
-  assert.equal(f.reads.length, 3);
+  assert.equal(f.reads.length, 2);
   assert.equal(f.closes[0].done, true);
 });
 
-test('a changed revision, wrong kind or disposed flow cannot upload a skill', async () => {
+test('a changed revision, wrong kind or disposed flow cannot install a skill', async () => {
   for (const change of ['revision', 'kind', 'scope', 'dispose']) {
     const f = fixture(true);
     await f.start();
-    const upload = f.choice('preflight');
+    const install = f.choice('install');
     if (change === 'revision') f.state.candidate.skillPackage.base64 = 'bmV3';
     if (change === 'kind') f.state.candidate.kind = 'plugin';
     if (change === 'scope') f.state.owner = 'other';
     if (change === 'dispose') f.cancel();
-    await upload();
-    assert.equal(f.checks.length, 0);
+    await install();
+    assert.equal(f.checks.length, 1);
     assert.equal(f.writes.length, 0);
     assert.ok(!f.closes[0]?.done);
   }
@@ -176,7 +174,6 @@ test('a changed or disabled replacement needs fresh consent and cannot use a pre
   for (const skill of [false, true]) {
     const f = fixture(skill);
     await f.start();
-    if (skill) await f.choice('preflight')();
     f.state.installed = [{ scope: 'personal', name: 'purchase-check', key: 'purchase-check',
       version: '1.0.0', checksum: 'first', enabled: false }];
     await f.choice('install')();
@@ -199,7 +196,6 @@ test('built-ins, unchanged disabled skills and duplicate plugin versions remain 
     f.state.installed = [{ scope: 'personal', name: 'purchase-check', key: 'purchase-check',
       version: '1.2.0', checksum: 'new-digest', enabled: false, builtIn }];
     await f.start();
-    if (skill) await f.choice('preflight')();
     assert.equal(f.closes[0].done, false);
     assert.equal(f.writes.length, 0);
   }
@@ -210,13 +206,11 @@ test('failed checks and stale bytes cannot be installed or expose a raw error in
     const f = fixture(skill);
     f.state.checks = [{ key: 'schema', ok: false, label: 'private diagnostics' }];
     await f.start();
-    if (skill) await f.choice('preflight')();
     assert.equal(f.closes[0].done, false);
     assert.doesNotMatch(JSON.stringify(f.closes), /private diagnostics/);
     assert.equal(f.writes.length, 0);
     const stale = fixture(skill);
     await stale.start();
-    if (skill) await stale.choice('preflight')();
     stale.state.candidate = { ok: false, reason: 'private diagnostics' };
     await stale.choice('install')();
     assert.equal(stale.closes[0].done, false);
@@ -225,17 +219,15 @@ test('failed checks and stale bytes cannot be installed or expose a raw error in
   }
 });
 
-test('a strict status read failure requires a retry and fresh Hub consent', async () => {
+test('a strict local status failure requires a new review before installation', async () => {
   const f = fixture(true);
   const read = f.api.mySkills;
   f.api.mySkills = async () => { throw Error('private diagnostics'); };
   await f.start();
-  await f.choice('preflight')();
   assert.doesNotMatch(JSON.stringify(f.state.prompt), /private diagnostics/);
   f.api.mySkills = read;
-  await f.choice('retry')();
   assert.equal(f.checks.length, 1);
-  await f.choice('preflight')();
+  await f.choice('retry')();
   assert.equal(f.checks.length, 2);
   assert.equal(f.writes.length, 0);
 });
@@ -344,7 +336,6 @@ test('skill scopes, checksums and commit receipts cannot be mistaken for a perso
     const f = fixture(true);
     f.state.installed = [{ scope, name: 'purchase-check', enabled: false }];
     await f.start();
-    await f.choice('preflight')();
     if (scope === 'personal') {
       assert.equal(f.state.prompt.choices[0].id, 'retry');
       assert.equal(f.writes.length, 0);

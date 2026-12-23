@@ -549,6 +549,7 @@ const soduWorkBridge = {
     set: input => ipcRenderer.invoke('automation-models-set', input || {}),
     remove: input => ipcRenderer.invoke('automation-models-remove', input || {}),
   },
+  personalSkill: (action, input, owner) => timedPageInvoke('personal-skill', action, input, owner),
   personalPlugins: {
     debug: (ref, options) => ipcRenderer.invoke('personal-plugin-debug', ref || '', options || {}),
     choosePackage: () => ipcRenderer.invoke('personal-plugin-choose-package'),

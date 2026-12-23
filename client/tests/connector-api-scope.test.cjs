@@ -42,35 +42,49 @@ for(const kind of ['account','hub'])for(const operation of ['previewMyMcpImport'
   assert.equal(h.calls.length,0);
  });
 }
-test('skill upload cannot retry original file with an account changed during authentication refresh',async()=>{
- const h=harness();await h.signIn('alice');
- h.fetch=async()=>new Response('{"detail":"expired"}',{status:401});
- h.bridge.deviceAuthBootstrap=async()=>({ok:true,stored:true,clientId:'device-1',user:{id:'bob'},session:'session-bob',expiresIn:1800});
- await assert.rejects(h.api.preflightMySkill(file()),stale);assert.equal(h.calls.length,1);
+test('skill checks and installation fail closed without local support, even if the Hub is reachable', async () => {
+  const h = harness(); await h.signIn('alice');
+  await assert.rejects(h.api.preflightMySkill(file()), /桌面端/);
+  await assert.rejects(h.api.previewSkillContent(file(), 'SKILL.md', 0), /桌面端/);
+  await assert.rejects(h.api.importMySkill(file(), 'digest'), /桌面端/);
+  await assert.rejects(h.api.createMySkill({ name: 'sample' }), /桌面端/);
+  h.bridge.personalSkill = () => { throw Error('Local failure'); };
+  await assert.rejects(h.api.preflightMySkill(file()), /Local failure/);
+  assert.equal(h.calls.length, 0);
 });
-test('closing a skill preview stops deferred uploads and authentication retries in the same account', async () => {
-  for (const retry of [false, true]) {
-    const h = harness(), auth = deferred(), waiting = deferred();
+
+test('closing a preview or changing accounts while reading bytes cancels local IPC', async () => {
+  for (const mode of ['cancel', 'account', 'hub']) {
+    const h = harness(), bytes = deferred();
     await h.signIn('alice');
-    let current = true;
-    if (!retry) h.advanceClock(31 * 60 * 1000);
-    h.fetch = async () => new Response('{"detail":"expired"}', { status: 401 });
-    h.bridge.deviceAuthBootstrap = () => { waiting.resolve(); return auth.promise; };
-    const archive = new File(['skill'], 'weekly.skill');
+    let current = true, calls = 0;
+    h.bridge.personalSkill = async () => { calls++; };
+    const archive = { name: 'weekly.skill', arrayBuffer: () => bytes.promise };
     const pending = h.api.previewSkillContent(archive, 'SKILL.md', 0, () => current);
-    await waiting.promise;
-    assert.equal(h.calls.length, Number(retry));
-    current = false;
-    auth.resolve({ ok: true, stored: true, clientId: 'device-1', user: { id: 'alice' }, session: 'renewed', expiresIn: 1800 });
+    if (mode === 'cancel') current = false;
+    else await h.switch(mode);
+    bytes.resolve(new ArrayBuffer(2));
     await assert.rejects(pending, stale);
-    assert.equal(h.calls.length, Number(retry));
+    assert.equal(calls, 0);
+    assert.equal(h.calls.length, 0);
   }
 });
-test('unchanged skill upload may refresh authentication and retries exact original bytes',async()=>{
- const h=harness();await h.signIn('alice');
- h.fetch=async()=>h.calls.length===1?new Response('{"detail":"expired"}',{status:401}):new Response('{"ok":true}');
- assert.equal((await h.api.preflightMySkill(file())).ok,true);assert.equal(h.calls.length,2);
- assert.equal(await h.calls[1].options.body.get('file').text(),await file().text());
+
+test('local review and installation send the reviewed bytes only to the desktop account', async () => {
+  const h = harness(); await h.signIn('alice');
+  const received = [];
+  h.bridge.personalSkill = async (action, input, owner) => {
+    received.push(action);
+    assert.equal(owner.uid, 'alice');
+    assert.deepEqual(Buffer.from(input.bytes), Buffer.from(await file().arrayBuffer()));
+    if (action === 'install') assert.equal(input.checksum, 'reviewed');
+    return { ok: true };
+  };
+  await h.api.preflightMySkill(file());
+  await h.api.previewSkillContent(file(), 'SKILL.md', 0);
+  await h.api.importMySkill(file(), 'reviewed');
+  assert.deepEqual(received, ['preflight', 'preview', 'install']);
+  assert.equal(h.calls.length, 0);
 });
 test('connector credential mutations and probes refuse a different account discovered during bootstrap',async()=>{
  const operations=[a=>a.importMyMcp(file()),a=>a.previewMyMcpImport(file()),a=>a.saveMyMcpServer({id:'one'}),

@@ -89,7 +89,7 @@ test('skill packages identify their destination as the skill library', () => {
   const root = render([archive('skill:weekly-summary', { name: 'weekly-summary.skill', skillPackage: true })]);
   const card = cardsOf(root)[0];
   assert.equal(copyLabel(card), '技能已生成');
-  assert.equal(card.querySelector('.nplugin-draft-copy').children[1].textContent, '将完整技能包提交至当前 Hub 预检，确认后安装并启用');
+  assert.equal(card.querySelector('.nplugin-draft-copy').children[1].textContent, '检查内容后，安装到我的技能库');
   assert.match(card.querySelector('.nplugin-draft-icon').innerHTML, /circle/);
   assert.equal(card.querySelector('[data-install-plugin-draft]').textContent, '检查并安装');
   assert.equal(card.querySelector('.nplugin-verification-note'), null);

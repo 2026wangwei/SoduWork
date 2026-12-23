@@ -9,19 +9,19 @@
   const join = parts => parts.filter(Boolean).join(' · ');
 
   async function skillState(api, skill) {
-    const catalog = await api.mySkills({ strict: true });
+    const catalog = await api.mySkills({ strict: true, deviceOnly: true, verifyName: skill.name });
     if (!Array.isArray(catalog?.skills)) throw Error('Invalid skill catalog');
     const existing = catalog.skills.find(row => row.name === skill.name);
-    if (existing?.sourceKey === 'builtin' || existing?.builtIn) return { blocked: '不能覆盖内置技能' };
+    if (skill.builtIn || existing?.sourceKey === 'builtin' || existing?.builtIn) return { blocked: '不能覆盖内置技能' };
     if (!existing) return { key: 'new' };
     if (existing.scope !== 'personal') {
       if (!['company', 'local'].includes(existing.scope)) throw Error('Unknown skill scope');
       return { key: JSON.stringify([existing.scope, existing.checksum, existing.enabled]), scoped: true };
     }
     if (!existing.checksum) throw Error('Missing skill checksum');
-    if (existing.checksum === skill.checksum) return existing.enabled
+    if (existing.checksum === skill.checksum && existing.installed !== false) return existing.enabled
       ? { installed: '已安装并启用' } : { blocked: '已安装（未启用）' };
-    return { key: JSON.stringify([existing.checksum, existing.enabled]), previous: existing.checksum.slice(0, 12),
+    return { key: JSON.stringify([existing.checksum, existing.enabled]), previous: existing.checksum,
       disabled: !existing.enabled };
   }
 
@@ -211,11 +211,7 @@
       try {
         const packet = await read();
         if (!current() || !packet) return;
-        if (skill) {
-          ask('将完整技能包提交到当前 Hub 预检？',
-            join([label(packet.name), t('包含全部文件和脚本。预检不会安装、运行或共享技能。')]),
-            'preflight', '提交 Hub 预检', () => check(packet), ['同意预检'], reviewSkill && { name: label(packet.name) });
-        } else await check(packet);
+        await check(packet);
       } catch { retry(); }
     }
     async function verify(packet) {
@@ -231,13 +227,13 @@
     async function check(packet) {
       flow.busy('正在预检…');
       try {
-        if (skill && !await verify(packet) || !current()) return;
+        if (!current()) return;
         const file = skill && new File([Uint8Array.from(atob(packet.base64), c => c.charCodeAt(0))],
           packet.name, { type: 'application/zip' });
         const preview = await (skill ? api.preflightMySkill(file) : api.preflightPluginDraft(packet));
         if (!current()) return;
         const info = skill ? preview?.skill : preview?.manifest;
-        // The Hub uses a negative script check as an advisory on an otherwise valid skill.
+        // A negative script check is treated as an advisory on an otherwise valid skill.
         if (preview?.ok !== true || !info?.name || (skill ? !info.checksum : !info.key || !info.version) ||
             preview.checks?.some(row => row.ok === false && !(skill && row.key === 'scripts'))) {
           flow.finish('预检未通过，请在本对话中修改后重试。', '', false);
@@ -271,7 +267,7 @@
       const replace = !!status.previous;
       const warning = join([changed && t('安装状态已变化，请再次确认。'),
         status.scoped && t('其他范围有同名技能。本次仅安装个人版本。'),
-        replace && (t('将替换当前版本') + ' ' + status.previous),
+        replace && (t('将替换当前版本') + ' ' + (skill ? status.previous.slice(0, 12) : status.previous)),
         status.disabled && t('当前已停用，替换后将启用。')]);
       const alias = replace ? '确认替换并启用' : '确认安装';
       if (skill) {
@@ -301,7 +297,7 @@
         if (!current()) return;
         if (status.key !== previous.key) return review(candidate, status, true);
         flow.busy('正在安装…');
-        result = await (skill ? api.importMySkill(candidate.file) : api.createPluginDraft(candidate.packet));
+        result = await (skill ? api.importMySkill(candidate.file, candidate.preview.skill.checksum, status.previous) : api.createPluginDraft(candidate.packet));
       } catch { retry(); return; }
       if (!current()) return;
       // A saved application can fail its separate initialization after the commit.
