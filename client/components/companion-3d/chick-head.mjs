@@ -76,8 +76,13 @@ export function chickHead(parent, shapes, compact) {
     const socket = group(head, side * 107, -59, 211)
     socket.scale.set(1.065, 1.095, 1)
     socket.rotation.y = side * 0.26
-    const brow = oval(socket, 0xbb651a, -2*side, 73, -6, 21, 7, 10)
-    brow.rotation.z = -side * 0.1
+    const brow = oval(socket, 0xb9621c, -3*side, 77, -7, 22, 6, 9)
+    brow.geometry = brow.geometry.clone()
+    const points = brow.geometry.attributes.position
+    for (let i = 0; i < points.count; i++) {
+      points.setY(i, points.getY(i) - .68 * points.getX(i)**2)
+    }
+    brow.geometry.computeVertexNormals()
     const eye = group(socket)
     oval(eye, 0x522121, 0, 1, 0, 48, 56, 19)
     oval(eye, 0xfff8df, 0, -1, 3, 44, 52, 18)
@@ -88,8 +93,8 @@ export function chickHead(parent, shapes, compact) {
       [-15,37,17,0,0.35], [-32,29,13,0,1.25], [-43,17,7,0,2.1], [-47,1,1,0,0.85]
     ], { steps: 14, segments: 18 })
     oval(iris, ink, 0, 5, 10, 28, 31, 9.5)
-    oval(iris, 0xffffff, -12, 17, 18, 13, 14, 4)
-    oval(iris, 0xfff9dc, 15, -19, 15, 6.5, 6.5, 3)
+    oval(iris, 0xffffff, -12, 17, 19, 13, 13, 4)
+    oval(iris, 0xfff9dc, 14, -17, 17, 5.5, 5.5, 3)
     const arc = line(socket, ink, 6.5, [[-40,-6,9], [-24,6,12], [0,12,14], [24,6,12], [40,-6,9]])
     eyes.push({ eye, iris, brow, arc, side })
   }
@@ -109,7 +114,7 @@ export function chickHead(parent, shapes, compact) {
     const a = node.geometry.attributes.position
     for (let i = 0; i < a.count; i++) {
       const u = a.getX(i) * node.scale.x / 57
-      a.setY(i, a.getY(i) + 16 * u*u / node.scale.y)
+      a.setY(i, a.getY(i) + 19 * u*u / node.scale.y)
     }
     node.geometry.computeVertexNormals()
   }
@@ -119,8 +124,9 @@ export function chickHead(parent, shapes, compact) {
       eye.scale.y = max(0.06, 1 - blink)
       arc.visible = !eye.visible
       arc.rotation.z = happy > 0.15 ? 0 : PI
-      brow.position.y = 73 + happy * 6 - blink * 5
-      const u = x * 7 - 1.5 * side, v = y * 6
+      brow.position.y = 77 + happy * 6 - blink * 5 + y*3
+      brow.rotation.z = side * (.06 - .18*happy - .05*y)
+      const u = x * 7.5 - 2 * side, v = y * 6.5
       iris.position.set(u, v, 10 - (u*u + v*v) / 190)
       iris.rotation.set(-v * 0.011, u * 0.011, 0)
     }
@@ -130,7 +136,7 @@ export function chickHead(parent, shapes, compact) {
     tongue.visible = jaw > 0.4
     lower.rotation.x = jaw * 0.1
     upper.position.y = 5 * jaw
-    beak.scale.x = .84 + 0.1 * happy
+    beak.scale.x = .88 + 0.08 * happy
   }
   return { head, crest, express }
 }

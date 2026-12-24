@@ -402,6 +402,67 @@ test('ready chick looks around without lifting the ball or clipping a wing or sh
   }
 });
 
+test('the chick reaches over the top of the bounce with either wing', async () => {
+  const { BasketballChick } = await import('../components/companion-3d/basketball-chick.mjs');
+  for (const compact of [true, false]) {
+    for (const side of [-1, 1]) {
+      const bird = new BasketballChick({ compact });
+      const host = await clock();
+      const working = side < 0;
+      host.setState(working ? 'working' : 'ready');
+      const { lower, palm } = bird.rig.arms[working ? 0 : 1];
+      let contacts = 0;
+      host.advance(90, working ? {} : host.tap(), pose => {
+        bird.update(1 / 60, { ...pose, state: working ? 'thinking' : 'listening' });
+        if (Math.abs(bird.phase - .5) > .07) return;
+        const ball = bird.ball.position;
+        assert.ok(side * ball.x > 0);
+        assert.ok(palm.position.y - ball.y > 120 && Math.abs(palm.position.x - ball.x) < 60,
+          'the wrist presses down from above the ball');
+        assert.ok(side * (palm.position.x - lower.position.x) > 70 &&
+          Math.abs(palm.position.y - lower.position.y) < 24, 'the wing extends outward, not upright');
+        contacts++;
+      });
+      assert.ok(contacts >= 4, 'maintain contact across the apex');
+    }
+  }
+});
+
+test('the ready chick watches a right-handed bounce and returns its gaze to the pointer', async () => {
+  const { BasketballChick } = await import('../components/companion-3d/basketball-chick.mjs');
+  const bird = new BasketballChick();
+  const host = await clock();
+  host.setState('ready');
+  let gaze;
+  const express = bird.express;
+  bird.express = (x, y, ...rest) => { gaze = { x, y }; express(x, y, ...rest); };
+  const update = pose => bird.update(1 / 60, { ...pose, state: 'listening' });
+  const tap = host.tap();
+  host.advance(8, tap, update);
+  const rising = gaze;
+  host.advance(13, tap, update);
+  assert.ok(gaze.x > 0 && gaze.y < 0 && gaze.y > rising.y, 'look right and lift the eyes as the ball rises');
+  host.advance(80, { x: -1, y: 1 }, update);
+  assert.ok(gaze.x < -.99 && gaze.y > .99, 'resume pointer tracking when the ball settles');
+});
+
+test('a repeat tap followed by dragging keeps the chick elbows moving continuously', async () => {
+  const { BasketballChick } = await import('../components/companion-3d/basketball-chick.mjs');
+  const bird = new BasketballChick();
+  const host = await clock();
+  const elbows = bird.rig.arms.map(arm => arm.lower.position.clone());
+  function check(pose) {
+    bird.update(1 / 60, pose);
+    for (const [i, { lower }] of bird.rig.arms.entries()) {
+      assert.ok(lower.position.distanceTo(elbows[i]) < 40, 'smooth transition at 60 Hz');
+      elbows[i].copy(lower.position);
+    }
+  }
+  host.advance(18, host.tap(), check);
+  host.advance(20, host.tap(true), check);
+  host.advance(40, { dragging: true }, check);
+});
+
 test('chick wings clear the cheeks and basketball through dribbles, a shot and a nap', async () => {
   const { BasketballChick } = await import('../components/companion-3d/basketball-chick.mjs');
   const { Vector3 } = await import('../components/companion-3d/vendor/three.module.min.mjs');

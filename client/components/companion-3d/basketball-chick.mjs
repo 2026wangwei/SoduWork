@@ -140,10 +140,10 @@ export class BasketballChick {
     // Ready changes the stance, never the ball's height. Its contact point
     // stays on the court through breathing, looking around and sitting down.
     const stance = this.listen * active * (1 - bounce)
-    const height = 119 + 14 * sin(this.roll * 0.39)
+    const height = 108 + 7 * sin(this.roll * 0.39)
     const courtX = lane * 310
     const courtZ = 173 + 194*(1 - lane*lane)
-    ball.set(courtX + lane * 15*bounce, floor + height*bounce, courtZ + 51*bounce)
+    ball.set(courtX + lane * 30*bounce, floor + height*bounce, courtZ + 51*bounce)
     this.roll += dt * (2.15 * bounce + 3 * (1 - lane*lane))
     let jump = 0, toss = 0, grip = 0, victory = 0, crouch = 0
     const shootSide = this.shot?.side ?? 1
@@ -190,9 +190,9 @@ export class BasketballChick {
     // Reserve the crouch for actual play.
     const bend = this.work * (1 - bounce * 0.76) + crouch
     const dribble = active * max(this.work, smoothstep(bounce, 0, 0.52)) * visible
-    const contact = ball.y + 168
-    const free = 282 + 74*bounce + 12*sin(2*PI*u)
-    const catchHeight = lerp(free, contact, smoothstep(bounce, 0.28, 0.66))
+    const contact = ball.y + 139
+    const free = 322 + 32*bounce + 14*sin(2*PI*u)
+    const catchHeight = lerp(free, contact, smoothstep(bounce, 0.42, 0.88))
     return { jump, toss, grip, victory, shootSide, bend, baseX, defend: stance, dribble, catchHeight,
       lane, bounce, lift, sit, sleep, time: t, dt, hello: this.shot ? 0 : tap * (1 - cheer) }
   }
@@ -204,13 +204,17 @@ export class BasketballChick {
     const motion = this.playBall(dt, { state, tap, cheer, wave, lift, sit, sleep })
     const { bend, baseX, defend, jump, toss, victory, hello, bounce } = motion
     const cheerUp = max(cheer, victory)
-    const x = clamp((lookX * (1 - this.work) - 0.55 * this.work +
+    const ballLookX = 0.45 + 0.16*bounce, ballLookY = -0.68 + 0.23*bounce
+    const x = clamp((lookX * (1 - this.work) - ballLookX * this.work +
       motion.shootSide * toss * 0.57) * (1 - sleep), -1, 1)
-    const y = clamp((lookY * (1 - this.work) - 0.69 * this.work + toss) * (1 - sleep), -1, 1)
+    const y = clamp((lookY * (1 - this.work) + ballLookY * this.work + toss) * (1 - sleep), -1, 1)
     this.blinkIn -= dt
     if (this.blinkIn < -0.19) this.blinkIn = 2.1 + Math.random() * 2.8
     const blink = max(smoothstep(sleep, 0.12, 0.62), cheerUp, 1 - abs(this.blinkIn + 0.085) / 0.09)
-    this.express(x, y, blink, max(mouth, tap * 0.5, cheerUp, wave * 0.6, lift * 0.48), max(hello, cheerUp))
+    // A tap moves only the eyes toward the right-hand bounce, leaving the head free to follow the pointer.
+    const track = this.bouncing && motion.lane > 0 ? motion.dribble : 0
+    this.express(lerp(x, ballLookX, track), lerp(y, ballLookY, track), blink,
+      max(mouth, tap * 0.5, cheerUp, wave * 0.6, lift * 0.48), max(hello, cheerUp))
 
     // Bend first, settle on the left hip and lean onto the ball as a pillow.
     // Keep the hips planted as the shoulders tip farther during a nap.
@@ -218,14 +222,14 @@ export class BasketballChick {
     const lean = sit * (0.077 + 0.012*breath + sleep*0.108)
     this.body.position.set(baseX + 10 * this.work * bounce - 156*lean,
       6 - 76*sit + 42*lift + 48*jump - 22*bend + 21*sleep, -18*sit)
-    this.body.rotation.set(0.071*bend + 0.12*landing + 0.06*sit, 0.03*sin(t*0.94)*this.work + 0.025*x - 0.16*sit,
-      -lean + this.work * (0.063 + 0.037*bounce) + 0.083*jump*motion.shootSide)
+    this.body.rotation.set(0.047*bend + 0.12*landing + 0.06*sit, 0.03*sin(t*0.94)*this.work + 0.025*x - 0.16*sit,
+      -lean + this.work * (0.054 - 0.035*bounce) + 0.083*jump*motion.shootSide)
     this.body.updateMatrix()
     const follow = (1 - this.work) * (1 - sleep) * (1 - toss)
     this.head.rotation.set(
       damp(this.head.rotation.x, -0.18*y - pointerPitch(lookY, follow, 0.06) + 0.012*breath + 0.16*sleep + 0.06*landing, 8, dt),
-      damp(this.head.rotation.y, 0.285*x + 0.105*lookX*follow + this.work*(0.145 + 0.025*sin(t)) + 0.1*sleep, 8, dt),
-      damp(this.head.rotation.z, 0.026*sin(t*1.4)*this.work + 0.1*hello + 0.13*lift + 0.17*sit - 0.31*sleep, 8, dt))
+      damp(this.head.rotation.y, 0.285*x + 0.105*lookX*follow + this.work*(0.06 + 0.012*sin(t)) + 0.1*sleep, 8, dt),
+      damp(this.head.rotation.z, 0.012*sin(t*1.4)*this.work + 0.1*hello + 0.13*lift + 0.17*sit - 0.31*sleep, 8, dt))
     this.head.position.set(27*sleep, 572 + 4*breath - 19*sleep + 5*defend - 14*landing - 9*sit, 0)
     this.crest.rotation.z = damp(this.crest.rotation.z, -0.32*this.head.rotation.z + 0.09*bounce, 9, dt)
     this.crest.rotation.x = damp(this.crest.rotation.x, 0.14*bend - 0.2*jump + 0.13*lift, 9, dt)
