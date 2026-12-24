@@ -5,16 +5,15 @@ const { pathToFileURL } = require('node:url');
 const _overlayShape = require('./overlay-shape');
 const _overlayGeometry = require('./overlay-geometry.cjs');
 
-/*
- * Use native shape clipping only on supported platforms. Where setShape is ineffective, a
- * main-process cursor guard controls full-screen passthrough from component rectangles.
- */
-const NATIVE_SHAPE = process.platform === 'win32' || process.platform === 'linux';
-
 // Owns only the desktop pet/dock overlay. Work windows remain independent.
 function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notification,
   powerMonitor, getRendererRoot: rendererRoot, getIcon: _appIcon, translate: _nativeText,
-  getWorkWindows = () => [], timers = globalThis, now = Date.now }) {
+  getWorkWindows = () => [], timers = globalThis, now = Date.now, platform = process.platform }) {
+  // Where native clipping is unavailable the cursor guard is the input boundary.
+  const NATIVE_SHAPE = platform === 'win32' || platform === 'linux';
+  const ozone = platform === 'linux' && app.commandLine?.getSwitchValue?.('ozone-platform');
+  const x11 = platform === 'linux' && (ozone === 'x11' ||
+    ((!ozone || ozone === 'auto') && process.env.XDG_SESSION_TYPE === 'x11' && !!process.env.DISPLAY));
   const setTimeout = timers.setTimeout.bind(timers), clearTimeout = timers.clearTimeout.bind(timers);
   const setInterval = timers.setInterval.bind(timers), clearInterval = timers.clearInterval.bind(timers);
   let mainWindow = null;
@@ -128,6 +127,9 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   let _overlayAwaitingShape = true;
   let _overlayInputRects = [];
   let _overlayPetPriorityRects = [];
+  let _nativeCompanionInput = false;
+  let _lastPointerOnlyReport = false;
+  let _pointerOnly = false;
   let _overlayInputIgnored = null;
   let _macKeyboardRects = [];
   let _macFocusable = false;
@@ -163,7 +165,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     const mac = process.platform === 'darwin';
     const keyboard = mac && !next && !!point &&
       (_macKeyboardRects === null || _overlayShape.containsPoint(_macKeyboardRects, point.x, point.y));
-    if (_overlayInputIgnored === next && (!mac || _macFocusable === keyboard)) return;
+    const pointerOnly = !next && _nativeCompanionInput;
+    if (_overlayInputIgnored === next && _pointerOnly === pointerOnly && (!mac || _macFocusable === keyboard)) return;
     try {
       if (_overlayInputIgnored !== next) {
         // Windows' forwarded WM_MOUSEMOVE resets the native cursor (Electron #48035).
@@ -195,7 +198,10 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
         // On Windows, disabling focus on a toolbar can synchronously deactivate
         // its sibling. Only restore the work window displaced by this call.
         const owner = next && process.platform === 'win32' ? BrowserWindow.getFocusedWindow?.() : null;
-        mainWindow.setFocusable(!next);
+        // Arming a clipped X11 pet must not take keyboard focus from other apps.
+        _pointerOnly = pointerOnly;
+        if (pointerOnly) mainWindow.setFocusable(false);
+        else mainWindow.setFocusable(!next);
         if (owner && owner !== mainWindow && !BrowserWindow.getFocusedWindow() &&
             !owner.isDestroyed() && owner.isVisible() && !owner.isMinimized() && getWorkWindows().includes(owner)) {
           owner.focus();
@@ -225,6 +231,12 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     // A captured drag already owns input. Skip native cursor and DPI queries
     // until release, but never override the visibility and safety checks above.
     if (_overlayDragging) {
+      _setOverlayInputIgnored(false);
+      return;
+    }
+    // XWayland may stop updating the global pointer outside X11 surfaces.
+    // Let the server deliver the first press inside the clipped controls.
+    if (_nativeCompanionInput) {
       _setOverlayInputIgnored(false);
       return;
     }
@@ -310,7 +322,16 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       return true;
     }
     if (typeof mainWindow.setShape !== 'function') return false;
-    const applied = _overlayShape.resolve(visual, bounds);
+    // The pet and rail share a window. Arm only their separate targets,
+    // never the enclosing desktop, passive feedback or keyboard panels.
+    const contains = (v, p) => p.x >= v.x && p.y >= v.y &&
+      p.x + p.width <= v.x + v.width && p.y + p.height <= v.y + v.height;
+    const nativeInput = x11 && _lastPointerOnlyReport && !_overlayDragging &&
+      visual.length > 0 && priority.length > 0 &&
+      visual.every(v => v.width < bounds.width && v.height < bounds.height &&
+        priority.some(p => contains(v, p))) &&
+      priority.every(p => visual.some(v => contains(v, p)));
+    const applied = nativeInput ? _overlayShape.normalize(priority, bounds) : _overlayShape.resolve(visual, bounds);
     try {
       // Lifecycle restores (remember=false) must reapply after show. Normal
       // renderer notifications need no native repaint when the region is unchanged.
@@ -320,6 +341,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _overlayShapeEnabled = true;
       if (remember) { _lastOverlayRects = normalized; _lastVisualRects = visual; }
       _appliedOverlayShape = applied;
+      _nativeCompanionInput = nativeInput;
       _overlayInputRects = normalized;
       _overlayPetPriorityRects = priority;
       _startOverlayInputGuard();
@@ -327,6 +349,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       return true;
     } catch (e) {
       _overlayShapeEnabled = false;
+      _nativeCompanionInput = false;
+      _lastPointerOnlyReport = false;
       _overlayInputRects = [];
       _overlayPetPriorityRects = [];
       _setOverlayInputIgnored(true);
@@ -336,6 +360,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   }
 
   function parkOverlayShape(invalidate = false) {
+    _lastPointerOnlyReport = false;
     _overlayDragging = false;
     if (invalidate) _overlayShapeRevision++;
     _overlayAwaitingShape = false;
@@ -447,6 +472,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (isCurrent(mainWindow) && !_emergencyMode) {
       try {
         _emergencyMode = true;
+        _lastPointerOnlyReport = false;
         _overlayDragging = false;
         _overlayAwaitingShape = true;
         _overlayShapeRevision++;
@@ -877,6 +903,9 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _overlayInputRects = [];
       _overlayPetPriorityRects = [];
       _overlayInputIgnored = null;
+      _nativeCompanionInput = false;
+      _lastPointerOnlyReport = false;
+      _pointerOnly = false;
       _macKeyboardRects = [];
       _macFocusable = false;
       _overlayDragging = false;
@@ -1004,6 +1033,10 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _setOverlayTopmost(true);
     } else {
       _setOverlayTopmost(true);
+      // The renderer can publish its settled geometry before releasing capture.
+      if (x11 && _lastPointerOnlyReport && !_overlayAwaitingShape && !_emergencyMode && _overlayShapeEnabled) {
+        applyOverlayShape(_lastOverlayRects, true, _lastVisualRects, _overlayPetPriorityRects);
+      }
       _syncOverlayInputNow();
     }
   });
@@ -1023,6 +1056,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       // every surface is pointer-only, including drag tiles and rail padding.
       _macKeyboardRects = keyboardRects === undefined ? null : _overlayShape.normalize(keyboardRects, _overlayContentSize());
     }
+    _lastPointerOnlyReport = x11 && (Array.isArray(keyboardRects) ? keyboardRects.length === 0 :
+      keyboardRects === undefined && petEnabled && visualRects?.length === 1);
     if (applyOverlayShape(rects, true, visualRects, petPriorityRects)) {
       _overlayShapeReported = true;
       if (_rendererReady) clearReadyWatchdog();

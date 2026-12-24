@@ -34,9 +34,10 @@ class Clock {
   }
 }
 
-function harness(t, { readyDuringLoad = false, synchronousBlur = false, translate = value => value } = {}) {
+function harness(t, { readyDuringLoad = false, synchronousBlur = false, translate = value => value, platform, ozone } = {}) {
   const timers = new Clock();
   const app = new EventEmitter();
+  if (ozone) app.commandLine = { getSwitchValue: name => name === 'ozone-platform' ? ozone : '' };
   const screen = new EventEmitter();
   screen.display = { bounds: { x: 0, y: 0, width: 1920, height: 1080 }, scaleFactor: 1 };
   screen.cursor = { x: 10, y: 10 };
@@ -116,7 +117,7 @@ function harness(t, { readyDuringLoad = false, synchronousBlur = false, translat
     reload() { this.reloads++; this.loadFile(this.file); }
     close() { this.destroyed = true; this.emit('closed'); }
   }
-  const controller = create({ app, screen, ipcMain, BrowserWindow, globalShortcut, Notification,
+  const controller = create({ app, screen, ipcMain, BrowserWindow, globalShortcut, Notification, platform,
     powerMonitor, timers, now: () => timers.time, getRendererRoot: () => 'C:/SoduWork/client',
     getIcon: () => 'icon', translate,
     getWorkWindows: () => workWindows });
@@ -133,8 +134,8 @@ function harness(t, { readyDuringLoad = false, synchronousBlur = false, translat
     workWindows, send, ready, query };
 }
 
-function companionFixture(t) {
-  const h = harness(t), win = h.controller.createWindow(), sender = win.webContents;
+function companionFixture(t, options) {
+  const h = harness(t, options), win = h.controller.createWindow(), sender = win.webContents;
   const url = pathToFileURL(win.file).href;
   const frame = sender.mainFrame = { url };
   sender.getURL = () => url;
@@ -142,6 +143,122 @@ function companionFixture(t) {
   const read = (extra = {}) => invoke({ sender, senderFrame: frame, ...extra });
   return { ...h, win, sender, frame, url, read };
 }
+
+test('X11 companion accepts entry without a fresh global cursor sample', t => {
+  const h = companionFixture(t, { platform: 'linux', ozone: 'x11' });
+  const { win, sender, frame } = h;
+  h.ready(win);
+  h.ipcMain.emit('window-companion-layer', { sender, senderFrame: frame }, true);
+  const visual = [{ x: 1700, y: 900, width: 150, height: 150 }];
+  const body = [{ x: 1710, y: 930, width: 50, height: 70 },
+    { x: 1790, y: 970, width: 30, height: 30 }];
+  const report = (revision = 0, paint = visual) =>
+    h.send('window-set-overlay-shape', win, body, revision, paint, body);
+  const shape = () => h.query('window-get-overlay-shape', win);
+  report();
+  h.timers.tick(120);
+  assert.equal(win.ignored, false, 'the desktop cannot deliver a first event to a parked window');
+  assert.deepEqual(shape().applied, body, 'keep the gap and surrounding desktop clickable');
+  assert.deepEqual(win.calls.filter(call => call[0] === 'shape').at(-1)[1], body);
+  assert.equal(win.focusable, false, 'waiting for a press must not capture keyboard focus');
+  h.screen.getCursorScreenPoint = () => { throw Error('global cursor unavailable'); };
+  h.timers.tick(80);
+  assert.equal(win.ignored, false);
+  h.send('window-set-overlay-dragging', win, true);
+  report();
+  assert.equal(win.ignored, false);
+  h.send('window-set-overlay-dragging', win, false);
+  report();
+  assert.deepEqual(shape().applied, body);
+  win.emit('blur');
+  report();
+  assert.equal(win.ignored, true, 'stale acknowledgement must not restore input');
+  report(shape().revision);
+  assert.equal(win.ignored, false);
+  h.controller.hide();
+  assert.equal(win.ignored, true);
+  h.controller.show();
+  assert.equal(win.ignored, false);
+  const bubble = { x: 1400, y: 800, width: 180, height: 40 };
+  report(shape().revision, [...visual, bubble]);
+  assert.equal(win.ignored, true, 'passive feedback must not claim mouse input');
+  assert.deepEqual(shape().applied, [...visual, bubble]);
+  // Legacy reports without a keyboard map cannot identify a pointer-only group.
+  const rail = { x: 1880, y: 200, width: 40, height: 250 };
+  h.send('window-set-overlay-shape', win, [...body, rail], shape().revision,
+    [...visual, rail], [...body, rail]);
+  assert.equal(win.ignored, true);
+  assert.deepEqual(shape().applied, [...visual, rail]);
+  report(shape().revision);
+  assert.equal(win.ignored, false);
+  h.send('window-set-overlay-shape', win, [], shape().revision, [bubble], []);
+  assert.equal(win.ignored, true);
+});
+
+test('X11 keeps the rail grip and buttons reachable with or without a pet and after release', t => {
+  const h = companionFixture(t, { platform: 'linux', ozone: 'x11' });
+  const { win, sender, frame } = h;
+  h.ready(win);
+  const layer = enabled => h.ipcMain.emit('window-companion-layer', { sender, senderFrame: frame }, enabled);
+  const pet = { x: 1600, y: 900, width: 72, height: 72 };
+  const shape = () => h.query('window-get-overlay-shape', win);
+  const report = (x, pets, keyboard = []) => {
+    const rail = { x, y: 200, width: 48, height: 208 };
+    const controls = [...pets, { x: x + 6, y: 206, width: 36, height: 20 },
+      { x: x + 8, y: 230, width: 32, height: 32 }];
+    const surfaces = [...pets, rail, ...keyboard];
+    h.send('window-set-overlay-shape', win, surfaces, shape().revision, surfaces, controls, keyboard);
+    return controls;
+  };
+  const check = controls => {
+    h.timers.tick(120);
+    assert.equal(win.ignored, false);
+    assert.equal(win.focusable, false);
+    assert.deepEqual(shape().applied, controls, 'exclude gaps, outer padding and the old location');
+  };
+  layer(true);
+  check(report(1872, [pet]));
+  h.send('window-set-overlay-dragging', win, true);
+  const moved = report(800, [pet]);
+  h.send('window-set-overlay-dragging', win, false);
+  check(moved);
+  layer(false);
+  check(report(800, []));
+  h.controller.hide();
+  assert.equal(win.ignored, true);
+  h.controller.show();
+  check(moved.slice(1));
+  report(800, [], [{ x: 560, y: 200, width: 200, height: 100 }]);
+  assert.equal(win.ignored, true, 'keyboard panels keep the original guard');
+  check(report(800, []));
+  h.send('window-set-overlay-shape', win, [], shape().revision, [], [], []);
+  assert.equal(win.ignored, true);
+});
+
+test('only X11 can bypass polling for a companion or shared rail', t => {
+  for (const [platform, ozone] of [['win32', 'x11'], ['darwin', 'x11'], ['linux', 'wayland']]) {
+    const h = companionFixture(t, { platform, ozone });
+    const { win, sender, frame } = h;
+    h.ready(win);
+    h.ipcMain.emit('window-companion-layer', { sender, senderFrame: frame }, true);
+    const pet = [{ x: 1200, y: 700, width: 72, height: 72 }];
+    h.send('window-set-overlay-shape', win, pet, 0, pet, pet);
+    h.timers.tick(80);
+    assert.equal(win.ignored, true, platform);
+    h.screen.cursor = { x: 1230, y: 730 };
+    h.timers.tick(80);
+    assert.equal(win.ignored, false, platform);
+    const rail = { x: 1872, y: 200, width: 48, height: 208 };
+    const both = [...pet, rail];
+    h.screen.cursor = { x: 900, y: 520 };
+    h.send('window-set-overlay-shape', win, both, 0, both, both, []);
+    h.timers.tick(80);
+    assert.equal(win.ignored, true, platform);
+    h.screen.cursor = { x: 1890, y: 212 };
+    h.timers.tick(80);
+    assert.equal(win.ignored, false, platform);
+  }
+});
 
 test('companion samples cursor and system idle on demand in overlay coordinates without changing input', t => {
   const h = companionFixture(t);

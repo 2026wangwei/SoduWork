@@ -10,7 +10,7 @@ const sync = main.slice(main.indexOf('function _syncOverlayInputNow('), main.ind
 test('native region dedup keeps show/reload recovery and failed-apply retries working', () => {
   const calls = [];
   let fail = false;
-  const scope = { _overlayShape:shape, _overlayShapeEnabled:false, _appliedOverlayShape:[], NATIVE_SHAPE:true,
+  const scope = { _overlayShape:shape, _overlayShapeEnabled:false, _appliedOverlayShape:[], NATIVE_SHAPE:true, x11:false,
     _overlayShapeRevision:0, _overlayAwaitingShape:false, _overlayShapeReported:false, _lastOverlayRects:[],
     _overlayContentSize:()=>({width:1920,height:1080}), _startOverlayInputGuard(){}, _syncOverlayInputNow(){},
     _setOverlayInputIgnored(){},console:{error(){}},
@@ -70,6 +70,7 @@ test('dynamic input guard accepts the cursor inside any component and ignores el
     mainWindow:{ isDestroyed:()=>false, isVisible:()=>true, getContentBounds:()=>({x:0,y:0,width:1920,height:1080}) },
     _setOverlayInputIgnored(ignore){ scope.decisions.push(ignore); } };
   scope.decisions = [];
+  scope._nativeCompanionInput = false;
   vm.createContext(scope); vm.runInContext(sync, scope);
   const pet = { x:1800, y:900, width:72, height:132 };
   const dock = { x:1880, y:300, width:36, height:500 };
@@ -104,6 +105,7 @@ test('native platforms guard transparent gaps without disabling visible componen
     _isPointOverWorkWindow:()=>false,
     mainWindow:{ isDestroyed:()=>false, isVisible:()=>true, getContentBounds:()=>({x:0,y:0,width:1920,height:1080}) },
     _setOverlayInputIgnored(ignore){ decisions.push(ignore); } };
+  scope._nativeCompanionInput = false;
   vm.createContext(scope); vm.runInContext(sync, scope);
   scope._syncOverlayInputNow();
   assert.deepEqual(decisions, [true], 'native clipping must not leave multi-widget transparent gaps active');
