@@ -564,6 +564,7 @@
     const doc = host && host.ownerDocument;
     let state = {}, pin = '', collapsed = false, destroyed = false, drawKey = '', visiblePanel = '', markup;
     let pressed = null, pendingPaint = false, paintTimer = null;
+    let selectionCleared = false;
     const scrolls = new Map();
     const ui = {
       tab: 'task', search: '', selection: '', composing: null,
@@ -575,7 +576,8 @@
         if (pendingPaint) draw();
       },
       setMarkup(html) {
-        if (markup === html) return false;
+        if (markup === html && !selectionCleared) return false;
+        selectionCleared = false;
         host.innerHTML = html; markup = html; return true;
       },
       selectTask() { draw(); const row = Array.from(host.querySelectorAll('.ncollab-picker-row')).find(n => n.getAttribute('data-collab-task-select') === ui.selection); if (row) { row.focus({ preventScroll: true }); row.scrollIntoView({ block: 'nearest' }); } },
@@ -594,6 +596,8 @@
         // A search must not leave a hidden task armed for submission.
         if (ui.selection && !selected && !state.picker?.submitting) {
           ui.selection = '';
+          // Filtering updates the DOM in place, so reselecting the same row must repaint it.
+          selectionCleared = true;
           rows.forEach(row => row.setAttribute('aria-checked', 'false'));
           const submit = host.querySelector('[data-collab-picker-submit]');
           if (submit) submit.disabled = true;

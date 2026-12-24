@@ -18,6 +18,19 @@ app.whenReady().then(async()=>{
    const p=await js(`(()=>{const n=document.querySelector(${JSON.stringify(selector)});if(!n||n.disabled||!n.getClientRects().length)throw Error('Unavailable: '+${JSON.stringify(selector)});n.scrollIntoView({block:'nearest'});const r=n.getBoundingClientRect();return{x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
    win.webContents.sendInputEvent({type:'mouseMove',...p});win.webContents.sendInputEvent({type:'mouseDown',button:'left',clickCount:1,...p});win.webContents.sendInputEvent({type:'mouseUp',button:'left',clickCount:1,...p});await wait(120);
   };
+  const key=async keyCode=>{win.webContents.sendInputEvent({type:'keyDown',keyCode});if(keyCode==='Return')win.webContents.sendInputEvent({type:'char',keyCode:'\r'});win.webContents.sendInputEvent({type:'keyUp',keyCode});await wait(60)};
+  const choose=async(selector,value)=>{
+   const element=`document.querySelector(${JSON.stringify(selector)})`;
+   const i=await js(`Array.from(${element}.options).findIndex(o=>o.value===${JSON.stringify(value)})`);
+   assert.ok(i>=0);
+   if(process.platform==='darwin'){
+    // An offscreen macOS window cannot drive the native select popup.
+    await js(`${element}.selectedIndex=${i};${element}.dispatchEvent(new Event('change',{bubbles:true}))`);
+   }else{
+    await click(selector);await key('Home');for(let n=0;n<i;n++)await key('Down');await key('Return');
+   }
+   assert.equal(await js(`${element}.value`),value);
+  };
   await win.loadFile(path.join(__dirname,'../tests/task-picker.html'));
   await js(`window.errors=[];addEventListener('error',e=>errors.push(e.message));addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
    window.configureProject=()=>{resetFixture();ctx._sessionOptions={adapterId:'pi',projectId:'tea',repoId:'site',cwd:'D:/project/site',modelName:'selected'};ctx._workModel=()=> 'selected';
@@ -32,13 +45,22 @@ app.whenReady().then(async()=>{
   fs.writeFileSync(path.join(output,'choose-project-requirement.png'),(await win.webContents.capturePage()).toPNG());
   assert.equal(await js(`document.querySelector('[data-collab-project-scope]')`),null);
   assert.equal(await js(`document.querySelector('[data-collab-task-select="report"]').disabled`),true);
-  await js(`(()=>{const input=document.querySelector('[data-collab-search]');input.value='经营分析';input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+  const search=value=>js(`(()=>{const input=document.querySelector('[data-collab-search]');input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+  await search('经营分析');
   assert.deepEqual(await visible(),[]);
   await js(`resolveProjects([{id:'finance',name:'经营分析'}]);delete SoduWorkAPI.getProjects;void 0`);
   await wait(100);
   assert.deepEqual(await visible(),['report']);
-  await js(`(()=>{const input=document.querySelector('[data-collab-search]');input.value='';input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+  await search('');
   await click('[data-collab-task-select="design"]');
+  await search('经营分析');
+  assert.equal(await js(`document.querySelector('[data-collab-picker-submit]').disabled`),true);
+  await search('');
+  assert.equal(await js(`document.querySelector('[data-collab-picker-submit]').disabled`),true);
+  await click('[data-collab-task-select="design"]');
+  assert.equal(await js(`document.querySelector('[data-collab-task-select="design"]').getAttribute('aria-checked')`),'true');
+  assert.equal(await js(`document.querySelector('[data-collab-picker-submit]').disabled`),false);
+  report.checks.push('clearing search leaves the filtered selection unarmed and allows selecting it again');
   await js(`delayDetail=350`);await click('[data-collab-picker-submit]');
   assert.equal(await js(`document.querySelector('[data-collab-picker-submit]').disabled`),true);await wait(400);
   assert.equal(await js('sent.length'),1);assert.equal(await js('sent[0].options.taskExecution.reuseConversation'),true);
