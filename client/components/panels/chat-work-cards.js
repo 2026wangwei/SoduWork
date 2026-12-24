@@ -202,7 +202,7 @@
           if (!result?.ok) throw Error(result?.reason || '会话存储没有确认写入');
           record.revision = result.card?.revision || record.revision;
           record.createdAt = result.card?.createdAt || record.createdAt;
-          if (result.display && localView) {
+          if (result.display && localView && viewSession === record.sessionId) {
             localView.saved.set(record.id, result.display);
             // A closed editor must be authorized again on the next click.
             const visible = localView?.records.get(record.id);

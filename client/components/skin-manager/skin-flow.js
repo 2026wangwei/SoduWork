@@ -182,9 +182,10 @@
   }
 
   function sync() {
-    // Leaving the initial view dismisses the temporary guide and restores Minimal.
+    // A pending timer can belong to a returning user who already chose Flow.
     const guide = intro || pending;
-    if (guide?.view && guide.view !== root.dataset.workspaceView && guide.key === ownerKey()) {
+    if (guide?.view && guide.view !== root.dataset.workspaceView && guide.key === ownerKey() &&
+        (intro || needsGuide(guide.key))) {
       done = guide.key;
       markSeen(guide.key);
       saveStyle('minimal', true);

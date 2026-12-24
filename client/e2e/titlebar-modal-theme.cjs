@@ -207,11 +207,12 @@ async function verifyFlowLaunch() {
   await until(() => js("!!document.querySelector('.skin-flow-guide[hidden]')"), 'ribbon before prompt');
   await openPlugins();
   assert.equal(await js(marker), '1', 'leaving before the prompt completes the guide');
-  await launch(false, false, "cfg.visualStyle='minimal'; saveCfg();");
+  await launch(false, false, "cfg.visualStyle='flow'; saveCfg();");
   await js("document.querySelector('[data-rail-view=skills]').click()");
   await until(() => js("document.documentElement.dataset.workspaceView === 'skills'"), 'quick return to plugins');
   await delay(1100);
-  assert.equal(await js('cfg.visualStyle'), 'minimal', 'navigation respects a previously completed choice');
+  assert.equal(await js('cfg.visualStyle'), 'flow', 'quick navigation preserves a previously saved Flow choice');
+  assert.equal(await js("JSON.parse(localStorage.getItem('soduwork_work_cfg_v5')).visualStyle"), 'flow');
   assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false);
   await launch(false, false, reset + `
     localStorage.setItem('soduwork.skin-flow.v1:' + JSON.stringify(['fixture','launch']), '1');

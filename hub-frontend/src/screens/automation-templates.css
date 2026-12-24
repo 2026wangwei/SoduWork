@@ -18,7 +18,7 @@
   background: transparent;
 }
 .app .content .at-list .at-card {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(145px, 23%) auto; align-items: center;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(170px, 23%) minmax(212px, auto); align-items: center;
   min-width: 0; gap: 18px; padding: 19px 22px; border: 1px solid var(--line);
   border-radius: 16px; background: var(--surface);
   box-shadow: 0 5px 16px rgba(27, 61, 116, .06);
@@ -41,6 +41,9 @@
 .at-card-main p { margin: 4px 0 0; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .at-card-meta { display: grid; gap: 4px; color: var(--ink-2); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .at-card-meta small { color: var(--ink-3); font: inherit; }
+@media (min-width: 1021px) {
+  .app .content .at-list .at-card-actions { min-width: 212px; justify-content: flex-end; gap: 8px; }
+}
 @media (max-width: 1020px) {
   .app .content .at-list .at-card { grid-template-columns: auto minmax(0,1fr) auto; gap: 10px 14px; padding: 17px 18px; }
   .at-card-icon { align-self: start; }
@@ -75,17 +78,3 @@
 .at-calendar label { display: flex; align-items: center; gap: 5px; cursor: pointer }
 .at-calendar input { width: auto; accent-color: var(--accent) }
 .at-calendar > label, .at-rule { margin-top: 12px }
-
-
-/* Stable template action column alignment across rows and widths. */
-.app .content .at-list .at-card {
-  grid-template-columns: auto minmax(0, 1fr) minmax(170px, 23%) minmax(212px, auto);
-}
-.app .content .at-list .at-card-actions {
-  min-width: 212px;
-  justify-content: flex-end;
-  gap: 8px;
-}
-@media (max-width: 1020px) {
-  .app .content .at-list .at-card-actions { min-width: 0; }
-}

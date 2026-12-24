@@ -145,6 +145,43 @@ test('personal configuration, imports and credentials stay on the device across 
  assert.doesNotMatch(h.calls[1].options.body,/here|private-fixture/);
 });
 
+test('a failed Hub selection and a later local toggle retry in separate batches', async () => {
+  require('../components/panels/connector-selection.js');
+  const h = harness();
+  await h.signIn('alice');
+  let offline = false;
+  const local = {id:'local', enabled:true, storage:'local'};
+  const legacy = {id:'legacy', enabled:true};
+  h.bridge.personalConnector = async (action, input) => {
+    if (action === 'selection') {
+      assert.deepEqual(input.changes, [{kind:'personal', id:'local', enabled:false}]);
+      local.enabled = false;
+    }
+    return {personal:[{...local}]};
+  };
+  h.fetch = async (_, options) => {
+    if (offline) throw Error('offline');
+    if (options.body) {
+      assert.deepEqual(JSON.parse(options.body).changes, [{kind:'personal', id:'legacy', enabled:false}]);
+      legacy.enabled = false;
+    }
+    return Response.json({personal:[legacy]});
+  };
+  const c = globalThis.SoduWorkConnectorSelection.create({onChange() {}, save:h.api.selectMcpServers});
+  c.replace(await h.api.myMcpServers());
+  offline = true;
+  c.toggle('personal', 'legacy');
+  assert.equal(await c.flush(), false);
+  c.toggle('personal', 'local');
+  assert.equal(await c.flush(), false);
+  assert.equal(local.enabled, false);
+  assert.equal(c.state().pending, 1);
+  offline = false;
+  assert.equal(await c.flush(), true);
+  assert.equal(c.state().pending, 0);
+  assert.deepEqual(Array.from(c.view().personal, row => row.enabled), [false, false]);
+});
+
 test('personal IPC failures, stale replies and protected credential files cannot trigger remote fallback',async()=>{
  const h=harness(),wait=deferred();
  await h.signIn('alice');
