@@ -1299,9 +1299,13 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const legacyChat = !local && resume && historyAccess.usesDeviceChatContext(app, opts, resume);
       const receivedChat = local?.deviceTransferId && !historyAccess.requestsAccountContext(opts) &&
         historyAccess.classifyLocal(app, local.id, local).kind === 'ordinary';
-      const localChat = desktopContinuation && (!continuationGrant || ordinaryDeviceHistory) && !work.first && !spec.taskRef &&
+      // A fresh ordinary automation needs the same output isolation as a desktop
+      // chat. Keep its account-bound opening separate from desktop continuation.
+      const newAutomation = expectedIdentity && !resume && !opts.chatId && !appPluginId && !opts.pluginLock &&
+        historyAccess.usesDeviceChatContext(app, opts);
+      const localChat = (!continuationGrant || ordinaryDeviceHistory) && !work.first && !spec.taskRef &&
         !memoryContext?.ids?.length && !String(memoryContext?.prompt || '').trim() &&
-        Boolean(deviceChatContext || legacyChat || receivedChat);
+        (newAutomation || desktopContinuation && (deviceChatContext || legacyChat || receivedChat));
       const explicitProject = resume ? resume.cwd &&
         (Boolean(local?.deliveryWorkspaceKey || workspaceBinding.deliveryWorkspaceKey) || !scratchCwd) : Boolean(opts.cwd);
       const deliveryWorkspace = localChat && explicitProject

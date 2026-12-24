@@ -534,7 +534,12 @@
       // One verified version is sufficient for its own title and file actions.
       // Bundles must still belong to a single recorded turn.
       const turn = owner !== root && owner.dataset.deliveryTurn;
-      const frozen = rows.filter(file => file.versionId && (rows.length === 1 || turn && file.turnId === turn));
+      // Current-turn backup IDs were matched against the completed journal's
+      // path and content hash. They share this delivery even before replay
+      // attaches the native turn ID to their independent archive receipts.
+      const backed = !snapshot.localReplica && owner !== root && owner.dataset.deliveryCurrent === 'true' && !owner.dataset.deliveryRestored
+        ? new Set((owner.dataset.deliveryArchiveIds || '').split(' ')) : new Set();
+      const frozen = rows.filter(file => file.versionId && (rows.length === 1 || turn && file.turnId === turn || backed.has(key(file))));
       if (frozen.length) {
         mount(deliveryCard(doc, frozen, ref, snapshot));
         rows = rows.filter(file => !frozen.includes(file));
@@ -547,6 +552,7 @@
         const id = key(file);
         const card = deliverySection(doc, '<header>' + deliveryHeading([file], false) +
           '<div class="ndelivery-actions">' + action('data-delivery-export-version="' + esc(id) + '"', tx('导出'), exportIcon) + '</div></header>');
+        card.dataset.historyFile = id;
         if (canPreviewFile(file)) card.dataset.previewFile = '';
         mount(card, 'history-file:' + id);
       }

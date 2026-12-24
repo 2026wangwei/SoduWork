@@ -718,7 +718,7 @@
             retryDraft.requirement.deliveryState = 'failed';
             ctx._retainFailedConversationDraft(ctx._draftKeyForCurrentSession(), retryDraft, p.reason || '需求执行失败');
           } else if (retryDraft?.firstSendRetry && (p.notSent === true || p.retrySafe === true &&
-              ['plugin-validation', 'plugin-grant', 'skill-selection'].includes(p.failureKind))) {
+              ['plugin-validation', 'plugin-grant', 'skill-selection', 'image-input'].includes(p.failureKind))) {
             ctx._retainFailedConversationDraft(ctx._draftKeyForCurrentSession(), retryDraft, p.reason);
           }
           if (p.submissionId) ctx._submissionDrafts.delete(p.submissionId);

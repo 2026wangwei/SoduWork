@@ -219,7 +219,8 @@ test('the single-file card title opens its archived revision despite a same-size
   assert.equal(original.mtimeMs, replacement.mtimeMs);
 
   const appended = [];
-  const child = () => ({ dataset: {}, classList: { toggle() {} }, setAttribute() {},
+  const child = () => ({ dataset: {}, classList: { toggle() {} }, setAttribute() {}, removeAttribute() {},
+    parentElement: { removeAttribute() {}, setAttribute() {} },
     appendChild() {}, replaceWith() {}, replaceChildren() {}, querySelector: child });
   const details = child(), card = { ...child(), querySelector: selector => selector === '.ndelivery-files' ? details : child() };
   const document = { createTextNode: textContent => ({ textContent }),
@@ -237,6 +238,21 @@ test('the single-file card title opens its archived revision despite a same-size
   assert.deepEqual(appended, [card]);
   assert.equal(details.hidden, true);
   assert.match(card.innerHTML, /data-open-app="version:frozen"/);
+  assert.doesNotMatch(card.dataset.delivery, /"live"/);
+
+  // A journal-verified website backup can precede the per-turn receipt.
+  // Its independent export and the live result must share one presentation.
+  appended.length = 0;
+  message.dataset.deliveryArchiveIds = 'version:frozen version:second-page';
+  const site = { ...live, kind: 'website', relative: 'index.html', name: 'index.html' };
+  const backup = { ...site, artifactId: archived.artifactId, versionId: 'frozen', originalArtifactId: 'live',
+    turnId: 'pi-archive:unassigned' };
+  const other = { ...backup, artifactId: 'version:second-page', originalArtifactId: 'other', versionId: 'second-page',
+    relative: 'p8.html', name: 'p8.html' };
+  deliveries.decorate(root, [site, backup, other], 'chat', { status: 'idle' });
+  assert.equal(appended.length, 1);
+  assert.match(card.dataset.delivery, /version:frozen/);
+  assert.match(card.dataset.delivery, /version:second-page/);
   assert.doesNotMatch(card.dataset.delivery, /"live"/);
 });
 

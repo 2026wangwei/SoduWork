@@ -355,18 +355,31 @@ function create(ctx) {
             },
           });
           if (!samePermissions() || !pluginGate.canStart()) return { ok: true, cancelled: true, manualStop: true };
-          let completion, verifyDrawing = false;
+          let completion, verifyTarget;
           try {
             completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [], drawingRequest,
                 fileCreation: Boolean(creationKind),
                 reasoningRecovery: turn.reasoningRecovery,
                 workflowOutputFiles: ctx.opts.workflowOutputFiles });
-            verifyDrawing = !completion?.incomplete && drawingTarget &&
-              !stopped() && ctx.acc.status() === 'idle' && drawingDelivery.needsFile(ctx.acc.state, initialFromMessage);
-            if (verifyDrawing && drawingRequest && repairAllowed() && drawingDelivery.canCorrect(ctx, ctx.acc.state.tools.slice(toolFrom))) {
-              completion = await ctx._promptComplete(drawingDelivery.RECOVERY,
-                { images: [], drawingRequest, drawingCorrection: true, canResume: repairAllowed });
-              verifyDrawing = drawingDelivery.needsFile(ctx.acc.state, initialFromMessage);
+            const finished = !completion?.incomplete && !stopped() && ctx.acc.status() === 'idle';
+            if (finished && turn.source === 'automation' && repairAllowed() && ctx.accessPolicy?.mode !== 'readonly' &&
+                !ctx.opts.readOnly && ctx.piSession.getActiveToolNames?.()?.includes('write')) {
+              const webpage = require('./automation-web-delivery.cjs');
+              const reply = webpage.pageReply(rawText, ctx.acc, initialFromMessage);
+              if (reply === 'source' && !ctx.acc.state.tools.slice(toolFrom).some(tool => tool.isError || tool.state === 'error')) {
+                completion = await ctx._promptComplete(webpage.correction,
+                  { images: [], canResume: () => !stopped() && repairAllowed() });
+              }
+              // Reuse the current-turn HTML validation after the file journal is finalized.
+              if (reply) verifyTarget = 'html';
+            }
+            if (finished && drawingTarget && drawingDelivery.needsFile(ctx.acc.state, initialFromMessage)) {
+              verifyTarget = drawingTarget;
+              if (drawingRequest && repairAllowed() && drawingDelivery.canCorrect(ctx, ctx.acc.state.tools.slice(toolFrom))) {
+                completion = await ctx._promptComplete(drawingDelivery.RECOVERY,
+                  { images: [], drawingRequest, drawingCorrection: true, canResume: repairAllowed });
+                if (!drawingDelivery.needsFile(ctx.acc.state, initialFromMessage)) verifyTarget = '';
+              }
             }
           } catch (error) {
             const described = modelErrors.describe(error);
@@ -577,13 +590,13 @@ function create(ctx) {
           });
           deliveryResult = await pluginGate.finish({ ok: true, paused: Boolean(ctx.limitRequest) && !recovering,
             recovering, modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() });
-          if (verifyDrawing && !stopped() && require('./task-turn').resultState(deliveryResult) === 'completed') {
+          if (verifyTarget && !stopped() && require('./task-turn').resultState(deliveryResult) === 'completed') {
             // Finalize once so asynchronous media downloads and the ordinary
             // delivery archive share the same turn boundary and file receipts.
-            let missing = drawingTarget;
+            let missing = verifyTarget;
             const verified = await ctx.finishTurnJournal(deliveryResult, async () => {
               const file = !stopped() && await drawingDelivery.verify(ctx, toolFrom, initialFromMessage,
-                inputPrepText, stopped, drawingTarget).catch(() => null);
+                inputPrepText, stopped, verifyTarget).catch(() => null);
               if (file?.missing) missing = file.missing;
               if (!file || file.missing || stopped()) return false;
               if (file.link) ctx.handle.appendTaskMessage('assistant', file.link, [], '', 'drawing:' + ctx.desktopControlScope, ctx.prep.model.id);
