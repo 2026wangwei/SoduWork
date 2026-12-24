@@ -940,7 +940,11 @@ test('legacy receipts restore only the current verified skill revision as an ins
   assert.equal(current.pluginName, 'history-example');
   assert.equal(current.pluginInstallable, true);
   assert.equal(current.pluginIdentity, 'skill:history-example');
-  assert.equal(current.pluginValidation.checksum, undefined);
+  const store = require('../main/conversation/personal-skills.cjs').create({
+    app: { getPath: () => f.workRoot }, identity: require('./helpers/platform-session-fixture.cjs').identity(),
+  });
+  const reviewed = store.preflight(bytes, 'demo.skill').skill;
+  assert.equal(current.pluginValidation.checksum, reviewed.checksum);
   assert.equal(results.find(item => item.relative === 'v1/demo.skill').pluginSuperseded, true);
   assert.equal(results.find(item => item.relative.endsWith('.zip')).pluginDraft, undefined);
   assert.equal(results.find(item => item.relative.endsWith('invalid.skill')).pluginValidation.state, 'invalid');
@@ -951,6 +955,7 @@ test('legacy receipts restore only the current verified skill revision as an ins
   assert.equal(active.length, 1);
   assert.equal(active[0].artifactId, current.artifactId);
   assert.equal(active[0].pluginValidation?.state, 'ready');
+  assert.equal(active[0].pluginValidation.checksum, reviewed.checksum);
   f.write('v2/demo.skill', bytes);
   assert.ok(!(await view.snapshotAsync()).items.some(item => item.relative === 'v2/demo.skill'));
 });

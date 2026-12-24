@@ -529,7 +529,7 @@ test('a task completed elsewhere hides the stale source acceptance card before t
   assert.doesNotMatch(list.innerHTML, /data-acceptance-marker/);
 });
 
-test('device detail reads are deferred, scoped to the visible session and retryable without a large header', async () => {
+test('device detail reads are deferred, scoped to the visible session and retryable only after failure', async () => {
   const { ctx, renderer, list, sandbox } = setupRender();
   const frames = [], reads = [];
   sandbox.document.documentElement = { classList: { contains: () => false } };
@@ -540,7 +540,7 @@ test('device detail reads are deferred, scoped to the visible session and retrya
   ctx._sessionId = 'active';
   ctx._api = () => ({ outputs() {} });
   ctx._ensure = async (id, ref) => { reads.push([id, ref]); return false; };
-  ctx._snap = { status: 'idle', devicePage: true, localReplica: true, historyDetailsDeferred: true,
+  ctx._snap = { status: 'idle', devicePage: true, localReplica: true, hasDeviceDetails: true,
     messages: [{ role: 'user', text: 'Make a page' }, { role: 'assistant', text: 'Ready' }],
     execution: { readOnly: true, canContinueOnDevice: false } };
   list.querySelector = () => null;
@@ -559,8 +559,7 @@ test('device detail reads are deferred, scoped to the visible session and retrya
   assert.deepEqual(reads, [], 'do not block the first text paint');
   await paint();
   assert.deepEqual(reads, [['active', 'second-page']]);
-  assert.match(list.innerHTML, /data-device-details/);
-  assert.doesNotMatch(list.innerHTML, /nchat-history-gap|加载工具记录和附件/);
+  assert.match(list.innerHTML, /data-device-details>加载工具记录和附件/);
   renderer._render();
   await paint();
   assert.equal(reads.length, 1, 'failed reads must not cause an automatic retry loop');

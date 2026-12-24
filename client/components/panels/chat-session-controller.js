@@ -1236,6 +1236,9 @@
         ctx._finishSendState?.(accessToken);
       }
     }
+    // The prior receipt decides whether a one-turn creator is still selected.
+    // Wait before resolving the next draft, then recheck the view and input.
+    if (composerPreflight && ['skill', 'plugin'].includes(global.SoduWorkCreation?.current?.(ctx)?.kind)) await ctx._submitTail;
     if (accessEpoch !== ctx._viewEpoch || sendScopeEpoch !== ctx._draftScopeEpoch || sendOwnerScope !== ctx._draftOwnerScope()) return false;
     // While the check was in flight the user may have kept typing. Never
     // submit their newer text (even a retyped identical draft) on the old click.
@@ -1574,7 +1577,10 @@
             ctx._fail('这一轮没跑成', latest.row.reason, failedDraft);
           }
         }
-        if (accepted && currentSendView()) composerPreflight.attachedSession = result.row.sessionId;
+        if (accepted && currentSendView()) {
+          composerPreflight.attachedSession = result.row.sessionId;
+          creators?.sent?.(ctx, creation || homeDraft?.creation);
+        }
         if (currentSendView() && result.workflowRun && global.PluginDebugCard) void PluginDebugCard.open({ ref: ctx._ref, mode: 'conversation' });
         if (currentSendView()) void ctx.refreshHistory();
         return true;
@@ -1728,7 +1734,7 @@
       if (failedDraft.requirement && r) failedDraft.requirement.deliveryState = r.ok ? 'accepted' : 'rejected';
       if (!currentSendScope()) return false;
       if (r?.ok === false) sendOptions?.onRefusal?.(r.reason);
-      if (r?.ok && currentSendView() && creation?.exit) creators.sent(ctx, creation);
+      if (r?.ok && currentSendView()) creators?.sent?.(ctx, creation || homeDraft?.creation);
       if (r?.ok && priorFailure?.draft.text === draftText &&
           (priorFailure.draft.requirement?.taskId || '') === (failedDraft.requirement?.taskId || '') &&
           ctx._failedConversationDrafts.get(sendDraftKey) === priorFailure) ctx._failedConversationDrafts.delete(sendDraftKey);

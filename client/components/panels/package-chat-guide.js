@@ -312,7 +312,7 @@
         flow.finish('请重新检查当前版本和安装状态。', '', false);
         return;
       }
-      if (skill) return flow.finish('技能已安装并启用。', '');
+      if (skill) return flow.finish('', '');
       if (useNow) {
         // The normal launch path handles preferences, platform connections and MCP.
         // Complete the originating chat before navigating. A launch failure must never retry the write.

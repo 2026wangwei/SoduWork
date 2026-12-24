@@ -16,6 +16,13 @@ function metadata(bytes, app) {
   return meta;
 }
 
+const sha = value => crypto.createHash('sha256').update(value).digest('hex');
+
+// Length-independent member hashes bind both file names and contents to the reviewed tree.
+function checksumOf(hashes) {
+  return sha(JSON.stringify([...hashes.keys()].sort().map(name => [name, hashes.get(name)])));
+}
+
 function read(bytes, app, { includeEntries = false } = {}) {
   if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > MAX_BYTES) throw Error('技能包为空或超过 10MB');
   const archive = require('../conversation/skill-cache')._entries(bytes, { verify: includeEntries });
@@ -31,7 +38,9 @@ function read(bytes, app, { includeEntries = false } = {}) {
   if (entries.some(item => !item.name.startsWith(prefix))) throw Error('技能包根目录之外还有文件');
   const meta = metadata(roots[0].body, app);
   const members = entries.map(item => item.name.slice(prefix.length));
-  return { ...meta, bytes, members, ...(includeEntries ? { entries } : {}) };
+  if (includeEntries) return { ...meta, bytes, members, entries };
+  const checksum = checksumOf(new Map(members.map((name, index) => [name, sha(entries[index].body)])));
+  return { ...meta, bytes, members, checksum };
 }
 
 // Workspace-relative names of the Skill Studio build outputs. Keep the raw
@@ -99,7 +108,7 @@ function fromLegacy(body, app, archive) {
 }
 
 function result(skill, source) {
-  return { ok: true, kind: 'skill', skillPackage: { name: skill.name + '.skill', base64: skill.bytes.toString('base64') }, source };
+  return { ok: true, kind: 'skill', checksum: skill.checksum, skillPackage: { name: skill.name + '.skill', base64: skill.bytes.toString('base64') }, source };
 }
 
-module.exports = { MAX_BYTES, read, deliveryPaths, legacy, fromLegacy, result };
+module.exports = { MAX_BYTES, read, checksumOf, deliveryPaths, legacy, fromLegacy, result };

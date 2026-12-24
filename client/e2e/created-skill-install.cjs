@@ -142,6 +142,7 @@ if (typeof electron === 'string') {
         personalSkill: (action, input, owner) => ipcRenderer.invoke('personal-skill', action, input, owner),
         deviceAuthBootstrap: () => ipcRenderer.invoke('created-skill-auth'),
         personalPlugins: {
+          list: options => ipcRenderer.invoke('personal-plugin-list', options),
           preflight: body => ipcRenderer.invoke('personal-plugin-preflight', body),
           create: body => ipcRenderer.invoke('personal-plugin-create', body)
         },
@@ -192,8 +193,8 @@ if (typeof electron === 'string') {
       const delivery = document.getElementById('delivery'), message = delivery.innerHTML;
       window.showDelivery = async (ref, snapshot) => {
         const files = await ChatOutputLinks.load(soduWorkAPI.conversationSession, ref, [], []);
-        window.indexedFiles = files;
-        delivery.innerHTML = ChatOutputLinks.decorate(message, files, ref, snapshot);
+        window.indexedFiles = await ChatPluginDraftPlacement.withInstallState(files, soduWorkAPI.personalPlugins, window.SoduWorkAPI);
+        delivery.innerHTML = ChatOutputLinks.decorate(message, indexedFiles, ref, snapshot);
         return delivery.querySelectorAll('[data-install-plugin-draft]').length;
       };
       document.getElementById('delivery').onclick = event => {
@@ -267,6 +268,17 @@ if (typeof electron === 'string') {
     report.cases.push('A second Electron process restores the skill action from SQLite and rebinds it after switching chats');
     const store = require('../main/conversation/personal-skills.cjs').create({ app, identity });
     const installed = () => store.list().skills.find(row => row.name === name);
+    async function expectInstalledSkill(id, enabled = true) {
+      assert.equal(await activate(id), 0, 'An installed package must not expose another install action');
+      await expectSkillInstallCard();
+      assert.equal(await js("document.querySelector('#delivery .nplugin-draft button:disabled')?.innerText"), '已安装');
+      assert.match(await js("document.querySelector('#delivery .nplugin-draft-copy span').innerText"),
+        enabled ? /已安装并启用/ : /可在「技能」页启用/);
+    }
+    async function reviewInstalledSkill() {
+      // Exercise the standalone review without making the installed chat card actionable.
+      await js(`openConversationPluginDraft(${JSON.stringify(current.ref)}, indexedFiles.find(file => file.skillPackage).artifactId)`);
+    }
     async function openSkillReview(cancel = false) {
       const before = await mutations();
       assert.equal(await js('document.querySelector("[data-install-plugin-draft]").textContent.trim()'), '检查并安装');
@@ -309,7 +321,10 @@ if (typeof electron === 'string') {
     assert.equal((await request('/plugins/catalog')).items.some(item => item.key === name || item.key === 'skill-' + name), false);
     assert.equal((await mutations()).imports, 0);
     report.cases.push('Confirmation imports an enabled private skill with both files, without adding a personal or Hub plugin');
-    await openSkillReview();
+    assert.equal(await activate(otherChat), 0);
+    await expectInstalledSkill(skillChat);
+    fs.writeFileSync(path.join(out, 'installed-skill-card.png'), (await win.webContents.capturePage()).toPNG());
+    await reviewInstalledSkill();
     await expectInstallAction('已安装并启用', true);
     assert.equal((await mutations()).imports, 0, 'Reopening an installed package must not import it again');
     fs.writeFileSync(path.join(out, 'reopened-installed-skill.png'), (await win.webContents.capturePage()).toPNG());
@@ -318,6 +333,7 @@ if (typeof electron === 'string') {
     const localFile = path.join(store.runtime([name])[0].path, 'references', 'rules.md');
     const reviewedBytes = fs.readFileSync(localFile);
     fs.writeFileSync(localFile, 'locally edited');
+    assert.equal(await activate(skillChat), 1, 'A modified local copy must remain repairable');
     await openSkillReview();
     await expectInstallAction('替换并启用', false);
     assert.equal(fs.readFileSync(localFile, 'utf8'), 'locally edited');
@@ -334,7 +350,8 @@ if (typeof electron === 'string') {
     await click(`[data-skill="${name}"]`);
     await until(() => installed()?.enabled === false, 'personal skill disabled');
     await click('#capClose');
-    await openSkillReview();
+    await expectInstalledSkill(skillChat, false);
+    await reviewInstalledSkill();
     await expectInstallAction('已安装（未启用）', true);
     assert.equal((await mutations()).imports, 0, 'Inspecting a disabled installed skill must not enable it');
     assert.equal(store.details(name).checksum, details.checksum);
@@ -349,8 +366,7 @@ if (typeof electron === 'string') {
     assert.equal((await mutations()).imports, 0, 'Re-enabling an installed skill must not overwrite its package');
     assert.equal(store.details(name).checksum, details.checksum);
     report.cases.push('A disabled identical skill stays installed without mutations and can be re-enabled from the Skills tab');
-    assert.equal(await activate(handle.ref), 1, 'The live conversation must also expose its installation action');
-    await expectSkillInstallCard();
+    await expectInstalledSkill(handle.ref);
     references += 'Compare the result against the original before returning it.\n';
     fs.writeFileSync(path.join(source, 'references/rules.md'), references);
     const replacementDelivery = path.join(root, 'replacement-delivery');
@@ -367,7 +383,8 @@ if (typeof electron === 'string') {
     await until(async () => store.details(name).checksum !== details.checksum, 'explicit same-name replacement');
     await until(() => js('document.getElementById("capModalLayer").hidden'), 'replacement completion');
     assert.equal((await mutations()).imports, 0);
-    await openSkillReview();
+    await expectInstalledSkill(handle.ref);
+    await reviewInstalledSkill();
     await expectInstallAction('已安装并启用', true);
     assert.equal((await mutations()).imports, 0, 'Reopening the replacement must not repeat its installation');
     await click('#capModalClose');
@@ -394,6 +411,7 @@ if (typeof electron === 'string') {
     await click(`[data-remove-skill="${name}"]`);
     await click('[data-delete-confirm]');
     await until(() => !installed(), 'delete from the local catalog');
+    assert.equal(await activate(handle.ref), 1, 'Removing the installed replacement must restore the install action');
     assert.deepEqual(skillRequests, [], 'Personal packages, file paths and details never go to the Hub');
     report.cases.push('Installed details, preview and direct skill-card deletion use the local store');
     report.mutations = await mutations();

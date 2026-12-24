@@ -369,7 +369,13 @@ if (typeof electron === 'string') {
     const assertSkill = async file => {
       if (file.name !== 'weekly-summary.skill' || await file.text() !== marker) throw Error('Wrong skill payload');
     };
+    const mySkills = window.SoduWorkAPI.mySkills.bind(window.SoduWorkAPI);
     Object.assign(window.SoduWorkAPI, {
+      async mySkills(options) {
+        if (options?.deviceOnly && options.verifyName === skill.name)
+          return { skills: operations.includes('skill-install') ? [{ ...skill, scope: 'personal', enabled: true }] : [] };
+        return mySkills(options);
+      },
       async preflightPluginDraft(body) {
         if (body.instructions !== marker) throw Error('Wrong plugin payload');
         operations.push('plugin-preview');
@@ -404,19 +410,20 @@ if (typeof electron === 'string') {
         return { kind: 'text', text, totalCharacters: text.length, nextOffset: null };
       },
       async importMySkill(file) {
-        operations.push('skill-install');
         await assertSkill(file);
+        operations.push('skill-install');
+        window.dispatchEvent(new CustomEvent('soduwork:skills-changed'));
         return { ok: true, skill, enabled: true };
       },
     });
     window.packageTest = {
       operations,
       opened: [],
-      simplePlugin(template) {
+      simplePlugin(template, creator) {
         // The previous connector scenario used this same synthetic thread.
         localStorage.removeItem('soduwork.creator.v1:' + SoduWorkAPI.taskStorageKey('ops'));
         submitted.push({ text: '整理周报', submissionId: 'weekly', sentAt: Date.now() - 1000,
-          plugins: template === 'app' ? [] : [{ pluginId: 'local:plugin-builder' }] });
+          plugins: template === 'app' ? [] : [creator] });
         plugin.template = template;
         Object.assign(installed, { template, name: plugin.name, setup: {}, dependencyReadiness: {}, capabilities: {} });
         if (template === 'app') installed.ui = { contributions: [
@@ -461,7 +468,7 @@ if (typeof electron === 'string') {
           pluginIdentity: kind + ':weekly', pluginRevision: (isSkill ? 'd' : 'e').repeat(64),
           at: submitted.at(-1).sentAt + 1 });
         artifacts.at(-1).pluginValidation = { state: ready ? 'ready' : 'pending' };
-        if (ready && !isSkill) artifacts.at(-1).pluginValidation.checksum = installed.checksum;
+        if (ready) artifacts.at(-1).pluginValidation.checksum = isSkill ? skill.checksum : installed.checksum;
         for (const listener of listeners) listener({ ref: 'local', kind: ready ? 'plugin-validation' : 'settled',
           snapshot: snapshot() });
       },
@@ -495,7 +502,9 @@ if (typeof electron === 'string') {
       [creators[kind].name]);
   }
   async function expectSentCreator(kind) {
-    await until('document.querySelectorAll("#nchatList .nmsg.user").length === submitted.length');
+    // The last bubble can be mounted before Chromium paints its text.
+    await until('document.querySelectorAll("#nchatList .nmsg.user").length === submitted.length && ' +
+      'Array.from(document.querySelectorAll("#nchatList .nmsg.user")).at(-1)?.innerText.trim()');
     const message = await js('Array.from(document.querySelectorAll("#nchatList .nmsg.user")).at(-1).innerText');
     assert.ok(message.includes(await js('submitted.at(-1).text')), 'sent text remains visible');
     assert.ok(message.includes(creators[kind].name), 'sent creator stays with the message');
@@ -796,7 +805,9 @@ if (typeof electron === 'string') {
       preview.push('skill-preview');
       assert.deepEqual(await calls(), preview, 'reading a script does not install the package');
       await click('#capImportDo');
-      await until(dialog + '?.innerText.includes("技能已安装并启用")');
+      await until('document.querySelector("' + card + ' button:disabled")?.checkVisibility()');
+      assert.equal(await js('document.querySelector("' + card + ' button:disabled").textContent'), '已安装');
+      assert.equal(await js('!!document.querySelector("' + review + '") || !!' + dialog), false);
     } else {
       await click('#capLocalOnly');
       await until(dialog + '?.querySelector("[data-creation-choice=setup]")?.checkVisibility()');
@@ -1636,9 +1647,9 @@ if (typeof electron === 'string') {
       await js('WorkspaceHost.open("create", { chatId: "thread" }); void 0');
       await until('NativeChat.sessionInfo()?.sessionId === "thread" && document.getElementById("nchatList")?.innerText.includes("整理周报")');
     };
-    await js(`packageTest.simplePlugin(${JSON.stringify(template)})`);
+    await js(`packageTest.simplePlugin(${JSON.stringify(template)}, ${JSON.stringify(creators.plugin)})`);
     await reopen();
-    if (!app) await expectChip('.nbox', 'plugin');
+    if (!app) await expectSentCreator('plugin');
     await js('packageTest.publish("plugin", false); packageTest.publish("plugin", true)');
     const review = '#nchatList [data-install-plugin-draft]';
     const preview = ['plugin-read', 'plugin-preview'];

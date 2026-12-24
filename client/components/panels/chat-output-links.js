@@ -1057,7 +1057,7 @@
     !file?.matePlugin && basename(file?.relative || file?.name || file?.path).toLowerCase() === 'soduwork-plugin-draft.json');
   // One install entry per plugin; revisions belong to their own turn's final reply.
   const pluginIdentityOf = file => String(file && file.pluginIdentity || '') || key(file);
-  const installedDraft = file => file.pluginInstalled === true && !file.skillPackage &&
+  const installedDraft = file => file.pluginInstalled === true &&
     file.pluginValidation?.state === 'ready' && file.pluginInstallable !== false;
   function supersededDraftCard(node, files) {
     if (!node.classList || !node.classList.contains('nplugin-draft')) return false;
@@ -1104,7 +1104,7 @@
       const old = root.querySelector('[data-plugin-draft-identity="' + escapeSelector(identity) + '"]');
       const revision = String(file.pluginRevision || file.at || 0);
       const validation = file.pluginValidation || { state: 'pending' };
-      const validationKey = JSON.stringify(validation);
+      const validationKey = JSON.stringify(file.skillPackage ? [validation, file.skillEnabled] : validation);
       const installable = validation.state === 'ready' && file.pluginInstallable !== false;
       const installed = installedDraft(file);
       const reusable = old && (old.dataset.pluginInstalled === 'true') === installed;
@@ -1158,7 +1158,10 @@
         // Only actionable buttons participate in the creation dialogue's auto-open and hide logic.
         card.dataset.pluginInstalled = 'true';
         install.disabled = true;
-        for (const [node, text] of [[install, '已安装'], [hint, '插件已安装到本机。']]) {
+        let status = '插件已安装到本机。';
+        if (file.skillPackage) status = file.skillEnabled
+          ? '此技能包已安装并启用，可在「技能」页管理。' : '此技能包已安装，可在「技能」页启用。';
+        for (const [node, text] of [[install, '已安装'], [hint, status]]) {
           node.setAttribute('data-i18n', text);
           node.setAttribute('data-i18n-source', text);
           node.textContent = global.SoduWorkI18n?.translateText?.(text) || text;

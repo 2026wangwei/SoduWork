@@ -425,7 +425,11 @@ test('skill archives keep skill-library validation and never use plugin prefligh
   fs.writeFileSync(file,bytes);const result=await turn.finish({ok:true});
   assert.equal(result.ok,true,result.reason);assert.equal(calls,0);
   assert.equal(gate.records(f.handle)[0].state,'ready');
-  assert.equal(gate.records(f.handle)[0].checksum, undefined);
+  const { checksum, ...legacy } = gate.records(f.handle)[0];
+  assert.match(checksum, /^[a-f0-9]{64}$/);
+  const handle = { ...f.handle, inFlight: () => false };
+  const [restored] = await gate.inspect({ handle, snapshot: { ...handle.outputSnapshot(), pluginValidation: [legacy] } });
+  assert.equal(restored.checksum, checksum);
   assert.equal(require('../main/pi-session/plugin-draft').readCandidate({handle:f.handle,
     file:candidates.describe(f.cwd,{path:file}),at:0},undefined,{staticValidation:true}).kind,'skill');
 });

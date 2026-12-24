@@ -104,7 +104,7 @@ async function inspect({handle, snapshot, files: indexedFiles, app, preflight} =
       // Earlier hosts marked packages ready without the normalized install checksum.
       const known=[...remote,stored.get(file.relative)].find(row=>row?.relative===file.relative &&
         row.revision===file.pluginRevision && completedReceipt(row) &&
-        (row.state !== 'ready' || row.checksum || file.skillPackage || preflight));
+        (row.state !== 'ready' || row.checksum || preflight));
       if(known){rows.push(known);continue;}
       if(!current() || activeGates.has(handle) || handle.inFlight?.())return remote;
       let issue, retryable, checksum;

@@ -51,6 +51,33 @@ test('installed draft cards follow the local catalog across switching, reopening
   assert.equal(file.pluginInstalled, undefined, 'the trusted output inventory stays unchanged');
 });
 
+test('skill changes refresh only the matching local package without querying plugins', async () => {
+  const checksum = 'c'.repeat(64);
+  const file = { pluginDraft: true, skillPackage: true, pluginName: 'outline', pluginValidation: { state: 'ready', checksum } };
+  const f = fixture(() => ({ files: [file] }));
+  let skills = [], plugins = 0;
+  f.ctx.global.ChatPluginDraftPlacement = require('../components/panels/chat-plugin-draft-placement');
+  f.ctx.global.soduWorkAPI = { personalPlugins: { list() { plugins++; } } };
+  f.ctx.global.SoduWorkAPI = { mySkills: async options => {
+    assert.deepEqual(options, { deviceOnly: true, verifyName: file.pluginName });
+    return { skills };
+  } };
+  await f.ctx._pullOuts();
+  assert.equal(f.ctx._outs[0].pluginInstalled, false);
+  const refresh = f.events.get('soduwork:skills-changed');
+  const exact = { scope: 'personal', name: file.pluginName, checksum, enabled: true };
+  skills = [exact];
+  await refresh({});
+  assert.equal(f.ctx._outs[0].pluginInstalled, true);
+  for (const change of [{ checksum: 'd'.repeat(64) }, { scope: 'company' }, { installed: false }]) {
+    skills = [{ ...exact, ...change }];
+    await refresh({});
+    assert.equal(f.ctx._outs[0].pluginInstalled, false);
+  }
+  assert.equal(plugins, 0);
+  assert.equal(f.requests.length, 1);
+});
+
 test('plugin changes during the first read are rechecked and late results cannot update a different chat', async () => {
   const checksum = 'b'.repeat(64);
   const file = { pluginDraft: true, pluginValidation: { state: 'ready', checksum } };
