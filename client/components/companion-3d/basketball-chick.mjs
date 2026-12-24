@@ -204,13 +204,17 @@ export class BasketballChick {
     const motion = this.playBall(dt, { state, tap, cheer, wave, lift, sit, sleep })
     const { bend, baseX, defend, jump, toss, victory, hello, bounce } = motion
     const cheerUp = max(cheer, victory)
-    const x = clamp((lookX * (1 - this.work) - (0.45 + 0.16*bounce) * this.work +
+    const ballLookX = 0.45 + 0.16*bounce, ballLookY = -0.68 + 0.23*bounce
+    const x = clamp((lookX * (1 - this.work) - ballLookX * this.work +
       motion.shootSide * toss * 0.57) * (1 - sleep), -1, 1)
-    const y = clamp((lookY * (1 - this.work) - (0.68 - 0.23*bounce) * this.work + toss) * (1 - sleep), -1, 1)
+    const y = clamp((lookY * (1 - this.work) + ballLookY * this.work + toss) * (1 - sleep), -1, 1)
     this.blinkIn -= dt
     if (this.blinkIn < -0.19) this.blinkIn = 2.1 + Math.random() * 2.8
     const blink = max(smoothstep(sleep, 0.12, 0.62), cheerUp, 1 - abs(this.blinkIn + 0.085) / 0.09)
-    this.express(x, y, blink, max(mouth, tap * 0.5, cheerUp, wave * 0.6, lift * 0.48), max(hello, cheerUp))
+    // A tap moves only the eyes toward the right-hand bounce, leaving the head free to follow the pointer.
+    const track = this.bouncing && motion.lane > 0 ? motion.dribble : 0
+    this.express(lerp(x, ballLookX, track), lerp(y, ballLookY, track), blink,
+      max(mouth, tap * 0.5, cheerUp, wave * 0.6, lift * 0.48), max(hello, cheerUp))
 
     // Bend first, settle on the left hip and lean onto the ball as a pillow.
     // Keep the hips planted as the shoulders tip farther during a nap.
