@@ -17,7 +17,7 @@ function fixture() {
     const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
     requests.push({ kind, owner, agent, location, options, resolve, reject }); return promise;
   }
-  const bridge = { runtimeModels: () => request('native'), onModelsChanged: fn => { listeners.set('models-changed', fn); return () => listeners.delete('models-changed'); } };
+  const bridge = { runtimeModels: (agent, ref, compatible, model) => request('native', { model }), onModelsChanged: fn => { listeners.set('models-changed', fn); return () => listeners.delete('models-changed'); } };
   const context = vm.createContext({
     document: { getElementById: id => nodes[id] || null, querySelector: () => nodes.wrap },
     SoduWorkAPI: { taskStorageKey: () => owner, myModels: options => request('managed', options) },
@@ -25,6 +25,8 @@ function fixture() {
     ComposeRuntime: { value: () => agent, location: () => location, catalog: () => [
       { id: 'pi', modelMode: 'managed' }, { id: 'qwen', modelMode: 'managed' },
       { id: 'codex', modelMode: 'account' },
+      { id: 'hybrid', displayName: 'Hybrid CLI', modelMode: 'managed', vendorModels: true, managedReasoning: ['low', 'medium', 'high'] },
+      { id: 'vendor', displayName: 'Vendor CLI', modelMode: 'account', vendorModels: true },
     ] },
     SoduWorkI18n: {
       translateText(value) {
@@ -61,6 +63,17 @@ function fixture() {
       return context.ComposeDirectoryPreferences;
     },
     start() { picker.bind({ api: () => bridge, onChange: value => notices.push(value) }); },
+    startComposer(probe) {
+      context.document.addEventListener = () => {};
+      context.WorkComposer = { bindMoreKeyboard() {}, bindScreenshot() {} };
+      vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/compose-surface.js'), 'utf8'), context);
+      context.ComposeSurface.create({
+        _setupApi: () => bridge, _pickedModel: '',
+        _capabilityKey() { return [agent, this._pickedModel, location].join('\0'); },
+        _loadCapabilities(force) { probe(this._pickedModel, force); },
+        _bindSetup() {}, _loadSetup() {}, _loadMorePlugins() {},
+      })._bind({ querySelector: selector => selector === '.cp-mid' ? null : element() });
+    },
     remount() { for (const id of Object.keys(nodes)) nodes[id] = element(); },
     agent(value) { agent = value; }, location(value) { location = value; },
     owner(value, event = 'soduwork-data-scope-changed') { owner = value; if (event) listeners.get(event)?.(); },
@@ -80,6 +93,107 @@ function fixture() {
     },
   };
 }
+
+test('a new Pi draft probes the confirmed default once without first probing a temporary empty model', async () => {
+  const f = fixture(), probes = [];
+  f.startComposer((model, force) => probes.push([model, force]));
+  f.reply(0, 'first'); await f.picker.ready();
+  assert.deepEqual(probes, [['', undefined], ['first', true]]);
+  for (const name of ['first', 'second']) {
+    probes.length = 0;
+    const pending = f.picker.resetNewDraft();
+    assert.deepEqual(probes, []);
+    f.reply(f.requests.length - 1, name);
+    await pending;
+    assert.deepEqual(probes, [[name, true]]);
+  }
+  f.agent('codex');
+  probes.length = 0;
+  const native = f.picker.resetNewDraft();
+  assert.deepEqual(probes, [['', true]], 'native default may legitimately have no model name');
+  f.requests.at(-1).resolve({ ok: true, nativeDefaultAvailable: true, models: [] });
+  await native;
+});
+
+test('dual-source picker separates identically named enterprise and vendor models and intersects their effort levels', async () => {
+  const f = fixture(); f.agent('hybrid'); f.start(); await tick();
+  f.requests.find(request => request.kind === 'managed').resolve({ usable: [
+    { name: 'shared', label: 'Enterprise', providerId: 'org', reasoning: true, thinkingLevels: ['low', 'high', 'ultra'] },
+    { name: 'plain', label: 'Plain', reasoning: false },
+  ] });
+  f.requests.find(request => request.kind === 'native').resolve({ ok: true, nativeDefaultAvailable: true, models: [
+    { id: 'shared', label: 'My account', reasoningLevels: ['medium', 'max'] },
+  ] });
+  assert.equal(await f.picker.ready(), true);
+  f.choose('shared', false, 'org'); f.effort(1);
+  assert.deepEqual({ ...f.picker.value() }, { modelName: 'shared', providerId: 'org', reasoningEffort: '', thinkingLevel: 'high' });
+  f.choose('vendor::hybrid::shared'); f.effort(1);
+  assert.equal(f.picker.label(), 'My account');
+  assert.deepEqual({ ...f.picker.value() }, { modelName: 'vendor::hybrid::shared', providerId: '', reasoningEffort: 'max', thinkingLevel: '' });
+  f.choose('vendor::hybrid::'); assert.equal(f.picker.value().reasoningEffort, '');
+  f.choose('plain'); assert.equal(f.picker.value().thinkingLevel, '');
+});
+
+test('model-specific account discovery uses the selected id and missing vendor access never reroutes its saved choice', async () => {
+  const f = fixture(); f.agent('hybrid'); f.start(); await tick();
+  const hub = { usable: [{ name: 'v', label: 'Hub', providerId: 'org' }] };
+  const first = f.requests.find(request => request.kind === 'native');
+  first.resolve({ ok: true, models: [{ id: 'v', label: 'Vendor v' }] });
+  f.requests.find(request => request.kind === 'managed').resolve(hub);
+  await f.picker.ready(); f.choose('vendor::hybrid::v'); await tick();
+  f.requests.at(-2).resolve(hub);
+  const specific = f.requests.at(-1); assert.equal(specific.options.model, 'v');
+  specific.resolve({ ok: true, models: [{ id: 'v', label: 'Vendor v', reasoningLevels: ['low', 'high'] }] });
+  assert.equal(await f.picker.ready(), true); f.effort(1);
+  assert.equal(f.picker.value().reasoningEffort, 'high');
+  const refresh = f.picker.refresh(true); await tick(); f.requests.at(-2).resolve(hub);
+  f.requests.at(-1).resolve({ ok: false, models: [] }); await refresh;
+  assert.equal(await f.picker.ready(), false);
+  assert.equal(f.picker.value().modelName, 'vendor::hybrid::v');
+});
+
+test('an account-only CLI offers only confirmed vendor models and never opens the enterprise directory', async () => {
+  const f = fixture(); f.agent('vendor'); f.start(); await tick();
+  assert.deepEqual(f.requests.map(item => item.kind), ['native']);
+  f.requests[0].resolve({ ok: true, catalogAvailable: false, nativeDefaultAvailable: true, models: [],
+    defaultModel: { reasoningLevels: ['auto', 'deep'], defaultReasoning: 'auto' } });
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().reasoningEffort, 'auto'); f.effort(1);
+  assert.equal(f.picker.value().reasoningEffort, 'deep');
+  assert.equal(f.picker.value().modelName, 'vendor::vendor::');
+  assert.equal(f.picker.label(), '使用底座账号默认模型');
+});
+
+test('enterprise catalog failure still allows a verified vendor account and cloud never requests a local account', async () => {
+  const f = fixture(); f.agent('hybrid'); f.start(); await tick();
+  f.requests[0].reject(Object.assign(Error('denied'), { status: 403 }));
+  f.requests[1].resolve({ ok: true, models: [{ id: 'v', label: 'Vendor' }] });
+  assert.equal(await f.picker.ready(), true); assert.equal(f.picker.value().modelName, 'vendor::hybrid::v');
+  f.location('cloud'); const pending = f.picker.refresh(true); await tick();
+  assert.equal(f.requests.length, 3); assert.equal(f.requests[2].kind, 'managed');
+  f.requests[2].resolve({ usable: [{ name: 'v', providerId: 'org' }] }); await pending;
+  assert.equal(f.picker.value().modelName, 'v'); assert.equal(f.picker.value().providerId, 'org');
+});
+
+test('a successful CLI account lookup cannot clear the need to recheck denied enterprise access', async () => {
+  const f = fixture();
+  f.agent('hybrid'); f.start(); await tick();
+  f.requests[0].reject(Object.assign(Error('denied'), { status: 403 }));
+  f.requests[1].resolve({ ok: true, models: [{ id: 'personal' }] });
+  assert.equal(await f.picker.ready(), true);
+  f.agent('vendor');
+  const personal = f.picker.refresh(true); await tick();
+  f.requests.at(-1).resolve({ ok: true, models: [{ id: 'personal' }] }); await personal;
+  assert.equal(await f.picker.ready(), true);
+  f.agent('pi');
+  const managed = f.picker.refresh(true);
+  assert.equal(f.requests.at(-1).options.refreshManaged, true);
+  f.requests.at(-1).resolve({ usable: [{ name: 'local:cached', localOnly: true }], managedCatalogUnavailable: true });
+  await managed;
+  assert.equal(await f.picker.ready(), false);
+  const recovered = f.picker.refresh(true); f.reply(f.requests.length - 1, 'org');
+  await recovered; assert.equal(await f.picker.ready(), true);
+});
 
 test('same-named provider rows with identical provider labels select and restore the exact account', async () => {
   const f = fixture();
@@ -142,6 +256,28 @@ test('manual runtime switches carry the exact chosen model across managed Agents
   assert.equal(await f.picker.ready(), false, 'a name-only route must not use a different provider');
 });
 
+test('switching back to a runtime with a different provider of the same model resets the old effort', async () => {
+  const f = fixture();
+  const catalog = { usable: ['left', 'right'].map(providerId => ({
+    name: 'shared', providerId, label: 'Same model', reasoning: true, thinkingLevels: ['off', 'low', 'high'],
+  })) };
+  f.start(); f.requests[0].resolve(catalog); await f.picker.ready();
+  f.choose('shared', false, 'left'); f.effort(2);
+  assert.equal(f.picker.value().thinkingLevel, 'high');
+  const switchTo = async id => {
+    const pending = f.picker.prepareRuntimeSwitch({ id, modelMode: 'managed' }, () => true);
+    f.requests.at(-1).resolve(catalog);
+    const result = await pending;
+    assert.equal(result.preservesModel, true);
+    result.apply(); f.agent(id); await f.picker.refresh();
+  };
+  await switchTo('qwen');
+  f.choose('shared', false, 'right');
+  await switchTo('pi');
+  assert.equal(f.picker.value().providerId, 'right');
+  assert.equal(f.picker.value().thinkingLevel, 'off');
+});
+
 test('switching to local Codex uses the account default for an incompatible model', async () => {
   const f = fixture();
   f.start(); f.reply(0, 'model'); await f.picker.ready(); f.choose('model');
@@ -179,11 +315,11 @@ for (const [label, usable, expected] of [
 });
 
 test('a failed catalog lookup, ambiguous provider, and stale switch preserve the original pair', async () => {
-  const f = fixture(), row = { name: 'model', providerId: 'org' };
+  const f = fixture(), row = { name: 'model' };
   f.start(); f.requests[0].resolve({ usable: [row] }); await f.picker.ready(); f.choose('model');
   for (const [target, reply, valid] of [
     [{ id: 'codex', modelMode: 'account' }, { ok: false }, true],
-    [{ id: 'qwen', modelMode: 'managed' }, { usable: [row, { ...row, providerId: 'other' }] }, true],
+    [{ id: 'qwen', modelMode: 'managed' }, { usable: [{ ...row, providerId: 'org' }, { ...row, providerId: 'other' }] }, true],
     [{ id: 'qwen', modelMode: 'managed' }, { usable: [row] }, false],
   ]) {
     const pending = f.picker.prepareRuntimeSwitch(target, () => valid);
@@ -191,6 +327,23 @@ test('a failed catalog lookup, ambiguous provider, and stale switch preserve the
     assert.equal(await pending, false);
     assert.equal(f.picker.value().modelName, 'model');
   }
+});
+
+for (const alias of [false, true]) test('switching Agents preserves the provider of a shared wire model ' +
+    (alias ? 'with distinct selection aliases' : 'with distinct provider IDs'), async () => {
+  const f = fixture(), catalog = { usable: ['first', 'second'].map(providerId => ({
+    name: 'wire-model', providerId, ...(alias ? { selectionName: 'choice-' + providerId } : {}),
+  })) };
+  const name = alias ? 'choice-second' : 'wire-model';
+  f.start(); f.requests[0].resolve(catalog); await f.picker.ready();
+  f.choose(name, false, 'second');
+  const pending = f.picker.prepareRuntimeSwitch({ id: 'qwen', modelMode: 'managed' }, () => true);
+  f.requests.at(-1).resolve(catalog);
+  const switchModel = await pending; assert.equal(switchModel.preservesModel, true);
+  switchModel.apply(); f.agent('qwen'); await f.picker.refresh();
+  assert.equal(await f.picker.ready(), true);
+  assert.equal(f.picker.value().modelName, name);
+  assert.equal(f.picker.value().providerId, 'second');
 });
 
 test('only explicit model choices transfer, with local and image references fenced by location and target mode', async () => {
@@ -278,8 +431,9 @@ test('unknown alias thinking is service-controlled while explicit and canonical 
     await f.picker.ready(); f.choose(model.name);
     assert.equal(f.picker.value().thinkingLevel, expected, model.name);
     if (expected === 'low') {
-      assert.match(f.nodes.cpModelPop.innerHTML, /模型固定思考/);
-      assert.match(f.nodes.cpModelPop.innerHTML, /data-thinking-toggle disabled/);
+      assert.match(f.nodes.cpModelPop.innerHTML, /data-effort-slider/);
+      f.effort(1); assert.equal(f.picker.value().thinkingLevel, 'high');
+      f.effort(2); assert.equal(f.picker.value().thinkingLevel, 'max');
     } else if (model.config.thinkingMode === 'auto') {
       assert.match(f.nodes.cpModelPop.innerHTML, /由服务决定 · 未确认/);
       assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /不支持|已关闭|data-thinking-toggle/);
@@ -298,6 +452,67 @@ test('declared alias protocols expose thinking controls while explicit off polic
     assert.equal(f.nodes.cpModelPop.innerHTML.includes('data-thinking-toggle'), supported);
     assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /由服务决定 · 未确认/);
   }
+});
+
+test('a Runner or cloud model without an effort adapter cannot publish a local thinking toggle or dispatch saved effort', async () => {
+  for (const [id, location] of [['qwen', 'local'], ['pi', 'cloud']]) {
+    const f = fixture(); f.agent(id); f.location(location); f.start();
+    const catalog = { usable: [
+      { name: 'gpt-5.4', providerId: 'org', reasoning: true, thinkingLevels: ['off', 'high'] },
+      { name: 'glm-5.3', providerId: 'org', thinkingMode: 'always' },
+    ] };
+    f.requests[0].resolve(catalog); await f.picker.ready();
+    for (const model of catalog.usable) {
+      f.choose(model.name, false, 'org');
+      assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-thinking-toggle|data-effort-slider/, id);
+      assert.match(f.nodes.cpModelPop.innerHTML, /由底座自身管理/);
+      assert.equal(f.picker.value().thinkingLevel, '');
+    }
+    if (id === 'qwen') {
+      const restored = f.picker.restoreSelection({ adapterId: id, modelName: 'gpt-5.4', providerId: 'org', thinkingLevel: 'high' });
+      await tick(); f.requests.at(-1).resolve(catalog); await restored;
+      assert.equal(f.picker.value().thinkingLevel, '');
+    }
+  }
+});
+
+test('Pi binary thinking shows the actual mode and resets on a same-name provider change', async () => {
+  const f = fixture(); f.start();
+  f.requests[0].resolve({ usable: ['a', 'b'].map(providerId => ({
+    name: 'binary', providerId, reasoning: true, supportsReasoningEffort: false, thinkingLevels: ['off', 'high'],
+  })) });
+  await f.picker.ready(); f.choose('binary', false, 'a');
+  f.nodes.cpModelPop.click({ stopPropagation() {}, target: { closest: s => s === '[data-thinking-toggle]' } });
+  assert.equal(f.picker.value().thinkingLevel, 'high');
+  assert.match(f.nodes.cpModelPop.innerHTML, /<i>已开启<\/i>/);
+  f.choose('binary', false, 'b');
+  assert.equal(f.picker.value().thinkingLevel, '');
+  assert.match(f.nodes.cpModelPop.innerHTML, /aria-checked="false"/);
+});
+
+test('a Pi model with no enabled thinking levels does not offer a switch that cannot turn on', async () => {
+  const f = fixture(); f.start();
+  f.requests[0].resolve({ usable: [{ name: 'gpt-5.4', reasoning: true, thinkingLevels: ['off'] }] });
+  await f.picker.ready(); f.choose('gpt-5.4');
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-thinking-toggle|data-effort-slider/);
+  assert.equal(f.picker.value().thinkingLevel, '');
+});
+
+test('a capability refresh or directory restore cannot dispatch effort after thinking is disabled', async () => {
+  const f = fixture(), model = { name: 'sample', providerId: 'team' };
+  f.start();
+  f.requests[0].resolve({ usable: [{ ...model, thinkingMode: 'controllable', thinkingLevels: ['off', 'low', 'high'] }] });
+  await f.picker.ready(); f.choose(model.name, false, model.providerId); f.effort(2);
+  const saved = { adapterId: 'pi', ...f.picker.value() };
+  assert.equal(saved.thinkingLevel, 'high');
+  const changed = f.picker.refresh(true);
+  f.requests.at(-1).resolve({ usable: [{ ...model, thinkingMode: 'none' }] });
+  await changed;
+  assert.doesNotMatch(f.nodes.cpModelPop.innerHTML, /data-effort-slider|data-thinking-toggle/);
+  assert.equal(f.picker.value().thinkingLevel, '');
+  assert.equal(await f.picker.restoreSelection(saved), true);
+  assert.equal(f.picker.value().thinkingLevel, '');
+  assert.equal(f.picker.value().providerId, model.providerId);
 });
 
 test('restored fixed-thinking selections retain valid high and max rather than resetting to low', async () => {

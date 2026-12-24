@@ -46,15 +46,30 @@ function location(app, sessionId) {
   assertNoLinks(root, file);
   return file;
 }
+const targetFields = ['acceptanceArtifactId', 'acceptanceRequirementVersion', 'acceptanceTimelineRevision', 'acceptanceAdapterId'];
 function selection(value) {
   const mode = value.acceptanceMode === undefined ? 'manual' : value.acceptanceMode;
   if (!['manual', 'auto'].includes(mode)) throw Error('验收方式无效，请重新选择');
+  // An unattended review is authorized for exactly one ticket and version.
+  // Existing interactive sessions continue to select a version at send time.
+  const target = {};
+  if (targetFields.some(key => value[key] !== undefined)) {
+    if (mode !== 'auto' || !value.approvalId || String(value.approvalId).startsWith('direct:') ||
+        !Number.isSafeInteger(value.acceptanceRequirementVersion) || value.acceptanceRequirementVersion < 1 ||
+        typeof value.acceptanceTimelineRevision !== 'string' || !/^[a-f0-9]{64}$/.test(value.acceptanceTimelineRevision))
+      throw Error('自动验收版本不完整，请重新发起验收');
+    target.acceptanceArtifactId = identifier(value.acceptanceArtifactId, '交付版本');
+    target.acceptanceRequirementVersion = value.acceptanceRequirementVersion;
+    target.acceptanceTimelineRevision = value.acceptanceTimelineRevision;
+    // Older unattended grants were issued exclusively for Pi.
+    target.acceptanceAdapterId = identifier(value.acceptanceAdapterId ?? value.adapterId ?? 'pi', '验收底座');
+  }
   const attachmentIds = Array.isArray(value.acceptanceAttachmentIds)
     ? [...new Set(value.acceptanceAttachmentIds.map(id => identifier(String(id), '验收附件编号')))].slice(0, 60)
     : [];
   return { acceptanceSession: true, taskRef: identifier(value.taskRef, '需求编号'),
     acceptanceMode: mode, approvalId: identifier(value.approvalId, '审批单编号', true),
-    ...(attachmentIds.length ? { acceptanceAttachmentIds: attachmentIds } : {}) };
+    ...target, ...(attachmentIds.length ? { acceptanceAttachmentIds: attachmentIds } : {}) };
 }
 function read(app, sessionId) {
   try {
@@ -91,7 +106,7 @@ function checkTask(handle, selected) {
 }
 function checkRequested(requested, selected) {
   // History restoration reads existing authorization only; renderer parameters cannot change review mode, task, or approval identity.
-  for (const key of ['taskRef', 'acceptanceMode', 'approvalId', 'acceptanceAttachmentIds']) {
+  for (const key of ['taskRef', 'acceptanceMode', 'approvalId', 'acceptanceAttachmentIds', ...targetFields]) {
     if (requested[key] !== undefined && requested[key] !== selected[key])
       throw Error('验收会话的需求、方式或审批单不一致，请重新发起验收');
   }
@@ -128,12 +143,44 @@ async function attach(app, handle, rawOptions = {}, identity) {
   if (cached || rawOptions.resumed === true || rawOptions.chatId)
     throw Error('已有普通会话不能改为验收会话，请从需求的验收入口新建会话');
   const selected = selection(rawOptions);
+  if (selected.acceptanceArtifactId &&
+      (selected.acceptanceAdapterId !== handle.adapterId || rawOptions.adapterId !== handle.adapterId))
+    throw Error('验收底座已变化，请重新发起验收');
   checkTask(handle, selected);
   const next = { version: 1, sessionId: handle.sessionId, owner: scope(identity), hub: hubOf(identity), ...selected };
   save(app, next);
   return expose(handle, next);
 }
 function get(handle) { return attached.get(handle)?.selected || null; }
+// A renderer detaches after enqueue. Keep the latest accepted turn with its
+// existing, account-bound ticket so failure is observable after a restart.
+function trackReview(app, handle, identity, submissionId, completion) {
+  const record = attached.get(handle)?.record;
+  if (!record?.acceptanceArtifactId || !submissionId || !identity?.clientId) return;
+  const turn = { submissionId, clientId: identity.clientId };
+  try {
+    save(app, { ...record, reviewTurn: turn });
+    record.reviewTurn = turn;
+  } catch { return; } // Missing receipts never authorize a retry.
+  Promise.resolve(completion).then(result => {
+    if (!result || result.uncertain || result.cancelled ||
+        require('../pi-session/task-turn').resultState(result) !== 'failed') return;
+    const latest = read(app, record.sessionId);
+    if (latest?.owner !== record.owner || latest.hub !== record.hub ||
+        latest.reviewTurn?.clientId !== turn.clientId || latest.reviewTurn.submissionId !== submissionId) return;
+    turn.failed = true;
+    save(app, { ...latest, reviewTurn: turn });
+  }).catch(() => {}); // Uncertain completion must not replay a report.
+}
+function reviewFailed(app, identity, attempt) {
+  const record = read(app, attempt.sessionId);
+  return !!(record?.acceptanceArtifactId && record.owner === scope(identity) && record.hub === hubOf(identity) &&
+    record.taskRef === attempt.taskId && record.approvalId === attempt.approvalId &&
+    record.acceptanceArtifactId === attempt.artifactId && record.acceptanceRequirementVersion === attempt.version &&
+    record.acceptanceTimelineRevision === attempt.timelineRevision &&
+    record.reviewTurn?.failed === true && record.reviewTurn.clientId === identity.clientId &&
+    record.reviewTurn.submissionId === attempt.submissionId);
+}
 function assertTask(handle, taskRef) {
   const selected = get(handle);
   if (selected) {
@@ -153,4 +200,4 @@ function projectHistory(app, row) {
   return { ...row, reviewBaseTitle: title, acceptanceReview: review,
     title: (review.acceptanceMode === 'auto' ? '自动验收' : '验收分析') + ' · ' + title + stamp };
 }
-module.exports = { attach, get, assertTask, projectHistory };
+module.exports = { attach, get, assertTask, projectHistory, trackReview, reviewFailed };

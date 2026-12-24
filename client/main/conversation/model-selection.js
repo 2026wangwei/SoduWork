@@ -25,6 +25,7 @@ function publicModel(model) {
     ...(!m.localOnly && (m.quotaProvider || m.providerId) ? { providerId: m.quotaProvider || m.providerId } : {}),
     ...(!m.localOnly && m.selectionName ? { selectionName: m.selectionName } : {}),
     ...(m.localOnly === true ? { localOnly: true } : {}),
+    ...(m.vendorAccount && m.unavailable ? { unavailable: true } : {}),
     ...(m.historicalLocal === true ? { historicalLocal: true, unavailable: true,
       label: '原本地模型已删除或不可用' } : {}),
     ...(m.modality ? { modality: m.modality } : {}),
@@ -40,7 +41,7 @@ function publicModel(model) {
 
 // A choice belongs to future submissions, never to the currently streaming turn.
 // Queue only public model/provider identifiers. Credentials are resolved at the turn boundary.
-function create({ name = '', model, providerId = '', resolve, apply, persist = () => {}, changed = () => {}, generation = () => 0 }) {
+function create({ name = '', model, providerId = '', resolve, apply, captureThinkingLevel, persist = () => {}, changed = () => {}, generation = () => 0 }) {
   name = canonicalName(name, model);
   // Older Hubs support name-only account admission. Only infer a pinned route
   // from the versioned reply that can also verify it at the next turn.
@@ -59,7 +60,7 @@ function create({ name = '', model, providerId = '', resolve, apply, persist = (
   const providerFor = name => name === selected || name === selectedName() ? selectedRoute() : '';
   const needsApply = (name = selectedName(), provider = providerFor(name)) =>
     (name === selected ? selectedName() : name) !== effectiveName(active, activeModel) ||
-    provider !== activeProvider || generation() !== appliedGeneration ||
+    provider !== activeProvider || generation() !== appliedGeneration || Boolean(activeModel?.vendorAccount && activeModel.unavailable) ||
     (matchesSelection(name, provider) && (selectedModel?.runtimeRevision || selectedModel?.configRevision) !==
       (activeModel?.runtimeRevision || activeModel?.configRevision));
   return {
@@ -69,7 +70,9 @@ function create({ name = '', model, providerId = '', resolve, apply, persist = (
       const modelName = override ? options.modelName : selectedName();
       const modelProviderId = override && typeof options.modelProviderId === 'string'
         ? options.modelProviderId : providerFor(modelName);
-      return { modelName, modelProviderId };
+      return { modelName, modelProviderId, ...(captureThinkingLevel ? {
+        thinkingLevel: matchesSelection(modelName, modelProviderId) ? captureThinkingLevel() : undefined,
+      } : {}) };
     },
     needsApply,
     view: () => ({ name: selected, providerId: selectedProvider, activeName: active, model: publicModel(selectedModel),

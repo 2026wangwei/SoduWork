@@ -130,13 +130,15 @@ function record(archive, prior, history, dependencyRows) {
       if (!file || indices.has(key) || !same(file.sourceStamp, row.stamp)) continue;
       indices.set(key, versions.length);
       const evidence = recordedEvidence(row.metadata);
-      if (!resource && !evidence) newDeliveries.push({ relative, source, handoffFiles: row.metadata.handoffFiles });
+      if (!resource && !evidence && !source.workingNote)
+        newDeliveries.push({ relative, source, handoffFiles: row.metadata.handoffFiles });
       if (!resource && !dependencyRows && row.source?.sessionId)
         identifiedDeliveries.set(unassignedTurn(row), source);
       versions.push({ turnId, relative, versionId: versionId(turnId, relative, file.sha256),
         generation: file.generation || archive.generation, sha256: file.sha256, stamp: file.stamp,
         ...(file.sharedMedia ? { sharedMedia:true } : {}),
-        metadata: row.metadata, source, resource, aliases: [], ...(evidence ? { deliveryDependency: false } : {}) });
+        metadata: row.metadata, source, resource, aliases: [],
+        ...(evidence || source.workingNote ? { deliveryDependency: false } : {}) });
     }
   }
   add(history.items, false);
@@ -159,7 +161,7 @@ function record(archive, prior, history, dependencyRows) {
         const canonical = row.metadata.relative, turnId = source.turnId;
         // A verified document may actually embed a capture (e.g. an image in a report).
         // Include that dependency in its working copy, while retaining the image's evidence role.
-        if (recordedEvidence(row.metadata) && !screenshots.isReserved(canonical)) {
+        if ((recordedEvidence(row.metadata) || row.source.workingNote) && !screenshots.isReserved(canonical)) {
           const i = indices.get(turnPath(turnId, canonical)), version = versions[i];
           if (version && version.sha256 === committed.get(canonical)?.sha256 && !version.deliveryDependency) {
             versions[i] = { ...version, deliveryDependency: true };
@@ -228,11 +230,11 @@ async function pinLegacyDeliveries(profile, id, history, guard) {
   if (!root) return history;
   const copies = new Map(), files = [];
   for (const row of [...history.items, ...(history.resources || [])]) {
-    guard();
     const file = receipts.get(row.metadata.relative);
     if (row.source?.sessionId !== id || !file || !same(row.stamp, file.sourceStamp)) continue;
     let refs = file.dependencies;
     if (!refs && row.metadata.size <= 4 * 1024 * 1024 && /\.(?:html?|css|m?js|svg|md|markdown)$/i.test(file.relative)) {
+      guard();
       let bytes;
       try { bytes = await storage().readVersion(root, file.relative, file.stamp); }
       catch (_) { /* A missing, unreadable or relinked backup cannot supply a preview. */ }
@@ -268,7 +270,6 @@ async function repairEarlyPiVersions(profile, id, history, journal, guard) {
   let current = [...archive.versions], changed = false;
   const milliseconds = value => Number(value?.[3]) / 1e6;
   for (const native of journal.piCompletedWrites) {
-    guard();
     if (!native.turnId || !Number.isSafeInteger(native.userMessageIndex) || native.userMessageIndex < 0 ||
         !(native.startedAt > 0 && native.writeAt >= native.startedAt && native.completedAt >= native.writeAt &&
           native.completedAt <= Date.now())) continue;
@@ -285,6 +286,7 @@ async function repairEarlyPiVersions(profile, id, history, journal, guard) {
         !(milliseconds(old.stamp) >= native.writeAt && milliseconds(old.stamp) < native.completedAt &&
           milliseconds(file.stamp) >= native.completedAt && milliseconds(file.sourceStamp) >= native.startedAt &&
           milliseconds(file.sourceStamp) <= native.completedAt)) continue;
+    guard();
     let oldBytes, finalBytes;
     try {
       const original = await proof(profile, id, old);
@@ -410,18 +412,19 @@ function mergedReader(groups, guard, authorize) {
       const target = typeof item === 'string' ? item : item.path;
       return groups.find(group => group.reader.verify(target))?.root;
     },
-    verify(target, stat) { guard(); return owners.some(reader => reader.verify(target, stat)); },
+    // Each underlying reader calls this same guard before examining the file.
+    // Repeating it here would rescan the entire device catalog per descriptor.
+    verify(target, stat) { return owners.some(reader => reader.verify(target, stat)); },
     hasVersion(id) { return rowsByVersion.has(id); },
-    findVersions(versionIds) {
-      guard();
+    findVersions(versionIds, { imageOnly = false } = {}) {
       const selected = new Set();
       for (const id of versionIds) {
         const entry = rowsByVersion.get(id);
         if (entry) selected.add(entry);
       }
-      if (!selected.size) return [];
+      if (!selected.size) { guard(); return []; }
       // Annotation needs the manifests of this turn to resolve ambiguous loose resources.
-      for (const entry of manifests) selected.add(entry);
+      if (!imageOnly) for (const entry of manifests) selected.add(entry);
       const rows = new Map();
       for (const { group, row } of selected) {
         if (!rows.has(group)) rows.set(group, []);
@@ -429,7 +432,7 @@ function mergedReader(groups, guard, authorize) {
       }
       return decorate([...rows].map(([group, selectedRows]) => group.reader.snapshotRows(selectedRows))).items;
     },
-    snapshot(verifiedFiles) { guard(); return decorate(owners.map(reader => reader.snapshot(verifiedFiles))); },
+    snapshot(verifiedFiles) { return decorate(owners.map(reader => reader.snapshot(verifiedFiles))); },
     async snapshotAsync() { await authorize(); return decorate(await Promise.all(owners.map(reader => reader.snapshotAsync()))); },
     readSkill(item) { return owner(item).readSkill(item); },
     readPlugin(item, profile) { return owner(item).readPlugin(item, profile); },
@@ -444,6 +447,7 @@ async function readers(profile, id, archive, guard, authorize = guard, verifiedF
   if (!fs.lstatSync(profile).isDirectory()) throw Error('成果目录无效');
   profile = fs.realpathSync.native(profile);
   const byTurn = new Map();
+  const current = new Map((archive.files || []).map(file => [file.relative, file]));
   function add(version, checked) {
     const { root } = checked;
     const turn = byTurn.get(version.turnId) || { groups: new Map(), userMessageIndex: version.source.userMessageIndex };
@@ -454,7 +458,9 @@ async function readers(profile, id, archive, guard, authorize = guard, verifiedF
     const group = turn.groups.get(root) || { version: 1, root, items: [], resources: [], ids: new Map(), proofs: [] };
     turn.groups.set(root, group);
     group[version.resource ? 'resources' : 'items'].push({ metadata: version.metadata, source: version.source, stamp: checked.stamp });
+    const copy = current.get(version.relative);
     group.ids.set(path.resolve(root, version.relative), { versionId: version.versionId, versionHash: version.sha256,
+      ...(copy && copy.sha256 === version.sha256 ? { currentStamps: [copy.sourceStamp, copy.stamp] } : {}),
       piTurnReceipt: piTurnReceipt(version.source),
       ...(version.supersededBy ? { supersededBy: version.supersededBy } : {}) });
     if (!version.metadata.previewOf) group.proofs.push({ relative: version.relative, aliases: version.aliases,
@@ -510,13 +516,14 @@ async function existingCopies(workspace, destination, versions, guard) {
 // Old versions predate the per-file dependency flag. Recover it only from this
 // turn's frozen bytes, never from the latest generation's same-named document.
 async function workingCopyVersions(profile, id, turn, requestedVersionId, authorize) {
-  const included = new Set(turn.filter(row => row.deliveryDependency || !recordedEvidence(row.metadata) || row.versionId === requestedVersionId));
+  const included = new Set(turn.filter(row => row.deliveryDependency || row.versionId === requestedVersionId ||
+    (!recordedEvidence(row.metadata) && (!row.source?.workingNote || row.resource))));
   const unknown = new Set(turn.filter(row => !included.has(row) && row.deliveryDependency === undefined && !screenshots.isReserved(row.relative)));
   if (!unknown.size) return [...included];
   const byName = new Map(turn.map(row => [row.relative, row]));
   for (const row of turn) for (const alias of row.aliases || []) if (!byName.has(alias)) byName.set(alias, row);
   const refs = new Map();
-  for (const entry of turn.filter(row => !row.resource && !recordedEvidence(row.metadata))) {
+  for (const entry of turn.filter(row => !row.resource && included.has(row) && !recordedEvidence(row.metadata))) {
     const webRoot = path.posix.dirname(entry.relative), pending = [{ target: entry.relative, documentDir: webRoot }];
     const seen = new Set([JSON.stringify([entry.relative, webRoot])]);
     while (pending.length && unknown.size) {
@@ -669,18 +676,13 @@ async function exportCopy(options) {
 // requests. A fresh image request still checks its file on disk.
 function createReaderProvider(profile, id, archive, guard, authorize, deliveryLink) {
   const versions = archive?.versions || [], cached = new Map();
-  let byVersion, manifests, readyTurns;
+  let byVersion, readyTurns;
   function selectedImages(ids) {
     if (!byVersion) {
       byVersion = new Map();
-      manifests = new Map();
       for (const file of versions) {
         if (file.resource) continue;
         byVersion.set(file.versionId, file);
-        if (frozenManifest.test(file.relative)) {
-          if (!manifests.has(file.turnId)) manifests.set(file.turnId, []);
-          manifests.get(file.turnId).push(file);
-        }
       }
     }
     const selected = new Set();
@@ -688,12 +690,11 @@ function createReaderProvider(profile, id, archive, guard, authorize, deliveryLi
       const file = byVersion.get(versionId);
       if (!file) continue;
       selected.add(file);
-      for (const manifest of manifests.get(file.turnId) || []) selected.add(manifest);
     }
     return [...selected];
   }
   async function build(rows, verified) {
-    const result = await readers(profile, id, { versions: rows }, guard, authorize, verified);
+    const result = await readers(profile, id, { versions: rows, files: archive?.files }, guard, authorize, verified);
     if (deliveryLink) for (const { reader } of result) reader.deliveryLink = deliveryLink;
     return result;
   }
@@ -724,4 +725,4 @@ function createReaderProvider(profile, id, archive, guard, authorize, deliveryLi
   };
 }
 
-module.exports = { dependencies, record, pinLegacyDeliveries, repairEarlyPiVersions, list, readers, createReaderProvider, exportCopy, exportTurn, piTurnReceipt };
+module.exports = { dependencies, record, pinLegacyDeliveries, repairEarlyPiVersions, list, readers, createReaderProvider, exportCopy, exportTurn, piTurnReceipt, versionId, proof };

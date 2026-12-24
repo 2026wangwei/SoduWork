@@ -51,10 +51,24 @@ async function dialog() {
   assert.equal(child.isModal(), true); assert.equal(child.isVisible(), false); return child;
 }
 async function confirmDialog(child) {
-  await click('#consentAcknowledged', child);
+  // Allow the native resize and checkbox geometry to settle before mouse input
+  // in hidden offscreen windows, including fractional display scales.
+  await child.webContents.executeJavaScript('document.fonts.ready.then(() => null)');
+  let previous;
+  await until(async () => {
+    const size = child.getContentSize();
+    const layout = await child.webContents.executeJavaScript(`(() => {
+      const rect = document.querySelector('#consentAcknowledged').getBoundingClientRect();
+      return { width: innerWidth, height: innerHeight, x: rect.x, y: rect.y };
+    })()`);
+    const current = JSON.stringify([size, layout]);
+    const settled = Math.abs(layout.width - size[0]) <= 1 && Math.abs(layout.height - size[1]) <= 1 && current === previous;
+    previous = current;
+    return settled;
+  }, 'native confirmation layout settled');
   await until(() => child.webContents.executeJavaScript(
     "document.querySelector('#consentAcknowledged').checked && !document.querySelector('#consentAllow').disabled"
-  ), 'native acknowledgement enabled the Allow button');
+  ), 'session escalation pre-acknowledgement enables the Allow button');
   await click('#consentAllow', child);
 }
 async function pick(mode) { await click('#cpPermission'); await click('#cpPermissionPop [data-mode="' + mode + '"]'); }
@@ -239,7 +253,7 @@ app.whenReady().then(async () => {
   const fileOpens = calls.length;
   await draft('保留这段未发送的内容'); await pick('readonly'); await pick('full');
   let child = await dialog(); assert.equal(calls.length, fileOpens); assert.equal(sends.length, 0);
-  assert.equal(await child.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), true);
+  assert.equal(await child.webContents.executeJavaScript('document.querySelector("#consentAllow").disabled'), false);
   await shot('select-full-zh', child); await click('#consentCancel', child);
   await until('document.querySelector("#cpPermissionName").textContent==="只读"');
   assert.equal(await js('document.querySelector("#cpInput").value'), '保留这段未发送的内容');
@@ -376,7 +390,11 @@ app.whenReady().then(async () => {
           await click('#nchatSend');
           await until(() => opens > 0, 'history continuation requested');
           await until(`document.querySelector(${JSON.stringify(preflightRow)})?.textContent.includes("Follow up from the directory")`, 'follow-up visible while reopening');
-          assert.equal(await js('document.querySelector("#nchatInput").value'), 'Follow up from the directory');
+          assert.equal(await js('document.querySelector("#nchatInput").value'), '', 'the temporary bubble owns the submitted text');
+          if (!refuse) {
+            await click('#nchatInput');
+            await win.webContents.insertText('My next unsent draft');
+          }
           assert.equal(piRecovery.model.requests.length, firstChatRequests);
           assert.equal(sends.some(row => row.text === 'Follow up from the directory'), false);
         } finally {
@@ -391,6 +409,7 @@ app.whenReady().then(async () => {
         assert.equal(opens, 1);
       }
       await until('document.querySelector("#nchatList")?.textContent.includes("Directory follow-up received.")', 'continued Pi reply');
+      assert.equal(await js('document.querySelector("#nchatInput").value'), 'My next unsent draft');
       assert.equal(await js('[...document.querySelectorAll("#nchatList .nmsg.user")].filter(row => row.textContent.includes("Follow up from the directory")).length'), 1);
       assert.equal(piRecovery.model.requests.length, firstChatRequests + 1);
       assert.equal(sends.at(-1).ref, handle.ref);

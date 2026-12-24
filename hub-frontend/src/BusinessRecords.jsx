@@ -1,11 +1,16 @@
 import React, { useEffect, useState } from 'react'
 import { api } from './api.js'
 import { FilterSelect } from './FilterControls.jsx'
-import { translateText as tx, useLocale } from './i18n.js'
+import { deferredMessageKey, translateText as tx, useLocale } from './i18n.js'
 import { Confirm, toast } from './ui.jsx'
 
-const sourceLabels = { business: '正式数据', test: '测试数据', legacy: '历史未分类' }
-const actionLabels = { business: '标记为正式', test: '标记为测试', archive: '归档', restore: '恢复' }
+const sourceLabels = {
+  business: deferredMessageKey('正式数据'), test: deferredMessageKey('测试数据'), legacy: deferredMessageKey('历史未分类'),
+}
+const actionLabels = {
+  business: deferredMessageKey('标记为正式'), test: deferredMessageKey('标记为测试'),
+  archive: deferredMessageKey('归档'), restore: deferredMessageKey('恢复'),
+}
 
 export function RecordSource({ row }) {
   useLocale()
@@ -71,13 +76,18 @@ export function useBusinessRecords({ kind, rows = [], reload, canManage, canSele
       <option value="all">{tx('全部未归档')}</option>
       <option value="archived">{tx('已归档')}</option>
     </FilterSelect>
-    {canManage && candidates.length > 0 && <button type="button" className="btn btn-ghost" disabled={busy}
-      onClick={() => setSelected(chosen.length ? [] : candidates.slice(0, 200).map(row => row.id))}>
-      {chosen.length ? tx('清除选择（{0}）', [chosen.length]) : candidates.length > 200 ? tx('选择前 200 条') : tx('选择当前筛选记录')}</button>}
-    {canManage && chosen.length > 0 && (view === 'archived' ? ['restore'] : ['test', 'business', 'archive']).map(action =>
-      <button key={action} type="button" className="btn btn-ghost" disabled={busy}
-        onClick={() => setPending({ action, ids: chosen.map(row => row.id), names: chosen.map(row => row.name) })}>
-        {tx(actionLabels[action])}</button>)}
+    {canManage && candidates.length > 0 && <div className="business-record-actions" data-selected={chosen.length ? 'true' : 'false'}>
+      <button type="button" className="btn btn-ghost" disabled={busy}
+        onClick={() => setSelected(chosen.length ? [] : candidates.slice(0, 200).map(row => row.id))}>
+        {chosen.length ? tx('清除选择（{0}）', [chosen.length])
+          : candidates.length > 200 ? tx('选择前 200 条') : tx('选择当前筛选记录')}</button>
+      {chosen.length > 0 && <span key={chosen.length} className="business-record-batch-actions" role="group" aria-label={tx('批量管理')}>
+        {(view === 'archived' ? ['restore'] : ['test', 'business', 'archive']).map((action, index) =>
+          <button key={action} type="button" className="btn btn-ghost business-record-batch-action" style={{ '--batch-index': index }} disabled={busy}
+            onClick={() => setPending({ action, ids: chosen.map(row => row.id), names: chosen.map(row => row.name) })}>
+            {tx(actionLabels[action])}</button>)}
+      </span>}
+    </div>}
     {pending && <Confirm title={tx(actionLabels[pending.action])} confirmText={tx(actionLabels[pending.action])}
       focusCancel danger={pending.action === 'archive'} onConfirm={apply} onClose={() => { if (!busy) setPending(null) }}
       text={<><p>{tx('所选记录（{0}）', [pending.ids.length])}</p><ul className="user-batch-preview">{pending.names.map((name, index) =>

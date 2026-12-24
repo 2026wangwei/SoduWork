@@ -17,6 +17,16 @@ function remoteRequirement() {
   location:{mode:'remote'},runner:{runnerId:'isolated-cloud'}}}};
 }
 
+test('an abandoned review cannot navigate after a delayed task lookup', async () => {
+  let release, active = true;
+  const f = fixture({SoduWorkAPI:{getTask:id=>new Promise(resolve=>{release=()=>resolve({id});})}});
+  const open = f.api.open('review','',{source:'acceptance',chatId:'original'},()=>active);
+  active = false;
+  release();
+  assert.equal(await open,false);
+  assert.deepEqual(f.calls,[]);
+});
+
 test('an assigned review-only viewer can open the matching standalone review session', async () => {
  const f=fixture({SoduWorkAPI:{getTask:async()=>({id:'review',canViewExecution:false,canReview:true})},
    soduWorkAPI:{conversationSession:{history:async()=>({chats:[{id:'discussion',acceptanceReview:{
@@ -285,6 +295,34 @@ test('provenance lookup failure or an account switch must not authorize a replac
  await assert.rejects(pending);
 });
 
+test('an active or cached standalone review cannot change its native acceptance mode', async () => {
+  for (const away of [false, true]) {
+    let info = {};
+    const f = fixture({ NativeChat: { sessionInfo: () => info },
+      SoduWorkAPI: {getTask: async id => ({id, status:'done'})},
+      WorkspaceHost: {open: async (_, payload) => {
+        f.calls.push(payload);
+        info = {sessionId: payload.chatId || 'review-' + payload.acceptanceMode, acceptanceSession: true,
+          acceptanceMode: payload.acceptanceMode, acceptanceTaskId:'a', acceptanceApprovalId:'gate'};
+        return true;
+      }},
+    });
+    const open = acceptanceMode => f.api.open('a','Delivery',{source:'acceptance',acceptanceSession:true,approvalId:'gate',acceptanceMode});
+    await open('manual');
+    if (away) info = {};
+    await open('auto');
+    assert.equal(f.calls[1].chatId, '');
+    assert.equal(f.calls[1].forceNew, true);
+    await open('manual');
+    assert.equal(f.calls[2].chatId, 'review-manual');
+    assert.equal(f.calls[2].forceNew, false);
+    f.api.forgetAcceptance('a', 'gate');
+    info = {};
+    await open('auto');
+    assert.equal(f.calls[3].forceNew, true);
+  }
+});
+
 test('验收会话语义变化时不复用旧的本地去重缓存', async () => {
  let current = '';
  const f = fixture({
@@ -408,16 +446,10 @@ test('a slower earlier click cannot overwrite the newer navigation',async()=>{
  const first=f.api.open('a');await f.api.open('b');finish({id:'a'});await first;
  assert.equal(f.calls.length,1);assert.equal(f.calls[0].payload.taskId,'b');
 });
-test('all AI workbench conversation entries avoid the legacy task chat',()=>{
- const office=fs.readFileSync(path.join(__dirname,'../components/panels/panels-aidesk-office.js'),'utf8');
- const bind=office.slice(office.indexOf('function _dkOfficeBindScene'),office.indexOf('function _dkOfficePatchScene'));
- assert.match(bind,/openTaskConversation/);assert.doesNotMatch(bind,/_dkView = 'task'/);
- const boot=fs.readFileSync(path.join(__dirname,'../desk-boot.js'),'utf8');
- assert.doesNotMatch(boot,/function _taskConversationPayload/);
-});
 
 test('Escape dismisses an active popover without a workspace close action',()=>{
  const boot=fs.readFileSync(path.join(__dirname,'../desk-boot.js'),'utf8');
+ assert.doesNotMatch(boot,/function _taskConversationPayload/);
  const esc=boot.slice(boot.indexOf("if (e.key !== 'Escape') return;"));
  assert.ok(esc.includes("'[popover]:popover-open'"));
  assert.doesNotMatch(esc,/closeWindow\(\)/);

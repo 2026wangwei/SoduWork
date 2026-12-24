@@ -96,6 +96,37 @@ function fixture(t, close) {
   return { workRoot, row, write, cwd, taskId };
 }
 
+test('large artifact archives bound ownership scans and recheck access before publishing', async t => {
+  const { workRoot, row, cwd, write } = fixture(t);
+  const storage = require('../main/conversation/device-artifact-archive.cjs');
+  const { stamp } = require('../main/conversation/runtime-artifacts.cjs');
+  const items = Array.from({ length: 64 }, (_, i) => {
+    const relative = 'report-' + i + '.txt', file = write(relative, 'delivered');
+    return { metadata: { relative, size: 9 }, stamp: stamp(fs.lstatSync(file, { bigint: true })) };
+  });
+  const history = { root: cwd, items };
+  let checks = 0;
+  const guard = () => { checks++; };
+  const first = await storage.preserve(workRoot, row.id, history, null, guard);
+  assert.equal(first.archive.files.length, items.length);
+  assert.ok(checks > 2 && checks < items.length, 'archive in bounded batches, got ' + checks + ' scans');
+  const initialChecks = checks;
+  checks = 0;
+  const second = await storage.preserve(workRoot, row.id, history, first, guard);
+  assert.equal(second.archive.generation, first.archive.generation);
+  assert.ok(checks > 1 && checks < items.length, 'reuse without repeated full scans, got ' + checks);
+  const generation = storage.location(workRoot, row.id, first.archive);
+  checks = 0;
+  await assert.rejects(storage.preserve(workRoot, row.id, history, null, () => {
+    if (++checks === initialChecks) throw Error('access revoked');
+  }), /access revoked/);
+  assert.deepEqual(fs.readdirSync(path.dirname(generation)), [first.archive.generation]);
+  write('report-50.txt', 'replacement');
+  const stale = await storage.preserve(workRoot, row.id, history, null, guard);
+  assert.equal(stale.archive.omitted, 1);
+  assert.ok(!stale.archive.files.some(file => file.relative === 'report-50.txt'));
+});
+
 async function legacyPartialPi(t, close, withDependencies = false) {
   const f = fixture(t, close), journal = require('../main/conversation/file-change-journal');
   const storage = require('../main/conversation/device-artifact-archive.cjs');
@@ -256,7 +287,7 @@ test('opening a recorded version-2 Pi history refreshes and repairs an early fro
   t.after(() => runtime.closeRef(view.ref));
   assert.equal(await (await fetch(preview.url)).text(), f.html);
   const updated = await store.deviceHistory(row.id);
-  assert.equal(updated.coverage.sources[0].artifactEvidenceVersion, 3);
+  assert.equal(updated.coverage.sources[0].artifactEvidenceVersion, 4);
   assert.ok(updated.localArtifactHistory.archive.versions.find(version => version.versionId === f.early.versionId).supersededBy);
 });
 
@@ -827,6 +858,67 @@ test('selected transfer outputs larger than a workspace journal entry receive a 
   assert.equal(await project.capture({ ...f, journal, verifiedTransfer: true }), null);
 });
 
+test('history publishes independent files while a single package inspection is pending', async t => {
+  const f = fixture(t), handlers = new Map(), ref = 'history-gallery';
+  const plugin = 'app/soduwork-plugin-draft.json';
+  const files = ['report.md', 'report.html', '.soduwork/evidence/shot.png', plugin, 'app/ui/index.html'];
+  const journal = { cwd: f.cwd, turnId: 'finished', files: files.map(name => {
+    const bytes = Buffer.from(name === plugin ? '{}' : 'fixture');
+    f.write(name, bytes);
+    return { path: name, action: 'created', after: { path: name, exists: true, size: bytes.length,
+      hash: crypto.createHash('sha256').update(bytes).digest('hex') } };
+  }) };
+  const saved = await project.capture({ ...f, journal });
+  let release, inspections = 0, deny = false;
+  const blocked = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  const worker = require('../main/app-resource-cache.cjs');
+  const request = worker.request;
+  t.mock.method(worker, 'request', async input => {
+    if (input.action === 'history-package-cards') { inspections++; await blocked; }
+    return request(input);
+  });
+  const handle = { historyArtifacts: project.view(f.cwd, saved, () => { if (deny) throw Error('expired'); }) };
+  require('../main/pi-session/artifact-ipc').install({ app: { getPath: () => f.workRoot },
+    BrowserWindow: {}, ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
+    session: new Map([[ref, handle]]), workDir: () => f.workRoot });
+  const list = historyFirst => handlers.get('pi-session-outputs')({}, ref, { replyFiles: true, historyFirst });
+  const first = await Promise.race([list(true), delay(1500, null, { ref: false })]);
+  assert.equal(first?.pendingPackages, true, first?.reason || 'gallery waited for the package worker');
+  assert.deepEqual(first.artifacts.map(file => file.relative).sort(), files.slice(0, 3).sort());
+  assert.ok(first.deliverables.every(file => !file.relative.startsWith('app/')));
+  const complete = list(false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(inspections, 1);
+  release();
+  const final = await complete;
+  assert.equal(final.ok, true, final.reason);
+  assert.equal(final.artifacts.find(file => file.relative === plugin)?.pluginValidation?.state, 'invalid');
+  assert.equal((await list(true)).pendingPackages, undefined);
+  assert.equal(inspections, 1);
+  deny = true;
+  assert.equal((await list(true)).ok, false);
+});
+
+test('device history restores the installed checksum of a generated app on its card', async t => {
+  const f = fixture(t), personal = require('../main/personal-plugins');
+  const body = { template: 'app', key: 'gallery', name: 'Gallery', description: 'View images',
+    instructions: 'Open the gallery.', version: '1.0.0',
+    ui: { contributions: [{ id: 'main', title: 'Gallery', slot: 'workspace.navigation',
+      source: { type: 'package', entry: 'ui/index.html' } }] },
+    resources: [{ path: 'ui/index.html', kind: 'ui', encoding: 'utf8', content: '<p>Gallery</p>' }] };
+  const relative = 'soduwork-plugin-draft.json', bytes = Buffer.from(JSON.stringify(body));
+  f.write(relative, bytes);
+  const files = [{ path: relative, action: 'created', after: { path: relative, exists: true, size: bytes.length,
+    hash: crypto.createHash('sha256').update(bytes).digest('hex') } }];
+  const saved = await project.capture({ ...f, journal: { cwd: f.cwd, turnId: 'finished', files } });
+  const installed = personal.create({ getPath: () => f.workRoot }, body).plugin;
+  const view = project.view(f.cwd, saved, () => {});
+  const card = runtime.decorate('preview', await view.snapshotAsync()).find(row => row.pluginDraft);
+  assert.equal(card.pluginValidation.state, 'ready');
+  assert.equal(card.pluginValidation.checksum, installed.checksum);
+});
+
 test('legacy receipts restore only the current verified skill revision as an installable card', async t => {
   const f = fixture(t);
   const bytes = require('../main/conversation/zip-archive').createEntriesSync([{ name: 'SKILL.md',
@@ -848,6 +940,11 @@ test('legacy receipts restore only the current verified skill revision as an ins
   assert.equal(current.pluginName, 'history-example');
   assert.equal(current.pluginInstallable, true);
   assert.equal(current.pluginIdentity, 'skill:history-example');
+  const store = require('../main/conversation/personal-skills.cjs').create({
+    app: { getPath: () => f.workRoot }, identity: require('./helpers/platform-session-fixture.cjs').identity(),
+  });
+  const reviewed = store.preflight(bytes, 'demo.skill').skill;
+  assert.equal(current.pluginValidation.checksum, reviewed.checksum);
   assert.equal(results.find(item => item.relative === 'v1/demo.skill').pluginSuperseded, true);
   assert.equal(results.find(item => item.relative.endsWith('.zip')).pluginDraft, undefined);
   assert.equal(results.find(item => item.relative.endsWith('invalid.skill')).pluginValidation.state, 'invalid');
@@ -858,6 +955,7 @@ test('legacy receipts restore only the current verified skill revision as an ins
   assert.equal(active.length, 1);
   assert.equal(active[0].artifactId, current.artifactId);
   assert.equal(active[0].pluginValidation?.state, 'ready');
+  assert.equal(active[0].pluginValidation.checksum, reviewed.checksum);
   f.write('v2/demo.skill', bytes);
   assert.ok(!(await view.snapshotAsync()).items.some(item => item.relative === 'v2/demo.skill'));
 });
@@ -886,6 +984,9 @@ test('an opened skill card authorizes its displayed package after another messag
   await history.backfill(row.id, { journal: { cwd: f.cwd, turnId: 'one', files: [{ path: 'demo.skill', action: 'created',
     after: { path: 'demo.skill', exists: true, size: bytes.length, hash: crypto.createHash('sha256').update(bytes).digest('hex') } }] } });
   const view = await history.open(row.id, { historyPreview: true });
+  const early = await runtime.viewSnapshotAsync(view, { historyFirst: true });
+  assert.equal(early.pendingPackages, true, 'the opened preview forwards the first-paint request');
+  assert.ok(!early.items.some(item => item.pluginDraft), 'no install action before inspection');
   const card = (await runtime.snapshotAsync(view)).items.find(item => item.pluginDraft);
   assert.ok(card, 'A verified skill has an install action');
   const { digest, savedAt, ...original } = await store.deviceHistory(row.id);

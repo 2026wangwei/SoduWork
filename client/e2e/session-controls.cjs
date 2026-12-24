@@ -20,7 +20,7 @@ if (typeof electron === 'string') {
   }
   async function shot(name) { await delay(100); await win.webContents.capturePage(); await delay(70); fs.writeFileSync(path.join(out, name + '.png'), (await win.webContents.capturePage()).toPNG()); }
   app.whenReady().then(async () => {
-    win = new BrowserWindow({ show: false, width: 1100, height: 740, webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+    win = new BrowserWindow({ show: false, width: 1100, height: 740, webPreferences: { contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } });
     win.webContents.on('console-message', (_e, level, text) => { if (level >= 3) report.errors.push(text); });
     win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_r, cb) => cb({ cancel: true }));
     const fixture = path.join(out, 'fixture.html'), base = require('node:url').pathToFileURL(client + path.sep).href;

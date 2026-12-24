@@ -8,12 +8,14 @@ from __future__ import annotations
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..agent_catalog import AGENTS, managed_provider
 from ..db import get_session
 from ..deps import current_client
 from ..models import Client
-from ..agent_catalog import AGENTS
 from ..services import agent_setup, model_catalog, runner_hub
-from ..services.agent_messages import decorate_many as _decorate_agents, runtime_descriptor as _runtime_descriptor
+from ..services.agent_messages import decorate_many as _decorate_agents
+from ..services.agent_messages import runtime_descriptor as _runtime_descriptor
+from ..services.agent_python_packages import RETIRED_QWENPAW
 from ..services.cluster_bus import bus
 from ..services.runner_inventory_scope import scope_for
 
@@ -32,7 +34,24 @@ def _runner_job_parts(jid: str) -> tuple[str, str]:
 async def _runner_call(r, op: str, data: dict, timeout: int = 60) -> dict:
     res = await r.call(op, data, timeout=timeout)
     if not res.get("ok"):
-        raise HTTPException(status_code=503, detail=res.get("error") or "桌宠执行机没有应答")
+        if op == "agent.job" and res.get("code") == "AGENT_JOB_NOT_FOUND":
+            raise HTTPException(status_code=410, detail={
+                "code": "AGENT_JOB_NOT_FOUND", "message": "没有这个作业（执行机可能重启过）",
+                "retryable": False, "uncertain": False, "runnerId": str(getattr(r, "id", "") or ""),
+                "operation": op,
+            })
+        code = str(res.get("code") or "RUNNER_UNAVAILABLE")
+        retryable = res.get("retryable")
+        if not isinstance(retryable, bool):
+            retryable = code in {"RUNNER_NOT_READY", "RUNNER_ACK_TIMEOUT", "RUNNER_CONNECTION_ERROR", "RUNNER_RECONNECTED", "RUNNER_DISCONNECTED"}
+        raise HTTPException(status_code=503, detail={
+            "code": code,
+            "message": str(res.get("error") or "桌宠执行机没有应答"),
+            "retryable": retryable,
+            "uncertain": bool(res.get("uncertain")),
+            "runnerId": str(getattr(r, "id", "") or ""),
+            "operation": op,
+        })
     return dict(res.get("data") or {})
 
 
@@ -66,17 +85,40 @@ async def get_agent_setup(
 
 
 
-    data["models"] = [{"name": m["name"], "label": m.get("label") or m["name"],
+    data["models"] = [{"name": m.get("selectionName") or m["name"],
+                       **({"modelName": m["name"]} if m.get("selectionName") else {}),
+                       "label": m.get("label") or m["name"],
                        "providerId": m.get("providerId", ""),
                        "provider": m.get("providerName") or m.get("providerId", ""),
                        "providerKind": m.get("providerKind", ""),
-                       "keyFrom": m.get("keyFrom", "")} for m in usable]
-    default_model = usable[0]["name"] if usable else ""
+                       "keyFrom": m.get("keyFrom", ""), "own": m.get("own") is True} for m in usable]
     for m in machines:
         for a in m.get("agents") or []:
             if not isinstance(a, dict):
                 continue
-            managed = (AGENTS.get(str(a.get("key") or "")) or {}).get("modelMode") == "managed"
+            declaration = {} if a.get("cleanupOnly") else AGENTS.get(str(a.get("key") or "")) or {}
+            a["modelMode"] = declaration.get("modelMode", "account")
+            a["cliModelConfig"] = declaration.get("cliModelConfig") is True
+            install = declaration.get("install") or {}
+            if "accountArgs" in install:
+                # Use the Hub's reviewed guidance even when an older Runner lacks a login command.
+                a["accountGuide"] = install.get("accountGuide") or install.get("source", "")
+                a["setupCommandKind"] = install.get("setupCommandKind", "account")
+                a["accountHow"] = install.get("accountHow") or install.get("config_how", "")
+                a["configHow"] = install.get("config_how", "")
+            a["vendorModels"] = bool(m.get("isCurrentDevice") and a.get("vendorModels") is True and
+                                     (declaration.get("runner") or {}).get("vendorModels"))
+            managed = declaration.get("modelMode") == "managed"
+            adapter = (declaration.get("runner") or {}).get("managedProvider")
+            reported_adapter = a.pop("managedProvider", "")
+            if adapter and reported_adapter == adapter:
+                a["managedProvider"] = adapter
+            elif adapter:
+                from ..services.enterprise_acp import UPDATE_REQUIRED
+                managed = False
+                a.update(why=UPDATE_REQUIRED, whyMessage=_runtime_descriptor(UPDATE_REQUIRED))
+                if a.get("installed"):
+                    a.update(state="unknown", setupState="unknown")
             a["modelPick"] = managed
             if not managed:
                 # Account runtimes never inherit the Hub model directory or its defaults.
@@ -86,8 +128,15 @@ async def get_agent_setup(
             a["modelProviderId"] = provider
             a["model"] = picked
             # Report unavailable selections immediately, before dispatch.
-            a["modelGone"] = bool(picked and not model_catalog.agent_choice_row(usable, picked, provider))
-            a["modelEffective"] = picked if (picked and not a["modelGone"]) else ("" if provider else default_model)
+            choices = model_catalog.agent_model_rows(usable, a["key"])
+            a["modelGone"] = bool(picked and not model_catalog.agent_choice_row(choices, picked, provider))
+            default_model = choices[0]["name"] if choices and not (provider or (adapter and picked)) else ""
+            a["modelEffective"] = picked if (picked and not a["modelGone"]) else default_model
+            if adapter and not a["modelEffective"] and a.get("installed") and (
+                a.get("setupState") or a.get("state")
+            ) in {"ready", "ok"}:
+                reason = "请选择可用的 OpenAI Chat Completions 兼容模型。"
+                a.update(state="nollm", setupState="nollm", why=reason, whyMessage=_runtime_descriptor(reason))
     return data
 
 
@@ -123,17 +172,30 @@ async def _machines(session: AsyncSession, client: Client, has_model: bool,
                                runner_hub.is_client_runtime(r))
             data = await _runner_call(r, "agent.setup", {"hasModel": has_model or local_available})
         except Exception as e:  # noqa: BLE001  A failed probe must not hide other machines.
-            reason = "这台执行机没有应答（%s）" % type(e).__name__
+            detail = e.detail if isinstance(e, HTTPException) else None
+            structured: dict[str, object] = detail if isinstance(detail, dict) else {}
+            reason = str(structured.get("message") or (detail if isinstance(detail, str) else "这台执行机没有应答（%s）" % type(e).__name__))
             out.append({"runnerId": r.id, "machineKey": mkey,
                         "scope": scope_for(client, r),
                         "label": labels.get(mkey) or r.host or r.id[:12],
                         "host": r.host, "os": getattr(r, "os", ""), "execution": "runner",
                         "isCurrentDevice": r.client_id == client.id and runner_hub.is_client_runtime(r),
                         "env": {"ok": False, "why": reason,
+                                **({"whyCode": structured["code"]} if structured.get("code") else {}),
+                                **({"retryable": bool(structured["retryable"])} if "retryable" in structured else {}),
+                                **({"uncertain": bool(structured["uncertain"])} if "uncertain" in structured else {}),
+                                "runnerId": r.id, "operation": "agent.setup",
                                 "whyMessage": _runtime_descriptor(reason)},
                         "agents": []})
             continue
-        agents = _decorate_agents(data.get("agents") or [])
+        reported = data.get("agents")
+        rows = runner_hub.clean_agent_inventory(reported)
+        # Old Runners may still advertise QwenPaw as executable. Only the explicit
+        # receipt-backed management record is accepted, with no executable fields.
+        if isinstance(reported, list) and any(isinstance(row, dict) and row.get("key") == RETIRED_QWENPAW
+                and row.get("cleanupOnly") is True and row.get("canUninstall") is True for row in reported):
+            rows.append(agent_setup.retired_cleanup_row())
+        agents = _decorate_agents(agent_setup.management_inventory(rows))
         out.append({"runnerId": r.id, "machineKey": mkey,
                     "scope": scope_for(client, r),
                     "label": labels.get(mkey) or r.host or r.id[:12],
@@ -154,7 +216,7 @@ async def _machines(session: AsyncSession, client: Client, has_model: bool,
                     or agent_naming.auto_machine_label(host=host, fallback="服务端"),
                     "host": host, "os": "", "execution": "backend",
                     "env": env,
-                    "agents": agent_setup.detect_all(has_model=has_model)})
+                    "agents": agent_setup.management_agents(has_model=has_model)})
     return out
 
 
@@ -193,7 +255,14 @@ async def put_agent_model(
         raise HTTPException(status_code=422, detail="该底座使用独立账号模型，不能选择 Hub 模型")
     if name:
         lst = await model_catalog.usable(session, client)
-        if not model_catalog.agent_choice_row(lst, name, provider):
+        choices = model_catalog.agent_model_rows(lst, key)
+        matches = [row for row in choices if model_catalog.match_choice(row, name)
+                   and (not provider or row.get("providerId") == provider)]
+        if len(matches) > 1:
+            raise HTTPException(status_code=422, detail="同名模型对应多项配置，请在模型选择器中指定具体条目。")
+        if not matches:
+            if model_catalog.agent_choice_row(lst, name, provider):
+                raise HTTPException(status_code=422, detail="这个底座需要 OpenAI Chat Completions 兼容模型。")
             raise HTTPException(status_code=422, detail="这个模型你现在用不了，换一个或先去「我的模型」配 key")
     table = dict(getattr(client, "agent_models", None) or {})
     if name:
@@ -217,7 +286,8 @@ async def post_agent_install(
     """
     key = str(body.get("key") or "").strip()
     action = str(body.get("action") or "install").strip()
-    if key not in agent_setup._SPECS:
+    cleanup = key == RETIRED_QWENPAW and action == "uninstall"
+    if key not in agent_setup._SPECS and not cleanup:
         raise HTTPException(status_code=404, detail="该执行底座已不可用，请选择其他底座")
     if action not in ("install", "update", "uninstall", "check", "login", "login-reuse", "login-isolated", "login-cancel") or (action.startswith("login") and key != "codex"):
         raise HTTPException(status_code=400, detail="不认识的操作")
@@ -238,25 +308,35 @@ async def post_agent_install(
             return agent_setup.cancel_login(jid, owner_id=str(client.id))
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
+    repair = {"repair": True} if key == "codex" and action == "update" and body.get("repair") is True else {}
     if runner is not None:
-        payload = {"key": key, "action": action}
+        # Legacy Runners reject this action, even if their execution catalog
+        # still includes the retired package.
+        payload = {"key": key, "action": "uninstall-retired" if cleanup else action, **repair}
         if action.startswith("login"):
             payload["ownerId"] = str(client.id)
         data = await _runner_call(runner, "agent.install", payload, timeout=60)
         return {"jobId": _runner_job(runner.id, str(data.get("jobId") or ""))}
-    installer = str((agent_setup._SPECS.get(key) or {}).get("installer") or "npm")
-    if not action.startswith("login") and not agent_setup.is_bundled(key) and installer == "npm":
-        env = agent_setup.node_env()
-        if not env["ok"]:
-            raise HTTPException(status_code=400, detail=env["why"])
+    # Installation provisions its own pinned interpreter on the target machine.
+    if cleanup:
+        try:
+            return {"jobId": agent_setup.start_install(key, "uninstall")}
+        except ValueError:
+            raise HTTPException(status_code=404, detail="找不到该执行机的受管安装记录。") from None
+    if repair:
+        return {"jobId": agent_setup.start_install(key, action, repair=True)}
     return {"jobId": agent_setup.start_install(key, action, owner_id=str(client.id))
             if action.startswith("login") else agent_setup.start_install(key, action)}
 
 
 async def _setup_model(session, client, key, name):
     llm = await model_catalog.resolve_for_agent(session, client, key, name)
-    if not llm and model_catalog.agent_choice(client, key, name)[1]:
-        raise HTTPException(422, "所选服务商的模型已不可用，请重新选择")
+    if not llm:
+        selected, provider = model_catalog.agent_choice(client, key, name)
+        if provider or (selected and managed_provider(key)):
+            raise HTTPException(422, "所选服务商的模型已不可用，请重新选择")
+        if managed_provider(key):
+            raise HTTPException(422, "请先选择可用的 OpenAI Chat Completions 兼容模型。")
     return llm
 
 

@@ -58,6 +58,7 @@
   }
   function create(ctx) {
   const uiText = value => global.SoduWorkI18n?.translateText?.(value) || value;
+  const actionLabel = text => global.SoduWorkI18n?.html?.(text, text) || ctx.esc(uiText(text));
   const pluginBadges = global.ChatMessagePlugins?.create(ctx, () => { liveStreamShape = null; _render(); });
   const turnSummary = global.ChatTurnSummary?.create(ctx);
   const modelFailure = global.ChatModelFailure?.create(ctx, _render);
@@ -112,7 +113,67 @@
       return messageAt >= sentAt;
     });
   }
+  // A device page contains public text. Only a verified archive view can
+  // supply tools, attachment references and the local media index.
+  let detailRequest;
+  function hasDeviceImage(list) {
+    if (list.querySelector('.nmsg.ai .noutput-gallery [data-media-diagnostic="pending"]')) return true;
+    // Markdown destinations and inline filenames do not produce a gallery
+    // until the verified index is available. Never open the given path itself.
+    const links = global.ChatOutputLinks;
+    if (!links?.markdownPath || !links.isImage) return false;
+    const selector = '.nmsg.ai[data-delivery-final="true"] .ntext :is(a,[data-output-image-ref],[data-staged-output],code)';
+    for (const node of list.querySelectorAll(selector)) {
+      if (node.closest('pre,.ntool,.nthink,blockquote')) continue;
+      const inline = node.matches('code');
+      if (inline && node.closest('a')) continue;
+      // A quoted evidence filename can contain spaces. Skip shell examples.
+      if (inline && /\s/.test(node.textContent) && !/^(?:\.\/)?\.soduwork\/evidence\/[^/\\]+$/.test(node.textContent)) continue;
+      const raw = inline ? node.textContent : node.dataset.outputImageRef || node.dataset.stagedOutput ||
+        node.dataset.outputHref || node.getAttribute('href');
+      const name = links.markdownPath(raw);
+      if (name && !/[?#\u0000-\u001f]/.test(name) && links.isImage({ name })) return true;
+    }
+    return false;
+  }
+  function requestDeviceDetails(list) {
+    const ref = ctx._ref, chatId = ctx._sessionId;
+    if (!ref || !chatId || detailRequest?.ref === ref || ctx._snap.deviceLive || ctx._snap.historyRecovery?.bodyMissing ||
+        !ctx._snap.execution?.canContinueOnDevice || !ctx._ensure ||
+        !(ctx._snap.hasDeviceDetails || hasDeviceImage(list))) return;
+    detailRequest?.auth?.disconnect();
+    const request = detailRequest = { ref };
+    const owner = ctx._draftOwnerScope?.(), epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch;
+    const samePage = () => detailRequest === request && ctx._ref === ref && ctx._sessionId === chatId && ctx._snap?.devicePage;
+    const current = () => samePage() && ctx._viewEpoch === epoch &&
+      ctx._draftScopeEpoch === scope && ctx._draftOwnerScope?.() === owner;
+    global.requestAnimationFrame(async () => {
+      if (!samePage()) return;
+      const root = document.documentElement;
+      if (root.classList.contains('soduwork-auth-pending')) {
+        // Startup may paint the saved text behind the login screen. Wait for
+        // the gate to close and capture the signed-in owner on a fresh render.
+        request.auth = new MutationObserver(() => {
+          if (root.classList.contains('soduwork-auth-pending')) return;
+          request.auth.disconnect();
+          if (samePage()) {
+            detailRequest = null;
+            _render();
+          }
+        });
+        request.auth.observe(root, { attributes: true, attributeFilter: ['class'] });
+        return;
+      }
+      if (!current()) return;
+      try {
+        if (await ctx._ensure(chatId, ref, '', '', { previewOnly: true })) return;
+      } catch { /* The page remains readable. Offer an explicit retry. */ }
+      if (current()) { request.failed = true; _render(); }
+    });
+  }
   function reset() {
+    detailRequest?.auth?.disconnect();
+    detailRequest = null;
     global.SoduWorkReadAloud?.stop();
     global.ChatToolDetails?.reset(ctx);
     global.ChatCrew?.close?.();
@@ -172,7 +233,11 @@
     const speech = !user && message.done !== false && String(text || '').trim()
       ? global.SoduWorkReadAloud?.button(text, ctx._ref, messageIndex, ctx.esc) || '' : '';
     const delivery = user && message.deliveryUnconfirmed ? '<span data-delivery-unconfirmed>' + ctx.esc(uiText('发送未确认')) + '</span>' : '';
-    const branch = !user && message.done !== false && ctx._snap?.execution?.canBranch ? _branchButton() : '';
+    let branch = '';
+    if (!user && message.done !== false) {
+      branch = ctx._snap?.execution?.canBranch ? _branchButton() :
+        global.LocalChatFork?.replyButton(ctx, message, messageIndex) || '';
+    }
     return time || copy || speech || delivery || branch ? '<div class="nmessage-footer">' + delivery + time + speech + copy + branch + '</div>' : '';
   }
 
@@ -361,9 +426,16 @@
       else body.textContent = block.text;
       if (follow && body.closest('.nthink.is-live')) body.scrollTop = body.scrollHeight;
     });
-    /* Running tool bodies are the other frequently changing nodes. Their
-       shell and grouping are stable here; only replace the body markup. */
+    // Setup progress stays visible even while the diagnostic body is collapsed.
     tools.filter((tool) => tool && tool.state === 'running').forEach((tool) => {
+      if (tool.name === 'soduwork_agent_setup') {
+        const row = _findDataNode(list, 'data-tool-node', tool.id);
+        const summary = row?.querySelector('.ntool-args');
+        const title = row?.querySelector('.ntool-name');
+        const view = global.ChatTools?.render(tool);
+        if (view?.setup && summary && summary.textContent !== view.sub) summary.textContent = view.sub;
+        if (view?.setup && title && title.textContent !== view.title) title.textContent = view.title;
+      }
       if (!ctx._openTool.has(tool.id) || tool.phase === 'preparing' || global.ChatTools?.render(tool)?.side || global.ChatTools?.isCommandTool?.(tool)) return;
       const node = _findDataNode(list, 'data-tool-node', tool.id);
       const body = node && node.querySelector('.ntool-body');
@@ -383,6 +455,10 @@
   }
 
   function historyOmission(message) {
+    if (message.historyDisplayTruncated && ctx._snap?.devicePage && Number.isSafeInteger(message.position)) {
+      return '<button type="button" class="sw-btn nchat-history-gap" data-device-expand="' + message.position +
+        '">' + ctx.esc(uiText('展开完整消息')) + '</button>';
+    }
     return message.historyDisplayTruncated ? '<div class="nruntime-notice is-info">' +
       ctx.esc(uiText('单条历史消息过大，请在原执行底座查看完整内容')) + '</div>' : '';
   }
@@ -604,7 +680,7 @@
       '<span class="ntool-args"' + (kind.localizedSub ? '' : ' data-user-content') + '>' + (kind.subHtml || ctx.esc(kind.sub || '')) + '</span></div></div>';
     if (kind) {
       /* Open write/edit cards in the data-tool-side pane rather than inline. */
-      return '<div class="ntool ' + t.state + (open && !kind.readSnapshot ? ' open' : '') + '"' + (kind.side ? ' data-tool-side="1"' : '') + ' data-tool-node="' + ctx.esc(t.id) + '">' +
+      return '<div class="ntool ' + t.state + (kind.setup ? ' ntool-setup' : '') + (open && !kind.readSnapshot ? ' open' : '') + '"' + (kind.side ? ' data-tool-side="1"' : '') + ' data-tool-node="' + ctx.esc(t.id) + '">' +
         '<button class="ntool-head" data-tool="' + ctx.esc(t.id) + '" title="' + ctx.esc(kind.tip || '') + '">' +
           (global.ChatTools?.icon ? ChatTools.icon(t) : '') +
           "<span class=\"ntool-name\">" + ctx.esc(kind.title) + '</span>' +
@@ -648,6 +724,7 @@
   function _render() {
     const el = ctx._mount();
     if (!el) return;
+    global.SoduWorkCreation?.resume(ctx);
     const draft = ctx._composerRework?.();
     let reworkMode = el.querySelector('[data-chat-rework]');
     if (draft && !reworkMode) {
@@ -681,11 +758,13 @@
     }
     if (input) {
       const disabled = remoteWorkflow ? !remoteRetry : remoteReadOnly || (viewOnly && !historyContinuation);
-      const placeholder = uiText(remoteWorkflow || remoteReadOnly
+      const source = remoteWorkflow || remoteReadOnly
         ? remoteRetry ? '补充说明后重试远程执行…' : '可在需求详情查看远程执行状态'
         : disabled ? '' : historyContinuation
           ? ctx._snap.historyRecovery?.reasonCode === 'HISTORY_CACHED_TASK_COPY' ? '发送后将新建对话…' : '发送后将在新对话中继续…'
-          : localWorkflowContinuation ? '发送「继续」接着执行…' : '接着说…');
+          : localWorkflowContinuation ? '发送「继续」接着执行…' : '接着说…';
+      const placeholder = uiText(source);
+      if (input.dataset && input.dataset.placeholderSource !== source) input.dataset.placeholderSource = source;
       if (input.disabled !== disabled) input.disabled = disabled;
       if (input.placeholder !== placeholder) input.placeholder = placeholder;
     }
@@ -804,6 +883,12 @@
     if (messageStart > 0 || history.truncated) {
       parts.push('<span hidden data-chat-node="history-older" data-load-older></span>');
     }
+    if (ctx._snap.devicePage && ctx._ref && (ctx._snap.historyRecovery?.bodyMissing ||
+        (detailRequest?.ref === ctx._ref && detailRequest.failed && ctx._snap.execution?.canContinueOnDevice))) {
+      const label = ctx._snap.historyRecovery?.bodyMissing ? '加载原始记录' : '加载工具记录和附件';
+      parts.push('<button type="button" class="sw-btn nchat-history-gap" data-chat-node="device-details" data-device-details>' +
+        ctx.esc(uiText(label)) + '</button>');
+    }
     if (history.toolPageBefore && global.ChatToolDetails) parts.push(global.ChatToolDetails.earlierButton(ctx._snap));
     const goalMode = ctx._sessionOptions.intent === 'goal' || ctx._sessionOptions.mode === 'goal';
     const snapshotTools = (ctx._snap && ctx._snap.tools) || [];
@@ -825,10 +910,11 @@
     const savedRecoveryEnded = st === 'idle' && ctx._snap.localReplica && !busy &&
       !ctx._snap.historyRecovery?.incomplete && !ctx._snap.historyRecovery?.reasonCode &&
       !(history.messageEnd < history.totalMessages) && endedReasoningRecovery(ctx._snap, allMessages.length - 1);
-    const outputIncomplete = (st === 'incomplete' || savedRecoveryEnded) && !execution.running && !quotaBlocked;
+    const outputIncomplete = (st === 'incomplete' || savedRecoveryEnded) && !ctx._pending && !execution.running && !quotaBlocked;
     const runtimeFailed = st === 'failed' || st === 'unreachable' || st === 'no-output' || outputIncomplete;
     const failed = !quotaBlocked && (runtimeFailed || budgetStopped || quality.phase === 'blocked');
-    const finalReplies = _finalReplyIndexes(allMessages, allTools, !ctx._pending && !execution.running && !qualityBusy && !paused && !failed &&
+    const cutTurn = ctx._snap.devicePage && history.messageEnd < history.totalMessages && !history.nextIsUser;
+    const finalReplies = _finalReplyIndexes(allMessages, allTools, !cutTurn && !ctx._pending && !execution.running && !qualityBusy && !paused && !failed &&
       !ctx._snap.pendingUi && (!st || st === 'idle'));
     // Before the new user message is echoed, the previous completed answer
     // still belongs to history, even though the optimistic turn is busy.
@@ -919,9 +1005,12 @@
         TaskExecutionStream.rowsHtml(state.events, state.status) + '</div>');
     });
     const boundaries = new Set([...workCards, ...approvalCards].map(card => card.index));
-    const { tools: renderTools, folded } = goalMode
-      ? { tools: ChatTools.groupConsecutiveCommands?.(visibleTools, allMessages) || visibleTools, folded: new Set() }
-      : _commandTimeline(ctx._snap, visibleTools, { start: messageStart, boundaries });
+    // Goal turns use the same reasoning-aware command timeline as ordinary turns.
+    // Tool-only thinking messages fold into their related activity batch while
+    // raw messages and tool receipts remain available through expansion.
+    const { tools: renderTools, folded } = _commandTimeline(ctx._snap, visibleTools, {
+      start: messageStart, boundaries,
+    });
     const toolsByMessage = new Map();
     renderTools.forEach((tool) => {
       const after = Math.max(0, Number(tool && tool.after) || 0);
@@ -936,7 +1025,11 @@
       preflight.scope === ctx._draftScopeEpoch && preflight.owner === ctx._draftOwnerScope() ? preflight.historyMessage : null;
     const unconfirmedTailInMessages = atHistoryEnd && ctx._snap.localReplica === true &&
       ctx._snap.historyRecovery?.reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL';
-    const turnMetrics = () => ctx._turnMetricsHtml?.(busy, savedRecoveryEnded) || '';
+    // Compact pages have no runtime clock. Only a completed turn's saved
+    // summary can report its duration. Keep live and failure states intact.
+    const turnMetrics = () => !busy && !failed && st === 'idle' && (ctx._snap.devicePage ||
+      ctx._snap.historyRecovery?.reasonCode === 'HISTORY_RETIRED_TOOL_RECEIPT')
+      ? '' : ctx._turnMetricsHtml?.(busy, savedRecoveryEnded) || '';
     /* A freshly sent goal can be acknowledged by a tool event before the
        native snapshot persists its user message.  Render the optimistic
        bubble first so an early progress row cannot appear above the prompt. */
@@ -1111,7 +1204,7 @@
       onResume: () => ctx._goalAction('continue'),
       onClear: ctx._removeGoal,
     });
-    parts.push(ctx._thinkingStatusHtml(busy));
+    parts.push(ctx._thinkingStatusHtml(busy || Boolean(historyMessage && preflight.firstStage)));
     /*
      * Display both unreachable errors and runs producing no output, including invalid or
      * unauthorized models rejected upstream without retries.
@@ -1130,7 +1223,18 @@
     const savedNotice = savedRecoveryEnded && (execution.canContinueOnDevice
       ? '模型在生成答复前用完了单次输出额度，自动续接也达到了上限。你可以在当前对话接着说。'
       : '模型在生成答复前用完了单次输出额度，自动续接也达到了上限。');
-    const runtimeNotice = budgetStopped ? execution.reason : (pluginStatus || ctx._snap.statusText || savedNotice ||
+    const recovery = execution.modelRecovery;
+    const canRecover = Boolean(ctx._ref && recovery?.available === true &&
+      typeof recovery.id === 'string' && recovery.id.trim() && !execution.readOnly);
+    const modelCatalogFailure = String(ctx._snap?.code || '').startsWith('MODEL_CATALOG') ||
+      ctx._snap?.failureKind === 'model-catalog';
+    const statusText = ctx._snap.statusText;
+    // Retryable model errors can outlive the queue entry needed to resume them.
+    const interrupted = !canRecover && st === 'unreachable' && typeof statusText === 'string' &&
+      statusText.startsWith('模型服务在回答过程中中断了这一轮') &&
+      statusText.endsWith('已有内容和工具结果已保留，可恢复这一轮继续。');
+    const notice = interrupted ? statusText.replace(/可恢复这一轮继续。$/, '请检查模型服务或配置后再继续。') : statusText;
+    const runtimeNotice = budgetStopped ? execution.reason : (pluginStatus || notice || savedNotice ||
       (runtimeFailed ? execution.reason || '本轮执行失败，请检查工作目录和执行底座后重试。' : ''));
     const lastMessage = allMessages.at(-1);
     const usage = lastMessage?.role === 'assistant' ? lastMessage.usage : null;
@@ -1144,14 +1248,16 @@
       '<span class="nbad-copy"><span translate="no" data-runtime-notice="' + ctx.esc(runtimeNotice || '') + '">' +
       ctx.esc((global.ChatStatus?.notice || uiText)(runtimeNotice)) + '</span>' + usageNote + '</span>' +
       (sessionOpenFailure && ctx._snap.sessionOpenCode === 'HISTORY_TOO_LARGE' ?
-        '<button type="button" data-new-chat-from-history>' + uiText('新建对话') + '</button>' : sessionOpenFailure ?
-        '<button type="button" data-session-retry>' + uiText(ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED' ? '重新定位工作目录' : '重新打开会话') + '</button>' :
-       execution.modelRecovery && execution.modelRecovery.available && ctx._ref ?
-        '<button type="button" data-model-retry="' + ctx.esc(execution.modelRecovery.id) + '">' + uiText(execution.modelRecovery.mode === 'text-summary' ? '切换模型并总结已有结果' : '恢复这一轮') + '</button>' :
+        '<button type="button" data-new-chat-from-history>' + actionLabel('新建对话') + '</button>' : sessionOpenFailure ?
+        '<button type="button" data-session-retry>' + actionLabel(ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED' ? '重新定位工作目录' : '重新打开会话') + '</button>' :
+       modelCatalogFailure && ctx._retryDraft && !pluginAuthorizationBlocked ?
+        '<button type="button" data-model-catalog-retry>' + actionLabel('刷新模型并恢复输入') + '</button>' :
+       canRecover ?
+        '<button type="button" data-model-retry="' + ctx.esc(recovery.id) + '">' + actionLabel(recovery.mode === 'text-summary' ? '切换模型并总结已有结果' : '恢复这一轮') + '</button>' :
         ctx._retryDraft && ctx._pluginAuthorization?.missing?.length
-          ? '<button type="button" data-plugin-new-session>' + uiText('新建会话并继续') + '</button>'
+          ? '<button type="button" data-plugin-new-session>' + actionLabel('新建会话并继续') + '</button>'
           : ctx._retryDraft && !pluginAuthorizationBlocked
-            ? '<button type="button" data-plugin-retry>' + uiText('恢复这一轮') + '</button>' : '') + '</div>');
+            ? '<button type="button" data-plugin-retry>' + actionLabel('恢复这一轮') + '</button>' : '') + '</div>');
     if (!busy && !paused && !budgetStopped && !quotaBlocked && !sessionOpenFailure && !pluginAuthorizationBlocked &&
         !ctx._pending && !ctx._snap.pendingUi && !ctx._snap.pendingPermissions?.length &&
         ((failed && ['incomplete', 'unreachable'].includes(st)) || (st === 'idle' && ctx._snap.localReplica)) &&
@@ -1181,15 +1287,17 @@
       '[data-task-stream] .ntool.open[data-dks-node], [data-task-stream] .nthink[data-dks-user-open]'))
       .map(node => [node.closest('[data-task-stream]').dataset.taskStream, node.dataset.dksNode,
         node.classList.contains('open'), node.classList.contains('is-live')]);
-    const historyIndexLoading = ctx._snap.localReplica === true && ctx._outAt === '' && typeof ctx._api?.()?.outputs === 'function';
-    if (historyIndexLoading && ctx._snap.hasArchivedOutputs)
-      parts.push('<div class="nhistory-outputs-loading" data-chat-node="history-outputs-loading" role="status">' + uiText('正在读取成果…') + '</div>');
+    const historyIndexLoading = ctx._snap.localReplica === true && ctx._outAt === '' && typeof ctx._api?.()?.outputs === 'function' &&
+      (!ctx._snap.devicePage || (ctx._snap.execution?.canContinueOnDevice && !(detailRequest?.ref === ctx._ref && detailRequest?.failed)));
+    if (historyIndexLoading && ctx._snap.hasArchivedOutputs && !ctx._outs?.length)
+      parts.push('<div class="nhistory-outputs-loading" data-chat-node="history-outputs-loading" role="status" aria-label="' +
+        ctx.esc(uiText('正在读取成果…')) + '"><span aria-hidden="true"></span></div>');
     const rawMessageHtml = parts.join('');
     /* Structural stream updates retain preceding final cards. Token-only
        updates still use _patchLiveStream above; current files are decorated
        only after the whole turn has settled. */
     const deliverySnapshot = { ...ctx._snap, deliveryPending: Boolean(ctx._pending || ctx._snap?.deliveryPending),
-      historyImagesLoading: historyIndexLoading };
+      historyImagesLoading: historyIndexLoading, replyFiles: ctx._replyFiles };
     const settledNow = !global.ChatDeliveries || global.ChatDeliveries.isSettled(deliverySnapshot);
     const restoreReading = _preserveReadingPosition(scroll, list);
     const finishThinkingFold = global.ChatThinkingCollapse?.capture(list, scroll, String(ctx._ref || '') + '|' + nextOutputScope);
@@ -1261,17 +1369,20 @@
       ConversationAttachments.hydrateMessageImages(list, { ref: ctx._ref, api: ctx._api() });
     }
     global.ChatMedia?.hydrate(list);
+    if (ctx._snap.devicePage && (ctx._snap.hasDeviceDetails || historyIndexLoading)) requestDeviceDetails(list);
     if (global.ChatOutputLinks) {
       ChatOutputLinks.hydrateImages(list, ctx._outs || [], { ref: ctx._ref, api: ctx._api() });
       ChatOutputLinks.hydrateVideos(list, ctx._outs || [], { ref: ctx._ref, api: ctx._api() });
     }
     global.ChatDeliveries?.hydrate(list, { ref: ctx._ref, api: ctx._api(), snapshot: ctx._snap });
+    global.SoduWorkCreationDialogue?.sync(ctx, list, settledNow && !busy && !failed && !paused &&
+      !budgetStopped && !quotaBlocked && !sessionOpenFailure && !pluginAuthorizationBlocked);
     if (global.ChatTools && typeof ChatTools.linkifyOutputs === 'function') {
-      ChatTools.linkifyOutputs(list, ctx._outs, String(ctx._ref || '') + '\u0000' + (ctx._outAt || ''), ctx._snap);
+      ChatTools.linkifyOutputs(list, ctx._outs, String(ctx._ref || '') + '\u0000' + (ctx._outAt || ''), deliverySnapshot);
     }
     ctx._renderTaskStartPrompt();
     ctx._syncSlowStatusTicker(busy && execution.stalled);
-    if (global.ChatWorkbench) ChatWorkbench.render(el, ctx._snap, ctx._outs);
+    if (global.ChatWorkbench) ChatWorkbench.render(el, ctx._snap, ctx._outs, ctx._replyFiles);
     if (stick && scrollState) _followLatest(scrollState, false);
     else _updateScrollButton(scrollState);
 
@@ -1306,6 +1417,7 @@
 
   function _uiHtml(req, st) {
     if (!req || st !== 'waiting-user') return '<div class="nask-ui"></div>';
+    if (global.SoduWorkCreatorRegistry?.handles(req.method)) return '';
     if (req.method === 'permission') return ''; // Permission requests live above the composer.
     const title = ctx.esc(req.title || '需要你确认一下');
     const msg = ctx.esc(req.message || '');

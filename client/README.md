@@ -6,7 +6,109 @@ Command examples use `sh start.sh` on macOS/Linux. On Windows, use `.\start.cmd`
 
 The desktop uses Electron and native HTML/CSS/JavaScript. The React management UI is a separate application.
 
-Before your first message, the composer checks the selected runtime and chat model. Use the action beside a missing setting, then return to your draft. The Hub overview can open runtime and model settings in the installed desktop app. While the composer is open, it reports whether those selections are ready for the signed-in account.
+## Create in chat
+
+Choose **Build a plugin**, **Create a skill** or **Add connection** in the capability center to open a regular new chat with the corresponding built-in plugin selected. The welcome message and recommendations stay the same. Creation drafts are saved separately. Use **+** in an existing chat to keep the current conversation and attachments. Use × to remove a chip before sending. Sending clears plugin and skill creation chips and pasted text attachments from the composer. Connection setup stays active until you finish or close it.
+
+When a plugin, app or skill is ready, its card stays in the conversation. Choose **Check and install** to start the review. For plugins and apps, choose **Install only** to stay in the chat. **Install and try** selects the plugin in a new chat, and **Install and open** opens the app in its own window. You can configure plugin preferences after installation or later. When you return to the original chat, the card for the installed version shows a disabled **Installed** button.
+
+The desktop checks, previews and installs personal skills and plugins on this device. It never sends the package to the Hub for these steps, even when a local check fails. For skills, **Check and install** opens **Install skill** directly. Review the checks and script warnings, then select a file on the left to preview it on the right. Confirm to install or replace the skill.
+
+New personal skills belong to the current account on this device. Existing Hub skills remain available. Local chats still respect company policy. Publishing a plugin for company review requires a separate submission.
+
+Try “Connect to Gmail”. Choose permissions, then sign in or enter credentials in the private setup card. Feishu and WeCom keep QR sign-in. Check the verification result before enabling the connection. Some services can only verify the configuration.
+
+New personal connections marked **Local** use the Runner on this computer for tests and tool calls. The desktop encrypts settings and credentials separately for each Hub, account and device. The system key store protects the encryption key. If it is unavailable, unlock it and retry. The client will not upload these settings to the Hub as a fallback. **Organization** connections and their authorization remain on the Hub, including personal keys entered for those services.
+
+To move an editable **Legacy Hub connection** to this computer, open it in **My connectors**. In **Reconnect on this device**, review the proposed settings. Give the copy a distinct name, sign in again or re-enter credentials, then review permissions and test. Check the new connection before disabling or uninstalling the original. The Hub keeps the original until you remove it. Saved credentials and write permissions do not transfer.
+
+With [desktop sign-in configured](../hub-backend/CONNECTOR_OAUTH.en.md#desktop-account-login), Gmail, Google Drive, Outlook, OneDrive, SharePoint and Teams support read-only sign-in in your default browser. The desktop refreshes access and verifies the account. If asked to reconnect, use the original account. Create a separate connection for another account. To send Gmail messages, use a separate connection with a token that permits sending, enable writes and confirm each message.
+
+Try “Connect to PostgreSQL #orders”. Paste a password-free connection string into the host field and enter your password in the masked field.
+
+With **Connector Quick Setup** selected in a local chat, you can also paste MySQL, PostgreSQL, MongoDB or Redis settings directly into the composer. Start with “Connect to MySQL #orders”, then put the host and port, username, password and optional database on separate lines. Use the field labels `username`, `password` and `database`. The desktop parses the settings in memory and sends only the connector name and explicit tags to chat. Review the masked password and choose TLS before testing. For ambiguous input, use the private fields. Keep credentials out of ordinary messages, attachments, names and tags.
+
+When setting up a custom HTTP MCP connection, you can attach a redacted integration guide. Remove real credentials before sending. If you use a key or token, enter the HTTPS endpoint and headers in the connector editor. Under **Advanced settings → Allowed tools**, enter one read-only tool name per line. An empty list grants no tools. For key and token connections, tool parameters must have explicit types. The desktop omits descriptions and defaults supplied by the service and rejects undeclared arguments and credential fields. It supports nested objects and arrays up to 12 levels deep with up to 32 fields per object.
+
+For [personal MCP sign-in](../hub-backend/CONNECTOR_OAUTH.en.md#desktop-mcp-discovery), choose **Connect to MCP** and enter the public HTTPS address in the card. Check the issuer, permissions and exact callback. Use a registered public client or explicitly approve dynamic registration when offered. Sign in through your default browser and review the read-only tools before enabling the connection. Your Hub must allow discovery. For an intranet or a reserved service, use a [published connection](../hub-backend/CONNECTOR_OAUTH.en.md#managed-enterprise-connections).
+
+For [an imported OpenAPI definition](../hub-backend/CONNECTOR_OAUTH.en.md#oauth-for-imported-api-definitions), register the callback shown in the editor and enter the application details in the private form. Local browser sign-in supports read-only `GET` and `HEAD` operations. The desktop can renew access when the provider issues a refresh token. If the original account cannot be verified, authorize a new connection and check it before removing the old one. The [Linear MCP pilot](../hub-backend/CONNECTOR_OAUTH.en.md#linear-read-only-mcp-pilot) requires a separate desktop registration.
+
+Choose whether to enable TLS in chat when connecting to PostgreSQL, MySQL, MongoDB, Redis, ClickHouse, Elasticsearch or local MinIO. We recommend enabling TLS. Without it, credentials and data may travel unencrypted. If a test fails, select **Change TLS** to keep the address and account settings, then confirm a new test. Remote S3 endpoints require HTTPS.
+
+The Runner must pass a read-only check before you can create or reuse a database connection. Retry in chat if the Runner only checked the configuration, authentication failed or the Runner was offline. Anonymous checks confirm service availability only. SQLite checks file readability. An optional table check can verify read access to one table.
+
+If a database test fails during setup, choose **Edit connection details** to correct the affected fields in the private card. Changing the database name on the same server keeps the other entries. Changing the server address, port or account clears the previous credentials. Use **Enter credentials** to correct a single secret, then confirm the test again. Changing the transport protocol requires **Change TLS**.
+
+For MongoDB, Quick Setup accepts `user:password@host:port/database` or labeled fields in any order. The shorthand selects the target database and uses the connector's default authentication database (`admin`). Standard `mongodb://` and `mongodb+srv://` URIs use the database in the path for authentication when present. An explicit `authSource` takes precedence. If authentication fails, choose **Change authentication database** to enter the database where the account was created. The target database stays the same.
+
+To edit MongoDB documents, choose **Allow writes** and authorize record changes for the collection. When updating a previous result, check the collection, original `_id` and changed fields before confirming. An insert-only grant cannot update documents.
+
+To add another account for the same service, choose **Connect another account** from the menu on a connection card or request the service again in chat and choose **New connection**. The client suggests tags from your description. You can specify tags directly, as in “Connect to PostgreSQL #production #orders”. Each account requires separate authorization. The client never copies credentials into a new connection.
+
+After a restart, SoduWork checks each saved WeCom, DingTalk and Feishu account when you sign in. Authorize again if the grant expired or the previous sign-in was incomplete. If a check fails, open the connection to see why.
+
+To remove one account, open its **…** menu in **My connectors** and choose **Uninstall connector**. Check the account and tags before confirming. This removes only that connection's configuration, credentials and tags. Other accounts remain available. Manage Feishu registrations under platform accounts. To revoke access at the provider, use the provider’s settings.
+
+Edit the suggested tags before confirming, or use **Edit tags** on an existing personal connection to change or clear them. Search the directory by tag. Each connection supports up to 10 tags of 24 characters each. “Use PostgreSQL #production #orders” requires a single connection matching both tags. Write tags containing spaces as `#[East Region]`. If the match is ambiguous, provide another tag or the full connection name. Tags cannot grant access or change a plugin's fixed binding. Keep credentials out of tags.
+
+To query a service with a custom name, say “Use inventory-east to read orders” or include its tag. A name in ordinary prose alone may not trigger a lookup. “Create a Gmail reporting app” describes the app you want to build and does not select a mailbox. A plugin with a fixed connection keeps that account. To use another account, deselect the plugin and specify the connection in a new message.
+
+In the same chat, you can follow up on a selected connection with “Open the second email” or “Show the next page”. The desktop stores a fingerprint of the selection locally and checks access again each turn. Name a service and tag to switch accounts. You can also tag selected company connections and system tools. Personal tags on company connections apply only to your account on the current device. They leave the published settings unchanged and are excluded from shares and exports.
+
+The first personal connection for each built-in system tool is protected. You can disable it or delete extra copies from the connection menu. In a request such as “Check GitHub PR #1911 with #work”, the client treats `#1911` as a PR number. Use brackets such as `#[1911]` to select a numeric tag explicitly.
+
+Run `node e2e/conversation-creation.cjs` from `client/` for the isolated desktop flow with the built-in catalog and synthetic runtime responses. An optional output directory retains the screenshots.
+
+## Using a connection in an ordinary chat
+
+Ordinary messages no longer request grants for the whole MCP directory or default local accounts. Name a connection explicitly, for example “Use orders-api to check today's orders”, or select a tag. If several accounts match, choose one before querying. Explicit plugin grants remain separate.
+
+After a successful query, refer to an item by its position on the original page. The desktop keeps short-lived references in memory for up to ten minutes, scoped to this conversation, account and connection revision. Opening an item or updating it preserves the original ordering. A restart, a changed connection or an ambiguous result may require a fresh query. Each turn still needs a new grant.
+
+Selecting another connection in the same conversation stops new tool calls and renewal prompts on the previous interactive MCP lease. A write already dispatched may still complete. Check it on the original account. After a restart the desktop can revalidate the previous connection, but you need to query again to use positions.
+
+For “next page” and “previous page”, keep the same filters, ordering and page size. MySQL, PostgreSQL and SQLite must return a single-column primary key and sort by it. For MongoDB, use the default order or put `_id` last in the sort. Gmail, Google Drive, Jira and HubSpot contacts use the service's page tokens. If a list supports opening details but has no paging declaration, repeat the query instead. Positions refer to the new page after navigation. Paging keeps the original ten-minute deadline. Pages are read independently, so repeat the query and check the target if the underlying data changes.
+
+Chat still checks the current account and Hub policy. One personal plugin can read from several local connections. Each must be approved, enabled and listed by its exact name. The desktop checks the Hub directory for duplicate names and blocks access if it cannot verify a unique match for every name. A single plugin cannot combine local and Hub connections. Use interactive chat for local OAuth connections or writes that require confirmation.
+
+For supported updates and deletes, the Runner checks the target again if the current grant allows reads. Only `readback=verified` confirms that the observed state matched the request. If verification was unavailable or the values differ, check the target before making another change. A completed write may already have taken effect.
+
+When updating or deleting by a text key, keep its original case, accents and spaces. The MySQL, PostgreSQL and SQLite confirmation cards show an extra exact comparison. MongoDB uses binary comparison for string `_id` values. Check the original record if a similar key fails to match.
+
+For MySQL, PostgreSQL and SQLite, allow both table descriptions and row reads, and include the complete primary key in the result. For MongoDB, keep the original typed identifier. ClickHouse sorting keys do not support positional edits. For supported Gmail accounts, open the original message before replying. Keep its subject and reply address, then check the thread, sender, recipient and text in the confirmation card. If the original thread cannot be verified, the reply is blocked.
+
+For a service published by your Hub administrator, try “Connect Inventory #east” or select its card in Connectors. Review the environment, account and tools. Sign in through the browser or enter a personal key in the secure card when prompted. Keep secrets out of chat. Team accounts require an explicit choice. If the service cannot verify identity, the desktop asks before continuing. These connections support read-only queries in ordinary chats. Use different tags for different accounts.
+
+If a managed browser session expires during a read and automatic renewal fails, a compatible Hub may prompt you to **Sign in again to continue**. Use the original account. After verification, the desktop saves the renewed access and retries only the interrupted read once. Cancel or a timeout stops that retry. The desktop never replays the whole task or a write.
+
+If the policy changes or the Hub cannot verify the original account during setup, the desktop offers to create a separate connection. The original stays intact. You can edit the suggested tags before enabling the new connection.
+
+After selecting a database, try “Show the first 10 rows of orders” in the same chat. Older chats and changed connections may prompt you to choose a database. For MySQL, PostgreSQL, SQLite and ClickHouse, check the SQL preview before confirming a change. Verify the table, values and any `WHERE` clause. The connector executes the original structured operation with its approved arguments.
+
+For PostgreSQL, MySQL, SQLite and ClickHouse, choose **Restrict reads** to limit the list of readable tables and views. Choosing a table to test does not set this limit.
+
+Try “Find the quote in my work Google Drive” or “Check PostgreSQL #orders”. With a compatible Hub, the desktop can ask you to choose an account, authorize a new connection or retry a failed check in the current conversation. Check the source and tags on the choices. Production connections require an explicit selection. Cancel pauses setup for up to 15 minutes. Continue or end the request in chat. After a restart, recover an interrupted first message from the original draft and confirm it again.
+
+PostgreSQL, MySQL, SQLite and ClickHouse support **Choose a table to test**. The Runner checks read access without fetching business records. A successful check applies to the tested target only. It does not grant writes. For Feishu, follow the error shown by the provider. Use the original account when reconnecting, or create a separate connection for a different account.
+
+A managed read can use only reviewed tools on the selected account. For a supported write on a connection that already permits it, check the proposed target and contents before clicking **Confirm action**. The desktop allows one write per managed turn. Before dispatch, the desktop records the operation for a local connection and the Hub does so for a Hub connection. If the outcome is uncertain, check the destination before starting another request. Supported actions are sending a plain-text Gmail message, creating a GitHub, Jira or Linear issue, creating a Confluence page and making the database changes below.
+
+Database access starts read-only. In **Manage connection → Advanced settings**, enable writes and enter comma-separated targets separately for insert-only, record changes and structural changes. Include the intended name before creating a table. The database account needs the corresponding privileges. Explicit tool lists must include `database_change` for the new operations. Existing insert grants do not expand automatically.
+
+Each database write, including an insert on an older connection, requires confirmation in an interactive chat. Background tasks and plugin grants without a confirmation step retain their permitted reads. To insert a record, select the connection in chat and review the proposed change. Upgrade the Hub and Runner together to enforce this rule at both boundaries.
+
+For example, allow `orders` for both records and structure on a test connection. Ask “Use MySQL #test to create orders with an integer primary key id and a text column title.” Confirm it, then request inserts, queries, updates or deletes in separate turns. Updates and deletes require the full primary key on MySQL, PostgreSQL and SQLite. Reads support equality filters and column selection. Structural actions include creating and dropping tables and adding or dropping columns. ClickHouse changes support MergeTree and ReplicatedMergeTree. The full sorting key is checked but is not unique. Concurrent inserts can cause multiple rows to match. MongoDB supports documents, collections and single-field indexes. Elasticsearch supports documents, indices and adding fields. Redis supports strings under approved key prefixes. Check cascades and backups before deleting data.
+
+The model can see connection names, tags and business query results. Only the selected local connector setup can prefill a masked password from a database paste. The macOS source launcher also restricts execution processes from accessing private paths such as the local service keys. Other operating systems and third-party CLI credential stores depend on their own access controls.
+
+These prompts apply to recognized requests in ordinary desktop chat. Explicit plugins and tasks have separate permission checks. Upgrade the Hub, Runner, desktop and bundled providers together for versioned selection and result references. Set `SODUWORK_CHAT_CONNECTOR_WRITES=0` to limit managed requests to reads. Set `SODUWORK_CHAT_CONNECTOR_READS=0` to disable interactive connector routing. This does not restore automatic directory-wide grants. These switches do not revoke an existing connection.
+
+## Before your first message
+
+While the first message in a new local chat is starting, you can queue one more plain-text message. Type it in the chat and press Enter. Editing it cancels the pending send. If startup fails or you leave the chat before it connects, the second message stays in the draft.
+
+Before your first message, the desktop app checks the selected runtime and chat model. Use the action beside a missing setting, then return to your draft.
 
 The chat model picker retries a timed-out catalog read once and shows a reload action if loading fails or no models are available. A send timeout preserves your input; a later catalog response can update the picker but never sends the message automatically. Reload the list, select an available model, and send again.
 
@@ -43,6 +145,22 @@ Local library imports retain extensions and reserve room for duplicate-name coun
 
 The original extension cannot always be recovered from old metadata, so the client never guesses it or rewrites names automatically. Consult the original file or source before confirming. If the correct name is unknown, export a copy for inspection. Duplicate entries retain independent contents and can be repaired to distinct names. Repairing a name does not convert the file format or allow executables to bypass the system-open restrictions.
 
+## Extending creation in chat
+
+The desktop loads trusted creator modules from `desk.html`. [The registry](core/creator-registry.js) shares the built-in IDs with the main process. [Package creators](components/panels/package-creators.js) and [Connector Quick Setup](components/panels/mcp-studio-creator.js) register menu entries, intent matching and artifact handlers. The chat host owns the composer, the active turn and its cleanup. Registering a renderer handler grants no access to files, credentials or tools.
+
+Call `SoduWorkCreatorRegistry.mount` once per bundled creator. Use `apiVersion: 1`, a known `kind`, its matching `pluginId`, a `title` and a synchronous `matches(text)` returning a boolean. The host reserves the artifact buttons and checkpoint methods. A missing version means v1. Duplicate or incompatible definitions are skipped without replacing the current handler.
+
+Use the optional synchronous `project` hook to replace private input with a public message before plugin resolution. The selected local connector uses `projectPrivate` for credential-bearing database input without attachments. Its one-time callback stays in memory for the current account and submission. For private fields, use `flow.form` and call `flow.compact()` to update one card in place. Never include field values in the transcript.
+
+Keep `inputs`, `provider`, `shortcuts`, `artifact.read`, `plan` and `afterInstall` synchronous. A failed matcher is skipped. A failed plan stops automatic setup for that turn. Return `undefined` for no plan or return an object with `start(flow)` and an optional boolean `preferArtifact`. Use `flow.ask` for local questions, check `flow.current()` after asynchronous work and register cleanup with `flow.onDispose`. Removing the registration invalidates old controls and leaves saved connections and credentials intact. A pending request remains cancellable until it expires. A failed reply never restores an approval button for the same request.
+
+For a connector using an existing protocol, add a reviewed definition under [providers](../skills/mcp-tools/connectors/providers/). Its `setup` maps public fields, credential roles, URI schemes and TLS controls to declared fields. Run `node tools/build-connector-catalog.cjs` from the repository root and commit the generated updates. For a new database engine, also [register a trusted Runner driver](../hub-backend/README.md#runner-database-adapters). Never put executable code or credentials in a template.
+
+Use `setup.schemaVersion` 1 or omit it for v1. An unsupported version stops setup. Older Hub catalogs without a setup declaration can use the bundled mappings for the seven original databases and S3.
+
+In `client/`, run `node e2e/conversation-creation.cjs` to exercise a new database definition, unload during credential entry, legacy drafts and connections, and creator failures. Run `node --test tests/platform-account-upgrade.test.cjs` for account and grant recovery. Both checks use isolated profiles and simulated external services.
+
 ## Source map
 
 | Location | Responsibility |
@@ -53,13 +171,15 @@ The original extension cannot always be recovered from old metadata, so the clie
 | `index.html` | Transparent pet and shortcut overlay |
 | `core/` | State, synchronization, localization, and shared utilities |
 | `components/requirements/` | Requirement pool, requirement drawer, dispatch lifecycle, and shared fields |
-| Other `components/` directories | Conversations, AI team, and business views; runtime selectors also live under `panels/` |
+| Other `components/` directories | Conversations, the shared inbox and business views. Runtime selectors also live under `panels/` |
 | `theme/`, `assets/`, `vendor/` | Themes, assets, and licensed renderer dependencies |
 | `tests/`, `e2e/` | Unit/contract checks and Electron validation; excluded from product packaging |
 | `scripts/`, `build/` | Runtime preparation and native packaging |
 | `runner/`, `dist/`, `.runtime/` | Generated Runner, release packages, and runtime resources |
 
-Conversations and task execution share the same session path: `panels-chat` → `conversationSession` → main-process IPC → `agent-runtime` → Pi or Runner. AI team assignments open the corresponding conversation. Requirement drawers expand task traces; legacy detail links resolve the same requirement rather than creating duplicate records.
+Conversations and task execution both use `panels-chat` → `conversationSession` → main-process IPC → `agent-runtime` → Pi or Runner. The inbox supports claiming and assigning requirements. The requirement drawer shows task progress, and legacy detail links open the same requirement.
+
+The desktop history catalog uses three modules in `main/conversation/`. `history-scope.cjs` handles viewer changes and pagination. `history-catalog-policy.cjs` lists the trusted metadata readers and checks visibility. `history-catalog-index.cjs` merges changes in memory and rechecks account-specific entries when the viewer changes. Rebuilding this index leaves stored conversations intact.
 
 Switching runtimes retains a verified inventory of previously indexed artifacts with the conversation. Historical images, documents and media remain addressable after further switches or reopening, without automatically becoming current-turn deliveries. A completed reply in the active runtime may explicitly deliver a historical result again. Reads revalidate the workspace and file version; changed files require a current validated index instead of relying on an old historical entry. Historical plugin packages and their resources are checked again before showing installation readiness. Legacy switch records without a verified inventory are not reconstructed from arbitrary message links. A preview interrupted by a concurrent switch reauthorizes the same read at most once; account changes, permission failures and file actions are not retried. Loading and failed image cards retain a readable layout at narrow widths. Run `node e2e/chat-media-error-layout.cjs /absolute/evidence/directory` to check loading, failed and retried image cards in Electron with synthetic images.
 
@@ -83,6 +203,8 @@ Selecting the built-in Plugin Developer marks that authorized turn as plugin aut
 
 When the requirement creator and executor are the same person, execution continues in the original conversation. An explicitly selected runtime or model is applied through the normal native selection transaction while retaining the conversation ID and history. Acceptance also reuses the original execution conversation. These rules apply to Pi and every other runtime; only an authoritative missing-archive result permits a new conversation. Temporary read failures, denied access, and unconfirmed runtime switches preserve the original conversation and stop submission.
 
+A requirement card can allocate its temporary directory before the first execution. Completed turns archive their files against that directory's verified binding even when the runtime assigns a different reference. Rework and acceptance retain each file's original delivery turn. For older conversations without file archives, confirmed requirement delivery receipts determine the files shown for each submission; mentioning a retained source file does not add it to a later delivery.
+
 The desktop rail opens the requirement pool directly. The old task board, detail chat box, and separate AI workstation conversation are retired. The [release scope](../docs/release-scope.en.md) describes the shared structure, assignment rules, and compatibility boundaries.
 
 HTML script order defines dependencies. When splitting scripts, verify resource references, shared state, loading order, and actual Electron behavior.
@@ -97,29 +219,33 @@ Unconfirmed drafts support repeated time changes. Explicit time-only messages us
 
 Local draft extraction honors the model's detected output-token parameter and configured output budget, bounded by its context window. When no output budget is configured, it uses the shared 16,384-token fallback instead of a fixed 1,024-token cap. Explicit smaller native request budgets remain effective. Ordinary plugin AI calls retain their separate limits. Truncated output, including a reasoning response with no final text, reports the output limit and does not create a partial draft. Provider failures retain a safe HTTP status with separate guidance for credentials, access, endpoint/model selection, incompatible parameters, throttling and service outages; raw provider responses remain private and calls are not automatically retried. Failed refinements retain this diagnostic and the original draft. Runner readiness only checks execution prerequisites and does not confirm successful model extraction. Draft extraction reads a single final JSON object from the model. The original request, attachments and revisions are supplied as user input. If the model returns only an implementation or an incomplete answer, the form keeps the original text for editing.
 
-Accounts signed into the same Hub from the same OS user profile on one PC can view and continue ordinary native chats. Continuation uses the current account's execution identity. Opening a local requirement conversation that has already run displays the owner's saved recent messages and cards from this computer. Continuing the conversation restores execution.
+Anyone using the same SoduWork data directory under the same OS user profile can browse, search, rename, archive, restore and delete local conversations. This includes existing conversations with requirement or review cards and messages written with private memory. The desktop can preload saved rows while signing in. The sign-in screen hides the entire workspace, including search results, until sign-in completes. Switching Hub accounts preserves device history. Use separate OS profiles for separate local histories.
 
-If ordinary chats disappear after a desktop upgrade, sign in to the original account on the original Hub and reload local history. The desktop can verify an old conversation fingerprint using a previous device registration saved on the PC. Verified chats reopen under their original conversation IDs. Conflicting or unverified records stay on disk. If a history source is temporarily unavailable, **Load more** still pages through verified entries and **Reload** retries discovery.
+If local chats are missing after an upgrade, choose **Reload** to scan the local history. **Load more** still works while a source is temporarily unavailable. You can import an unknown archive as an independent local copy. Sending from that copy starts a new chat and leaves the archive unchanged. Damaged records remain on disk for recovery.
+
+In a regular local chat, a completed reply may appear before the execution history catches up. If the earlier messages match, the desktop checks once more when you open or continue the chat. If the history is still incomplete, select **Reopen chat** to check again. This keeps your draft and attachments without sending them. If the records disagree, keep the original chat and review the last turn before starting a new chat.
 
 If sign-in finishes while the sidebar is open, reloading history reads the workspace for the current account from the first page. For a new Pi chat that reports an expired Hub chat ticket, select **Resume this run** to renew the ticket and continue with the saved messages and tool results. If the model provider rejected the Hub credentials, ask a Hub administrator to check the credentials for that model.
 
-Local requirement conversations appear under their owning account. Switching accounts hides the conversation from recent chats, pins, projects, archives and search. An ordinary branch continued separately in an older release remains accessible under its own ID. Opening, analyzing, reviewing or submitting a business requirement uses the current account’s Hub permissions. Cloud conversations, downloads and imports retain their own access controls. Unknown-owner archives require explicit import as separate read-only copies. Archiving, deletion, remote reads and transfers still require the original account’s authority.
+When you continue another person's local conversation, SoduWork keeps the visible dialogue and starts execution under your current account. It leaves their credentials, private memory bindings, tool approvals and pending submissions behind. A saved work card shows the historical text. Starting an issue or automation in a shared conversation opens a new draft under your account and preserves the original chat. Opening a requirement on the same Hub, submitting it or reviewing it requires permission from the Hub for the current account. Cloud conversations, downloaded Hub copies, remote reads and device transfers keep their account checks.
 
 The desktop saves the filename and original turn from confirmed requirement deliveries so their cards can appear offline. Reopening a requirement chat under its owner account first displays its transcript and saved cards, then checks the Hub in the background for deliveries missed by that desktop. Repeated reads within the same preview reuse a successful check.
 
+In an ordinary chat, successive verified edits of the same document share a delivery card. Open **Files** (Ctrl+Shift+O) to find earlier revisions and other workspace files. An old inline link still opens its own revision. An installation card covers the package and its resources. A separately delivered report remains accessible alongside it. Requirement submissions and acceptance evidence retain their original ownership. To deliver research notes alongside an HTML report, link each requested file in the final reply or declare it in the delivery manifest.
+
 The owner's history uses the same message, tool and result cards as the completed turn. The reader joins local runtime events and requirement receipts at their original positions. It opens verified screenshots from the execution workspace or its archive and reads expanded tool details on demand. A completed requirement keeps its review result and the chat composer.
 
-Ordinary local chats start and resume without reading or updating personal, organization or work memory. To use private memory, select it when starting a chat. An ordinary chat that uses private memory stays with that account while it remains an ordinary chat.
+Ordinary local chats start and resume without reading or updating personal, organization or work memory. To use private memory, select it when starting a chat. The memory binding stays with your account. Anyone using the same desktop data directory can read and continue the local chat, including any text the chat quotes from that memory.
 
 Choose Local or Cloud before sending the first message. Local is the default. A local conversation and its directory stay on its owning PC, even when the model uses a remote provider. Authorized devices on the same account can open and continue cloud conversations through the Hub. Existing archives, downloads and pending legacy records are preserved.
 
 For ordinary local chats, the desktop saves visible user input and assistant text as the conversation progresses. The `conversation_transcript` table in `conversation-replicas/history.sqlite` uses the same conversation ID across model and Agent switches. An upgrade adds this table to the existing database and preserves earlier history. The text stays on the PC and remains available after restart if the native archive disappears.
 
-The desktop also backfills messages and tool receipts from readable native archives. These records provide the execution evidence needed to resume or transfer a chat. The desktop checks ownership and distinguishes a missing archive from a temporary read failure. If only saved text survives, the desktop can display it. Starting a new native execution segment in the same chat requires a verified complete history with settled tools. A sidebar title alone cannot recover text or files that were already removed from every local copy before upgrading.
+The desktop also backfills messages and tool receipts from readable native archives. These records provide the execution evidence needed to resume or transfer a chat. The desktop checks the archive source and distinguishes a missing archive from a temporary read failure. If only saved text survives, the desktop can display it. Starting a new native execution segment in the same chat requires a verified complete history with settled tools. A sidebar title alone cannot recover text or files that were already removed from every local copy before upgrading.
 
-If an ordinary local Pi archive exceeds the 128 MiB full-snapshot limit, its owner can open a read-only, paginated text preview. The first open scans the archive to check ownership and index the visible messages. Long messages can show a shortened preview. For a chat that switched runtimes, the desktop can show a verified copy or the verified part of its history. Choose **New chat** to start an empty draft. A verified project folder can carry over. A chat that used a temporary folder gets a fresh one. The original archive stays available for recovery.
+If an ordinary local Pi archive exceeds the 128 MiB full-snapshot limit, you can page through the text and send a follow-up in a new chat. The first open scans the archive to verify the source and index the visible messages. Long messages can show a shortened preview. For a chat that switched runtimes, the desktop can show a verified copy or the verified part of its history. Choose **New chat** to start an empty draft. A verified project folder can carry over. A chat that used a temporary folder gets a fresh one. The original archive stays available for recovery.
 
-If an oversized Pi or Runner chat belongs to a previous device registration, sign in to the original account on the original Hub. Once the desktop verifies that registration, you can read the available history. **New chat** starts in a fresh folder.
+An old device registration is not required to preview an oversized local Pi or Runner archive. Starting a new chat from another account's preview creates a fresh working directory.
 
 For an oversized local Runner chat, the desktop can show a verified portion of the original event log or a previously verified copy. The preview identifies when only the beginning or end is available. A chat that still fits the full-snapshot limit can display an excerpt of a long message or tool result while retaining its full text for native continuation. Queued or running work must settle before the desktop can start another execution from that history. An unused allocation created by an older release can resume under the same conversation ID when the desktop verifies its dispatch identity and the Runner confirms it never accepted work.
 
@@ -127,11 +253,15 @@ After an upgrade, a recovered Pi chat may have been closed before its first mess
 
 On an Agent switch, the desktop archives the newly completed messages, tools, and usage records in a local segment. The next switch upgrades a legacy archive. For a manual backup, copy the entire `conversation-runtime-segments` directory from user data, including each JSON manifest and its adjoining `.json.parts` directory. The desktop verifies each segment’s SHA-256 when reading the conversation.
 
-Opening a saved ordinary chat displays its messages and tool records before starting a model or Agent. To continue, choose an available Agent and model for the signed-in account and send a message. The new turn keeps the conversation ID and earlier messages. If a tool's final result is unknown, the desktop displays the saved conversation and pauses execution and transfer until it can verify the result. For older Codex Harness chats, the desktop can verify a missing image-read result against the matching call in the local Codex archive. If that archive is later removed, the desktop can still use a previously verified receipt for the same session and unchanged Runner journal. When a result remains unknown, the composer stays visible in read-only mode.
+Opening an ordinary local chat shows recent messages first. The desktop loads tools, attachments and results for the open chat automatically, without starting an Agent. To continue, choose an available Agent and model for the signed-in account and send a message. When recovery is possible, the new turn keeps the conversation ID and earlier messages. After an unexpected exit, the desktop checks that the previous execution has stopped. If only the last batch of Pi tool calls lacks some or all receipts, a verified stopped session can continue in a fresh execution segment. Missing results remain unknown. The desktop never replays those calls automatically.
+
+If the last Pi record is still being written, the desktop retries the read twice. When the original execution cannot resume, the composer indicates that sending will start a separate chat. You can reopen the history to check for newer records before sending. A separate chat can use a limited excerpt of verified dialogue. It does not inherit the old execution permissions or task approvals. The original archive remains intact. Cloud sessions retain their own access controls.
+
+For older Codex Harness chats, the desktop can verify a missing image-read result against the matching call in the local Codex archive. If that archive is later removed, the desktop can still use a previously verified receipt for the same session and unchanged Runner journal.
 
 For older Qwen chats, the desktop can also use the matching local Qwen receipt to confirm that a file write was cancelled before it started. Continuing the conversation preserves that cancellation.
 
-When a previously saved Pi archive is shortened or rewritten, the desktop keeps the last verified local copy for viewing and blocks continuation and transfer. Restoring the original archive, optionally with appended records, enables verification again.
+When a previously saved Pi archive is shortened or rewritten, the desktop preserves the last verified local copy. You can continue in a new chat while transfer and execution from the original archive remain paused. Restoring the original archive, optionally with appended records, enables verification again.
 
 Conversation project synchronization shares only verified cloud members and their project name. Projects containing only local conversations stay on the desktop. Mixed projects retain their local members and folders when cloud membership changes or its remote project is deleted; native IDs, encoded device references, local titles and workspace paths are not uploaded as project members.
 
@@ -139,17 +269,33 @@ When a saved reply contains a screenshot gallery, the desktop matches each relat
 
 The desktop can recover a detached image or gallery declaration with a mistyped media label when every file uniquely matches that reply’s verified inventory. Requests to explain or reproduce code examples retain their literal text. Output-format instructions in a webpage-and-screenshot task still allow media previews when the final reply links that turn’s verified webpage and all referenced images match its inventory. Pi website delivery versions are published after the turn completes, so a page assembled through several writes opens with its completed contents. An older page saved before completion can recover from an existing final backup when the original execution record and archived files verify its provenance. Earlier version IDs remain readable.
 
+For a self-contained HTML file written outside the workspace, the desktop can restore a private preview from a successful local Pi write recorded in a completed turn. The final reply must identify the file unambiguously. Click the filename or result card to preview that version on the right. Recovery never reads the external path.
+
 Screenshots of the result can be previewed in the reply. To receive an image file as a deliverable, request it explicitly. After closing a single-file preview or saving the file to the library, click its original card title or icon to reopen that turn’s version. When a requirement delivery records its conversation and submission IDs, its card stays with the turn that produced it. Opening that card retrieves the original delivery even after a later review attaches a file with the same name.
 
-Work-form conversations show their saved runtime selection in the sidebar before execution, labelled “Selected runtime”. Selection changes and reopening preserve this icon independently of actual execution provenance. Legacy drafts without a saved selection do not infer it from their archive format. Run `node e2e/workspace-runtime-label.cjs /absolute/evidence/directory` to check draft updates, history restoration and narrow sidebar layouts in isolated Electron.
+The title and runtime icons in the conversation header use only the space they need. Long titles truncate and icons overlap only when space runs out. Hover over the icons beside the title for the full list, or over a truncated title for its full text. Sidebar rows keep runtime names in their screen reader labels. Before execution, work-form drafts show their saved choice as “Selected runtime”. Legacy drafts without a saved choice show no icon. Run `node e2e/workspace-runtime-label.cjs /absolute/evidence/directory` to check draft updates, history restoration and narrow layouts in isolated Electron.
 
 Remote notice history and receipt markers use account-scoped IndexedDB transactions and Web Locks when both browser capabilities are available. Local reminders remain in the existing localStorage cache. Migration retires a legacy snapshot only after a successful durable commit, and a failed write preserves that snapshot for retry. Environments without these capabilities keep the existing cache behavior.
 
+Opening the notification center leaves the unread count unchanged. Selecting a received notification, expanding its text, or successfully opening its attachment or web preview marks that message as read. Downloading a file or saving it to the library leaves the count unchanged. **Mark all as read** keeps the history and covers the unread messages already in the inbox, including those below **Load more**. Colleague messages send read receipts. Messages without a confirmed receipt stay unread for retry.
+
 Business alerts use one presentation: a bubble when the desktop pet is enabled and visible, otherwise a bottom-right toast. Ordinary operation feedback uses toasts. Disabling the pet immediately dismisses its bubble; startup no longer shows the requirement-pool greeting. Notification history and unread records remain independent of this presentation choice.
+
+Right-click a desktop companion or static orb to open companion settings or hide the companion. Click the unread count at the top right to open notifications. When a question mark appears at the top left, click it to open the requirement or conversation that needs your attention. If a delivery awaits your review, the detail view scrolls to the review card and waits for your decision. The question mark works even while other tasks are running.
+
+Animated desktop companions work while a chat, collaborative task or automation is running, even when you switch conversations or minimize the workspace. The companion celebrates success briefly, shows an exclamation mark on failure and returns to standby on cancellation. Opening completed history does not replay these reactions. With no open work, the usual inactivity and nap settings apply.
 
 On Windows, Linux and macOS, the pet and shortcut dock stay on the primary display and can be dragged within its work area, clear of the Dock, menu bar and taskbar. On first display, the pet sits at the bottom-right with a 24 px margin from the right and bottom edges; the shortcut dock sits at the right edge, vertically centered. Valid saved positions on the primary display are restored. Legacy positions on another display and out-of-bounds positions fall back inside the primary work area. Display and resolution changes keep both widgets within that area; automatic position corrections preserve unrelated preferences.
 
-A visible speech bubble follows the pet and fits within the primary display's work area. Ordinary workspace focus keeps desktop widgets above the workspace without activating the overlay. The pet body and visible ring controls remain interactive above ordinary workspace windows. Transparent gaps, passive bubbles and drawing padding pass input through to the workspace. Maximized and fullscreen workspaces continue to hide the desktop overlay.
+Enable the desktop companion in General settings to keep it on top, including when SoduWork or another application is full screen. Maximizing SoduWork or entering full screen hides the shortcut dock. Restoring the workspace brings the dock back if enabled.
+
+Under **Desktop companion → Desk Planets**, choose SoduWork, Colorful box, Mint Mailbox or Moonlight Box as your static companion. Glass orb, Ice crystal, Vermilion and Jade are now available only as themes under **Appearance**. If you previously chose one of them as your companion, the SoduWork icon takes its place and your theme stays the same.
+
+Under **Desktop companion → Pixel Squad**, select a character and preview its work, rest or celebration animation. The four pixel characters use the same nearby gaze, click and nap preferences as the 3D companions. With reduced motion enabled, they show a still pose for the current state. To regenerate the original pixel artwork, run `node scripts/companion-pixel/render.cjs` from `client/`.
+
+Pudding Tabby replaces the red panda under **Desktop companion → Pet Agency**. If you had the red panda selected, you’ll see Pudding Tabby automatically and keep your interaction settings.
+
+A visible speech bubble follows the pet within the primary display's work area. The overlay stays above ordinary workspaces without taking focus. The pet body, visible ring controls, and the shortcut dock's grip and navigation buttons remain interactive. Transparent gaps, passive bubbles and drawing padding pass input through to the workspace.
 
 Colleague message delivery/read receipts retain the original attachment list for the sender. Opening an attachment resolves its current authorized metadata for the signed-in sender or recipient. Supported text, bitmap and PDF files sent with a generic binary content type use the existing restricted native preview; text remains literal, and executable formats are not added to the system-open allowlist. Receiving or opening a file does not automatically save it to the library.
 
@@ -163,11 +309,27 @@ The same section has a collapsed dispatch-instructions history. New desktop disp
 
 Select **Open automatic review draft** to prepare the prompt in a review conversation. Check the draft and select **Send** to start the review.
 
+Run `node e2e/acceptance-report-roundtrip.cjs /absolute/evidence/directory /path/to/test/python` from `client/` to verify automatic acceptance against a disposable Hub and Electron. It covers a rejected unknown reference, a report using fixed-delivery attachment IDs, approval, and reopening without the old decision form. The Python environment needs backend test dependencies; model output and the native archive are synthetic.
+
 Conversation analysis and automatic acceptance include the saved requirement, dispatch supplements and review rejection notes. Conflicting business requirements follow the latest recorded time; unrelated requirements remain effective. Unknown or identical timestamps require explicit clarification rather than an invented priority. Generated drafts retain the original timestamps when resent. New reviewer notes are carried separately, and changed history invalidates a prepared review. The fixed delivery version, criterion identifiers and approval permissions remain authoritative. Client and Hub must both be updated to load this history; older services explicitly report missing history. Oversized history is rejected rather than silently truncated.
 
 Runner conversations distinguish queue waiting, execution-environment startup and actual execution. The queue shows its ordinal position and wait time; execution time starts from the native process acknowledgement. A slow startup displays guidance after 90 seconds without declaring the process stopped. Queued work remains cancellable, and missing historical timestamps are displayed as unrecorded. Run `node e2e/runner-queue-status.cjs /absolute/evidence/directory` for real Electron/Chromium controls using production adapters with synthetic Runner replies. This does not call a real model or remote Hub.
 
 Closing a conversation automation form preserves a draft card at its original position in the transcript, with **Continue editing** to restore the saved fields. Reopening the conversation retains that entry and its collapsed state. Closing or reopening a draft does not create a schedule.
+
+## Local chat forks (experimental)
+
+Set `SODUWORK_LOCAL_FORK=1` for the desktop development profile. From a completed ordinary local chat, choose **… → Fork** in the sidebar, or choose **… → Branch to new chat** below an answer to stop at that reply. Each action creates a regular chat in the same sidebar project. It has its own ID and title immediately. You can fork it again before sending. Titles use (2), (3) and so on. Renaming starts a new sequence.
+
+Both entry points retain the source chat's selected local Agent, model, provider and access mode at the time of the click. The answer determines the history cutoff only. Unsent picker changes in the open history preview are scoped to that chat and window. Forking does not probe the selected provider. Full access requires a separate confirmation for the new chat, even in a shared directory. Cancelling stops creation. Sending uses the ordinary Agent availability and authorization checks. Turning off the experiment keeps inherited text visible in existing forks.
+
+The local archive stores the conversation pairs, subject to any exclusions saved by earlier versions. Normal model context limits apply. Original cards, images and available file versions are loaded through authorized history references. A missing source can limit playback or preview. Creation makes no model request, replays no tools and transfers no approvals.
+
+Temporary chats get separate directories. Set `SODUWORK_FORK_SHARED=1` to allow a verified existing project folder. Edits in a shared folder affect both chats. Private delivery directories stay separate. `SODUWORK_FORK_WORKTREE=1` retains the optional detached checkout in the local service, outside the menus. It uses a verified commit and leaves uncommitted changes in place. Cloud forks are unavailable.
+
+`SODUWORK_FORK_MEMORY=1` enables separate branch summaries and local evidence indexing. `SODUWORK_FORK_RECALL=1` enables retrieval using that index. Only new, eligible turns count towards branch learning. Personal memory controls and ordinary summary budgets stay unchanged. Retrieval uses local rules and makes no extra model calls.
+
+For isolated Electron tests, set the local, shared, memory and recall flags above, `SODUWORK_FORK_E2E=1`, `SODUWORK_FORK_WORKER=1` and `SODUWORK_FORK_FILES=1`. Point `SODUWORK_TEST_PYTHON` at Python with the Hub test dependencies. Run `node e2e/sidebar-chat-menu.cjs`. Use either `SODUWORK_FORK_SCRATCH=1` for temporary chats or the worktree flag for the Git case. The tests use a synthetic account, a deterministic provider and an isolated recycle directory.
 
 ## Local conversation history and access
 
@@ -179,12 +341,13 @@ For manual review, the executor confirms the requirement version and chooses the
 
 Each new chat takes a snapshot of its selected access mode. Changing the device default affects future chats. The permission menu shows the applied mode and pending changes. Open **Add and configure** from the composer’s **+** button and choose **View saved chat permissions** to inspect or revoke a grant. When the runtime requests approval, the user can deny the operation, allow it once or grant the displayed scope for this conversation when supported. For Pi shell approvals, **Allow for chat** remembers the displayed command and its arguments in the current workspace. The same chat can repeat it under the same policy. Changing the command or its arguments triggers a new permission check. Scheduled runs use their plan's permissions.
 
-Verified ordinary history remains locally readable across a business sign-out or Hub switch. Local requirement history is visible to its owning account. Independent business records and imported history retain their own access checks. When a working directory moves, the desktop verifies its identity before resuming. In a reopened local conversation, **Open location** checks the saved directory identity before opening the folder. Older sessions without a directory identity use the original path recorded in both the local catalog and the native archive. A missing or unverifiable location produces an explanation. In an ordinary local chat the owner can explicitly select a different directory at a new path. This clears previous grants and resets full access to standard for that workspace. Run `node scripts/benchmark-history-open.cjs 20` from the client directory to measure opening indexed histories of 200, 2,184 and 10,000 messages with cold and warm SQLite workers. Run `node e2e/chat-model-picker-presentation.cjs <output-directory> --benchmark` for 20 cached model menu samples in isolated Electron. The report measures click to the first animation frame with a visible model row and counts repeated catalog reads.
+Opening a chat saved on this device shows up to 40 recent messages and saved work cards first. Scroll up for older messages. Load the original record for tools and attachments, or when only the title is available. Editing a card or sending a follow-up checks the current account’s permissions. Downloaded copies and cloud conversations retain their existing access rules. Continuing a shared chat can reuse its verified working directory. The desktop checks tool permissions for the current execution and does not carry over the previous account's full access approval. Hub records require separate authorization. When a working directory moves, the desktop verifies its identity before resuming. In a reopened local conversation, **Open location** checks the saved directory identity before opening the folder. Older sessions without a directory identity use the original path recorded in both the local catalog and the native archive. A missing or unverifiable location produces an explanation. In an ordinary local chat the owner can explicitly select a different directory at a new path. This clears previous grants and resets full access to standard for that workspace. Run `node scripts/benchmark-history-open.cjs 20` from the client directory to measure opening indexed histories of 200, 2,184 and 10,000 messages with cold and warm SQLite workers. Run `node e2e/chat-model-picker-presentation.cjs <output-directory> --benchmark` for 20 cached model menu samples in isolated Electron. The report measures click to the first animation frame with a visible model row and counts repeated catalog reads.
 
 For local diagnostics, set any of these environment variables to `1` before starting the desktop. Each takes effect independently. Unset it and restart to restore the default.
 
 | Variable | Behavior while disabled |
 | --- | --- |
+| `SODUWORK_DISABLE_HISTORY_CATALOG_INDEX` | Reads the complete local catalog on changes and account switches. Existing SQLite data and native archives remain intact. |
 | `SODUWORK_DISABLE_HISTORY_TAIL_INDEX` | Opens history through the paged reader and pauses turn-index updates. The next indexed read rebuilds an outdated index. |
 | `SODUWORK_DISABLE_MODEL_CATALOG_CACHE` | Rechecks the selected model at each send or picker opening. Simultaneous checks still share one request. |
 | `SODUWORK_DISABLE_INCREMENTAL_SEGMENTS` | Writes the next runtime switch as one complete local snapshot. Existing segmented histories remain readable and checksum-verified. |
@@ -196,6 +359,34 @@ Open **My account → Login devices → Device direct connection and conversatio
 If the workspace exceeds the inventory limits or its contents cannot be safely listed, the preview offers a history-only transfer. The current source and target exchange the conversation, files and signed grant directly. A returning PC verifies the chain of grants against its own earlier receipt and checks its retained history for conflicting edits. Prior devices can be offline. The recipient opens selected files in a separate workspace. Each transfer supports 24 MiB of conversation history and up to 4,000 files totaling 96 MiB. A conversation can have up to 256 successive grants within a 256 KiB ancestor-chain budget.
 
 Signing in or enrolling issues a 30-minute device certificate. Local sign-out or an account switch invalidates direct requests immediately. Offline peers can continue to accept an issued certificate until expiry. Direct operations use the current certificate and require signing in again after expiry. The signed role identifies a registered application device. A paired mobile client can read and continue conversations on the selected desktop. The desktop deduplicates message IDs and routes ordinary follow-ups to the local runtime. Claiming, reading, refreshing or submitting a requirement checks the current account and requirement version with the Hub. This repository supplies the desktop service and protocol for a future mobile client. Run `node --test tests/device-peer-transport.test.cjs` with the isolated backend Python for real loopback TLS checks. The regular `npm test` suite covers large history reads, Runner handoff and transfers with persisted history. The Electron fixture `e2e/device-direct-ui.cjs` accepts an absolute evidence directory and exercises the UI with synthetic callbacks.
+
+## Desktop themes
+
+Both desktop entries load [theme tokens](theme/variables.css) and [shared buttons](theme/buttons.css). Use these for new modules and style updates. Existing `.btn-mini.primary` controls can stay. Keep layout local and avoid overriding global tokens or branching on skin IDs.
+
+```html
+<button type="button" class="sw-btn">Cancel</button>
+<button type="button" class="sw-btn sw-btn-subtle">Import</button>
+<button type="submit" class="sw-btn sw-btn-primary">Save</button>
+```
+
+```css
+.report-page { background:var(--ws-main-bg,var(--bg-1)); color:var(--ink) }
+.report-card { background:var(--bg-0); border:1px solid var(--line) }
+.report-note { color:var(--ink-3) }
+.report-tab[aria-selected="true"] {
+  background:var(--action-subtle,var(--accent-soft));
+  color:var(--accent);
+}
+```
+
+For custom primary controls pair `background:var(--action-primary,var(--accent))` with `color:var(--action-on-primary,#fff)`. Use `background` because Multicolor Box supplies gradients. Use native `disabled` and keep keyboard focus visible.
+
+Keep the default SoduWork title bar plain and static. Sent messages and the original prompts in work cards share a light gray rounded background across skins. Independent windows need an initial palette and subsequent changes through their existing bridge. Clear stale values on switch as in [window chrome](app-window-chrome.html).
+
+Run `npm run check:theme` in `client/` to compare local changes, including new files, with HEAD. Append `-- --staged` for the index or `-- --base origin/main` for a branch comparison. Pull request CI compares the merge result with its first parent. The check flags common new fixed UI colors and global token overrides in renderer CSS and HTML. The palette sources `theme/variables.css` and `theme/box-theme.css` are exempt. For deliberate status, chart or brand colors, put a reason such as `/* theme-allow: overdue status */` immediately before the declaration or a single dedicated rule.
+
+Review generated JavaScript styles, artwork and embedded pages manually. Switch through all seven themes and back to default. Check hover, press, keyboard focus, disabled controls, dialogs and open secondary windows. Confirm readable labels on gradients and unchanged status meanings.
 
 ## Run and verify
 
@@ -247,9 +438,13 @@ Ordinary new chats use a fresh private working directory; the previous chat's
 directory and the recent folder picker location are not inherited. Explicitly
 selected project folders remain shared. Personal memory excludes automatic
 runtime identity and knowledge-cutoff summaries and filters such historical
-claims from injected local context. My Memory shows rendered Markdown by default,
-with source editing available under Edit Markdown. Existing conversations retain
-their history and working directory.
+claims from injected local context. My Memory keeps a short topic and result for
+completed work, along with explicit decisions and constraints. Identical notes
+are shown once. On first access, the desktop shortens an old automatic note only
+when it still matches both the saved checksum and the signed session summary.
+Handwritten notes, corrections and the source summaries remain intact. My Memory
+shows Markdown by default, with source editing available under Edit Markdown.
+Existing conversations retain their history and working directory.
 
 After successfully sending the first message of a new local chat or goal in an
 explicitly selected working or project directory, the desktop remembers the
@@ -273,6 +468,10 @@ npm start
 
 Use Node.js 22.19+. A separately started client retains its own profile and Hub connection settings. See the [developer guide](../docs/development.en.md) for service addresses and profile isolation.
 
+Minimal is the default visual style and motion is enabled by default. After sign-in and onboarding, each local profile shows a one-time Flow preview for the current skin per Hub and account. The preview animates when the platform allows motion. If the user does not choose an action within 10 seconds after the guide appears, the guide fades out and Minimal is restored. Choose Keep Flow to save Flow and enable motion, or choose Minimal in Appearance to turn it off. These preferences persist across skin changes, sign-outs and restarts. The preview uses the restored skin and falls back to SoduWork if that skin is unavailable. Switching workspace pages dismisses the guide and keeps Minimal unless the user explicitly chooses Flow. Reduced-motion preferences and graphics limits keep the effect static. To replay it from source, quit the desktop and stop any existing root launcher session first. Run `sh start.sh --desktop --preview-flow` from the repository root on macOS or Linux, or `.\start.cmd --desktop --preview-flow` in Windows PowerShell. For independent development with Hub running, use `npm start -- --preview-flow` in `client/`. The preview plays once after the first sign-in in each workspace window. Signing out and back in does not replay it. The preview ignores the seen marker and leaves it unchanged. Explicit choices still save.
+
+To replay the three-step onboarding wizard after sign-in, stop the existing launcher and run `sh start.sh --desktop --preview-onboarding` (macOS or Linux) or `.\start.cmd --desktop --preview-onboarding` (Windows PowerShell). Reuse the same `--data-dir` and port. With a separate Hub, run `npm start -- --preview-onboarding` in `client/`. Skipping a replay preserves existing preferences. Finishing saves the changes, including the account nickname and local work folder. A genuine pending first run keeps its normal behavior. Omit the flag for normal startup. Packaged clients ignore both preview flags.
+
 The root source launcher prepares both Hub and Runner dependencies in its private `venv/` and explicitly binds the generated desktop to that Python interpreter. For independent `npm start` development, activate `../hub-backend/.venv` and run `python -m pip install -r ../hub-backend/requirements-runner.txt -r ../hub-backend/requirements-image.txt` from `client/`. Pillow validates generated images before the desktop publishes them. Both paths execute the current backend source; do not substitute a Runner copied from an old release.
 
 Run `npm test` for unit/contract tests and `npm run check:layout` for source boundaries. Inspect the requirements of each `e2e/` script before using it. Fixture success does not establish real-model or production acceptance.
@@ -291,7 +490,7 @@ To verify summary export against a disposable authenticated Hub, run `node e2e/a
 
 For a residential concept plan, you can leave design preferences to the assistant. The desktop keeps earlier choices and requests a first draft with labeled assumptions. If the model exhausts its output on reasoning, the chat can offer an editable SoduWork example. Downloading the example runs locally and uses no model tokens.
 
-For models without an explicit maximum output budget, the desktop, Hub and Runner use 16384 tokens, further bounded by the configured context window. This fallback is not a detected provider limit. Set **Maximum output tokens** in **My Models**, or **Model Catalog** for organization models, to match the deployed service. Reasoning models may need a larger explicit budget to reach tool calls or a final answer. Keep the real context window separate from the output limit; do not shrink it to work around an output-budget rejection. Capability and connection tests use small requests and do not determine the maximum output limit. Provider rejections of the configured output limit identify the setting to adjust and do not trigger automatic retries. A Pi response that ends at the output limit with thinking but no answer or tool call can continue in the same submission. Recovery retains the user's choices and tool results, omits the exhausted reasoning from the request, and asks for one concrete step or a concise answer. The recovery request and its tool follow-ups keep the configured output limit. Where supported, recovery disables thinking or selects a lower effort. If an OpenAI-compatible model returns only reasoning when the session is set to off and the gateway has no explicit off value, recovery can request a low effort. Subsequent user turns keep the original session setting. A second reasoning recovery requires a successful new tool result within the existing two-continuation budget. Repeated exhaustion without progress leaves the turn incomplete and queued work paused. Cancellation and permission controls remain effective. This does not increase a provider limit or replace context compaction.
+For models without an explicit maximum output budget, the desktop, Hub and Runner use 16384 tokens, further bounded by the configured context window. This fallback is not a detected provider limit. Set **Maximum output tokens** in **My Models**, or **Model Catalog** for organization models, to match the deployed service. Reasoning models may need a larger explicit budget to reach tool calls or a final answer. Keep the real context window separate from the output limit; do not shrink it to work around an output-budget rejection. Capability and connection tests use small requests and do not determine the maximum output limit. Provider rejections of the configured output limit identify the setting to adjust and do not trigger automatic retries. A Pi response that ends at the output limit with thinking but no answer or tool call can continue in the same submission. Recovery retains the user's choices and tool results, omits the exhausted reasoning from the request, and asks for one concrete step or a concise answer. The recovery request and its tool follow-ups keep the configured output limit. Where supported, recovery disables thinking or selects a lower effort. If an OpenAI-compatible model returns only reasoning when the session is set to off and the gateway has no explicit off value, recovery can request a low effort. Subsequent user turns keep the original session setting. Pi allows up to two automatic continuations. A second reasoning recovery normally requires a new successful tool result. For a new file or a 3D scene, even without a specified file format, Pi can use the remaining attempt after two thinking-only cutoffs if writing is allowed and no tool was attempted. It focuses on one small file operation, then restores the original tools. If the budget runs out without progress, the turn stays incomplete and queued work stays paused. Cancellation and permission controls remain effective. This does not increase a provider limit or replace context compaction.
 
 Model aliases do not identify their underlying reasoning protocol. For a service confirmed to provide GLM 5.3 or GLM 5.3 Flash, select **GLM 5.3 (always thinking)** under the model editor's advanced thinking strategy settings. The preset keeps the model ID, display name and output budget, and declares always-on Z.ai thinking with the valid low/high/max levels. An unset or disabled initial level resolves to low; explicit supported levels remain available. Recognized wire model names receive the same capability defaults; display labels never determine the protocol. An unknown alias in automatic mode is shown as service-controlled and unconfirmed. Explicitly disabling thinking for a recognized always-thinking model is rejected before execution. See the [provider's thinking documentation](https://docs.bigmodel.cn/cn/guide/capabilities/thinking) for supported settings. Changing the thinking policy does not complete a task or prove its acceptance criteria.
 
@@ -306,6 +505,10 @@ Windows packaging freezes source payloads through `scripts/payload-sources.cjs` 
 The interactive Windows installer offers English, Simplified Chinese, Japanese and Korean. It defaults to the Windows UI language, with English as the fallback, and lets the user choose before installation. Silent updates do not show the selector. Installer language does not overwrite the desktop's saved interface language. macOS and Linux retain their platform installation interfaces.
 
 Windows uninstall retains local application data by default. The interactive wizard can optionally remove the current Windows account's `%APPDATA%\SoduWork` directory after a second confirmation. It displays the exact directory before deletion and refuses linked directories. External workspaces, other Windows accounts, Hub service data, and custom `SODUWORK_USER_DATA` locations are outside this cleanup. Silent uninstall and upgrades retain data; the legacy `--delete-app-data` switch is rejected so it cannot bypass confirmation.
+
+The Windows uninstaller carries its own cleanup runtime. Its original folder must match the registered folder and uninstall command for the selected account or machine. An uninstaller left in an old folder cannot remove a newer installation elsewhere. If an upgrade stopped before registering the new version, the uninstaller can check the previous registration in that same folder.
+
+If verification fails, keep the installation markers intact. Run Setup for the same edition, account, installation scope and folder, then retry from Windows Settings. Setup can repair oversized identity files when the original ID and origin are readable and the registration matches. If Setup reports SW-ID, preserve the files and contact support with that code.
 
 After a desktop reinstall, Hub checks each signed-in account before that desktop accepts scheduled work. Hub pauses previously enabled local plans targeting the reinstalled computer and withdraws their unclaimed automatic runs. Plans created or enabled after the desktop detected the reinstall keep their new authorization. Existing chats, cloud schedules and plans for other computers remain available. To resume a personal plan, open Automations on the device that originally created it. For an affected one-time appointment whose time has passed, choose a future time there.
 
@@ -337,7 +540,16 @@ Exit the desktop app, then set a fresh local directory in PowerShell.
 $env:SODUWORK_CONVERSATION_TIMINGS_DIR = Join-Path $env:TEMP ('soduwork-chat-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 ```
 
-Launch the desktop app from that shell. Send new ordinary chats on Pi and on the Runner you are measuring. Keep the selected model, network, and attachment sizes consistent. `click_to_durable` measures the first send until the local draft and its inputs are durably written. `dispatch_to_first_output` starts when the native turn leaves its queue after preflight and stops on its first nonempty assistant text or thinking output. Runs without model output contribute no output sample. Logs contain timings, the runtime family, and a per-process hashed attempt ID. Each process writes up to 5 MiB.
+Launch the desktop app from that shell. Send new ordinary chats on Pi and on the Runner you are measuring. Keep the selected model, network, and attachment sizes consistent.
+
+| Metric | Interval |
+| --- | --- |
+| `click_to_durable` | First send until the local draft and attachments are saved |
+| `click_to_dispatch` | Send until dispatch after preflight, including any session setup and queue wait |
+| `submission_to_dispatch` | Submission to the runtime until dispatch, including queue wait and authorization |
+| `dispatch_to_first_output` | Dispatch until the first nonempty assistant text or thinking fragment, if any |
+
+The first three intervals overlap. Add only `click_to_dispatch` and `dispatch_to_first_output` for the same attempt to estimate time to first output. Logs contain timings, the runtime family, and a per-process hashed attempt ID. Each process writes up to 5 MiB.
 
 ```powershell
 Get-ChildItem $env:SODUWORK_CONVERSATION_TIMINGS_DIR -Filter 'conversation-timing-*.jsonl' |

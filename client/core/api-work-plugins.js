@@ -3,6 +3,14 @@
   'use strict';
 
   function create(dependencies) {
+    function localInstaller(method) {
+      const bridge = global.soduWorkAPI?.personalPlugins;
+      if (typeof bridge?.[method] !== 'function') {
+        const detail = '请使用最新版 SoduWork 桌面端在本机检查和安装插件。';
+        throw Object.assign(new Error(detail), { detail });
+      }
+      return bridge;
+    }
     function presentPlugin(item) {
       if (!global.SoduWorkPluginLocales) return item;
       const locale = global.SoduWorkI18n?.getLocale?.() || global.navigator?.language || 'en';
@@ -21,16 +29,6 @@
        * Clients may start approved project plugins only for their own tasks. Plugin import,
        * trust, and project binding remain administrative operations.
        */
-      async workCatalog() {
-        var r = await jfetch('/work-catalog');
-        mark(true); return r || { professions: [], scenarios: [], recommendation: {} };
-      },
-      async recommendWorkScenario(body) {
-        var r = await jfetch('/work-catalog/recommend', {
-          method: 'POST', body: JSON.stringify(body || {})
-        });
-        mark(true); return r || {};
-      },
       async taskPlugins(taskId) {
         var r = await jfetch('/tasks/' + encodeURIComponent(taskId) + '/plugins');
         mark(true); return r || { items: [] };
@@ -177,14 +175,9 @@
         [...(local.items || []), ...(remote.items || [])].forEach(function (item) { byId[item.pluginId] = item; });
         return { ok: true, items: ids.map(function (id) { return byId[id]; }).filter(Boolean) };
       },
-      async preflightPlugin(file) {
-        var r = await uploadFile('/plugins/preflight', file);
-        mark(true); return r;
-      },
       async preflightPluginArchive(file) {
-        var bridge = global.soduWorkAPI && global.soduWorkAPI.personalPlugins;
-        if (!bridge || typeof bridge.preflightArchive !== 'function' ||
-            !file || typeof file.arrayBuffer !== 'function') {
+        const bridge = localInstaller('preflightArchive');
+        if (typeof file?.arrayBuffer !== 'function') {
           throw new Error('本地插件包预检服务不可用');
         }
         if (Number(file.size) > 10 * 1024 * 1024) {
@@ -204,14 +197,12 @@
         mark(true); return r;
       },
       async preflightPluginDraft(body) {
-        var bridge = global.soduWorkAPI && global.soduWorkAPI.personalPlugins;
-        if (!bridge || typeof bridge.preflight !== 'function') throw new Error('个人插件服务不可用');
+        const bridge = localInstaller('preflight');
         return bridge.preflight(body || {});
       },
       async createPluginDraft(body) {
-        var bridge = global.soduWorkAPI && global.soduWorkAPI.personalPlugins;
-        if (!bridge || typeof bridge.create !== 'function') throw new Error('个人插件服务不可用');
-        var result = await bridge.create(body || {});
+        const bridge = localInstaller('create');
+        const result = await bridge.create(body || {});
         pluginsChanged(result && result.plugin && result.plugin.pluginId);
         return result;
       },

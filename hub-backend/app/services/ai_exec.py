@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import automation_models as am
+from ..agent_catalog import LOCAL_DIALOGUE_ONLY
 from . import ai_local as _ai_local
 from . import agent_naming, context_window, execution_capabilities
 from . import execution_host_policy
@@ -31,7 +32,7 @@ _DEFAULT = "local"
 # Plugin simulation, release evaluation, and workflow execution must share this capability catalog.
 def _declared_local_agent_kinds() -> tuple[str, ...]:
     from .local_base import _PROFILES
-    return tuple("local:" + key for key in _PROFILES)
+    return tuple("local:" + key for key in _PROFILES if key not in LOCAL_DIALOGUE_ONLY)
 
 
 LOCAL_AGENT_KINDS = _declared_local_agent_kinds()
@@ -201,6 +202,8 @@ def agent_kinds() -> list[dict]:
     try:
         from .local_base import _PROFILES
         for key, prof in list(_PROFILES.items()):
+            if key in LOCAL_DIALOGUE_ONLY:
+                continue
             out.append({"key": "local:" + key, "name": "本机 " + prof["name"],
                         "modelPick": bool(prof.get("needs_llm")),
                         "note": ("走共享模型服务，模型可以在这儿指定"
@@ -253,6 +256,8 @@ def resolve_kind(ctx: dict, kind: str, client_id: str = "",
         return None
     if kind.startswith(LOCAL_PREFIX):
         cli = kind[len(LOCAL_PREFIX):]
+        if cli in LOCAL_DIALOGUE_ONLY:
+            return None
         if (ctx or {}).get("_clientRunnerOnly"):
             try:
                 from . import ai_remote, runner_hub
@@ -768,19 +773,6 @@ def console_list_sync(ctx: dict, task_ids: list[str] | None = None) -> dict:
     except Exception as e:  # noqa: BLE001
         log.warning("取本机会话一览失败: %s", type(e).__name__)
         return {"ok": True, "runs": []}
-
-
-def local_workdir(ref: str) -> str:
-    """Return the local execution directory from memory without network access or directory scans.
-    Return empty when no local directory exists.
-    """
-    if not ref:
-        return ""
-    try:
-        run = getattr(_ai_local, "_RUNS", {}).get(ref)
-        return (run or {}).get("ws") or ""
-    except Exception:  # noqa: BLE001
-        return ""
 
 
 def raw_tail_sync(ctx: dict, ref: str, limit: int = 60000) -> dict:

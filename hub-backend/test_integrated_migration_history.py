@@ -29,10 +29,67 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0102_merge_main_release_114"
+CURRENT_HEAD = "0104_plugin_cover_image"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
+    def test_plugin_cover_preserves_existing_recommendations_without_fetching(self):
+        with tempfile.TemporaryDirectory(prefix="soduwork-cover-") as temporary:
+            database = Path(temporary) / "test.db"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.executescript("""
+                    CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
+                    INSERT INTO alembic_version VALUES ('0103_client_inventory');
+                    CREATE TABLE automation_plugin_catalog_policy (
+                        plugin_id TEXT PRIMARY KEY, featured BOOLEAN, cover_url TEXT);
+                    INSERT INTO automation_plugin_catalog_policy VALUES ('p', 1, 'https://example.org/a.jpg');
+                """)
+            previous = ("p", 1, "https://example.org/a.jpg")
+            with patch.dict(os.environ, {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix(),
+                                         "SODUWORK_DATA_ROOT": str(Path(temporary) / "data")}):
+                get_settings.cache_clear()
+                try:
+                    config = _config()
+                    command.upgrade(config, "0104_plugin_cover_image")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_plugin_catalog_policy").fetchone(), (*previous, None))
+                    command.downgrade(config, "0103_client_inventory")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT * FROM automation_plugin_catalog_policy").fetchone(), previous)
+                finally:
+                    get_settings.cache_clear()
+
+    def test_inventory_upgrade_and_downgrade_preserve_old_devices_and_tasks(self):
+        with tempfile.TemporaryDirectory(prefix="soduwork-inventory-") as temporary:
+            database = Path(temporary) / "test.db"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.executescript("""
+                    CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
+                    INSERT INTO alembic_version VALUES ('0102_merge_main_release_114');
+                    CREATE TABLE client (id TEXT PRIMARY KEY, user_ref TEXT, app_version TEXT);
+                    INSERT INTO client VALUES ('old', NULL, '1.13.20'), ('current', 'member', '1.14.3');
+                    CREATE TABLE task (id TEXT PRIMARY KEY, owner_client_id TEXT);
+                    INSERT INTO task VALUES ('retained', 'old');
+                """)
+            with patch.dict(os.environ, {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix(),
+                                         "SODUWORK_DATA_ROOT": str(Path(temporary) / "data")}):
+                get_settings.cache_clear()
+                try:
+                    config = _config()
+                    command.upgrade(config, "0103_client_inventory")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT inventory_key FROM client").fetchall(), [(None,), (None,)])
+                    command.downgrade(config, "0102_merge_main_release_114")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute("SELECT * FROM client ORDER BY id").fetchall(),
+                                         [("current", "member", "1.14.3"), ("old", None, "1.13.20")])
+                        self.assertEqual(connection.execute("SELECT * FROM task").fetchall(), [("retained", "old")])
+                finally:
+                    get_settings.cache_clear()
+
     def test_main_mcp_receipt_upgrade_downgrade_preserves_existing_workflow(self):
         with tempfile.TemporaryDirectory(prefix="soduwork-mcp-schema-") as temporary:
             database = Path(temporary) / "test.db"
@@ -381,7 +438,9 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
-            CURRENT_HEAD: ("0101_attachment_write_order", "0101_mcp_task_create_receipts"),
+            CURRENT_HEAD: "0103_client_inventory",
+            "0103_client_inventory": "0102_merge_main_release_114",
+            "0102_merge_main_release_114": ("0101_attachment_write_order", "0101_mcp_task_create_receipts"),
             '0101_attachment_write_order': "0100_library_purge_attempts",
             "0100_library_purge_attempts": "0099_main_mcp_task_receipts",
             "0099_main_mcp_task_receipts": "0098_main_workflow_poll_fairness",

@@ -90,7 +90,7 @@ test('Linux X11 keeps the chat confirmation next to its trigger without waiting 
   const result = f.confirm(f.parent, { source: f.parent.webContents, anchor: { left: 450, top: 500, width: 80, height: 32 } });
   const dialog = f.windows[1];
   assert.equal(dialog.shown, true);
-  assert.equal(dialog.options.x, 498);
+  assert.equal(dialog.options.x, 466);
   assert.equal(dialog.options.y, 644);
   const data = f.data(dialog);
   f.answer(dialog, { requestId: data.requestId, decision: 'cancel' });
@@ -110,7 +110,7 @@ test('Windows and macOS keep the native confirmation and its original placement 
       assert.equal(dialog.options.frame, false);
       assert.equal(dialog.options.transparent, true);
       assert.equal(dialog.shown, false);
-      assert.deepEqual([dialog.options.x, dialog.options.y], scope === 'default' ? [508, 270] : [898, 644]);
+      assert.deepEqual([dialog.options.x, dialog.options.y], scope === 'default' ? [476, 270] : [866, 644]);
       dialog.emit('ready-to-show');
       assert.equal(dialog.shown, true);
       assert.equal(f.data(dialog).bounds, undefined);
@@ -120,6 +120,25 @@ test('Windows and macOS keep the native confirmation and its original placement 
   }
 });
 
+test('chat consent keeps the visible permission menu corner through zoom and disclosure', () => {
+  const { create } = require('../main/access-control/consent-position.cjs');
+  const f = fixture();
+  const source = f.parent.webContents;
+  source.getZoomFactor = () => 1.25;
+  const screen = { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) };
+  const anchor = { left: 200, top: 400, height: 28, width: 84, menuEdge: 392 };
+  const above = create(f.parent, { source, anchor }, screen);
+  for (const height of [260, 360, 430]) {
+    const card = above(height);
+    assert.equal(card.x, 200 + 200 * 1.25);
+    assert.equal(card.y + card.height, 100 + 392 * 1.25);
+  }
+  const below = create(f.parent, { source, anchor: { ...anchor, top: 50, menuEdge: 88 } }, screen);
+  assert.equal(below(330).y, 100 + 88 * 1.25);
+  const edge = create(f.parent, { source, anchor: { ...anchor, left: 695 } }, screen);
+  assert.ok(edge(330).x + edge(330).width <= 1200);
+});
+
 test('Wayland anchors the isolated confirmation inside the owner and cancels when the view loses focus', async () => {
   const f = fixture({ platform: 'linux', withViews: true });
   f.parent.getBounds = () => { throw Error('Desktop coordinates unavailable'); };
@@ -127,7 +146,7 @@ test('Wayland anchors the isolated confirmation inside the owner and cancels whe
   const request = f.confirm(f.parent, opts);
   const view = f.parent.contentView.children.at(-1);
   assert.deepEqual(view.bounds, { x: 0, y: 0, width: 1000, height: 700 });
-  assert.deepEqual(f.data(view).bounds, { x: 616, y: 128, width: 384, height: 360 });
+  assert.deepEqual(f.data(view).bounds, { x: 552, y: 128, width: 448, height: 360 });
   assert.equal(f.size(view, 280).bounds.y, 208);
   assert.equal(view.options.webPreferences.sandbox, true);
   view.webContents.emit('blur');
@@ -264,4 +283,18 @@ test('confirmation content is localized through the native source dictionary', t
   locale.setLocale('zh-CN'); const chinese = content(); assert.equal(chinese.title, '允许完全访问？'); assert.equal(chinese.lang, 'zh-CN');
   locale.setLocale('en-US'); const english = content(); assert.equal(english.lang, 'en-US'); assert.equal(english.cancel, 'Cancel');
   for (const [key, value] of Object.entries(english)) assert.ok(!/[\u3400-\u9fff]/.test(value), 'English translation missing: ' + key);
+  for (const mode of ['execute', 'review']) {
+    const bot = content('requirement-bot', { mode, adapterId: 'pi', pluginId: 'local:notes' });
+    assert.notEqual(bot.title, english.title);
+    assert.notEqual(bot.adjustment, english.adjustment);
+    assert.equal(bot.scopeValue, 'pi · local:notes');
+    for (const [key, value] of Object.entries(bot)) assert.ok(!/[\u3400-\u9fff]/.test(value), 'English translation missing: ' + key);
+  }
+});
+
+test('confirmation content preserves the scope that controls session pre-acknowledgement', () => {
+  assert.equal(content('session').scopeId, 'session');
+  assert.equal(content('fork').scopeId, 'fork');
+  assert.equal(content('default').scopeId, 'default');
+  assert.equal(content('requirement-bot', { mode: 'execute' }).scopeId, 'requirement-bot');
 });

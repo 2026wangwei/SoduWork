@@ -8,9 +8,7 @@ const runtimeSession = require('../agent-runtime/pi-session-bridge');
 const pluginDraft = require('./plugin-draft');
 const pluginGrant = require('./plugin-grant');
 const attachments = require('./attachments');
-const attachmentContract = require('./attachment-contract');
 const taskInput = require('./task-input');
-const modelConfig = require('./model-config');
 const capabilities = require('../conversation/capabilities');
 const skillRoots = require('../conversation/skill-roots');
 const skillTurn = require('./skill-turn');
@@ -36,6 +34,8 @@ const OPEN_TIMEOUT_MS = 45000;
 const _streamTransport = eventPublication.createStreamScheduler((context, touched, snapshot) =>
   _publish(context.BrowserWindow, context.handle, touched, snapshot));
 const _releaseTimers = new Map();
+const _releasedPreviewRefs = new WeakMap();
+const RECENT_HISTORY_PREVIEWS = 2;
 const _wired = new WeakMap();
 const RELEASE_GRACE_MS = 5 * 60 * 1000;
 const { entryContextPrompts: _entryContextPrompts, awaitOpen: _awaitBounded,
@@ -48,6 +48,7 @@ let _accountSync = null;
 let _sharedHistory = null;
 let _deliverySync = null;
 let _sessionOwners = null;
+let _companionActivity = null;
 const { _conf, _saveConf, workDir, _defaultCwd, _newSessionCwd } = createConfiguration(() => _app);
 /*
  * Rescan local skill directories on capability probes so newly installed skills do not
@@ -62,7 +63,7 @@ function _skillDirs(app) {
  * is unavailable instead of enabling bundled capabilities implicitly.
  */
 function _contextSnapshot(handle, snapshot) {
-  const { usageReceipts, ...display } = snapshot || {};
+  const { usageReceipts, ...display } = require('../conversation/connector-checkpoint.cjs').project(handle, snapshot || {});
   const canBranch = !handle.localReplica && typeof _accountSync !== 'undefined' &&
     _accountSync?.canBranch?.(handle.sessionId, () => require('../conversation/requirement-context').cachedIdentity(_app));
   const skillFailure = require('./skill-failure-context.cjs').summary(handle, display);
@@ -106,6 +107,7 @@ function _send(win, handle, touched, snapshot, includeSnapshot, presenceSnapshot
       collaboration: Boolean((handle.taskIds || []).length || handle.taskRef),
       ...(Array.isArray(touched?.batch) ? { events: touched.batch.map(event => eventPublication.fields(event, includeSnapshot, snapshot)) } : {}),
     });
+    if (typeof _companionActivity !== 'undefined') _companionActivity?.observe(win, handle, presenceRow, snapshot);
   }
   catch (e) { /* Drop the frame if its destination window is closing. */ }
 }
@@ -138,29 +140,57 @@ function _isActive(handle) {
 }
 
 function _clearRelease(ref) {
-  const timer = _releaseTimers.get(ref);
-  if (timer) clearTimeout(timer);
+  const pending = _releaseTimers.get(ref);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  pending.previews?.delete(ref);
   _releaseTimers.delete(ref);
 }
 
-function _scheduleRelease(handle) {
+function _scheduleRelease(handle, owner) {
   if (!handle || !handle.detached || _isActive(handle) || _releaseTimers.has(handle.ref)) return;
   const timer = setTimeout(() => {
-    _releaseTimers.delete(handle.ref);
+    _clearRelease(handle.ref);
     if (handle.detached && !_isActive(handle) && runtimeSession.get(handle.ref) === handle) {
       artifactRuntime.closeRef(handle.ref);
       handle.close();
     }
   }, RELEASE_GRACE_MS);
   if (timer && typeof timer.unref === 'function') timer.unref();
-  _releaseTimers.set(handle.ref, timer);
+  const pending = { timer };
+  _releaseTimers.set(handle.ref, pending);
+  // A sidebar preview has a fresh ref on every open, even for the same chat.
+  // Keep a short handoff window without pinning every page and its watchers
+  // for the full reconnect grace period used by executable sessions.
+  if (!owner || !_canTrimPreview(handle)) return;
+  let previews = _releasedPreviewRefs.get(owner);
+  if (!previews) _releasedPreviewRefs.set(owner, previews = new Set());
+  pending.previews = previews;
+  previews.add(handle.ref);
+  while (previews.size > RECENT_HISTORY_PREVIEWS) {
+    const ref = previews.values().next().value;
+    previews.delete(ref);
+    const old = runtimeSession.get(ref);
+    // A tab may have started an HTML or media server after navigation.
+    if (!_canTrimPreview(old) || _isActive(old)) continue;
+    _discardRenderer(old);
+    void old.close();
+  }
+}
+
+function _canTrimPreview(handle) {
+  return handle?.historyPreview === true && handle.localReplica === true && handle.readOnly === true &&
+    handle.detached && !handle.attachedWindow && !artifactRuntime.hasPreview(handle.ref);
 }
 
 function _wire(BrowserWindow, handle) {
   if (!handle || _wired.has(handle)) return;
-  _sharedHistory?.observe(handle, require('../conversation/requirement-context').cachedIdentity(_app));
+  _sharedHistory?.observe(handle, require('../conversation/requirement-context').cachedIdentity(_app), () => {
+    if (_wired.has(handle) && !handle.detached)
+      _push(BrowserWindow, handle, { kind: 'delivery-sync' }, handle.snapshot());
+  });
   const timing = require('../conversation/send-timing.cjs');
-  if (timing.enabled) handle.measureDispatch = attempt => timing.observeDispatch(handle, attempt);
+  if (timing.enabled) handle.measureDispatch = (attempt, requestedAt) => timing.observeDispatch(handle, attempt, requestedAt);
   const dispose = handle.on((touched, snapshot) => {
     _push(BrowserWindow, handle, touched, snapshot);
     if (handle.detached) _scheduleRelease(handle);
@@ -188,7 +218,6 @@ function _bindUsage(handle, identity, adapterId, automationContext) {
   if (!handle || !identity) return;
   require('./skill-failure-context.cjs').bind(_app, handle, identity);
   _deliverySync?.bind(handle, identity);
-  _accountSync?.bind(handle, identity);
   handle.usageIdentity = {
     hub: String(identity.hub || ''),
     clientId: String(identity.clientId || ''),
@@ -209,11 +238,12 @@ function _unwatchOwner(handle, nextWindow) {
 function _detach(handle) {
   if (!handle) return;
   _publicationQueue.flush(handle.ref);
+  const owner = handle.attachedWindow;
   _unwatchOwner(handle);
   _uiWindow.reset(handle);
   handle.detached = true;
   handle.attachedWindow = null;
-  _scheduleRelease(handle);
+  _scheduleRelease(handle, owner);
 }
 
 function _attach(handle, win) {
@@ -232,6 +262,11 @@ function _attach(handle, win) {
 
 function _openReply(handle, extra) {
   const reply = require('./open-reply').openReply(_app, handle, extra);
+  if (extra?.sharedOnDevice || require('../conversation/device-local-continuation.cjs').tokenOf(handle)) {
+    reply.sharedOnDevice = true;
+    reply.snapshot = { ...(handle.localReplica ? reply.snapshot : _contextSnapshot(handle, reply.snapshot)), sharedOnDevice: true };
+    return reply;
+  }
   if (handle.localReplica === true) {
     const details = handle.requirementPreview;
     return details ? { ...reply, ...details, workspaceName: path.basename(details.cwd),
@@ -264,7 +299,7 @@ function _push(BrowserWindow, handle, touched, snapshot) {
   }
   _streamTransport.push(ref, touched, snapshot, { BrowserWindow, handle });
 }
-function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capabilityGrantsOf,
+function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capabilityGrantsOf, getOverlayWindow,
   onQuotaExceeded, authorizeAI, confirmFullAccess = require('../access-control/full-access-consent').confirm }) {
   /* Check runtime availability before presenting a usable composer. */
   _app = app;
@@ -308,11 +343,17 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     isCurrent: handle => session.get(handle.ref) === handle && !_cloudHandoff.guard(handle) &&
       !session.isArchived(app, handle.sessionId),
   });
+  // Use the owner-filtered session registry, including for the first frame.
+  _companionActivity = getOverlayWindow
+    ? require('./companion-activity.cjs').install({ ipcMain, session, getOverlayWindow }) : null;
   _deliverySync = require('../conversation/local-delivery-sync').create({
     notify: handle => _push(BrowserWindow, handle, { kind: 'delivery-sync' }, handle.snapshot()) });
   _cloudHandoff = require('../conversation/cloud-handoff-ipc').install({ app, ipcMain, session,
     identityOf: sendIdentityOf || identityOf,
-    assertOwner: (identity, handle) => memories.assertOwner(identity, handle.sessionId),
+    assertOwner: (identity, handle) => {
+      if (localForks.marked(handle.sessionId)) throw Error('聊天分支仅可在本机继续。');
+      memories.assertOwner(identity, handle.sessionId);
+    },
     notify: (handle, touched) => _push(BrowserWindow, handle, touched, handle.snapshot()) });
   _cloudHandoff.onSynchronized(presence => {
     for (const win of BrowserWindow.getAllWindows()) {
@@ -320,6 +361,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         kind: 'settled', sessionId: presence.id, ref: '', presence, cloudSynchronized: true,
       }); } catch (_) { /* A closing renderer does not own cloud execution. */ }
     }
+    _companionActivity?.cloud(presence);
   });
   if (app.isReady?.()) _cloudHandoff.synchronization.start();
   else app.on('ready', () => _cloudHandoff.synchronization.start());
@@ -327,9 +369,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     replayTaskCopy: _cloudHandoff.replayTaskCopy });
   session.setReplicaHistory?.(_sharedHistory);
   // Native conversations stay on this device, including their directory metadata.
-  // Do not open the legacy outbox: startup replay would publish old PC history.
   _accountSync = require('../conversation/account-sync').create({
-    app, enabled: false, legacyOnly: true, identityOf: sendIdentityOf || identityOf,
+    app, legacyOnly: true, identityOf: sendIdentityOf || identityOf,
   });
   const localRequirementParse = require('../local-requirement-parser.cjs').createLocalRequirementParser({
     app, identityOf: sendIdentityOf || identityOf,
@@ -341,19 +382,15 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       return { ok: false, code: 'APP_AI_UNAVAILABLE', reason: '本地需求解析只允许工作台调用' };
     return localRequirementParse(raw);
   });
-  // Conversation branching is an account mutation like lifecycle changes; the
-  // branch request resolves the source conversation through account sync and
-  // posts to the Hub on the caller's behalf.
+  // Branching explicitly references a saved Hub copy. Never upload a local
+  // transcript to make it eligible for a branch.
   ipcMain.handle('pi-session-conversation-branch', async (event, sessionId, input) => {
     const frame = event?.senderFrame, sender = event?.sender;
     const url = frame?.url || sender?.getURL?.() || '';
     if ((frame && frame !== sender?.mainFrame) || (url && !String(url).startsWith('file:')))
       return { ok: false, reason: '会话分支只允许工作台调用' };
-    // The chat renderer passes the runtime handle ref like every other session
-    // API. Account sync resolves native conversation ids, so translate the
-    // handle ref into its session id first; the raw value still reaches
-    // branch() when no handle matches so the caller sees the normal sync-state
-    // error for already-archived ids.
+    // The renderer may pass a runtime handle or an archived session ID.
+    // Resolve active handles before looking up the original history entry.
     const handle = session.get(String(sessionId || ''));
     return _accountSync.branch(String(handle?.sessionId || sessionId || ''), {
       instruction: input?.instruction, agentId: input?.agentId,
@@ -388,7 +425,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       // while the best-effort realtime repaint is in flight.
     }
   });
-  // Only Hub-managed cloud conversations participate in account history.
+  // Merge cloud history with existing copies visible on their source device.
   // Explicit selected-device history uses the guarded capability service below.
   session.setExternalHistory?.({
     historyEntry(id) { return _cloudHandoff.historyEntry?.(id) || null; },
@@ -410,8 +447,24 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   require('../access-control/preferences').install({ app, ipcMain, BrowserWindow, confirmFullAccess });
   require('../workspace/recent-workspace').install({ app, ipcMain });
   const newChatAccess = require('../access-control/new-chat-consent').create({ BrowserWindow, confirmFullAccess });
+  const localForks = require('../conversation/local-fork.cjs').install({ app, ipcMain, session,
+    confirmForkAccess: event => confirmFullAccess(BrowserWindow.fromWebContents(event.sender), { scope: 'fork' }),
+    newCwd: () => _newSessionCwd(app, 'chat-' + require('node:crypto').randomUUID(), {}),
+    attachPreview(view, actor, event) {
+      const handle = session.attachView(view, { historyPreview: true });
+      try {
+        _sessionOwners?.bind(handle, actor.identity, { connection: true });
+        _attach(handle, require('../conversation/app-surfaces.cjs').forSender(BrowserWindow, event.sender));
+        return handle.ref;
+      } catch (error) {
+        void handle.close();
+        throw error;
+      }
+    },
+    history: _sharedHistory, workRoot: () => workDir(app, { create: false }) });
+  _sharedHistory.localForks = localForks;
   const retireFirstSends = require('../conversation/first-send-ipc.cjs').install({ app, session, ipcMain, BrowserWindow,
-    identityOf: sendIdentityOf || identityOf, openConversation, sendConversation,
+    identityOf: sendIdentityOf || identityOf, openConversation, sendConversation, releaseFork: localForks.release,
     attach(event, id) {
       const handle = session.findBySessionId(id);
       if (!handle || handle.localReplica || session.deviceTransfer?.()?.blocked(id))
@@ -421,7 +474,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     },
     detach: ref => { const handle = session.get(ref); if (handle) _detach(handle); } });
   newChatAccess.install(ipcMain);
-  const memories = require('../conversation/session-memory').install({ app, ipcMain, dialog, BrowserWindow, identityOf });
+  const memories = require('../conversation/session-memory').install({ app, ipcMain, dialog, BrowserWindow, identityOf,
+    resetPersonal: localForks.resetPersonal });
   const startReceipts = require('./start-receipts.cjs').create({
     app, identityOf: sendIdentityOf || identityOf, request: taskInput.request,
   });
@@ -464,7 +518,11 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     isRemote: handle => Boolean(_cloudHandoff.guard(handle)),
   });
   const historyActions = require('./history-ipc').install({ app, ipcMain, session, BrowserWindow, dialog, shell,
-    cloudHistory: _cloudHandoff, accountHistory: _accountSync, sharedHistory: _sharedHistory, retireFirstSends });
+    cloudHistory: _cloudHandoff, accountHistory: _accountSync, sharedHistory: _sharedHistory,
+    retireFirstSends(captured, id) {
+      retireFirstSends(captured, id);
+      try { localForks.erase(id); } catch { /* Deleted archives also fail the authoritative read check. */ }
+    } });
   require('../conversation/work-conversation-cards').install({ app, ipcMain, session, BrowserWindow,
     identityOf: sendIdentityOf || identityOf, accountHistory: _accountSync, sharedHistory: _sharedHistory,
     cloudHistory: _cloudHandoff,
@@ -489,10 +547,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   });
 
   const openFromRenderer = require('./archive-open-requests.cjs').create(app, openConversation);
-  async function openConversation(event, raw, expectedIdentity, automationContext) {
+  async function openConversation(event, raw, expectedIdentity, automationContext, firstIntent) {
     const trusted = raw?.chatId && event && !expectedIdentity && !automationContext &&
       require('../access-control/preferences').isTrusted(event) && !raw.nativeRelay && !raw.appRequestId &&
       !require('../work-preview').appContextFor(event.sender);
+    if (raw?.previewOnly && (!trusted || raw.historyIntent !== 'view' ||
+        Object.keys(raw).some(key => !['chatId', 'historyIntent', 'previewOnly'].includes(key)))) return { ok: false };
     if (typeof raw?.chatId === 'string' && raw.chatId.startsWith('rq-view-'))
       return { ok: false, reason: '请切回原账号打开需求会话' };
     if (trusted) {
@@ -501,9 +561,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           require('../conversation/history-access').actor(app));
       } catch (error) { return { ok: false, reason: String(error.message || error) }; }
     }
-    return openPhysicalConversation(event, raw, expectedIdentity, automationContext);
+    return openPhysicalConversation(event, raw, expectedIdentity, automationContext, firstIntent);
   }
-  async function openPhysicalConversation(event, raw, expectedIdentity, automationContext) {
+  async function openPhysicalConversation(event, raw, expectedIdentity, automationContext, firstIntent) {
     const preview = require('../work-preview');
     const appRequest = raw?.appRequestId ? preview.appRequestContext(event, raw.appRequestId) : null;
     const appPluginId = appRequest?.pluginId || preview.appContextFor(event?.sender)?.pluginId || '';
@@ -562,6 +622,13 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         ? resolvedLocal : null;
       const desktopContinuation = Boolean(event && preferences.isTrusted(event) && !opts.nativeRelay &&
         !automationContext && !expectedIdentity && !appPluginId);
+      // Automatic details must never navigate to an app, resume a live runtime
+      // or fall through to a native/account open when no local view exists.
+      if (opts.previewOnly && (!desktopContinuation || !local || local.cached || local.deleted || local.workOnly ||
+          require('../conversation/app-origin.cjs').exists(app, local.id))) return { ok: false };
+      const fork = opts.localForkId || opts.chatId
+        ? _sharedHistory?.localForks?.prepare(requestActor, event, opts, firstIntent, desktopContinuation) : null;
+      if (opts.localForkId && !fork) throw Error('聊天分支暂不可用。');
       const savedCopy = Boolean(desktopContinuation && local?.cached && requestActor.authenticated &&
         !historyAccess.requestsAccountContext(opts) &&
         require('../conversation/shared-history.cjs').canFollowSavedExecution(local, requestActor.identity));
@@ -570,18 +637,23 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           !historyAccess.requestsAccountContext(opts)) delete opts.historyIntent;
       const deviceContinuation = desktopContinuation && local && (!local.cached || savedCopy)
         ? require('../conversation/device-local-continuation.cjs') : null;
-      const ownerRequirementView = desktopContinuation && opts.historyIntent === 'view' &&
+      // An explicit local import is a passive copy, even for a signed-out reader.
+      const sharedImport = Boolean(desktopContinuation && local?.cached && local.importedHistory &&
+        historyAccess.assertDeviceReadable(app, local.id, requestActor, local)?.sharedOnDevice);
+      const sharedOnDevice = sharedImport || Boolean(deviceContinuation && !local.cached &&
+        deviceContinuation.sharedContext(app, local, requestActor));
+      const ownerRequirementView = desktopContinuation && !sharedOnDevice && opts.historyIntent === 'view' &&
         !historyAccess.requestsAccountContext(opts) && require('../conversation/requirement-history-preview.cjs').eligible(local);
       const ordinaryDeviceHistory = desktopContinuation && local && !local.cached && !ownerRequirementView &&
         historyAccess.usesDeviceChatContext(app, { chatId: local.id }, local);
-      const deviceHistoryIntent = (savedCopy || ordinaryDeviceHistory) && !historyAccess.requestsAccountContext(opts) &&
+      const deviceHistory = sharedOnDevice || ordinaryDeviceHistory;
+      const deviceHistoryIntent = (savedCopy || deviceHistory) && !sharedImport && !historyAccess.requestsAccountContext(opts) &&
         ['view', 'continue'].includes(opts.historyIntent)
         ? opts.historyIntent : '';
       // Native execution retains its authenticated scope. Only the explicit device
       // history actions may create a clean continuation under a different subject.
-      if (ordinaryDeviceHistory && !deviceHistoryIntent && local.creator?.hub &&
-          new URL(local.creator.hub).origin !== new URL(requestActor.identity?.hub || local.creator.hub).origin &&
-          historyAccess.assertDeviceReadable(app, local.id, requestActor, local)?.sharedOnDevice)
+      if (sharedOnDevice && !sharedImport && !deviceHistoryIntent && local.creator?.hub &&
+          new URL(local.creator.hub).origin !== new URL(requestActor.identity?.hub || local.creator.hub).origin)
         return { ok: false, reason: '这条会话属于另一个账号或服务，请从本机历史查看或继续' };
       const startDeviceSegment = deviceHistoryIntent === 'continue';
       const startSavedCopy = savedCopy && startDeviceSegment;
@@ -603,7 +675,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       }
       const openLocalHistory = async (historyPreview = false, allowContinuation = false, previewReason = '', existingProjection) => {
         const captured = requestActor;
-        const checkViewIdentity = !captured.readScope && desktopContinuation && ordinaryDeviceHistory
+        const checkViewIdentity = !captured.readScope && desktopContinuation && deviceHistory
           ? () => historyAccess.assertLocalCurrent(app, captured, local) : () => historyAccess.assertCurrent(app, captured);
         if (local) {
           if (local.deleted) return { ok: false, notFound: true, reason: '这条会话已经不存在了' };
@@ -625,7 +697,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
               if (event) _attach(handle, require('../conversation/app-surfaces.cjs').forSender(BrowserWindow, event.sender));
               else _detach(handle);
               if (captured.readScope || !historyPreview) _wire(BrowserWindow, handle);
-              return _openReply(handle, { resumed: true, attached: true, localReplica: true });
+              return _openReply(handle, { resumed: true, attached: true, localReplica: true, ...(sharedOnDevice ? { sharedOnDevice } : {}) });
             } catch (error) {
               if (handle) await closeFailedOpen(handle);
               else await projection.close?.();
@@ -649,11 +721,13 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           app, opts.chatId, historyAccess.actor(app), local); }
         catch (_) { executable = false; }
         const blocked = session.deviceTransfer?.()?.blocked(local.id);
+        if (opts.previewOnly && (!executable || blocked)) return { ok: false };
         if (startDeviceSegment && (blocked || local.deleted || !executable))
           return { ok: false, reason: '当前会话无法在此设备继续，请重新打开历史' };
         if (ownerRequirementView && executable && !blocked) {
           const live = session.findBySessionId(local.id);
           if (live && !live.localReplica && live.adapterId !== 'account-sync' && !_cloudHandoff.guard?.(live)) {
+            if (opts.previewOnly) return { ok: false };
             historyAccess.assertOwner(app, local.id, requestActor, local, { readOnly: true });
             // This runtime is already authenticated and may still be streaming. Browsing
             // reattaches the renderer without starting a turn or refreshing the task.
@@ -666,6 +740,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             if (projection) return await openLocalHistory(true, false, '', projection);
           }
         }
+        if (sharedImport) return await openLocalHistory(true);
         if (savedCopy && !startSavedCopy) return await openLocalHistory(true, executable && !blocked);
         if (deviceHistoryIntent === 'view') {
           const live = session.findBySessionId(local.id);
@@ -693,8 +768,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
               (!switching.busy(live) && !switching.goalSwitchBlocked(live.snapshot())))
             return await openLocalHistory(true, executable && !blocked);
         }
+        if (opts.previewOnly) return { ok: false };
         if (local.deleted || (local.cached && !startSavedCopy) || !executable || blocked ||
-            (!startDeviceSegment && ['claude', 'harness2'].includes(local.adapterId))) return await openLocalHistory();
+            (!startDeviceSegment && Object.hasOwn(require('../agent-runtime/retired-runtimes.cjs'), local.adapterId))) return await openLocalHistory();
         // Canonical local identity wins over stale renderer projection flags.
         nativeLocal = true;
         Object.assign(opts, { adapterId: startDeviceSegment ? raw.adapterId || local.adapterId || 'pi' : local.adapterId || 'pi',
@@ -714,7 +790,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       if (desktopContinuation && local && !local.cached)
         continuationGrant = deviceContinuation.grant(app, local, identity, opts);
       const assertContinuationOwner = (row = local) => continuationGrant
-        ? deviceContinuation.assert(continuationGrant, app, identity, opts.chatId)
+        ? deviceContinuation.assert(continuationGrant, app, identity, opts.chatId, row)
         : startSavedCopy ? historyAccess.assertReadable(app, local.id, historyActor, local)
         : historyAccess.assertOwner(app, opts.chatId, historyActor, row);
       const savedFullAccess = async cwd => {
@@ -724,6 +800,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         return policy;
       };
       const openingConnection = connectionOf(identity);
+      const localBindings = new Map();
       const assertHistoryCurrent = async connectionError => {
         const current = await identityOf(app);
         if (expectedIdentity && (!openingConnection || connectionOf(current) !== openingConnection))
@@ -741,12 +818,14 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         });
       };
       let verifiedArtifacts;
-      const verifiedDeviceHistory = async () => {
+      const verifiedDeviceHistory = async idlePi => {
         const verified = await _sharedHistory.prepareContinuation(local.id, { refresh: true,
+          ...(idlePi ? { idlePi } : {}),
           ...(startDeviceSegment ? { allowUndispatchedTail: !continuationGrant, allowRetiredTools: !continuationGrant,
             expectedPendingUserDigest: opts.expectedPendingUserDigest ?? null } : {}) });
         await assertHistoryCurrent();
-        if (!historyAccess.usesDeviceChatContext(app, { chatId: local.id }, local, verified.row))
+        if (continuationGrant) assertContinuationOwner(verified.row);
+        else if (!historyAccess.usesDeviceChatContext(app, { chatId: local.id }, local, verified.row))
           throw Error('这条历史的归属已变化，请重新打开会话');
         if (verified.artifactHistory?.archive) verifiedArtifacts = { row: verified.row, artifactHistory: verified.artifactHistory };
         return verified;
@@ -783,6 +862,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       }
       const selectNativeSource = async native => {
         await assertHistoryCurrent();
+        // An account alias may reattach a running FreeHand session, but only a
+        // local open can start one. Keep the passive view intact on refusal.
+        if (native.adapterId === 'freehand' && session.findBySessionId(native.id)?.adapterId !== 'freehand')
+          throw Error('FreeHand 仅支持本机普通对话');
         // A previously attached account projection may have hidden an archive
         // while local history was unavailable. Retire only that passive view;
         // an existing execution runtime must be reattached below, never closed.
@@ -876,7 +959,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           if (opts.accessMode === 'full') await savedFullAccess(local.cwd);
           let reusable = deviceContinuation.matchesLiveSelection(live, opts, identity, historyActor.owner);
           if (reusable || opts.expectedPendingUserDigest || live.verifyRecoverySend) {
-            const verified = await verifiedDeviceHistory();
+            const verified = await verifiedDeviceHistory(reusable && live.adapterId === 'pi' ? live : null);
             if (session.findBySessionId(opts.chatId) !== live || switching.busy(live) ||
                 switching.goalSwitchBlocked(live.snapshot()) ||
                 deviceContinuation.matchesLiveSelection(live, opts, identity, historyActor.owner) !== reusable)
@@ -910,14 +993,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         }
         if (live) {
           try {
-          // A live handle is already attached to this device and must keep the
-          // strict memory binding check. Archived history is different: the
-          // device session can be in the middle of renewal, so checking its
-          // optional memory binding before locating the transcript would make
-          // an otherwise valid conversation impossible to open.
-          if (!deviceContinuation?.guard(live, identity, opts)) memories.assertOwner(identity, opts.chatId);
-          require('../conversation/requirement-context').assertOwner(app, live, identity);
-          await require('../conversation/acceptance-session').attach(app, live, { resumed: true }, identity);
+          // A shared segment never reattaches the creator's business or memory context.
+          if (!deviceContinuation?.guard(live, identity, opts)) {
+            memories.assertOwner(identity, opts.chatId);
+            require('../conversation/requirement-context').assertOwner(app, live, identity);
+            await require('../conversation/acceptance-session').attach(app, live, { resumed: true }, identity);
+          }
           await assertHistoryCurrent();
           require('../conversation/acceptance-session').assertTask(live, opts.taskRef);
 
@@ -1029,9 +1110,15 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             deviceHistoryRecovery = await deviceContinuation.prepare(continuationGrant, _sharedHistory, identity, session);
           // A desktop caller omitting the navigation intent cannot bypass the
           // same receipt check by asking for a legacy native resume.
-          if (!deviceHistoryRecovery && ordinaryDeviceHistory && _sharedHistory.prepareContinuation) {
+          if (!deviceHistoryRecovery && deviceHistory && _sharedHistory.prepareContinuation) {
             const verified = await verifiedDeviceHistory();
-            if (startDeviceSegment) deviceHistoryRecovery = verified;
+            // An owned Pi fork already has an independent native transcript. A new
+            // recovery segment would omit its inherited turns from the first send.
+            const nativeFork = fork?.native && !continuationGrant && !savedCopy &&
+              (opts.adapterId || 'pi') === 'pi' && (local.adapterId || 'pi') === 'pi' &&
+              !verified.historyRecovery?.nativeArchiveMissing && !verified.historyRecovery?.transcriptTail &&
+              !require('../conversation/runtime-segments').read(app, local.id);
+            if (startDeviceSegment && !nativeFork) deviceHistoryRecovery = verified;
           }
         } catch (error) {
           if (!startDeviceSegment && ['NATIVE_HISTORY_MISSING', 'HISTORY_INCOMPLETE', 'HISTORY_UNRESOLVED_TOOLS'].includes(error.code))
@@ -1059,7 +1146,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         assertContinuationOwner(resume);
       }
       const workOpening = require('../conversation/work-conversation-opening');
-      const work = workOpening.prepare(app, opts, resume, identity, preferences.isTrusted(event), session);
+      // A shared work form supplies history only. Its first task execution must
+      // still go through the original business entry point.
+      const work = workOpening.prepare(app, opts, continuationGrant ? null : resume, identity, preferences.isTrusted(event), session);
       if (work.first) opts.accessMode = work.accessOptions.accessMode;
       if (opts.chatId && (Object.hasOwn(opts, 'accessDraftId') || Object.hasOwn(opts, 'accessConsentId'))) {
         accessConsent = newChatAccess.reserve(event, work.accessOptions, expectedIdentity);
@@ -1078,6 +1167,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       }
       const ref = 'chat-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
       const workspaces = require('./resume-cwd');
+      if (fork) await fork.allocate();
       const requestedCwd = resume?.cwd || (!resume || startSavedCopy ? _newSessionCwd(app, ref, opts) : null);
       const workspaceBinding = resume && !startSavedCopy
         ? await workspaces.resolve(app, opts.chatId, resume.cwd, {
@@ -1116,12 +1206,26 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           resume = { ...resume, path: '', runtimeConversationId: '' };
         }
       }
+      let requirementBot;
+      if (raw?.requirementBotMode !== undefined) {
+        if (!desktopContinuation || resume || appRequest || work.first || accessConsent)
+          throw Error('请从需求池新建机器人会话');
+        requirementBot = await require('../access-control/requirement-bot').prepare({
+          app, event, options: raw, identity, currentIdentity: () => assertHistoryCurrent(),
+          request: taskInput.request, confirm: confirmFullAccess,
+        });
+      }
       const permitted = await workOpening.applyPolicy({ app, event, options: opts, resume: startSavedCopy ? null : resume, work, cwd,
-        automationContext, accessConsent, BrowserWindow, confirmFullAccess });
+        automationContext, accessConsent, BrowserWindow, confirmFullAccess: requirementBot?.confirmFullAccess || confirmFullAccess });
       if (!permitted.ok) { await capabilityPromise.catch(() => {}); return permitted; }
       const replacedWorkspace = workspaceBinding.replaced && !continuationGrant && resume &&
         workspaceBinding.unverifiedAliases.some(old => workspaces.samePath(old, resume.cwd));
-      if (!startSavedCopy && (continuationGrant || startDeviceSegment || replacedWorkspace) && deviceHistoryRecovery) {
+      // The preview supplies "standard" when no unified mode is selected.
+      // Per-request Agents must negotiate each action with the live Runner.
+      const requestOnlyFork = fork?.native && startDeviceSegment && !continuationGrant && !replacedWorkspace &&
+        !opts.accessPolicy && opts.mode !== 'readonly' && opts.accessMode === 'standard' &&
+        require('../agent-runtime/runtime-catalog').runtime(opts.adapterId)?.accessControl?.approval === 'acp-request';
+      if (!requestOnlyFork && !startSavedCopy && (continuationGrant || startDeviceSegment || replacedWorkspace) && deviceHistoryRecovery) {
         const rules = require('../access-control/policy');
         const readOnly = opts.mode === 'readonly' || opts.accessMode === 'readonly';
         if (replacedWorkspace && !readOnly) {
@@ -1143,7 +1247,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       // even if this account has accumulated personal or organization memories.
       const deviceChatContext = Boolean(continuationGrant || desktopContinuation &&
         historyAccess.usesDeviceChatContext(app, opts, local, resume));
-      const memoryOptions = { ...opts, cwd, workspaceExplicit: !scratchCwd, resumed: Boolean(resume), deviceChatContext };
+      if (fork && (!deviceChatContext || !fork.native && (opts.adapterId || 'pi') !== 'pi'))
+        throw Error('聊天分支仅支持本机普通聊天。');
+      const memoryOptions = { ...opts, cwd, workspaceExplicit: !scratchCwd, resumed: Boolean(resume), deviceChatContext,
+        ...(fork ? { forkContext: true } : {}) };
       const memoryContextPromise = deviceChatContext ? Promise.resolve({ ids: [], items: [], prompt: '', scopes: [] })
         : memories.context(identity, memoryOptions);
       // Start optional memory lookup alongside attachment/capability preparation.
@@ -1167,9 +1274,17 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         };
       }
       const memoryContext = await memoryContextPromise;
+      let recallSessionId = '';
+      const allowPersonal = !deviceChatContext && memoryContext.prompt &&
+        memoryContext.items?.some(item => item.scope === 'personal');
+      const recallPersonal = !fork && desktopContinuation && !continuationGrant && !deviceHistoryRecovery &&
+        (deviceChatContext || allowPersonal) && !opts.taskRef && !opts.taskId && !opts.pluginEditId
+        ? _sharedHistory?.localForks?.personal(requestActor, deviceChatContext ? () => recallSessionId : undefined,
+          () => recallSessionId)
+        : undefined;
       const spec = sessionSpec.build({ ...opts, cwd }, resolved, {
         cwd,
-        readOnly: (_conf().mode || 'full') === 'readonly',
+        readOnly: !requestOnlyFork && (_conf().mode || 'full') === 'readonly',
       });
       if (automationContext) automationAccess.assertCurrent(automationContext, await identityOf(app));
       if (event && !preferences.isTrusted(event)) return { ok: false, reason: '请在 SoduWork 工作区中打开对话' };
@@ -1184,7 +1299,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const legacyChat = !local && resume && historyAccess.usesDeviceChatContext(app, opts, resume);
       const receivedChat = local?.deviceTransferId && !historyAccess.requestsAccountContext(opts) &&
         historyAccess.classifyLocal(app, local.id, local).kind === 'ordinary';
-      const localChat = desktopContinuation && !work.first && !spec.taskRef &&
+      const localChat = desktopContinuation && (!continuationGrant || ordinaryDeviceHistory) && !work.first && !spec.taskRef &&
         !memoryContext?.ids?.length && !String(memoryContext?.prompt || '').trim() &&
         Boolean(deviceChatContext || legacyChat || receivedChat);
       const explicitProject = resume ? resume.cwd &&
@@ -1207,6 +1322,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         workspaces.check(workspaceBinding, cwd);
         return session.open({
         workspaceBinding, scratchWorkRoot, accessConversationId: opts.chatId,
+        ...(requirementBot ? { botModelPreflight: true } : {}),
+        ...(fork ? { forkReference: fork.turns } : {}),
+        ...(fork?.recall || recallPersonal ? { recallPersonal: fork?.recall || recallPersonal } : {}),
         app, identity, cwd: spec.cwd, ref, deliveryWorkspace, runtimeConversationId: resume?.runtimeConversationId,
         deviceHistoryRecovery, deviceContinuationGrant: continuationGrant, startDeviceSegment,
         workConversation: work.bootstrap,
@@ -1217,14 +1335,20 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         readOnly: spec.readOnly,
         accessPolicy: spec.accessPolicy,
         skillDirs: spec.skillDirs, optionalSkillDirs: spec.optionalSkillDirs,
-        resolveEnabledSkills: liveSkills.refresh,
+        prefetchSkillPolicy: liveSkills.prefetch, resolveEnabledSkills: liveSkills.refresh,
         resolveSkills: skillTurn.resolver({ app, identity, identityOf: sendIdentityOf || identityOf,
           skillDirs: () => _skillDirs(app),
           onResolved: (submissionId, items) => require('./skill-failure-context.cjs').prepared(session.get(ref), submissionId, items) }),
-        resolveConnectors: require('../conversation-connectors.cjs').resolver({ app, identity, identityOf: sendIdentityOf || identityOf,
-          ref, allowed: liveSkills.allowsConnectors, explicitlySelected: spec.selectedSkills.includes('mcp-tools') }),
+        resolveConnectors: require('./connector-turn.cjs').resolver({
+          app, identity, identityOf: sendIdentityOf || identityOf, ref, openingConnection,
+          getHandle: () => session.get(ref), isActive: handle => _isActive(handle),
+          publish: handle => _publish(BrowserWindow, handle, { kind: 'changed' }, _uiWindow.snapshot(handle)),
+          allowed: liveSkills.allowsConnectors, selectedSkills: spec.selectedSkills,
+        }),
         taskRef: spec.taskRef, taskTitle: spec.taskTitle,
-        ...(resume?.title || opts.sessionTitle ? { sessionTitle: String(resume?.title || opts.sessionTitle).replace(/\s+/g, ' ').trim().slice(0, 240) } : {}),
+        ...(resume?.title || fork?.title || opts.sessionTitle ? {
+          sessionTitle: String(resume?.title || fork?.title || opts.sessionTitle).replace(/\s+/g, ' ').trim().slice(0, 240),
+        } : {}),
         ...(opts.projectId ? { projectId: String(opts.projectId).trim().slice(0, 36) } : {}),
         ...(opts.repoId ? { repoId: String(opts.repoId).trim().slice(0, 36) } : {}),
         // A never-bound Pi draft can create its first binding only after its
@@ -1256,7 +1380,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           const grants = await pluginGrant.resolve({ app, identityOf, appContext,
             allowUnavailableApp: turnContext?.allowUnavailableApp === true && !automationPluginLock,
             ref: session.get(ref)?.sessionId || ref, owner: session.get(ref)?.deliveryOwner,
-            pluginIds, projectId, cwd: spec.cwd });
+            pluginIds, projectId, cwd: spec.cwd, openingConnection, localBindings });
           automationPluginLock = null;
           return grants;
         },
@@ -1269,10 +1393,13 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             '【本次明确选用的 Skill】' + resolved.selectedSkills.join('、') +
             '。若任务匹配，请优先遵循这些 Skill；仍须以已加载的 SKILL.md 为准。',
           ] : []),
+          ...(fork?.native && deviceHistoryRecovery ? fork.handover() : []),
           ..._entryContextPrompts(opts.contextPrompts),
           ...(editSource ? [editSource.guide] : []),
           ...(memoryContext.prompt ? [memoryContext.prompt] : []),
-          ...(staged.files.length ? [attachments.prompt(staged.files)] : []),
+          ...(staged.files.length ? [attachments.prompt(staged.files, {
+            turnScoped: (opts.adapterId || 'pi') === 'pi' && !spec.taskRef,
+          })] : []),
         ],
         ...dormantRunner,
         resumePath: resume && !work.bootstrap ? resume.path : '',
@@ -1335,8 +1462,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           ? workspaces.bindDelivery(app, opened.session.sessionId, workspaceBinding, deliveryWorkspace)
           : workspaceBinding;
         if (staged.files.length) await require('./paired-history-inputs.cjs').remember(app, opened.session.sessionId, ref);
-        await require('../conversation/acceptance-session').attach(app, opened.session,
+        if (!continuationGrant) await require('../conversation/acceptance-session').attach(app, opened.session,
           resume ? { resumed: true } : { ...opts, resumed: false }, identity);
+        requirementBot?.bind(opened.session);
         accessConsent?.assertValid();
         opened.session.ui = {
           mode: spec.readOnly ? 'readonly' : 'full',
@@ -1346,12 +1474,17 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           inputAttachments: staged.files,
           attachmentWarnings: staged.warnings,
         };
+        fork?.bind(opened.session.sessionId);
+        recallSessionId = opened.session.sessionId;
         if (continuationGrant) {
           deviceContinuation.bind(opened.session, continuationGrant);
           opened.session.ui.memories = []; opened.session.ui.memoryScopes = [];
           opened.session.ui.capabilityWarnings = [...spec.warnings, ...(opened.session.skillWarnings || [])];
-        } else await memories.attach(opened.session, identity, memoryContext, [...spec.warnings, ...(opened.session.skillWarnings || [])], memoryOptions);
-        require('../conversation/requirement-context').assertOwner(app, opened.session, identity);
+        } else {
+          await memories.attach(opened.session, identity, memoryContext, [...spec.warnings, ...(opened.session.skillWarnings || [])], memoryOptions);
+          fork?.attach(opened.session);
+          require('../conversation/requirement-context').assertOwner(app, opened.session, identity);
+        }
         accessConsent?.assertValid();
         await assertHistoryCurrent();
         bindArchive(opened.session, deviceHistoryRecovery || verifiedArtifacts);
@@ -1373,7 +1506,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         const reply = _openReply(opened.session, { resumed: !!resume, seeded: opened.seeded || 0 });
         bindRecoverySend(opened.session, deviceHistoryRecovery);
         accessConsent?.commit();
-        if (!resume && !opts.sessionTitle && !spec.taskRef && !automationContext && !appRequest &&
+        if (!resume && !fork?.title && !opts.sessionTitle && !spec.taskRef && !automationContext && !appRequest &&
             !appPluginId && !opts.nativeRelay && !opened.seeded) firstTurnTitle.enroll(opened.session);
         return reply;
       } catch (error) {
@@ -1381,7 +1514,11 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         throw error;
       }
     } catch (e) {
-      if (['HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED', 'WORKSPACE_RELOCATION_CANCELLED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code)) return { ok: false, code: e.code, reason: e.message };
+      if (e?.code === 'HISTORY_CONCURRENT_UPDATE') return { ok: false, code: e.code, reason: '会话已变化，请重新打开' };
+      if (['NATIVE_HISTORY_UNAVAILABLE', 'NATIVE_HISTORY_CHANGED', 'NATIVE_HISTORY_DIVERGED', 'HISTORY_UNRESOLVED_TOOLS',
+        'HISTORY_INCOMPLETE', 'HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED',
+        'WORKSPACE_RELOCATION_CANCELLED', 'WORKSPACE_RECORD_UNAVAILABLE', 'HISTORY_TOO_LARGE'].includes(e?.code))
+        return { ok: false, code: e.code, reason: e.message };
       return { ok: false, reason: '起会话失败：' + String((e && e.message) || e) };
     } finally {
       accessConsent?.finish();
@@ -1390,7 +1527,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   ipcMain.handle('pi-session-open', async (event, raw) => {
     // Only foreground history navigation redirects. Runner, automation and
     // requirement binding calls retain their execution/open contracts.
-    if (raw?.chatId && !raw.taskRef && !raw.taskSession && !raw.requireTaskBinding && !raw.appRequestId) {
+    if (raw?.chatId && !raw.previewOnly && !raw.taskRef && !raw.taskSession && !raw.requireTaskBinding && !raw.appRequestId) {
       try {
         const result = await applicationEntries.navigate(event, raw.chatId);
         if (!result.ok || result.handled) return { ...result, applicationOpened: result.handled === true };
@@ -1459,6 +1596,18 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   async function sendConversation(ref, text, rawAttachments, rawOptions, observe, appRequest, guardFirstSend, desktopEvent) {
     let release;
     const handle = session.get(ref), recovery = handle?.verifyRecoverySend;
+    if (handle?.adapterId === 'freehand' && (!require('../access-control/preferences').isTrusted(desktopEvent) ||
+        appRequest || guardFirstSend || rawOptions?.source === 'automation' || rawOptions?.taskId ||
+        rawOptions?.taskExecution || rawOptions?.goalMode || handle.taskRef || _cloudHandoff.guard(handle)))
+      return { ok: false, accepted: false, notSent: true, reason: 'FreeHand 仅支持本机普通对话' };
+    if (handle?.assertForkSend) {
+      try {
+        if (appRequest) throw Error('不能从应用发送分支消息。');
+        handle.assertForkSend(desktopEvent, rawOptions, Boolean(guardFirstSend));
+      } catch {
+        return { ok: false, accepted: false, notSent: true, reason: '请用创建分支的账号，在本机普通聊天中继续。' };
+      }
+    }
     let verifyRecovery;
     if (recovery) {
       const allowed = () => desktopEvent && !appRequest && !guardFirstSend && rawOptions?.source !== 'automation' &&
@@ -1535,17 +1684,19 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       // Enforce account isolation through assertOwner fingerprints from memory and requirement bindings.
       if (s.sessionId?.startsWith('rq-ordinary-'))
         require('../conversation/device-local-continuation.cjs').assertSelections(rawOptions);
-      if (!require('../conversation/device-local-continuation.cjs').guard(s, current, rawOptions))
+      if (!require('../conversation/device-local-continuation.cjs').guard(s, current, rawOptions)) {
         memories.assertOwner(current, s.sessionId);
-      require('../conversation/requirement-context').assertOwner(app, s, current);
-      await require('../conversation/acceptance-session').attach(app, s, { resumed: true }, current);
+        require('../conversation/requirement-context').assertOwner(app, s, current);
+        await require('../conversation/acceptance-session').attach(app, s, { resumed: true }, current);
+      }
       const acceptance = require('../conversation/acceptance-session').assertTask(s, rawOptions?.taskId);
+      s.requirementBotStart?.(current, rawOptions, rawAttachments);
       // A device relay has no dedicated review action or authenticated delivery selection.
       if (acceptance && rawOptions?.nativeRelayGuard)
         throw Error('请在来源电脑的验收入口继续这次验收');
       if (acceptance) rawOptions = { ...(rawOptions || {}), taskId: acceptance.taskRef,
         taskExecution: { acceptanceOnly: true, acceptanceMode: acceptance.acceptanceMode, approvalId: acceptance.approvalId,
-          ...Object.fromEntries(['acceptanceDraft', 'acceptanceInstruction'].filter(key =>
+          ...Object.fromEntries(['acceptanceDraft', 'acceptanceInstruction', 'acceptanceArtifactVersionId'].filter(key =>
             typeof rawOptions?.taskExecution?.[key] === 'string').map(key => [key, rawOptions.taskExecution[key]])),
           ...(acceptance.acceptanceAttachmentIds ? { acceptanceAttachmentIds: acceptance.acceptanceAttachmentIds } : {}) } };
       else if (rawOptions?.taskExecution?.acceptanceOnly) {
@@ -1565,6 +1716,33 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       }
       currentIdentity = current;
     } catch (error) { return { ok: false, reason: String(error.message || error) }; }
+    // Inspect only the selected IDs. The host resolves executable instructions
+    // later, after dequeue, under the session's then-current permissions.
+    const rawPluginObjects = Array.isArray(rawOptions && rawOptions.plugins)
+      ? rawOptions.plugins : [];
+    const rawPluginIds = Array.isArray(rawOptions && rawOptions.pluginIds)
+      ? rawOptions.pluginIds : [];
+    const selectedPluginIds = (rawPluginObjects.length ? rawPluginObjects : rawPluginIds)
+      .map(item => String(item && typeof item === 'object' ? item.pluginId || '' : item || '').trim()).filter(Boolean);
+    const clearing = rawOptions?.clearPluginSelection === true || rawOptions?.pluginSelection === 'clear';
+    const creation = require('./creation-turn.cjs');
+    if (creation.containsTemplate(text, rawOptions) ||
+        rawAttachments?.length && await require('./attachments').hasCredentialFile(rawAttachments))
+      return { ok: false, accepted: false, notSent: true, reason: creation.templateWarning };
+    const refused = creation.rejectPrivateInput(text, rawOptions);
+    if (refused) return refused;
+    const effectiveIds = clearing ? [] : selectedPluginIds.length
+      ? [...new Set(selectedPluginIds)] : s.snapshot?.().activePlugins || [];
+    const creating = creation.selected(effectiveIds);
+    if (creating) {
+      const invalid = creation.check(effectiveIds, { ...rawOptions, skills: selectedSkills, pluginInputs }, text);
+      if (invalid) return { ...invalid, accepted: false, notSent: true };
+      if (s.taskRef || s.taskIds?.length || rawOptions?.taskId || rawOptions?.workflowContinuation ||
+          s.usageSourceType === 'automation' || require('./app-mcp-grant.cjs').nativePluginId(s) || _cloudHandoff.guard(s))
+        return { ok: false, accepted: false, notSent: true, reason: '请另开普通对话进行创建。' };
+      try { rawAttachments = await require('./creation-inputs.cjs').prepare(rawAttachments, effectiveIds[0] === creation.MCP_STUDIO_ID); }
+      catch (error) { return { ok: false, accepted: false, notSent: true, reason: error.message }; }
+    }
     try {
       if (session.get(ref) !== s) throw Error('账号已切换，请重新打开会话');
       if (_cloudHandoff.guard(s)) {
@@ -1658,13 +1836,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
        the turn actually starts (including queued turns). */
     // Own-app identity comes from the verified native composer, never page text.
     // Renderer plugin objects/ids remain selection keys, not executable guidance.
-    const rawPluginObjects = Array.isArray(rawOptions && rawOptions.plugins)
-      ? rawOptions.plugins : [];
-    const rawPluginIds = Array.isArray(rawOptions && rawOptions.pluginIds)
-      ? rawOptions.pluginIds : [];
     const ownAppId = require('./app-mcp-grant.cjs').nativePluginId(s);
-    const selectedPluginIds = (rawPluginObjects.length ? rawPluginObjects : rawPluginIds)
-      .map(item => String(item?.pluginId || item || '').trim()).filter(Boolean);
     let selectedAppId;
     try {
       selectedAppId = ownAppId ? await require('../app-conversation-connection.cjs').association(app, selectedPluginIds, { identityOf: sendIdentityOf || identityOf }) : '';
@@ -1675,19 +1847,21 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       if (item && typeof item === 'object') return String(item.pluginId || '').trim();
       return String(item || '').trim();
     }).filter(Boolean))].slice(0, 3);
-    const clearPluginSelection = Boolean(rawOptions &&
-      (rawOptions.clearPluginSelection === true || rawOptions.pluginSelection === 'clear' ||
-        (taskLifecycle && assignmentPluginId === '' && !pluginIds.length)));
+    const clearPluginSelection = clearing || (taskLifecycle && assignmentPluginId === '' && !pluginIds.length);
     const sendOptions = {
       ...(automationTurn ? { source: 'automation' } : {}),
+      ...(!automationTurn && !appRequest && !taskTurn && !taskId && !s.taskRef && !s.taskIds?.length &&
+        !s.requirementBotStart && !ownAppId && !rawOptions?.nativeRelayGuard &&
+        (guardFirstSend || ordinaryWorkflowSend({ ...rawOptions, skills: [] })) ? { interactiveConnectors: true } : {}),
       ...(taskTurn?.acceptanceOnly ? { beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn,
-        promptText: taskTurn.text } : {}),
+        promptText: taskTurn.text, ...(taskTurn.reportPath ? { acceptanceReportPath: taskTurn.reportPath } : {}) } : {}),
       ...(nativeRework ? { promptText: staged.promptText } : {}),
       ...(taskLifecycle ? { taskId, taskTitle: taskTurn.task.title || '',
         beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn, beforeRetry: taskTurn.beforeRetry,
         ...(taskTurn.onStarted ? { onStarted: taskTurn.onStarted } : {}), retry: rawOptions.retry === true,
         executor: taskTurn.executor, controlled: taskTurn.controlled,
-        ...(typeof taskTurn.modelName === 'string' ? { modelName: taskTurn.modelName } : {}) } : {}),
+        ...(typeof taskTurn.modelName === 'string' ? { modelName: taskTurn.modelName } : {}),
+        ...(typeof taskTurn.modelProviderId === 'string' ? { modelProviderId: taskTurn.modelProviderId } : {}) } : {}),
       pluginIds,
       pluginInputs,
       ...(clearPluginSelection ? { clearPluginSelection: true } : {}),
@@ -1739,6 +1913,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     try {
       if (session.get(ref) !== s) throw Error('账号已切换，请重新打开会话');
       await require('./app-mcp-grant.cjs').guardSend(s, sendOptions);
+      if (!clearPluginSelection && (creating || creation.selected(sendOptions.pluginIds)) &&
+          sendOptions.pluginIds[0] !== effectiveIds[0])
+        throw Error('创建助手已变化，请确认后重新发送。');
       if (session.get(ref) !== s) throw Error('账号已切换，请重新打开会话');
     }
     catch (error) { return { ok: false, reason: error.message }; }
@@ -1746,7 +1923,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       if (typeof rawOptions?.nativeRelayGuard === 'function') await rawOptions.nativeRelayGuard();
       if (guardFirstSend) await guardFirstSend();
       if (recovery) await recovery();
-      workflowTurn = automationTurn ? null :
+      workflowTurn = automationTurn || s.requirementBotStart ? null :
         await pluginDebug.submitConversation?.(s, text, staged.files, sendOptions, rawPluginObjects, guardFirstSend?.beforeDispatch);
     }
     catch (error) {
@@ -1763,14 +1940,15 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       try { await rawOptions.nativeRelayGuard(); }
       catch (error) { return { ok: false, accepted: false, reason: String(error.message || error) }; }
     }
-    if (!workflowTurn && rawOptions?.skills == null && s.ui?.selectedSkills?.length) {
+    if (!workflowTurn && !creating && rawOptions?.skills == null && s.ui?.selectedSkills?.length) {
       const active = (s.ui.skills || []).filter(row => s.ui.selectedSkills.includes(row.name));
       require('./skill-failure-context.cjs').prepared(s, sendOptions.submissionId, active);
     }
     const titleRequest = !workflowTurn && !taskId && !automationTurn && !appRequest && !rawOptions?.nativeRelayGuard
       ? firstTurnTitle.prepare(s, text) : null;
     if (guardFirstSend && !workflowTurn) { await guardFirstSend(); guardFirstSend.beforeDispatch(); }
-    if (!workflowTurn && s.measureDispatch) sendOptions.observeDispatch = s.measureDispatch(sendOptions.submissionId);
+    if (!workflowTurn && s.measureDispatch)
+      sendOptions.observeDispatch = s.measureDispatch(sendOptions.submissionId, rawOptions?.requestedAt);
     const submitted = workflowTurn || (typeof s.submit === 'function'
       ? await s.submit(text, staged.files, sendOptions)
       : { accepted: true, queued: false, completion: s.send(text, staged.files, sendOptions) });
@@ -1779,7 +1957,18 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       return { ...(!submitted.result?.uncertain && guardFirstSend ? { notSent: true } : {}),
         ...(submitted.result || { ok: false, reason: '这条消息没有被接收' }) };
     }
-    if (!submitted.queued) void firstTurnTitle.accepted(s, titleRequest);
+    if (taskTurn?.acceptanceOnly && s.acceptanceSession?.acceptanceArtifactId)
+      require('../conversation/acceptance-session').trackReview(app, s, currentIdentity, sendOptions.submissionId, submitted.completion);
+    // Switchable handles keep assignments in a proxy overlay, including clears.
+    if (s.requirementBotStart) s.requirementBotStart = null;
+    if (!submitted.queued) void firstTurnTitle.accepted(s, titleRequest, submitted.completion);
+    if (!workflowTurn && !taskId && !automationTurn && !appRequest && !rawOptions?.nativeRelayGuard &&
+        !pluginIds.length && !effectiveIds.length && !staged.files.length && !sendOptions.controlled &&
+        !sendOptions.internal && !sendOptions.goalMode && !s.taskRef && !s.taskIds?.length &&
+        !selectedSkills.length && (Array.isArray(rawOptions?.skills) || !s.ui?.selectedSkills?.length)) {
+      try { _sharedHistory?.localForks?.accepted(currentIdentity, s.sessionId, text, submitted.completion, sendOptions.submissionId); }
+      catch { /* The accepted turn always takes precedence over learning. */ }
+    }
     if (observe) observe(Promise.resolve(submitted.completion));
     Promise.resolve(submitted.completion).then((r) => {
       if (!r || !r.ok) _publish(BrowserWindow, s, {
@@ -1812,6 +2001,13 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     return sendConversation(ref, text, files, options, undefined, request, undefined, event);
   });
 
+  ipcMain.handle('pi-session-review-failed', (event, attempt) => {
+    try {
+      if (!require('../access-control/preferences').isTrusted(event)) return false;
+      const owner = require('../conversation/requirement-context').cachedIdentity(app);
+      return !!owner && require('../conversation/acceptance-session').reviewFailed(app, owner, attempt);
+    } catch { return false; }
+  });
   ipcMain.handle('pi-session-queue-cancel', (event, ref, queueId) => {
     const s = session.get(ref);
     if (!s) return { ok: false, reason: '这条对话已经不在了（可能已关闭）' };
@@ -1825,10 +2021,21 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     if (!s || typeof s.updateQueue !== 'function') return { ok: false, reason: '会话暂不可用' };
     if (_cloudHandoff.guard(s)) return { ok: false, reason: '请先处理云端交接，再操作本地队列' };
     if (!['resume', 'edit', 'up', 'down', 'before', 'retry-model', 'send-now'].includes(action)) return { ok: false, reason: '不支持的队列操作' };
-    return s.updateQueue(String(id || ''), action, String(value || '').slice(0, 50000));
+    const input = String(value || '').slice(0, 50000);
+    if (action === 'edit') {
+      // Edits retain the original turn's capabilities. Only its attached
+      // desktop may replace the text, subject to the same input checks.
+      if (!require('../access-control/preferences').isTrusted(event) || s.detached || s.attachedWindow?.webContents !== event.sender)
+        return { ok: false, reason: '请在当前会话所属的工作台窗口编辑排队消息。' };
+      const creation = require('./creation-turn.cjs');
+      if (creation.containsTemplate(input)) return { ok: false, reason: creation.templateWarning };
+      const refused = creation.rejectPrivateInput(input);
+      if (refused) return refused;
+    }
+    return s.updateQueue(String(id || ''), action, input);
   });
 
-  require('./runtime-selection-ipc').install({ app, ipcMain, session,
+  require('./runtime-selection-ipc').install({ app, ipcMain, session, BrowserWindow, confirmFullAccess,
     identityOf: sendIdentityOf || identityOf, memories, cloud: _cloudHandoff,
     publish: (handle, event, snap) => _publish(BrowserWindow, handle, event, snap) });
   ipcMain.handle('pi-session-snapshot', (event, ref, options) => {
@@ -1896,6 +2103,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     resolveSession: handle => _cloudHandoff.artifactSession(handle) });
 
   ipcMain.handle('pi-session-answer-ui', require('../access-control/ipc').answerHandler(session));
+  ipcMain.handle('pi-session-remember-connector', require('../conversation-connectors.cjs').rememberHandler({
+    app, session, identityOf: sendIdentityOf || identityOf,
+  }));
   ipcMain.handle('pi-session-grants', require('../access-control/ipc').grantsHandler(session));
   ipcMain.handle('pi-session-set-access-mode', require('../access-control/ipc').changeHandler({ session, BrowserWindow, confirmFullAccess }));
   const goalAction = require('./goal-actions').create({
@@ -1911,6 +2121,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   ipcMain.on('pi-session-close', (event, ref) => {
     const s = session.get(ref);
     if (!s) return;
+    _companionActivity?.close(s);
     _publicationQueue.cancel(ref);
     _clearRelease(ref);
     _streamTransport.cancel(ref);
@@ -1941,7 +2152,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   let persistenceClose = null;
   const disposePersistence = () => {
     if (!persistenceClose) persistenceClose = Promise.allSettled([
-      contentMigration.close(), _accountSync.close(), _sharedHistory?.close(), _usage?.persist?.(),
+      contentMigration.close(), _accountSync.close(), _sharedHistory?.close(), _usage?.persist?.(), localForks.close(),
     ]).then(results => {
       if (results.some(result => result.status === 'rejected'))
         console.warn('[conversation] Pending local data could not be saved before exit');
@@ -1953,7 +2164,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     void _cloudHandoff?.synchronization.close();
     _publicationQueue.clear();
     _streamTransport.clear();
-    _releaseTimers.forEach((t) => clearTimeout(t));
+    _companionActivity?.dispose();
+    _companionActivity = null;
+    _releaseTimers.forEach(({ timer }) => clearTimeout(timer));
     _releaseTimers.clear();
     session.list().forEach(_unwatchOwner);
     artifactRuntime.closeAll();
@@ -1983,7 +2196,6 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       return { ...result, completion };
     },
     find: id => session.findBySessionId(id),
-    sync: () => _accountSync.flush(),
   };
 }
 module.exports = { install, _skillDirs, _defaultCwd };

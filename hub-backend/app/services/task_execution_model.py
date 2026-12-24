@@ -31,7 +31,7 @@ async def prepare(session, client, ctx: dict, assignee: dict,
             provider = provider_id
         # Explicit and saved Agent choices must not silently become another model
         # when their provider/key is removed. resolve() already enforces that rule.
-        llm = await model_catalog.resolve(session, credential_owner, wanted, provider_id=provider)
+        llm = await model_catalog.resolve(session, credential_owner, wanted, provider_id=provider, agent=cli)
         if not llm:
             if wanted:
                 raise ManagedModelUnavailable("模型「%s」当前不可用，请重新选择可用模型" % wanted)
@@ -43,6 +43,8 @@ async def prepare(session, client, ctx: dict, assignee: dict,
             if config.get("llm"):
                 config["llm"]["quotaProvider"] = str(llm.get("provider") or "")
                 config["llm"]["selectionName"] = wanted or llm["model"]
+                if reasoning_effort:
+                    config["llm"]["thinkingLevel"] = native["reasoningEffort"]
         out["_managedModelSelection"] = {key: str(llm.get(key) or "") for key in
                                          ("provider", "model", "configRevision", "runtimeRevision")}
         return out, native

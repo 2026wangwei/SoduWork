@@ -58,7 +58,7 @@ test('automation and UI really call the same chat open/send pipeline; internal c
       assert.fail('Opening local chats must not open or replay the legacy account outbox');
     } },
     '../conversation/account-sync': { create(options) {
-      assert.equal(options.enabled, false, 'production native chats must not publish even directory metadata');
+      assert.equal(options.legacyOnly, true, 'desktop history is limited to saved copies on the source device');
       return realRequire('../conversation/account-sync').create(options);
     } },
     electron: { shell: {}, clipboard: {}, nativeImage: {}, dialog: {} },
@@ -89,8 +89,7 @@ test('automation and UI really call the same chat open/send pipeline; internal c
       ipcMain: { handle: (name, listener) => handlers.set(name, listener), on() {} },
       BrowserWindow: { fromWebContents: () => owner, getAllWindows: () => [] }, identityOf: async () => identity,
     });
-    const syncResult = await service.sync();
-    assert.equal(syncResult.disabled, true);
+    assert.equal(service.sync, undefined);
     assert.equal(typeof service.captureAutomationAccess, 'function', 'manual runs must use a main-process preference source');
     assert.equal(typeof service.openAutomation, 'function', 'worker access context needs a dedicated non-IPC entry');
     assert.equal(typeof handlers.get('pi-session-automation-open'), 'function',
@@ -146,11 +145,13 @@ test('automation and UI really call the same chat open/send pipeline; internal c
     fs.writeFileSync(bindingFile, JSON.stringify({ owner: bindingOwner, hub: new URL(identity.hub).origin, ids: ['memory-id'] }));
     identity = { ...identity, session: require('./helpers/platform-session-fixture.cjs').sessions().two };
     trustedOwner = require('../main/platform-connections/runtime.cjs').scope(identity);
-    const foreign = await handlers.get('pi-session-open')(event, { chatId: 'archived-chat' });
-    assert.equal(foreign.ok, false);
-    assert.match(foreign.reason, /当前账号或服务/);
-    assert.equal(foreign.ref, undefined, 'a foreign account receives neither a transcript nor a new handle');
-    assert.equal(opens.length, count, 'foreign history must not resume another account runtime');
+    const foreign = await handlers.get('pi-session-open')(event, { chatId: 'archived-chat', historyIntent: 'view' });
+    assert.equal(foreign.ok, true, foreign.reason);
+    assert.equal(foreign.sharedOnDevice, true);
+    assert.equal(foreign.snapshot.messages[0].text, 'Shared local history');
+    assert.equal((await service.open({ chatId: 'archived-chat' }, identity)).ok, false,
+      'An unattended automation cannot inherit a desktop sharing grant');
+    assert.equal(opens.length, count, 'previewing local history must not resume another account runtime');
     const foreignSend = await handlers.get('pi-session-send')({ sender: {} }, archived.ref, 'Must not execute', [], {});
     assert.equal(foreignSend.ok, false);
     // Exercise the registered production entry points. Loading a capability
@@ -194,9 +195,9 @@ test('automation and UI really call the same chat open/send pipeline; internal c
   }
 });
 
-test('automation turns bypass the interactive plugin-debug bridge', () => {
+test('scheduled automation and the first execution or review bot turn bypass interactive plugin debugging', () => {
   const source = fs.readFileSync(path.resolve(__dirname, '../main/pi-session/ipc.js'), 'utf8');
   assert.match(source, /const automationTurn = rawOptions\?\.source === 'automation'/);
   assert.match(source, /const debugBlocked = automationTurn \? '' : pluginDebug\.guard\(s\)/);
-  assert.match(source, /workflowTurn = automationTurn \? null/);
+  assert.match(source, /workflowTurn = automationTurn \|\| s\.requirementBotStart \? null/);
 });

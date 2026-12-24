@@ -451,11 +451,10 @@ function selectHub(app, rawHub) {
   }
 }
 
-function _validSessionRow(app, hub = '', clientId = '') {
-  const id = identity(app, hub, clientId);
+function _validSessionRow(id) {
   if (!id) return null;
   const row = _sessions.get(_sessionSlot(id.hub, id.clientId));
-  return row && row.expiresAt > Date.now() + 15000 ? { id, row } : null;
+  return row && row.expiresAt > Date.now() + 15000 ? row : null;
 }
 
 function profiles(app) {
@@ -486,8 +485,7 @@ function _advanceOwner(app, previous, id, token) {
 }
 
 function session(app, hub = '', clientId = '') {
-  const current = _validSessionRow(app, hub, clientId);
-  return current ? current.row.token : '';
+  return _validSessionRow(identity(app, hub, clientId))?.token || '';
 }
 
 function _localOwner(id, token) {
@@ -539,11 +537,35 @@ function _failure(data, status) {
   };
 }
 
+// Share a random inventory label across desktop profiles for this OS user and Hub.
+// It is never a credential or a substitute for the per-profile device ID.
+function inventoryKey(app, hub) {
+  try {
+    const root = app.getPath('appData');
+    if (!root || !path.isAbsolute(root)) return undefined;
+    const directory = path.join(root, 'SoduWork Inventory');
+    const file = path.join(directory, crypto.createHash('sha256').update(hub).digest('hex'));
+    if (!fs.existsSync(file)) {
+      fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+      try {
+        fs.writeFileSync(file, crypto.randomBytes(32).toString('hex'), { flag: 'wx', mode: 0o600 });
+      } catch (error) {
+        if (error.code !== 'EEXIST') return undefined;
+      }
+    }
+    const key = fs.readFileSync(file, 'utf8');
+    if (/^[0-9a-f]{64}$/.test(key)) return key;
+  } catch {
+    // An unavailable or read-only app data directory must not prevent sign-in.
+  }
+  return undefined;
+}
+
 async function _requestEnrollment(id, raw, app, generation = _generation(id), { cache = true, restoreAccount, copyPairingToken } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 8000);
   try {
-    const body = { device: id.clientId };
+    const body = { device: id.clientId, inventoryKey: inventoryKey(app, id.hub) };
     for (const field of ['name', 'platform', 'version', 'workRoot']) {
       const value = String(raw && raw[field] || '').trim();
       if (value) body[field] = value.slice(0, field === 'workRoot' ? 400 : 64);
@@ -615,8 +637,12 @@ async function _requestEnrollment(id, raw, app, generation = _generation(id), { 
     return safe;
   } catch (error) {
     if (!_current(generation)) return _changed(id);
-    return { ok: false, stored: true, hub: id.hub, clientId: id.clientId,
-      error: error && error.name === 'AbortError' ? TEXT.timeout : String(error.message || error) };
+    let reason = String(error?.message || error);
+    if (error?.name === 'AbortError') reason = TEXT.timeout;
+    if (error?.name === 'TypeError' && /^(fetch failed|failed to fetch)$/i.test(reason)) {
+      reason = '暂时无法连接 SoduWork 服务。';
+    }
+    return { ok: false, stored: true, hub: id.hub, clientId: id.clientId, error: reason };
   } finally { clearTimeout(timer); }
 }
 
@@ -627,17 +653,23 @@ async function enroll(app, raw = {}) {
 
   const slot = _sessionSlot(id.hub, id.clientId);
   if (_authChanges.has(slot) || _logouts.has(slot)) return _transitionPending(id);
+  // A rename must follow any in-flight enrollment carrying the old name.
+  while (raw.updateName === true && _enrollments.has(slot)) {
+    const generation = _generation(id);
+    await _enrollments.get(slot);
+    if (!_current(generation)) return _changed(id);
+  }
   const profile = _readDoc(app).profiles[_slot(id.hub)];
   const pairingRetry = raw.recheckAuth === true && _pairingRetries.has(slot);
   if (!profile || profile.signedOut || (_needsLogin(profile) && !pairingRetry)) return _pending(id);
   if (raw.recheckAuth === true) _anonymous.delete(slot);
   if (_anonymous.has(slot)) return _anonymous.get(slot);
-  const current = _validSessionRow(app, id.hub, id.clientId);
+  const current = _validSessionRow(identity(app, id.hub, id.clientId));
   const staleSession = String(raw.staleSession || '');
   const requestedRoot = _workRoot(raw);
-  if (current && (!staleSession || current.row.token !== staleSession) &&
-      (!requestedRoot || requestedRoot === String(current.row.workRoot || ''))) {
-    return _sessionResult(id, current.row);
+  if (current && raw.updateName !== true && (!staleSession || current.token !== staleSession) &&
+      (!requestedRoot || requestedRoot === String(current.workRoot || ''))) {
+    return _sessionResult(id, current);
   }
 
   /* Every renderer owns isolated memory, but enrollment is a device-level action.
@@ -687,6 +719,7 @@ async function login(app, raw = {}, action = 'legacy') {
     }
     const request = action === 'legacy' ? { path: '/api/v1/client-auth/login', body }
       : require('./account-auth-contract.cjs').request(action, raw, id.clientId);
+    if (action === 'legacy' || request.session) request.body.inventoryKey = inventoryKey(app, id.hub);
     const res = await fetchHubAuth(id.hub + request.path, {
       method: 'POST', signal: ctl.signal,
       headers: { 'Content-Type': 'application/json', 'X-Device-Key': id.secret },
@@ -829,8 +862,13 @@ async function logout(app, raw = {}) {
 
 async function ensureSession(app, raw = {}) {
   const id = identity(app, raw.hub || '', raw.clientId || '');
+  return _ensureSessionForIdentity(app, id, raw);
+}
+
+// Only reuse a profile read by this module in the same synchronous step.
+async function _ensureSessionForIdentity(app, id, raw = id) {
   if (id && _authChanges.has(_sessionSlot(id.hub, id.clientId))) throw new Error(TEXT.changed);
-  const current = session(app, raw.hub || '', raw.clientId || '');
+  const current = _validSessionRow(id)?.token;
   if (current && (!raw.staleSession || current !== raw.staleSession)) return current;
   const result = await enroll(app, raw);
   if (!result.ok) throw new Error(result.error || TEXT.sessionFailed);
@@ -845,10 +883,10 @@ async function authenticatedIdentity(app, hub = '', clientId = '') {
   // ensureSession reuses the in-memory token and coalesces expired-token renewal.
   // Keep renewal failures intact so offline/quota errors aren't called a logout.
   const generation = _generation(id);
-  const token = await ensureSession(app, id);
+  const token = await _ensureSessionForIdentity(app, id);
   const current = identity(app, hub, clientId);
   if (!_current(generation) || !current || current.hub !== id.hub || current.clientId !== id.clientId ||
-      _authChanges.has(generation.slot) || session(app, id.hub, id.clientId) !== token) {
+      _authChanges.has(generation.slot) || _validSessionRow(current)?.token !== token) {
     throw new Error(TEXT.changed);
   }
   return { ...id, session: token };

@@ -1,5 +1,7 @@
 # Third-party notices
 
+The desktop installer includes the MITNC-1.0 project license in `resources/LICENSE.txt`. For material previously released under MIT, see `resources/third-party/licenses/soduwork-legacy-MIT.txt`.
+
 The sections below list third-party components bundled in the desktop installers and their licenses. Components used only by source builds are recorded in `third-party/manifest.json`.
 
 ## 7-Zip (Windows installer)
@@ -71,18 +73,18 @@ and run-time hooks taken from the PyInstaller wheel.
 
 The Bootloader Exception permits the bootloader to be combined with and distributed
 as part of an executable without placing the combined program under the GPL. The
-Runner's own code remains under the SoduWork MIT license, and its Python
+Runner's project-owned code uses MITNC-1.0 (MIT + NO CLAUDE), and its Python
 dependencies keep their own licenses. The complete PyInstaller license, including
 the exception, is included as `COPYING.txt` in the Runner's `third-party/python/pyinstaller-<version>`
 directory.
 
 ## Pi runtime and bundled dependencies
 
-Pi SDK 1.4.0 is MIT licensed, Copyright (c) 2025 Mario Zechner. Its original license is
+Pi SDK 1.10.0 is MIT licensed, Copyright (c) 2026 Earendil Inc. Its original license is
 included in resources/third-party/licenses/pi-LICENSE.txt. Version and pinned
-upstream provenance are in resources/third-party/manifest.json. SoduWork applies
-an extension-factory cache patch through scripts/patch-pi-extension-cache.cjs;
-this is a local modification, not an upstream Pi release.
+upstream provenance are in resources/third-party/manifest.json. SoduWork modifies
+the extension factory cache in scripts/patch-pi-extension-cache.cjs and adds
+per-turn retry limits and delays in scripts/patch-pi-retry-schedule.cjs.
 
 The build stages the complete locked production tree under resources/pi/node_modules,
 including hoisted and nested packages, without copying development dependencies.

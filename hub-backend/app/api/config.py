@@ -1,19 +1,28 @@
 """Per-device configuration stored in client.config, matching the client configuration API."""
-from fastapi import APIRouter, Body, Depends, HTTPException
-from pydantic import Field, TypeAdapter, ValidationError
 from typing import Annotated, Literal
+
+from fastapi import APIRouter, Body, Depends, HTTPException
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_session
 from ..deps import current_client
 from ..models import Client
+from ..services.mcp_tags import COMPANY_KEY as MCP_COMPANY_TAGS
 
 router = APIRouter(prefix="/api/v1", tags=["config"])
 
 # Model and skill settings are server-owned and saved through dedicated APIs.
 # Never include them in generic configuration downloads or apply them from generic uploads.
 # Ignore echoed legacy fields instead of rejecting otherwise valid configuration updates.
-_CFG_SERVER_OWNED = ("modelProviders", "skillPreferences", "personalConversationRelay", "_configKeys")
+_CFG_SERVER_OWNED = ("modelProviders", "skillPreferences", "personalConversationRelay", MCP_COMPANY_TAGS, "_configKeys")
 
 
 _label = TypeAdapter(Annotated[str, Field(strict=True, max_length=160)])
@@ -22,12 +31,31 @@ _coordinate = TypeAdapter(Annotated[int, Field(strict=True, ge=-2**31, le=2**31-
 _version = TypeAdapter(Annotated[int, Field(strict=True, ge=0, le=1)])
 _bindings = TypeAdapter(Annotated[dict[Annotated[str, Field(max_length=80)],
                                       Annotated[str, Field(max_length=120)]], Field(max_length=128)])
+
+
+class _PetBehavior(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+    follow: Literal["gaze", "fixed"]
+    click: bool
+    idle: bool
+    idleMinutes: int
+
+    @field_validator("idleMinutes")
+    @classmethod
+    def supported_duration(cls, minutes):
+        if minutes not in (1, 5, 10, 30):
+            raise ValueError("Unsupported idle duration")
+        return minutes
+
+
 _fields = {
+    "petBehavior": TypeAdapter(_PetBehavior),
     **dict.fromkeys(("theme", "shape", "mode", "gender", "character", "_lastSkinId", "tube",
-                     "deskView"), _label),
+                     "deskView", "petStyleId"), _label),
     "locale": TypeAdapter(Literal["zh-CN", "en-US", "ja-JP", "ko-KR"]),
     "remind": TypeAdapter(Literal["off", "light", "strong"]),
-    **dict.fromkeys(("uiScale", "fontScale"), TypeAdapter(Literal["small", "medium", "large"])),
+    **dict.fromkeys(("uiScale", "fontScale", "ganttDensity"), TypeAdapter(Literal["small", "medium", "large"])),
     **dict.fromkeys(("mute", "dockVisible", "petVisible", "trayVisible", "tasksOn", "docked"), _flag),
     **dict.fromkeys(("hubX", "hubY", "dockX", "dockY"), _coordinate),
     **dict.fromkeys(("automationConversationV1", "_defaultLogoVersion", "shortcutBindingsVersion"), _version),

@@ -21,6 +21,11 @@
     }));
   }
 
+  const reviewIntro = '请核对本次交付成果与需求目标，按验收标准逐项给出可复核结论。';
+  const manualHeader = '【验收分析】\n\n' + reviewIntro;
+  const autoHeader = '【自动验收】\n\n' + reviewIntro;
+  const manualInstruction = '请先分析并输出验收建议；本轮不改变需求状态，最终由我确认。';
+  const autoInstruction = '请完成核验后按自动验收约定输出审核结果；不要重新执行原需求。';
   function acceptanceDraft(task, mode, context = {}) {
     const item = task || {};
     const title = String(item.title || item.name || '当前需求').trim();
@@ -39,8 +44,7 @@
         return file.filename || file.name || file.title || '附件';
       }).filter(Boolean)
       : [];
-    const lines = [mode === 'auto' ? '【自动验收】' : '【验收分析】',
-      '请核对本次交付成果与需求目标，按验收标准逐项给出可复核结论。',
+    const lines = [mode === 'auto' ? autoHeader : manualHeader,
       '需求：' + title];
     const timeline = context.requirementTimeline || item.requirementTimeline;
     const history = global.RequirementReviewContext?.prompt(timeline);
@@ -53,9 +57,7 @@
     else lines.push('验收标准：请以需求中已保存的完成标准为准，缺少证据时明确指出。');
     lines.push('相关文件：' +
       (files.length ? '\n' + files.slice(0, 30).map(value => '- ' + value).join('\n') : '发送时自动载入需求附件与交付证据'));
-    lines.push(mode === 'auto'
-      ? '请完成核验后按自动验收约定输出审核结果；不要重新执行原需求。'
-      : '请先分析并输出验收建议；本轮不改变需求状态，最终由我确认。');
+    lines.push(mode === 'auto' ? autoInstruction : manualInstruction);
     const instruction = String(context.acceptanceInstruction || '').trim();
     if (instruction) lines.push('本次验收补充说明：\n' + instruction);
     return lines.join('\n\n');
@@ -132,7 +134,7 @@
 
   function create(ctx) {
   const { _taskExecutionConfig, _renderTaskStartPrompt, _startTask, _startTaskCommand, enqueueTask } =
-    global.ChatTaskStart.create(ctx, { _viewGuard, _sessionContext, _collabEntryStatus, _persistTaskBinding,
+    global.ChatTaskStart.create(ctx, { _viewGuard, _activateTaskPreview, _sessionContext, _collabEntryStatus, _persistTaskBinding,
       _bindCollaborationTask, _setCollabEntryStatus, _openTaskPicker, _openTask });
   function _viewGuard(allowOpening = false) {
     const epoch = ctx._viewEpoch, ref = ctx._ref, sessionId = ctx._sessionId;
@@ -141,6 +143,26 @@
     return () => epoch === ctx._viewEpoch && scope === owner() &&
       (allowOpening && !ref || sessionId === ctx._sessionId && (ref === ctx._ref ||
         allowOpening && preview && ctx._ref && !ctx._snap?.localReplica));
+  }
+  // Device history first opens a verified preview. Only an explicit task
+  // action may then resume the same conversation with a writable handle.
+  async function _activateTaskPreview(onAttached) {
+    const id = ctx._sessionId, epoch = ctx._viewEpoch, seq = ctx._taskOpenSeq;
+    const owner = global.SoduWorkAPI?.taskStorageKey?.('ops');
+    const steps = ctx._snap?.devicePage ? 2 : 1;
+    for (let i = 0; i < steps; i++) {
+      const ref = ctx._ref;
+      if (!id || !ref || ctx._snap?.sharedOnDevice || ctx._snap?.execution?.canContinueOnDevice !== true) return false;
+      if (!await ctx._ensure(id, ref) || seq !== ctx._taskOpenSeq || epoch !== ctx._viewEpoch ||
+          id !== ctx._sessionId || owner !== global.SoduWorkAPI?.taskStorageKey?.('ops') ||
+          !ctx._ref || ref === ctx._ref || !ctx._snap) return false;
+      // A newly verified preview may still be locked. Only this request may
+      // finish the pending state on the replacement handle.
+      onAttached(_viewGuard());
+      if (ctx._snap.sharedOnDevice || ctx._snap.devicePage) return false;
+      if (!ctx._snap.localReplica) return !ctx._snap.execution?.readOnly;
+    }
+    return false;
   }
   function _sessionContext() {
     return { ...ctx._sessionOptions, ...ctx.sessionInfo?.(), sessionId: ctx._sessionId,
@@ -179,7 +201,11 @@
 
   function _collabAction(action,state) {
     const id=String(state&&state.taskId||ctx._activeCollabTaskId||"");
-    if(action==="add-task"){_openTaskPicker();return;}
+    if (action === 'picker-retry' && ctx._collabPicker.open && ctx._collabPicker.error) return _openTaskPicker();
+    if(action==="add-task"){
+      if(ctx._collabPicker.open){ _collabAction('picker-close'); return; }
+      _openTaskPicker(); return;
+    }
     if(action==="picker-close"){
       const { onClose, render } = ctx._collabPicker;
       ctx._collabPicker={open:false,loading:false,tasks:[]};
@@ -236,7 +262,7 @@
     if (!api || ctx._collabPicker.submitting ||
         ctx._collabPicker.open && !ctx._collabPicker.error) return;
     const presentation = options || ctx._collabPicker;
-    const context = presentation.context || _sessionContext();
+    const context = presentation.context ? { ...presentation.context } : _sessionContext();
     const request = { open: true, loading: true, tasks: [], context,
       onClose: presentation.onClose, onConfirm: presentation.onConfirm, canConfirm: presentation.canConfirm,
       render: presentation.render, host: presentation.host,
@@ -248,14 +274,47 @@
         ? await api.getTasksSnapshot() : { online: true, items: await api.getTasks() };
       if (ctx._collabPicker !== request || !current()) return;
       if (!snapshot || snapshot.online !== true || snapshot.stale) throw new Error('TASK_LIST_UNAVAILABLE');
-      Object.assign(request, { loading: false, tasks: _pickerCandidates(snapshot.items) });
-      const matching = request.tasks.find(task => task.projectId === context.projectId);
-      request.context.projectName ||= matching?.projectName || '';
+      request.loading = false;
+      const names = new Map();
+      if (context.projectId && context.projectName) names.set(context.projectId, context.projectName);
+      request.tasks = _pickerCandidates(snapshot.items).map(task => {
+        const execution = task.executionContext || task.workRouting?.executionContext;
+        const projectId = String(task.requirementContext?.projectId || task.projectId || task.project?.id || execution?.projectId || '').trim();
+        const projectName = String(task.projectName || task.project?.name || task.requirementContext?.projectName ||
+          task.workRouting?.projectName || execution?.projectName || '').trim();
+        if (projectId && projectName) names.set(projectId, projectName);
+        return { ...task, projectId, projectName };
+      });
+      _applyPickerProjects(request, names);
     } catch (_) {
       if (ctx._collabPicker !== request || !current()) return;
       Object.assign(request, { loading: false, error: '暂时无法读取待办需求，请检查连接后重试。' });
     }
     _paintPicker();
+    if (typeof api.getProjects === 'function' && request.tasks.some(task => task.projectId && !task.projectName))
+      void _loadPickerProjects(api, request, current);
+  }
+
+  async function _loadPickerProjects(api, request, current) {
+    // The project directory is optional. Never block the task list or replace a newer picker.
+    let rows;
+    try { rows = await api.getProjects(); } catch (_) { return; }
+    if (!Array.isArray(rows) || ctx._collabPicker !== request || !current()) return;
+    const names = new Map(rows.map(row => [String(row?.id || '').trim(), String(row?.name || row?.title || '').trim()]));
+    if (_applyPickerProjects(request, names)) _paintPicker();
+  }
+
+  function _applyPickerProjects(request, names) {
+    if (!names.size) return false;
+    request.context.projectName ||= names.get(request.context.projectId) || '';
+    let changed = false;
+    request.tasks = request.tasks.map(task => {
+      const projectName = !task.projectName && task.projectId && names.get(task.projectId);
+      if (!projectName) return task;
+      changed = true;
+      return { ...task, projectName };
+    });
+    return changed;
   }
 
   async function _addPickerTask(id) {
@@ -381,19 +440,53 @@
     _prefillReworkInput(task);
   }
 
+  function reviewTemplate(key) {
+    if (key === ctx._sessionId && ctx._sessionOptions.acceptanceDraftScope) return ctx._sessionOptions;
+    const saved = ctx._conversationDrafts?.get(key)?.manualTemplate;
+    return saved && saved.owner === ctx._draftOwnerScope?.() ? saved : {};
+  }
+
+  function automaticTemplate(text, prior) {
+    // Match the generated file section and instruction together, never a quote in the history or note.
+    const original = prior.acceptanceDraft;
+    const note = prior.acceptanceInstruction;
+    const end = original.length - (note ? ('\n\n本次验收补充说明：\n' + note).length : 0);
+    const footer = original.slice(original.lastIndexOf('\n\n相关文件：', end), end);
+    const at = text.indexOf(footer), start = text.indexOf(manualHeader);
+    if (!footer.endsWith(manualInstruction) || at < 0 || at !== text.lastIndexOf(footer) ||
+        start < 0 || start >= at || start !== text.lastIndexOf(manualHeader)) return '';
+    const body = text.slice(0, at + footer.length - manualInstruction.length);
+    return body.replace(manualHeader, autoHeader) + autoInstruction + text.slice(at + footer.length);
+  }
+
+  function manualDraftConflict(key, taskId, approvalId, version) {
+    const text = key === ctx._sessionId ? ctx._mount()?.querySelector('#nchatInput')?.value : ctx._conversationDrafts?.get(key)?.text;
+    if (!text?.trim()) return false;
+    const prior = reviewTemplate(key);
+    // Restored text can identify a possible conflict, but cannot prove delivery identity.
+    if (!prior.acceptanceDraft?.startsWith(manualHeader)) {
+      if (text.trimStart().startsWith('【自动验收】')) return false;
+      return text.includes(manualHeader) || (text.includes('【验收分析】') && text.includes(manualInstruction));
+    }
+    if (prior.acceptanceDraftScope !== JSON.stringify([taskId, approvalId, 'manual', version])) return true;
+    return text !== prior.acceptanceDraft && !automaticTemplate(text, prior);
+  }
+
   function _activateAcceptanceContext(opts, taskSnapshot, label) {
     if (!opts?.acceptanceSession && !opts?.acceptanceExecutionSession) return;
     ctx._discardComposerRework?.();
     const taskId = String(opts.taskId || taskSnapshot?.id || ctx._sessionOptions.taskRef || '').trim();
     const approvalId = String(opts.approvalId || ''), mode = opts.acceptanceMode === 'auto' ? 'auto' : 'manual';
-    const scope = JSON.stringify([taskId,approvalId,mode]);
+    const version = opts.acceptanceArtifactVersionId || '';
+    const scope = JSON.stringify([taskId,approvalId,mode,version]);
+    const prior = reviewTemplate(ctx._sessionId);
     let priorScope = [];
-    try { priorScope = JSON.parse(ctx._sessionOptions.acceptanceDraftScope || '[]'); } catch (_) { /* An unrelated draft has no reusable review template. */ }
-    const sameReview = priorScope[0] === taskId && priorScope[1] === approvalId;
-    const previousDraft = sameReview ? ctx._sessionOptions.acceptanceDraft || '' : '';
-    const previousInstruction = sameReview ? ctx._sessionOptions.acceptanceInstruction || '' : '';
+    try { priorScope = JSON.parse(prior.acceptanceDraftScope || '[]'); } catch (_) { /* An unrelated draft has no reusable review template. */ }
+    const sameReview = priorScope[0] === taskId && priorScope[1] === approvalId && (priorScope[3] || '') === version;
+    const previousDraft = sameReview ? prior.acceptanceDraft || '' : '';
+    const previousInstruction = sameReview ? prior.acceptanceInstruction || '' : '';
     const visibleInstruction = sameReview
-      ? ctx._sessionOptions.acceptanceVisibleInstruction ?? previousInstruction : '';
+      ? prior.acceptanceVisibleInstruction ?? previousInstruction : '';
     const instruction = String(opts.acceptanceInstruction || '').trim();
     const draftInstruction = instruction || previousInstruction;
     const draft = acceptanceDraft(taskSnapshot || ctx._collaborationTask || {title:label},mode,
@@ -401,24 +494,32 @@
     const input = ctx._mount()?.querySelector('#nchatInput');
     const before = String(input?.value || '');
     const replace = !before.trim() || previousDraft && before === previousDraft;
+    const switching = opts.acceptanceExecutionSession && version && previousDraft && priorScope[2] === 'manual' && mode === 'auto';
+    let baseline = replace ? draft : previousDraft;
     let value = replace ? draft : before;
     if (!replace) {
+      // Only update the generated mode markers. Preserve edits made while binding the task.
+      if (switching) {
+        baseline = automaticTemplate(previousDraft, prior);
+        value = automaticTemplate(before, prior);
+      }
       // Keep the old baseline and its note paired while preserving user edits.
       // A newly supplied note must be visible as an addition, never hidden metadata.
-      if (instruction && instruction !== visibleInstruction)
+      if (instruction && instruction !== visibleInstruction && !(version && mode === 'auto' && before.startsWith(draft)))
         value += '\n\n本次验收补充说明：\n' + instruction;
-      if (sameReview && (ctx._sessionOptions.acceptanceMode || 'manual') !== mode)
+      if (!switching && sameReview && (ctx._sessionOptions.acceptanceMode || 'manual') !== mode)
         value += '\n\n本次验收方式：' + (mode === 'auto' ? '自动验收' : '手动分析') + '。原草稿中的历史引用仍按原记录时间处理。';
     }
     ctx._sessionOptions = { ...ctx._sessionOptions,
       acceptanceSession: opts.acceptanceSession === true,
       acceptanceExecutionSession: opts.acceptanceExecutionSession === true,
       acceptanceMode: mode,
+      acceptanceArtifactVersionId: version,
       approvalId,
-      acceptanceDraft: replace ? draft : previousDraft,
+      acceptanceDraft: baseline,
       acceptanceInstruction: replace ? draftInstruction : previousDraft ? previousInstruction : instruction,
       acceptanceVisibleInstruction: instruction || visibleInstruction,
-      acceptanceDraftScope: replace || !previousDraft ? scope : ctx._sessionOptions.acceptanceDraftScope,
+      acceptanceDraftScope: replace || switching || !previousDraft ? scope : prior.acceptanceDraftScope,
       acceptanceAttachmentIds: (opts.acceptanceSession || opts.acceptanceExecutionSession) && Array.isArray(opts.acceptanceAttachmentIds)
         ? [...new Set(opts.acceptanceAttachmentIds.map(String))].slice(0, 60) : [],
       taskRef: taskId,
@@ -774,6 +875,8 @@
   function _bindCollaborationTask(taskId, title, options) {
     const id=String(taskId||"").trim(); if(!id)return false;
     const opts=options||{}; const label=String(title||"当前协作需求").trim();
+    const deferBinding = ctx._snap?.localReplica && !opts.passive;
+    if (deferBinding && (ctx._snap.sharedOnDevice || ctx._snap.execution?.canContinueOnDevice !== true)) return false;
     const isNew = !ctx._collabTasks.has(id);
     const meta = opts.taskMeta && typeof opts.taskMeta === 'object' ? opts.taskMeta : {};
     const activate = opts.activate === true || ! ctx._collabTasks.size || ctx._activeCollabTaskId === id;
@@ -798,9 +901,11 @@
     ctx._collabTasks.set(id,{...previous,taskId:id,task,controller,trace:previous.trace||null,queueState,projectId,repoId,queueMode,queueRemoved,passive,pendingSend});
     if (activate) {
       ctx._activeCollabTaskId=id; ctx._collaborationTaskId=id; ctx._collaborationTask=task; ctx._taskSession=controller; ctx._collaborationTrace=previous.trace||null;
-      ctx._sessionOptions={...ctx._sessionOptions,taskRef:id,taskTitle:label,
+      // A pending task is not an existing archive binding. Requiring it
+      // during continuation would reject the original conversation.
+      if (!deferBinding) ctx._sessionOptions={...ctx._sessionOptions,taskRef:id,taskTitle:label,
         projectId:projectId||ctx._sessionOptions.projectId||'',repoId:repoId||ctx._sessionOptions.repoId||'',queueMode};
-    } else if (ctx._activeCollabTaskId) {
+    } else if (!deferBinding && ctx._activeCollabTaskId) {
       const activeEntry = ctx._collabTasks.get(ctx._activeCollabTaskId);
       ctx._sessionOptions={...ctx._sessionOptions,taskRef:ctx._activeCollabTaskId,
         taskTitle:activeEntry&&activeEntry.task&&activeEntry.task.title||ctx._sessionOptions.taskTitle};
@@ -828,7 +933,7 @@
     }
     ctx._render();
     if (!opts.passive) { _loadCollabTask(id); _scheduleCollabPoll(); }
-    if (opts.persist !== false && ctx._ref) void _persistTaskBinding(id, label);
+    if (!deferBinding && opts.persist !== false && ctx._ref) void _persistTaskBinding(id, label);
     return true;
   }
 
@@ -893,17 +998,34 @@
     ctx._render();
     const exactChatId = opts.forceNew ? '' : String(opts.chatId || taskSnapshot?.workRouting?.conversationTurn?.conversationId ||
       (mapped && mapped.conversationId) || '');
+    const draftConflict = () => {
+      if (!opts.acceptanceExecutionSession) return false;
+      const key = exactChatId || ctx._sessionId;
+      const review = ctx._conversationDrafts?.get(key)?.review;
+      const approvalId = opts.approvalId || '';
+      const version = opts.acceptanceArtifactVersionId;
+      if (review && review.owner !== ctx._draftOwnerScope?.()) return false;
+      const auto = opts.acceptanceMode === 'auto';
+      const conflictingReview = review && (!auto || review.taskId !== id || review.approvalId !== approvalId || review.version !== version);
+      if (!conflictingReview && !(auto && version && manualDraftConflict(key, id, approvalId, version))) return false;
+      ctx._taskOpenPending = false;
+      ctx._taskOpenError = '输入框中有其他验收草稿。请先保存需要的内容，清空输入框后再打开本次验收。';
+      if (opts.onDraftConflict) opts.onDraftConflict(ctx._taskOpenError);
+      else global.petSay?.(ctx._taskOpenError);
+      ctx._render();
+      return true;
+    };
+    if (draftConflict()) return false;
     const reuseCurrent = Boolean(opts.reuseCurrent || opts.source === 'task-add');
     const sameProject = Boolean(!opts.navigation && !exactChatId && ctx._ref && ctx._snap && !_taskSnapshotIsStale() && taskProjectId &&
       currentProjectId && taskProjectId === currentProjectId && (ctx._collabTasks.size || reuseCurrent));
     const usesCurrent = !opts.forceNew && (!exactChatId || exactChatId === ctx._sessionId) &&
       (reuseCurrent || sameProject || exactChatId === ctx._sessionId || ctx._collaborationTaskId === id);
     async function activatePreview() {
-      const ref = ctx._ref;
       current = _viewGuard(true);
-      const ready = await ctx._ensure(ctx._sessionId, ref);
+      const ready = await _activateTaskPreview(guard => { current = guard; });
       if (seq !== ctx._taskOpenSeq || !current()) return false;
-      if (!ready || ctx._ref === ref || ctx._snap?.localReplica) {
+      if (!ready) {
         ctx._taskOpenError = ctx._snap?.historyRecovery?.reason || ctx._snap?.statusText || '当前会话还没有准备好';
         ctx._taskOpenPending = false;
         ctx._render();
@@ -917,9 +1039,10 @@
         (!exactChatId || exactChatId === ctx._sessionId)) {
       // Restored collaboration cards are UI metadata. Confirm the native binding
       // before enabling a review turn, even when this requirement is already visible.
-      if (opts.acceptanceExecutionSession === true || opts.preferredConversation === true) {
+      if (opts.acceptanceExecutionSession === true || opts.preferredConversation === true || opts.source === 'task-retry') {
         const bound = await _persistTaskBinding(id, label);
         if (seq !== ctx._taskOpenSeq || !current()) return false;
+        if (draftConflict()) return false;
         if (!bound) { ctx._taskOpenPending = false; ctx._render(); return false; }
       }
       _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
@@ -1119,6 +1242,7 @@
         } catch (_) { /* attachment names are an enhancement; send-time loading remains authoritative */ }
       }
       if (seq !== ctx._taskOpenSeq || !current()) return false;
+      if (draftConflict()) return false;
       _activateAcceptanceContext(opts,acceptanceTask,label);
     }
     const newReworkSession = opts.reworkSession === true && (opts.forceNew === true || recoverDeletedRework);

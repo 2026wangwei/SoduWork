@@ -27,7 +27,9 @@ assert.match(normal[0], /用户指定的模板、格式或多个版本优先/);
 assert.match(normal[0], /最终答复必须以结果开头/);
 assert.match(normal[0], /最多 3 个关键成果/);
 assert.match(normal[0], /真实成果渲染成可打开的文件链接/);
+assert.match(normal[0], /HTML、网页或文档内的绘图.*只有另行要求时才额外导出图片/);
 assert.match(normal[0], /画图或生成图片.*实际生成并核验的图片文件.*相对路径/);
+assert.match(normal[0], /原图保存到本轮成果目录.*\.soduwork\/evidence\/ 只存放验证截图/);
 assert.match(normal[0], /查找参考图或展示已有远程媒体.*HTTP\(S\)/);
 const galleryExample = normal[0].match(/\{"type":"gallery","items":\[.*?\]\}/);
 assert(galleryExample, 'the shared contract includes a copyable multi-image declaration');
@@ -111,6 +113,10 @@ assert.equal(goal.at(-1), contract.OUTPUT_LANGUAGE);
 const readonly = contract.prompts({ readOnly: true });
 assert.equal(readonly.length, 3);
 assert.match(readonly[1], /不得声称已经写入文件/);
+assert.match(readonly[1], /制作网页或网站.*无法保存网页.*“只读”切换为“默认权限”.*发送“继续”/);
+assert.match(readonly[1], /不要直接贴出整页 HTML.*明确要求源码.*提供代码.*无需切换权限/);
+assert.doesNotMatch(normal.join('\n'), /无法保存网页|不要直接贴出整页 HTML/);
+assert.match(normal[0], /制作静态网页时产出可直接预览的入口文件/);
 assert.equal(readonly.at(-1), contract.OUTPUT_LANGUAGE);
 
 const nativeBranch = [

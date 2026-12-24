@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const _overlayShape = require('./overlay-shape');
 const _overlayGeometry = require('./overlay-geometry.cjs');
 
@@ -128,6 +129,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   let _overlayInputRects = [];
   let _overlayPetPriorityRects = [];
   let _overlayInputIgnored = null;
+  let _macKeyboardRects = [];
+  let _macFocusable = false;
   let _overlayDragging = false;
   let _overlayInputGuardTimer = null;
   let _initialPaintReady = false;
@@ -154,19 +157,30 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     return { displays, displayRevision: _displayGeometryRevision };
   }
 
-  function _setOverlayInputIgnored(ignore) {
+  function _setOverlayInputIgnored(ignore, point) {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     const next = !!ignore;
-    if (_overlayInputIgnored === next) return;
+    const mac = process.platform === 'darwin';
+    const keyboard = mac && !next && !!point &&
+      (_macKeyboardRects === null || _overlayShape.containsPoint(_macKeyboardRects, point.x, point.y));
+    if (_overlayInputIgnored === next && (!mac || _macFocusable === keyboard)) return;
     try {
-      // Windows' legacy forwarded WM_MOUSEMOVE path resets the native cursor
-      // over other windows (Electron #48035) and can retain stale HWND hooks.
-      // Our main-process guard already detects entry without renderer events.
-      mainWindow.setIgnoreMouseEvents(next, next ? { forward: process.platform !== 'win32' } : undefined);
-      // Publish the transition before changing focus.  Electron may emit the
-      // blur callback synchronously when a passive overlay is parked; the
-      // callback must see the new state instead of recursively entering here.
-      _overlayInputIgnored = next;
+      if (_overlayInputIgnored !== next) {
+        // Windows' forwarded WM_MOUSEMOVE resets the native cursor (Electron #48035).
+        mainWindow.setIgnoreMouseEvents(next, next ? { forward: process.platform !== 'win32' } : undefined);
+        // Publish before changing focus, which can synchronously emit blur.
+        _overlayInputIgnored = next;
+      }
+      if (mac) {
+        // A pet/rail press needs mouse capture, not a key window. On macOS
+        // BrowserWindow.blur() orders the entire shared overlay out and back.
+        // Let real focus changes drive the blur handshake instead.
+        if (_macFocusable !== keyboard) {
+          _macFocusable = keyboard;
+          mainWindow.setFocusable(keyboard);
+        }
+        return;
+      }
       /*
          `setIgnoreMouseEvents(true)` only changes hit testing.  On Windows a
          transparent always-on-top overlay can still remain the native
@@ -178,11 +192,21 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
          interactive regions.
       */
       if (typeof mainWindow.setFocusable === 'function') {
+        // On Windows, disabling focus on a toolbar can synchronously deactivate
+        // its sibling. Only restore the work window displaced by this call.
+        const owner = next && process.platform === 'win32' ? BrowserWindow.getFocusedWindow?.() : null;
         mainWindow.setFocusable(!next);
+        if (owner && owner !== mainWindow && !BrowserWindow.getFocusedWindow() &&
+            !owner.isDestroyed() && owner.isVisible() && !owner.isMinimized() && getWorkWindows().includes(owner)) {
+          owner.focus();
+        }
       }
+      // Redundant blur can activate another window on Windows.
+      if (next && process.platform === 'win32' && !mainWindow.isFocused()) return;
       if (next && typeof mainWindow.blur === 'function') mainWindow.blur();
     } catch (e) {
       _overlayInputIgnored = null;
+      if (mac) _macFocusable = null;
       console.error('[overlay] 鼠标穿透切换失败:', e && e.message || e);
     }
   }
@@ -198,34 +222,31 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _setOverlayInputIgnored(true);
       return;
     }
+    // A captured drag already owns input. Skip native cursor and DPI queries
+    // until release, but never override the visibility and safety checks above.
+    if (_overlayDragging) {
+      _setOverlayInputIgnored(false);
+      return;
+    }
     // Native clipping limits painting, but multi-widget layered windows can still
     // retain keyboard focus or intercept transparent gaps. Guard every shape.
     try {
       const point = screen.getCursorScreenPoint();
       const local = _overlayGeometry.localPoint(screen, mainWindow, point);
       /*
-       * An active pet/dock drag holds the pointer on the overlay via mouse capture.
-       * Keep input enabled while dragging so crossing work-window areas or display
-       * boundaries cannot cut the drag short.
-       */
-      if (_overlayDragging) {
-        _setOverlayInputIgnored(false);
-        return;
-      }
-      /*
        * The desktop overlay is a full-screen transparent window. If a normal SoduWork
        * window is under the cursor outside a captured gesture, its controls win
-       * except at exact pet/ring targets. Drawing padding, gaps and passive bubbles
+       * except at exact pet/ring and rail-control targets. Drawing padding, gaps and passive bubbles
        * never gain that exception, including before native focus events arrive.
        */
-      const onPet = _overlayShape.containsPoint(_overlayPetPriorityRects, local.x, local.y);
-      if (_isPointOverWorkWindow(point) && !onPet) {
+      const onTarget = _overlayShape.containsPoint(_overlayPetPriorityRects, local.x, local.y);
+      if (_isPointOverWorkWindow(point) && !onTarget) {
         _setOverlayInputIgnored(true);
         return;
       }
       const inside = _overlayShape.containsPoint(
         _overlayInputRects, local.x, local.y);
-      _setOverlayInputIgnored(!inside);
+      _setOverlayInputIgnored(!inside, local);
     } catch (e) {
       /* Enable passthrough when global cursor position is unavailable rather than blocking other applications. */
       _setOverlayInputIgnored(true);
@@ -347,9 +368,28 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
 
   let _overlayHiddenByWorkspace = false;
   let _workWindowFocused = false;
+  let workspaceMaximized = false, petEnabled = false;
+  let dockSuppressed = false, acrossSpaces = false;
+
+  // The dock still yields to a maximized workspace. The companion shares its
+  // native window, so only suppress the entire window when there is no companion.
+  function syncCompanionLayer() {
+    _overlayHiddenByWorkspace = workspaceMaximized && !petEnabled;
+    if (!isCurrent(mainWindow)) return;
+    const join = petEnabled && !_overlayHiddenByUser && !_emergencyMode && _rendererReady;
+    if (process.platform === 'darwin' && join !== acrossSpaces) {
+      mainWindow.setVisibleOnAllWorkspaces(join, { visibleOnFullScreen: join, skipTransformProcessType: true });
+      acrossSpaces = join;
+    }
+    const suppressDock = workspaceMaximized && petEnabled;
+    if (_rendererReady && suppressDock !== dockSuppressed) {
+      dockSuppressed = suppressDock;
+      mainWindow.webContents.send('overlay-dock-suppression', suppressDock);
+    }
+  }
   function _setOverlayTopmost(flag) {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    mainWindow.setAlwaysOnTop(_overlayDragging ? true : !!flag, overlayTopLevel());
+    mainWindow.setAlwaysOnTop(_overlayDragging || petEnabled || !!flag, overlayTopLevel());
   }
   function setWorkWindowFocused(focused) {
     const next = !!focused;
@@ -367,7 +407,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     }
   }
   function setWorkspaceMaximized(maximized) {
-    _overlayHiddenByWorkspace = !!maximized;
+    workspaceMaximized = !!maximized;
+    syncCompanionLayer();
     syncOverlayVisibility();
   }
 
@@ -542,7 +583,30 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     return process.platform === 'darwin' ? 'floating' : 'screen-saver';
   }
 
-  function loadRenderer() { mainWindow.loadFile(path.join(rendererRoot(), 'index.html')); }
+  const overlayFile = path.join(rendererRoot(), 'index.html');
+  const overlayURL = pathToFileURL(overlayFile).href;
+  function loadRenderer() { mainWindow.loadFile(overlayFile); }
+
+  function trustedOverlayFrame(win, sender, frame) {
+    return sender === win.webContents && !sender.isDestroyed() && frame &&
+      frame === sender.mainFrame && !frame.detached && frame.url === overlayURL && sender.getURL() === overlayURL;
+  }
+
+  // backgroundThrottling:false keeps document.hidden false even after a native
+  // hide. Let the initial document render and report its shape before pausing it.
+  let companionVisible = null;
+  function publishCompanionVisibility(win, rendererVisible) {
+    if (!isCurrent(win) || !_rendererReady || (companionVisible === null &&
+        (!_initialPaintReady || !_overlayShapeReported))) return;
+    try {
+      const visible = win.isVisible() && !win.isMinimized?.();
+      if (visible === companionVisible && (typeof rendererVisible !== 'boolean' || rendererVisible === visible)) return;
+      const sender = win.webContents;
+      if (!trustedOverlayFrame(win, sender, sender.mainFrame)) return;
+      sender.send('overlay-companion-visibility', visible);
+      companionVisible = visible;
+    } catch { /* A closing or navigating document needs no visibility update. */ }
+  }
 
   function redrawOverlay() {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -564,23 +628,28 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _overlayDragging = false;
       _setOverlayInputIgnored(true);
       if (mainWindow.isVisible()) mainWindow.hide();
+      publishCompanionVisibility(mainWindow);
       return;
     }
     if (!mainWindow.isVisible()) {
       mainWindow.showInactive();
       _setOverlayTopmost(true);
     }
+    // A non-activating show can map the overlay without a matching show event.
+    publishCompanionVisibility(mainWindow);
     setOverlayIdleInput();
   }
 
   function show() {
     _overlayHiddenByUser = false;
     if (_emergencyMode) { recoverFromEmergency(); return; }
+    syncCompanionLayer();
     syncOverlayVisibility();
   }
 
   function hide() {
     _overlayHiddenByUser = true;
+    syncCompanionLayer();
     syncOverlayVisibility();
   }
 
@@ -645,6 +714,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       fullscreenable: false,
       enableLargerThanScreen: true,
       acceptFirstMouse: true,
+      ...(process.platform === 'darwin' ? { focusable: false } : {}),
       skipTaskbar: true,
       // Windows uses WS_EX_TOOLWINDOW; X11 uses an auxiliary window type.
       // Native Wayland ignores these hints, so empty surfaces must stay hidden.
@@ -678,6 +748,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       // Each main document sends renderer-ready once. Its frames and fragment share that state.
       if (!isCurrent(owner) || !event.isMainFrame || event.isSameDocument) return;
       _navigationId++;
+      companionVisible = null;
+      dockSuppressed = false;
       if (_navigationId > 1) _overlayShapeRevision++;
       resetRendererHealth();
       _rendererReady = false;
@@ -715,7 +787,9 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     setOverlayIdleInput();
 
     /* Restore native clipping after explicit tray or crash-recovery shows. */
+    mainWindow.on('hide', () => publishCompanionVisibility(owner));
     mainWindow.on('show', () => {
+      publishCompanionVisibility(owner);
       later(() => {
         if (!isCurrent(owner) || _emergencyMode) return;
         if (!applyOverlayShape(_lastOverlayRects, false, _lastVisualRects, _overlayPetPriorityRects)) setOverlayIdleInput();
@@ -803,12 +877,17 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       _overlayInputRects = [];
       _overlayPetPriorityRects = [];
       _overlayInputIgnored = null;
+      _macKeyboardRects = [];
+      _macFocusable = false;
       _overlayDragging = false;
       _overlayShapeEnabled = false;
       _overlayShapeReported = false;
       _overlayShapeRevision = 0;
       _overlayAwaitingShape = false;
       _workWindowFocused = false;
+      acrossSpaces = false;
+      petEnabled = false;
+      _overlayHiddenByWorkspace = workspaceMaximized;
     });
 
     /*
@@ -881,6 +960,15 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     hide();
   });
 
+  onIpc('window-companion-layer', (event, enabled) => {
+    if (!isCurrent(mainWindow) || !trustedOverlayFrame(mainWindow, event.sender, event.senderFrame) ||
+        typeof enabled !== 'boolean') return;
+    petEnabled = enabled;
+    syncCompanionLayer();
+    if (petEnabled && !_emergencyMode && !mainWindow.isAlwaysOnTop?.()) _setOverlayTopmost(true);
+    syncOverlayVisibility();
+  });
+
   onIpc('window-set-always-on-top', (event, flag) => {
     /*
      * Apply overlay stacking requests only to the desktop overlay; native workspace windows
@@ -910,7 +998,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (_overlayDragging === next) return;
     _overlayDragging = next;
     if (next) {
-      /* The renderer entered drag mode. Keep input and stacking stable while the pet is
+      /* The renderer entered drag mode. Keep input and stacking stable while the pet or rail is
          dragged so work-window or display boundaries cannot cut the drag short. */
       _setOverlayInputIgnored(false);
       _setOverlayTopmost(true);
@@ -924,12 +1012,17 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
    * Validate visible interactive rectangles from the trusted overlay sender before applying
    * native regions; workspace windows cannot change the overlay shape.
    */
-  onIpc('window-set-overlay-shape', (event, rects, revision, visualRects = rects, petPriorityRects = []) => {
+  onIpc('window-set-overlay-shape', (event, rects, revision, visualRects = rects, petPriorityRects = [], keyboardRects) => {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
     if (_emergencyMode) return;
     // Only the first navigation accepts legacy reports without a revision.
     if (revision === undefined && _overlayShapeRevision === 0) revision = 0;
     if (revision !== _overlayShapeRevision) return;
+    if (process.platform === 'darwin') {
+      // Older renderers supplied no keyboard map. An explicit empty map means
+      // every surface is pointer-only, including drag tiles and rail padding.
+      _macKeyboardRects = keyboardRects === undefined ? null : _overlayShape.normalize(keyboardRects, _overlayContentSize());
+    }
     if (applyOverlayShape(rects, true, visualRects, petPriorityRects)) {
       _overlayShapeReported = true;
       if (_rendererReady) clearReadyWatchdog();
@@ -957,6 +1050,25 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     };
   });
 
+  // Read only on demand for the visible desktop companion. Keep cursor data out
+  // of renderer broadcasts and use the same local DIP coordinates as hit testing.
+  handleIpc('window-get-companion-input', event => {
+    try {
+      const win = mainWindow;
+      if (!isCurrent(win) || !_rendererReady ||
+          !_initialPaintReady || !_overlayShapeReported || _overlayAwaitingShape ||
+          _emergencyMode || _overlayHiddenByUser || _overlayHiddenByWorkspace ||
+          !win.isVisible() || win.isMinimized?.()) return null;
+      if (!trustedOverlayFrame(win, event.sender, event.senderFrame)) return null;
+      const idleSeconds = powerMonitor?.getSystemIdleTime?.();
+      if (!Number.isFinite(idleSeconds) || idleSeconds < 0) return null;
+      const point = screen.getCursorScreenPoint();
+      if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) return null;
+      const { x, y } = _overlayGeometry.localPoint(screen, win, point);
+      return Number.isFinite(x) && Number.isFinite(y) ? { x, y, idleSeconds } : null;
+    } catch { return null; }
+  });
+
   handleIpc('window-get-bounds', () => {
     if (mainWindow) return mainWindow.getBounds();
     return null;
@@ -965,9 +1077,11 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   /*
    * Update heartbeat time from the renderer's periodic IPC.
    */
-  onIpc('renderer-heartbeat', (event) => {
+  onIpc('renderer-heartbeat', (event, rendererVisible) => {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
     resetRendererHealth();
+    // Repair a missed notification or delayed native transition without waking a hidden window.
+    publishCompanionVisibility(mainWindow, rendererVisible);
     if (_documentLoadDeadline !== null && !_emergencyMode) {
       // Only a loading document gets more time. Heartbeats cannot move its final deadline.
       const remaining = _documentLoadDeadline - now();
@@ -980,6 +1094,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (_rendererReady || _emergencyMode) return;
     _documentLoadDeadline = null;
     _rendererReady = true;
+    syncCompanionLayer();
     if (_overlayShapeReported) clearReadyWatchdog();
     else startReadyWatchdog('桌面组件区域未完成初始化');
     resetRendererHealth();

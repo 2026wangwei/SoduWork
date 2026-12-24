@@ -10,7 +10,7 @@ function create(ctx) {
   const {
     _appendTaskBinding, _messageTitle, _presenceState, _sessions, attachmentContract,
     goalContract, goalQuality, messageTime, runControl, skillTurn,
-    snapshotWindow, stream, thinkingCapabilities,
+    snapshotWindow, stream,
   } = ctx.shared;
   const taskStream = require('../conversation/task-message-stream.cjs');
   const taskMessages = taskStream.create(ctx.acc.state, row => {
@@ -67,7 +67,7 @@ outputs() {
       },
 outputSnapshot() {
         const since = outputsSince();
-        const fileChanges = ctx.handle.fileChanges || null, journal = completedJournal();
+        const journal = completedJournal();
         const scanned = require('./outputs').scan(outputRoot(), since, ctx.run.startedAt || 0, journal?.changes);
         return { ...scanned, ...(journal ? { turnManifestRevision: journal.manifestRevision } : {}),
           pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges: outputJournal() };
@@ -243,9 +243,14 @@ selectModel(name, providerId) {
         if (require('./image-model').imageChoice(name) && (ctx.goalVisible || ctx.handle.taskRef)) {
           return { ok: false, reason: '直接生图请使用普通对话；目标和需求可通过图片插件生成图片' };
         }
-        return ctx.modelSelection.select(name, providerId);
+        return ctx.modelSelection.select(name, providerId).then(result =>
+          result.ok ? { ...result, thinking: ctx.thinkingChoice } : result);
       },
-setThinkingMode(enabled) { const result = thinkingCapabilities.set(ctx.piSession, enabled); if (result.ok) ctx._emit({ kind: 'thinking-level', level: result.thinking.level }); return result; },
+setThinkingMode(enabled) {
+        const levels = ctx.thinkingChoice.levels;
+        return ctx.setThinkingChoice(enabled ? (levels.includes('medium') ? 'medium' : levels.find(level => level !== 'off')) : 'off');
+      },
+setThinkingLevel(level) { return ctx.setThinkingChoice(level); },
 submit(text, turnAttachments, sendOptions) {
         const rawText = String(text || '');
         if (!rawText.trim()) {

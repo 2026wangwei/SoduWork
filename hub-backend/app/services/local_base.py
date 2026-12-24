@@ -185,17 +185,22 @@ def _bundled_pi_node() -> str | None:
     p = str(os.environ.get("SODUWORK_BUNDLED_NODE") or "").strip()
     return os.path.abspath(p) if p and os.path.isfile(p) else None
 
+def _pi_runtime_issue() -> str:
+    from .agent_setup_runtime import bundled_pi_issue
+    return bundled_pi_issue()
+
+
 def _pi_cli_js() -> str | None:
     """Locate Pi's dist/cli.js in @earendil-works/pi-coding-agent and run it directly with Node. Pi
     has no native executable; similarly named npm packages are unrelated.
     """
     bundled = _bundled_pi_cli_js()
-    if bundled:
+    if bundled and _bundled_pi_node():
         return bundled
     root = _npm_root()
     from . import agent_npm_runtime
     for candidate in dict.fromkeys([root, *_npm_roots()]):
-        entry = agent_npm_runtime.package_entry("@earendil-works/pi-coding-agent", "pi", candidate)
+        entry = agent_npm_runtime.package_entry("@earendil-works/pi-coding-agent", "pi", candidate, key="pi")
         if entry:
             return entry
     if not root:
@@ -212,7 +217,7 @@ def _pi_bin() -> str | None:
     if not entry:
         return None
     bundled = _bundled_pi_node()
-    if bundled:
+    if bundled and entry == _bundled_pi_cli_js():
         return bundled
     from . import agent_npm_runtime
     from .agent_installation import selected_manifest
@@ -224,19 +229,19 @@ def _pi_bin() -> str | None:
                 engine = str((json.load(stream).get("engines") or {}).get("node") or "")
         except (OSError, ValueError, TypeError, AttributeError):
             pass
-    node = agent_npm_runtime.node_env("pi", engine=engine)
+    node = agent_npm_runtime.node_env("pi", engine=engine, executable=entry)
     return node.get("nodePath") if node.get("ok") else None
 
 
 def _codex_bin() -> str | None:
     """Prefer owned packages and only execute a native Windows platform binary."""
     from .agent_npm_runtime import package_roots, private_bin, runtime_target
-    private = private_bin(["codex"]) if not _WIN else ""
+    private = private_bin(["codex"], key="codex") if not _WIN else ""
     if private:
         return private
     exe = "codex.exe" if _WIN else "codex"
     cands: list[str] = []
-    system, arch = runtime_target()
+    system, arch = runtime_target(key="codex")
     if system == "darwin" and not _WIN:
         from .agent_installation import macos_codex_cli
         desktop = macos_codex_cli()
@@ -245,7 +250,7 @@ def _codex_bin() -> str | None:
     suffix = {"win32": "-pc-windows-msvc", "linux": "-unknown-linux-musl", "darwin": "-apple-darwin"}.get(system)
     if arch and suffix:
         triple = ("x86_64" if arch == "x64" else "aarch64") + suffix
-        for root in dict.fromkeys([*package_roots(_npm_root()), *_npm_roots()]):
+        for root in dict.fromkeys([*package_roots(_npm_root(), key="codex"), *_npm_roots()]):
             package = os.path.join(root, "@openai", "codex")
             try:
                 with open(os.path.join(package, "package.json"), encoding="utf-8") as stream:
@@ -312,30 +317,7 @@ def _codex_args(sid: str, mode: str, ws: str | None, cfg: dict | None = None,
         p = str(img or "").strip()
         if p and os.path.isfile(p):
             args.append("--image=" + p)
-    servers = (cfg or {}).get("mcpConfig")
-    if isinstance(servers, dict):
-        for name, spec in servers.items():
-            if not isinstance(spec, dict) or not spec.get("command"):
-                continue
-            # SoduWork's MCP bridge enforces plugin tool allowlists.
-            # Directly configuring raw servers would bypass allowedTools, so controlled calls use the shared bridge.
-            if ("allowedTools" in spec or spec.get("enabledTools")
-                    or spec.get("disabledTools")):
-                continue
-            # Restrict TOML dotted-path keys to supported ASCII characters.
-            safe = "".join(c for c in str(name)
-                           if c.isascii() and (c.isalnum() or c in "-_"))[:48]
-            if not safe:
-                continue
-            args += ["-c", "mcp_servers.%s.command=%s" % (
-                safe, json.dumps(str(spec["command"]), ensure_ascii=False))]
-            argv_list = [str(x) for x in (spec.get("args") or [])]
-            args += ["-c", "mcp_servers.%s.args=%s" % (
-                safe, json.dumps(argv_list, ensure_ascii=False))]
-            args += ["-c", "mcp_servers.%s.startup_timeout_sec=%d" % (
-                safe, min(120, max(3, int(spec.get("startupTimeoutSeconds") or 10))))]
-            args += ["-c", "mcp_servers.%s.tool_timeout_sec=%d" % (
-                safe, min(300, max(3, int(spec.get("toolTimeoutSeconds") or 60))))]
+    # Native command-line MCP overrides would expose args and bypass the Runner lease.
     return args
 
 
@@ -416,6 +398,8 @@ _NATIVE_PROFILES = {
     "pi": {
         "name": "Pi",
         "bin": _pi_bin,
+        "runtime_issue": _pi_runtime_issue,
+        "runtime_probe": _pi_runtime_issue,
         "needs_llm": True,          # Use execution-scoped managed Pi model configuration.
         "own_session": True,
         "start": lambda sid, mode, ws, cfg=None: _pi_args(sid, mode, cfg),
@@ -528,7 +512,7 @@ _PERSIST_KEYS += ("accessPolicy", "nextAccessPolicy", "appliedAccessPolicy", "sk
 _PERSIST_KEYS += ("conversationMode", "turnStartSeq", "admissionKey", "reasoningEffort", "codexTransport")
 _PERSIST_KEYS += ("goalContract", "goalState", "goalUserPending", "goalTurnOwned")
 _PERSIST_KEYS += ("turnEndIdentity", "admissionStartSeq", "answerContinuationRound")
-_PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner", "modelSelectionName", "providerId")
+_PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner", "modelSelectionName", "providerId", "agentModelSource")
 _PERSIST_KEYS += ("eventDestination", "desktopDeliveryKey")
 
 
@@ -944,6 +928,9 @@ def _reclaim_missing(only_ref: str | None = None) -> dict:
         run["proc"] = None
         run["queue"] = []
         run["cfg"] = {}
+        if run.get("agentModelSource") == "vendor":
+            run["cfg"].update(agentModelSource="vendor", agentExecution={
+                "model": run.get("model") or "", "reasoningEffort": run.get("reasoningEffort") or ""})
         if run.get("cli") == "codex" and run.get("codexTransport") == _account_acp.TRANSPORT:
             run["cfg"][_account_acp.TRANSPORT_KEY] = _account_acp.TRANSPORT
         pending_policy = run.get("nextAccessPolicy")
@@ -1188,7 +1175,7 @@ def _prepare_codex_home(env: dict) -> None:
 
 
 def bind_command_environment(env: dict, argv: list[str]) -> dict:
-    """Bind child Node lookup to this launch's command, without rediscovery."""
+    """Bind child interpreter lookup to this launch's command, without rediscovery."""
     from .agent_installation import prepend_node_path
     command = argv
     # Only unwrap our bridge. A custom wrapper may use the same option names
@@ -1196,7 +1183,17 @@ def bind_command_environment(env: dict, argv: list[str]) -> dict:
     if (len(argv) > 2 and argv[0] == sys.executable
             and argv[1] in ("--acp-bridge", _acp_agents._bridge_path())
             and "--" in argv):
-        command = argv[argv.index("--") + 1:]
+        separator = argv.index("--")
+        command = argv[separator + 1:]
+        if command and "--agent-name" in argv[:separator]:
+            key = argv[argv.index("--agent-name") + 1]
+            if (key == "omp" and env.get("PI_CODING_AGENT_DIR")
+                    and (_acp_agents.CATALOG.get(key) or {}).get("managedProvider") == "omp-openai"
+                    and "--config" not in command):
+                argv.extend(["--config", str(Path(env["PI_CODING_AGENT_DIR"]) / "config.yml")])
+            if (_acp_agents.CATALOG.get(key) or {}).get("pythonPackage"):
+                from . import agent_python_packages
+                agent_python_packages.bind_environment(env, key, command[0])
     if command and os.path.basename(command[0]).lower() in ("node", "node.exe"):
         prepend_node_path(env, command[0])
     return env
@@ -1213,7 +1210,18 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
 
     That internal exception does not obtain credentials or authorize a managed turn.
     """
-    env = dict(os.environ)
+    acp_key = str(prof.get("acp_key") or "")
+    managed_provider = (_acp_agents.CATALOG.get(acp_key) or {}).get("managedProvider")
+    vendor = (cfg or {}).get("agentModelSource") == "vendor"
+    if vendor:
+        from . import agent_execution_options, enterprise_acp
+        agent_execution_options.vendor_options(acp_key, cfg)
+        env = enterprise_acp.vendor_environment(os.environ, acp_key)
+    elif managed_provider:
+        from . import enterprise_acp
+        env = enterprise_acp.isolated_environment(os.environ, acp_key)
+    else:
+        env = dict(os.environ)
     from . import runtime_images
     env.pop(runtime_images.ENV_KEY, None)
     if cfg.get(runtime_images.CFG_KEY):
@@ -1228,7 +1236,14 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     env.setdefault("PYTHONIOENCODING", "utf-8")
     for k in ("NODE_OPTIONS", "ELECTRON_RUN_AS_NODE"):
         env.pop(k, None)
-    if prof is _PROFILES.get("pi") and _bundled_pi_node():
+    agent_key = (prof.get("acp_key") or ("pi" if prof is _PROFILES.get("pi") else
+                 "codex" if prof is _PROFILES.get("codex") else cfg.get("local_cli")))
+    if agent_key and agent_key in _PROFILES:
+        from . import agent_environments, agent_npm_runtime
+        if agent_environments.installing_key() == agent_key or agent_environments.owns_npm(agent_key):
+            program = _pi_cli_js() if agent_key == "pi" else _PROFILES[agent_key]["bin"]()
+            agent_npm_runtime.bind_agent_environment(env, agent_key, program or "")
+    if prof is _PROFILES.get("pi") and _bundled_pi_cli_js() and _bundled_pi_node():
         env["ELECTRON_RUN_AS_NODE"] = "1"
     work_root = str((cfg or {}).get("local_workspace_root") or "").strip()
     if prof.get("acp_key") == "dsh":
@@ -1241,15 +1256,14 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
         # Preserve native journal bindings while keeping all CLI writes under Runner control.
         codex_home = _codex_runtime_home.prepare(env, runtime_root or _data_root(), runtime_ref)
         codex_temp = env["TMPDIR"]
-    # Pass the out-of-repository MCP configuration path to the bridge.
-    if (cfg or {}).get("mcpServers"):
-        env["SODUWORK_MCP_SERVERS"] = str(cfg["mcpServers"])
-    if isinstance((cfg or {}).get("mcpConfig"), dict):
-        # Inject this dispatch's configuration into the subprocess without persisting credentials on the device.
-        env["SODUWORK_MCP_SERVERS_JSON"] = json.dumps(cfg["mcpConfig"], ensure_ascii=False)
+    # Only a finalized task launch can attach a short-lived connector lease.
+    from .connector_model_policy import private_env
+    for key in list(env):
+        if private_env(key):
+            del env[key]
     # Resolve plugin secrets only on the execution machine; plaintext enters only that subprocess environment.
     for target, source in dict((cfg or {}).get("runtimeSecrets") or {}).items():
-        if any(str(key).upper().startswith("SODUWORK_MUSEAPP_") for key in (target, source)):
+        if any(private_env(key) or str(key).upper().startswith("SODUWORK_MUSEAPP_") for key in (target, source)):
             continue
         if str(target).upper() != "SODUWORK_HUB_ORIGIN" and source in os.environ:
             env[str(target)] = os.environ[str(source)]
@@ -1289,7 +1303,7 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     # Add repository hosts to NO_PROXY while preserving system proxies for other requests.
     # Set this before the needs_llm early return so agents using native accounts also inherit it.
     _git_host_no_proxy(env, str((cfg or {}).get("repoGitUrl") or ""))
-    if not prof.get("needs_llm"):
+    if vendor or not prof.get("needs_llm"):
         if prof.get("acp_key"):
             _acp_agents.home_env(prof["acp_key"], env, runtime_root or _data_root())
         if prof is _PROFILES.get("codex"):
@@ -1301,7 +1315,11 @@ def _env_for(prof: dict, cfg: dict, runtime_ref: str = "", *, require_model: boo
     base, key, model = llm.get("base", ""), llm.get("key", ""), llm.get("model", "")
     local_only = llm.get("localOnly") is True
     kind = llm.get("kind") or "openai-compat"
-    acp_key = str(prof.get("acp_key") or "")
+    if managed_provider:
+        handshake = not require_model and not llm
+        enterprise_acp.configure(acp_key, env, llm, runtime_root or _data_root(), runtime_ref,
+                                 handshake=handshake)
+        return _no_proxy_for(env, base) if not handshake else env
     if not (base and model and (key or local_only)):
         if prof is _PROFILES.get("pi"):
             if require_model:

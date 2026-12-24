@@ -31,6 +31,31 @@ def fixture_entry():
 
 
 class CatalogTest(unittest.TestCase):
+    def test_native_release_paths_reject_reserved_windows_components_on_every_host(self):
+        from app import agent_catalog
+
+        row = fixture_entry()
+        asset = {'format': 'zip', 'entry': 'bin/console.exe',
+                 'url': 'https://example.test/agent.zip', 'sha256': 'a' * 64}
+        row['install']['nativeRelease'] = {'version': '1.0', 'platforms': {'windows-x64': asset}}
+        data = {'schemaVersion': 1, 'agents': [row]}
+        self.assertIn(row['id'], agent_catalog.validate_catalog(data))
+        for entry in ('bin/con.exe', 'AUX/agent', 'bin/Lpt1.txt', 'bin/../agent', 'bin/agent.'):
+            with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, 'Invalid ACP package component'):
+                asset['entry'] = entry
+                agent_catalog.validate_catalog(data)
+
+    def test_qoder_editions_expose_their_account_scoped_byok_wizard(self):
+        from app import agent_catalog
+
+        for key in ('qoder', 'qoderclicn'):
+            with self.subTest(agent=key):
+                spec = agent_catalog.AGENTS[key]
+                self.assertEqual(spec['modelMode'], 'account')
+                self.assertTrue(spec['cliModelConfig'])
+                self.assertFalse(agent_catalog.managed_provider(key))
+                self.assertIn('/model', spec['install']['config_how'])
+
     def test_external_account_commands_route_through_acp_without_version_or_shared_model(self):
         import shlex
         from app import agent_catalog
@@ -40,27 +65,23 @@ class CatalogTest(unittest.TestCase):
             'codebuddy': 'codebuddy --acp',
             'copilot': 'copilot --acp',
             'cursor': 'cursor-agent acp',
-            'devin': 'devin acp',
+            'devin': 'devin acp --process-model in-process',
             'dim': 'dim acp',
             'droid': 'droid exec --output-format acp-daemon',
             'grok': 'grok agent stdio',
-            'kiro': 'kiro-cli acp',
             'muse': 'muse acp',
             'qoder': 'qodercli --acp',
-            'amp': 'amp-acp',
             'antigravity': 'agy acp --process-per-session',
             'mcode': 'mcode acp',
-            'openclaw': 'openclaw acp',
             'hermes': 'hermes acp',
+            'freehand': 'freehand acp',
             'reasonix': 'reasonix acp',
             'qoderclicn': 'qoderclicn --acp',
             'traecli': 'traecli acp serve',
-            'qwenpaw': 'qwenpaw acp',
-            'zeroclaw': 'zeroclaw acp',
             'omp': 'omp acp',
-            'codearts': 'codearts acp',
+            'openclaw': 'openclaw acp',
+            'zeroclaw': 'zeroclaw acp',
             'deveco': 'deveco acp',
-            'zcode': 'zcode-acp-server',
         }
         with tempfile.TemporaryDirectory(prefix='external-acp-') as temporary:
             root = Path(temporary)
@@ -77,19 +98,24 @@ class CatalogTest(unittest.TestCase):
                 bin_name, *args = command.split()
                 spec = agent_catalog.AGENTS[key]
                 self.assertEqual(spec['runner']['bins'][0], bin_name, key)
-                self.assertEqual(spec['modelMode'], 'account', key)
+                if spec['modelMode'] == 'managed':
+                    self.assertTrue(spec['runner']['managedProvider'])
+                    continue
                 self.assertFalse(agent_execution_options.supports_soduwork_model_kind('local:' + key), key)
                 env = {'SODUWORK_AGENT_' + key.upper().replace('-', '_') + '_BIN': str(executable),
                        'SODUWORK_DATA_ROOT': temporary, 'EXPECTED_ACP_ARGS': json.dumps(args),
                        'EXPECTED_ACP_NAME': key}
                 with self.subTest(key=key), patch.dict(os.environ, env), \
                         patch.object(agent_setup, '_short', side_effect=AssertionError('unexpected --version')), \
-                        patch.object(agent_setup, '_auth_probe', side_effect=AssertionError('unexpected login probe')), \
+                        patch.object(agent_setup, '_auth_probe', return_value=('authed', 'fixture')) as auth, \
                         patch.object(agent_setup, '_save_probe') as save:
                     status = agent_setup.detect(key, has_model=False, probes={})
+                    if key in {'cursor', 'devin', 'traecli'}:
+                        auth.assert_called_once_with(key, executable=str(executable))
+                    else:
+                        auth.assert_not_called()
                     self.assertTrue(status['installed'])
                     self.assertFalse(status['canUninstall'])
-                    self.assertEqual(status['installer'], 'manual')
                     job = agent_setup._new_job(key, 'probe')
                     try:
                         agent_setup._run_probe_once(job, key, {'base': 'https://example.invalid',
@@ -99,7 +125,74 @@ class CatalogTest(unittest.TestCase):
                     finally:
                         agent_setup._JOBS.pop(job, None)
         declared = {key for key, spec in acp_agents.CATALOG.items() if spec.get('probe') == 'acp'}
-        self.assertLessEqual(set(commands) | {'museapp'}, declared)
+        self.assertEqual(set(commands), declared)
+
+    def test_cursor_reuses_only_its_advertised_existing_login_before_a_session(self):
+        from app.services.acp_bridge import AcpBridge, BridgeError
+        login = {'id': 'cursor_login'}
+        cases = [
+            ('cursor', [login], False, True),
+            ('cursor', [{**login, 'type': 'agent'}], False, True),
+            ('cursor', [login], True, False),
+            ('cursor', [], False, False),
+            ('cursor', [{'id': 'another_login'}], False, False),
+            ('cursor', [{**login, 'type': 'terminal'}], False, False),
+            ('cursor', [{**login, '_meta': {'terminal-auth': {}}}], False, False),
+            ('cursor', [{**login, 'args': ['login']}], False, False),
+            ('cursor', [login, {**login, 'type': 'terminal'}], False, False),
+            ('devin', [login], False, False),
+        ]
+        with tempfile.TemporaryDirectory() as folder:
+            for name, methods, install, reuse in cases:
+                with self.subTest(name=name, methods=methods, install=install):
+                    acp = AcpBridge([], folder, name, 'workspace', session_id='saved')
+                    acp.initialize_only = install
+
+                    def respond(method, params):
+                        if method == 'initialize':
+                            return {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True},
+                                    'authMethods': methods}
+                        if method == 'authenticate':
+                            self.assertEqual(params, {'methodId': 'cursor_login'})
+                            return {}
+                        self.assertEqual((method, params['sessionId']), ('session/load', 'saved'))
+                        raise BridgeError('fixture reached saved session')
+
+                    with patch.object(acp, 'start'), patch.object(acp, 'request', side_effect=respond) as rpc:
+                        if install:
+                            self.assertEqual(acp.run(''), 0)
+                        else:
+                            with self.assertRaisesRegex(BridgeError, 'fixture reached saved session'):
+                                acp.run('resume')
+                    calls = ['initialize'] + (['authenticate'] if reuse else []) + ([] if install else ['session/load'])
+                    self.assertEqual([call.args[0] for call in rpc.call_args_list], calls)
+
+    def test_acp_npm_recipes_select_the_vendor_package_and_a_declared_bin(self):
+        from app.agent_catalog import AGENTS
+        packages = {
+            'claude-acp': ('@agentclientprotocol/claude-agent-acp', 'claude-agent-acp'),
+            'codebuddy': ('@tencent-ai/codebuddy-code', 'codebuddy'),
+            'copilot': ('@github/copilot', 'copilot'),
+            'dim': ('dimcode', 'dim'),
+            'droid': ('droid', 'droid'),
+            'grok': ('@xai-official/grok', 'grok'),
+            'mcode': ('@minimax-ai/code', 'mcode'),
+            'qoder': ('@qoder-ai/qodercli', 'qodercli'),
+            'qoderclicn': ('@qodercn-ai/qoderclicn', 'qoderclicn'),
+            'deveco': ('@deveco/deveco-code', 'deveco'),
+            'reasonix': ('reasonix', 'reasonix'),
+            'openclaw': ('openclaw', 'openclaw'),
+        }
+        for key, (package, command) in packages.items():
+            with self.subTest(key=key):
+                row = AGENTS[key]
+                recipe = row['install']
+                self.assertEqual(recipe['installer'], 'npm')
+                self.assertEqual(recipe['pkg'], package)
+                self.assertRegex(recipe['version'], r'^\d+\.\d+\.\d+(?:-[\w.-]+)?$')
+                self.assertIn(command, row['runner']['bins'])
+                self.assertEqual(recipe['probe'], 'acp')
+                self.assertEqual(row['modelMode'] == 'managed', bool(row['runner'].get('managedProvider')))
 
     def test_missing_external_agents_never_scan_npm_installations(self):
         from app.services import acp_agents, agent_setup, local_base
@@ -122,10 +215,10 @@ class CatalogTest(unittest.TestCase):
                          [item['key'] for item in rows])
 
     def test_managed_delivery_snapshot_and_prompt_preserve_all_workflow_routes(self):
-        from app.agent_catalog import AGENTS
+        from app.agent_catalog import DISPATCH_AGENTS
         from app.services import managed_delivery_context, plugin_manifest, project_setup
 
-        kinds = ['local:' + key for key in AGENTS]
+        kinds = ['local:' + key for key in DISPATCH_AGENTS]
         nodes = [{'key': f'step-{i}', 'type': 'ai', 'name': kind,
                   'config': {'agentKind': kind, 'prompt': 'Review the plan.'}}
                  for i, kind in enumerate(kinds)]
@@ -322,11 +415,20 @@ def external_account_fixture():
         assert os.environ['MUSE_EXPERIMENTAL_ACP'] == 'on'
     if os.environ['EXPECTED_ACP_NAME'] == 'droid':
         assert os.environ['DROID_DISABLE_AUTO_UPDATE'] == 'true'
+    cursor = os.environ['EXPECTED_ACP_NAME'] == 'cursor'
+    authorized = False
     for line in sys.stdin:
         message = json.loads(line)
         if message['method'] == 'initialize':
             result = {'protocolVersion': 1, 'agentCapabilities': {}}
+            if cursor:
+                result['authMethods'] = [{'id': 'cursor_login', 'name': 'Cursor Login'}]
+        elif message['method'] == 'authenticate':
+            assert cursor and message['params'] == {'methodId': 'cursor_login'}
+            authorized = True
+            result = {}
         elif message['method'] == 'session/new':
+            assert not cursor or authorized, 'Cursor requires authenticate before opening a session'
             result = {'sessionId': 'fixture-session'}
         elif message['method'] == 'session/prompt':
             print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {

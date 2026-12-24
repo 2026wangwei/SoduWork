@@ -221,6 +221,33 @@ test('exhausted reasoning recovery closes its last disclosure and gives passive 
   assert.doesNotMatch(renderer._blockHtml(1, recovery, 1), /仍未生成答复/);
 });
 
+test('a pending follow-up hides the previous output limit, then shows only the confirmed turn failure', () => {
+  const { renderer, ctx, list } = setupRender();
+  ctx._pending = '';
+  ctx._sessionOptions = {};
+  const stopped = { role: 'assistant', done: true, stopReason: 'length',
+    blocks: [{ kind: 'thinking', text: 'Synthetic continuation', done: true, reasoningPhase: 'recovery' }] };
+  ctx._snap = { status: 'incomplete', statusText: 'Previous output limit', tools: [],
+    completion: { incompleteReason: 'reasoning-limit' }, execution: { running: false },
+    messages: [{ role: 'user', text: 'Synthetic question' }, stopped] };
+  const banner = () => {
+    renderer._render();
+    return list.innerHTML.match(/data-chat-node="runtime-error" class="nbad show">([\s\S]*?)<\/div>/)?.[1] || '';
+  };
+  assert.match(banner(), /Previous output limit/);
+  ctx._pendingBaseline = { messageCount: 2 };
+  ctx._pending = '继续';
+  assert.equal(banner(), '');
+  assert.match(list.innerHTML, /data-chat-node="message:pending"/);
+  ctx._pending = '';
+  assert.match(banner(), /Previous output limit/, 'a rejected send leaves the last failure visible');
+  ctx._pending = '继续';
+  ctx._snap.messages.push({ role: 'user', text: '继续' }, { ...stopped });
+  ctx._snap.statusText = 'Next output limit';
+  assert.match(banner(), /Next output limit/);
+  assert.doesNotMatch(list.innerHTML, /data-chat-node="message:pending"/);
+});
+
 test('unmerged recovery requires contiguous assistant messages of the same run at a known turn boundary', () => {
   const { renderer } = setup();
   const thought = { kind: 'thinking', text: 'Synthetic step', done: true };
@@ -500,6 +527,42 @@ test('a task completed elsewhere hides the stale source acceptance card before t
   sandbox.TaskTraceApproval = { html() { return '<section data-acceptance-marker="1"></section>'; }, bind() {} };
   renderer._render();
   assert.doesNotMatch(list.innerHTML, /data-acceptance-marker/);
+});
+
+test('device detail reads are deferred, scoped to the visible session and retryable only after failure', async () => {
+  const { ctx, renderer, list, sandbox } = setupRender();
+  const frames = [], reads = [];
+  sandbox.document.documentElement = { classList: { contains: () => false } };
+  sandbox.requestAnimationFrame = fn => { frames.push(fn); };
+  const paint = async () => { while (frames.length) await frames.shift()(); };
+  ctx._pending = '';
+  ctx._outAt = '';
+  ctx._sessionId = 'active';
+  ctx._api = () => ({ outputs() {} });
+  ctx._ensure = async (id, ref) => { reads.push([id, ref]); return false; };
+  ctx._snap = { status: 'idle', devicePage: true, localReplica: true, hasDeviceDetails: true,
+    messages: [{ role: 'user', text: 'Make a page' }, { role: 'assistant', text: 'Ready' }],
+    execution: { readOnly: true, canContinueOnDevice: false } };
+  list.querySelector = () => null;
+  renderer._render();
+  await paint();
+  assert.deepEqual(reads, []);
+  ctx._snap.execution.canContinueOnDevice = true;
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-device-details|加载工具记录和附件/);
+  ctx._draftScopeEpoch = 1;
+  await paint();
+  assert.deepEqual(reads, [], 'discard work scheduled for a different owner');
+  ctx._ref = 'second-page';
+  renderer._render();
+  renderer._render();
+  assert.deepEqual(reads, [], 'do not block the first text paint');
+  await paint();
+  assert.deepEqual(reads, [['active', 'second-page']]);
+  assert.match(list.innerHTML, /data-device-details>加载工具记录和附件/);
+  renderer._render();
+  await paint();
+  assert.equal(reads.length, 1, 'failed reads must not cause an automatic retry loop');
 });
 
 function setupRender({ earlyTool = false } = {}) {
@@ -1212,6 +1275,100 @@ for (const withUser of [true, false]) test('ordinary Agent attribution precedes 
   assert.doesNotMatch(list.innerHTML,/data-output-agent="qwen"/);
 });
 
+test('device details load once after text paints, with manual retry only on failure', async () => {
+  const { renderer, ctx, list, sandbox } = setupRender();
+  const frames = [], calls = [];
+  sandbox.document.documentElement = { classList: { contains: () => false } };
+  sandbox.requestAnimationFrame = callback => frames.push(callback);
+  ctx._pending = ''; ctx._sessionOptions = {}; ctx._sessionId = 'saved';
+  ctx._snap = { localReplica: true, devicePage: true, status: 'idle', tools: [],
+    messages: [{ role: 'user', text: 'Create a skill' }], execution: { canContinueOnDevice: true } };
+  ctx._ensure = async (...args) => { calls.push(args); throw Error('Unavailable'); };
+  renderer._render();
+  assert.equal(frames.length, 0, 'plain text has no details to load');
+  ctx._snap.hasDeviceDetails = true;
+  renderer._render();
+  renderer._render();
+  assert.match(list.innerHTML, /Create a skill/);
+  assert.doesNotMatch(list.innerHTML, /data-device-details/);
+  assert.equal(calls.length, 0);
+  assert.equal(frames.length, 1);
+  await frames.shift()();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'saved');
+  assert.equal(calls[0][1], ctx._ref);
+  assert.equal(calls[0].at(-1).previewOnly, true);
+  assert.match(list.innerHTML, /data-device-details>加载工具记录和附件/);
+  assert.equal(frames.length, 0, 'failure must not schedule a retry loop');
+  ctx._ref = 'another-page';
+  renderer._render();
+  ctx._viewEpoch = 2;
+  await frames.shift()();
+  assert.equal(calls.length, 1, 'navigation cancels a queued preview');
+  ctx._ref = 'missing-page';
+  ctx._snap.historyRecovery = { bodyMissing: true };
+  renderer._render();
+  assert.match(list.innerHTML, /data-device-details>加载原始记录/);
+  assert.equal(frames.length, 0);
+});
+
+test('a device page painted behind login requests details only under the newly signed-in owner', async () => {
+  const { renderer, ctx, sandbox } = setupRender();
+  const frames = [], calls = [];
+  let pending = true, login, owner = 'guest';
+  sandbox.document.documentElement = { classList: { contains: () => pending } };
+  sandbox.MutationObserver = class { constructor(callback) { login = callback; } observe() {} disconnect() {} };
+  sandbox.requestAnimationFrame = callback => frames.push(callback);
+  ctx._pending = ''; ctx._sessionOptions = {}; ctx._sessionId = 'saved';
+  ctx._snap = { devicePage: true, hasDeviceDetails: true, status: 'idle', tools: [],
+    messages: [{ role: 'user', text: 'Saved' }], execution: { canContinueOnDevice: true } };
+  ctx._draftOwnerScope = () => owner;
+  ctx._ensure = async () => { calls.push(owner); return true; };
+  renderer._render();
+  await frames.shift()();
+  assert.deepEqual(calls, []);
+  owner = 'signed-in'; ctx._viewEpoch = 2; ctx._draftScopeEpoch = 2;
+  pending = false; login();
+  await frames.shift()();
+  assert.deepEqual(calls, ['signed-in']);
+});
+
+test('compact history keeps progress visible when a tool or page break follows the last text', () => {
+  for (const state of ['tool', 'cut', 'untimed']) {
+    const { renderer, ctx, list } = setupRender();
+    ctx._pending = ''; ctx._sessionOptions = {};
+    ctx._snap = { localReplica: true, devicePage: true, status: 'idle', tools: [],
+      history: { messageEnd: 3, totalMessages: state === 'cut' ? 4 : 3 },
+      messages: [{ role: 'user', text: 'Draw', sentAt: 1000 },
+        { role: 'assistant', blocks: [{ kind: 'text', text: 'Checking' }] },
+        { role: 'assistant', blocks: [{ kind: 'text', text: 'Rendering' }],
+          completedAt: state === 'untimed' ? undefined : 10000, stopReason: state === 'tool' ? 'toolUse' : undefined }] };
+    renderer._render();
+    assert.match(list.innerHTML, /Checking/);
+    assert.match(list.innerHTML, /Rendering/);
+    assert.doesNotMatch(list.innerHTML, /turn-summary:|turn-metrics|未记录/);
+    if (state !== 'untimed') assert.doesNotMatch(list.innerHTML, /data-delivery-final="true"/);
+  }
+});
+
+test('a retired tool receipt cannot manufacture a completed timer or suppress a real failure', () => {
+  const { renderer, ctx, list } = setupRender();
+  ctx._pending = ''; ctx._sessionOptions = {};
+  ctx._snap = { localReplica: true, status: 'idle', tools: [{ id: 'old', state: 'unknown', after: 1 }],
+    historyRecovery: { reasonCode: 'HISTORY_RETIRED_TOOL_RECEIPT' },
+    messages: [{ role: 'user', text: 'Draw' },
+      { role: 'assistant', blocks: [{ kind: 'text', text: 'Rendering' }], stopReason: 'toolUse' }] };
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /turn-summary:|turn-metrics|data-delivery-final="true"/);
+  ctx._snap.messages.push({ role: 'assistant', blocks: [{ kind: 'text', text: 'Check the saved image' }] });
+  renderer._render();
+  assert.match(list.innerHTML, /Check the saved image/);
+  assert.doesNotMatch(list.innerHTML, /turn-summary:|turn-metrics|未记录/);
+  ctx._snap.status = 'failed';
+  renderer._render();
+  assert.match(list.innerHTML, /turn-metrics/);
+});
+
 test('reopened latest completed turn uses persisted timing instead of a reset runtime clock', () => {
   const { renderer, ctx, list } = setupRender();
   ctx._pending = ''; ctx._sessionOptions = {};
@@ -1301,6 +1458,29 @@ test('quota guidance never renders a red conversation error while genuine failur
   renderer._render();
   assert.match(list.innerHTML, /class="nbad show"/);
   assert.match(list.innerHTML, /Provider authentication failed/);
+});
+
+test('interruption guidance follows the usable recovery record on each render', () => {
+  const { renderer, ctx, list } = setupRender();
+  const statusText = '模型服务在回答过程中中断了这一轮（ECONNRESET）。已自动重试 1 次。已有内容和工具结果已保留，可恢复这一轮继续。';
+  const execution = { running: false };
+  const valid = { id: 'turn-1', available: true };
+  ctx._snap = { status: 'unreachable', statusText, messages: [], tools: [], execution };
+  for (const entry of [null, valid, null, { ...valid, available: false }, { ...valid, id: '' }, valid]) {
+    execution.modelRecovery = entry;
+    renderer._render();
+    assert.match(list.innerHTML, /ECONNRESET.*已自动重试 1 次/);
+    assert.equal(list.innerHTML.includes('data-model-retry="turn-1"'), entry === valid);
+    assert.equal(list.innerHTML.includes('可恢复这一轮继续'), entry === valid);
+    assert.equal(list.innerHTML.includes('请检查模型服务或配置后再继续'), entry !== valid);
+    assert.equal(ctx._snap.statusText, statusText);
+  }
+  execution.readOnly = true;
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-model-retry|可恢复这一轮继续/);
+  ctx._snap.statusText = 'Provider message: 可恢复这一轮继续。';
+  renderer._render();
+  assert.match(list.innerHTML, /Provider message: 可恢复这一轮继续。/);
 });
 
 test('historical open failures offer session reopen instead of a dead model retry', () => {

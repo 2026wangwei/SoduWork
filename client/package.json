@@ -8,6 +8,7 @@
     "start": "node scripts/start-client.cjs",
     "start:raw": "electron .",
     "test": "node scripts/run-tests.cjs tests/*.test.cjs tests/*.test.js tests/integration/device-*.test.cjs main/agent-runtime/*.test.js main/agent-runtime/*.test.cjs main/conversation/*.test.js main/pi-session/*.test.js main/conversation/*.test.cjs main/*.test.cjs",
+    "check:theme": "node scripts/check-theme.cjs",
     "check:branding": "node ../tools/brand-keyword-gate.cjs",
     "check:layout": "node ../tools/check-repository-layout.cjs",
     "check:source-size": "node ../tools/check-source-size.cjs",
@@ -41,11 +42,11 @@
   },
   "homepage": "",
   "author": "SoduWork",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "desktopName": "soduwork.desktop",
   "dependencies": {
     "@cordisjs/core": "3.18.1",
-    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "@xmldom/xmldom": "0.8.15",
     "openai": "7.19.0",
     "ssh2": "1.17.0",
@@ -89,6 +90,7 @@
       "distributions.json",
       "update-trust.json",
       "scripts/patch-pi-extension-cache.cjs",
+      "LICENSE",
       "THIRD_PARTY_NOTICES.md",
       "icon.ico",
       "icon.png",
@@ -385,7 +387,7 @@
   "overrides": {
     "undici": "7.30.1",
     "cross-spawn": "7.1.2",
-    "@earendil-works/pi-coding-agent@1.7.0": {
+    "@earendil-works/pi-coding-agent@1.10.0": {
       "undici": "8.12.4"
     },
     "minimatch@>=7.0.0 <11.0.8": "11.0.10",

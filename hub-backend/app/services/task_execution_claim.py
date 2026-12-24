@@ -2,10 +2,57 @@
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from .. import models
 from . import task_access, task_events, task_requirements, tasks
+
+
+async def claimed_ids(session, client, pairs, *, user=None):
+    """Find still-idle inbox self-claims, never an assignment or execution takeover."""
+    if not client.user_ref or client.auth_state != "active" or client.revoked_at:
+        return set()
+    ids = [task.id for task, api in pairs
+           if task_access.is_owner(task, client) and task.assignee_user_id == client.user_ref
+           and task.status == "todo" and api.get("requirementStage") == "ready"
+           and not (task.archived_at or task.reviewed_at or (task.work_routing or {}).get("conversationTurn")
+                    or api.get("maintenanceBlocked") or api.get("requirementEditBlocked")
+                    or api.get("hasExecutionHistory"))]
+    return await current_claim_ids(session, client, ids, user=user)
+
+
+async def current_claim_ids(session, client, ids, *, user=None):
+    """Check the latest ownership event after the caller verifies the current task owner."""
+    if not ids:
+        return set()
+    user = user or await session.get(models.User, client.user_ref)
+    if not user or not user.is_active or user.id != client.user_ref:
+        return set()
+    claimed = set()
+    event = models.TaskEvent
+    for offset in range(0, len(ids), 500):
+        # Ignore unrelated timeline activity. If the latest ownership change
+        # is ambiguous (legacy timestamps), do not use it to start work.
+        latest = select(event.task_id, event.kind, event.actor, event.detail,
+            func.rank().over(partition_by=event.task_id, order_by=event.at.desc()).label("position"),
+            func.count().over(partition_by=(event.task_id, event.at)).label("ties"),
+        ).where(event.task_id.in_(ids[offset:offset + 500]),
+                event.kind.in_(("claim", "release", "assign", "unassign", "reassign", "task.handoff"))).subquery()
+        rows = await session.execute(select(latest).where(
+            latest.c.position == 1, latest.c.ties == 1, latest.c.kind == "claim"))
+        for row in rows:
+            detail = row.detail
+            if not isinstance(detail, dict) or detail.get("source") not in (None, "repository_issue"):
+                continue
+            if "userId" in detail or "clientId" in detail:
+                matches = detail.get("userId") == user.id and detail.get("clientId") == client.id
+            else:
+                # Older inbox claims only recorded an actor. Require both the
+                # unchanged ownership tuple above and the original actor name.
+                matches = bool(row.actor and row.actor in (user.display_name, user.username))
+            if matches:
+                claimed.add(row.task_id)
+    return claimed
 
 
 def available(task, client, api):
@@ -17,7 +64,7 @@ def available(task, client, api):
                 and not (task.work_routing or {}).get("conversationTurn"))
 
 
-async def prepare(session, client, tid):
+async def prepare(session, client, tid, *, automation_project=None):
     # Lock and re-read both device identity and the task; a rendered permission
     # flag or stale assignment never authorizes a transfer.
     authenticated = (client.user_ref, client.auth_version)
@@ -39,6 +86,10 @@ async def prepare(session, client, tid):
         "archived_at", "reviewed_at", "triage_stage")}
     expected_routing = dict(task.work_routing or {})
     api = await tasks.task_to_api_live(session, task)
+    if automation_project and (task.project_id != automation_project or task.origin != "local"
+            or task.owner_user_id != task.created_by or task.owner_user_id == user.id or task.repo_id
+            or api.get("hasExecutionHistory") or api.get("requirementEditBlocked")):
+        raise HTTPException(409, "项目或需求执行条件已变化")
     if (task.status != "todo" or task.archived_at or api.get("requirementStage") != "ready"
             or api.get("maintenanceBlocked") or task.reviewed_at):
         raise HTTPException(409, "需求尚未准备好或已进入执行，请刷新后确认")
@@ -78,8 +129,12 @@ async def prepare(session, client, tid):
                 or latest.get("maintenanceBlocked") or latest.get("requirementStage") != "ready"):
             await session.rollback()
             raise HTTPException(409, "需求已进入执行或验收，请刷新后确认")
-        task_events.record(session, tid, "claim", {"from": previous, "to": device.id,
-                           "source": "requirement-assignee"}, user.display_name or user.username)
+        detail = {"from": previous, "to": device.id}
+        if automation_project:
+            detail.update(projectAutomation=automation_project, fromPool=False, userId=user.id, clientId=device.id)
+        else:
+            detail["source"] = "requirement-assignee"
+        task_events.record(session, tid, "claim", detail, user.display_name or user.username)
         await requirement_timeline.record_definition(session, task, previous_definition,
             int(expected["requirement_version"] or 1))
         await session.commit()

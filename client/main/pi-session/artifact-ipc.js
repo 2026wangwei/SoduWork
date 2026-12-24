@@ -8,6 +8,7 @@ const attachmentContract = require('./attachment-contract');
 const inputAttachments = require('../conversation/presented-input-attachments.cjs');
 const { expandMacSystemAlias } = require('../conversation/directory-identity.cjs');
 const artifactRuntime = require('../conversation/artifact-runtime');
+const deliveryContract = require('../conversation/delivery-contract');
 const { root: deliveryRoot } = require('../conversation/delivery-workspace.cjs');
 const shareArchive = require('../conversation/zip-archive');
 const mateMessageIpc = require('./mate-message-ipc');
@@ -74,6 +75,16 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
         event.senderFrame !== event.sender.mainFrame || handle.attachedWindow?.webContents !== event.sender)
       throw Error('会话已变化，请重新打开附件');
   }
+
+  ipcMain.handle('pi-session-connector-draft', async (event, ref, target, revision) => {
+    try {
+      const request = inputRequest(event, ref);
+      const result = await require('../conversation/connector-draft.cjs').read(session, ref, target, revision);
+      request.assertActive();
+      if (result) return result;
+    } catch { /* Do not expose file paths, credentials or parser errors. */ }
+    return { ok: false };
+  });
 
   function inputRequest(event, ref) {
     const handle = session.get(ref);
@@ -174,22 +185,63 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     return result;
   }
 
+  async function replyFiles(event, ref, token, opened) {
+    if (!require('../access-control/preferences').isTrusted(event)) throw Error('请在会话中打开文件');
+    const request = inputRequest(event, ref);
+    if (opened && request.handle !== opened.original) throw Error('会话已变化，请重新打开附件');
+    const handle = opened ? opened.handle : await resolveSession(request.handle);
+    const result = await artifactRuntime.replyFiles(handle, token);
+    request.assertActive();
+    return { result, assertActive: request.assertActive };
+  }
+  ipcMain.handle('pi-session-read-reply-file', async (event, ref, token) => {
+    try {
+      if (typeof token === 'string' && /^[a-f0-9]{64}$/.test(token)) {
+        const { result: file } = await replyFiles(event, ref, token);
+        if (typeof file?.text === 'string') return { ok: true, ...file };
+      }
+    } catch { /* Never expose archive paths or ownership details. */ }
+    return { ok: false };
+  });
   ipcMain.handle('pi-session-outputs', async (event, ref, options) => {
     const original = session.get(ref);
     if (!original) return { ok: false, reason: '会话不在了' };
     try {
       const handle = await resolveSession(original);
-      const { got, delivery, items } = await artifactRuntime.viewSnapshotAsync(handle);
+      const listedManifestRevision = options?.handoff === true && !handle.historyArtifacts && handle.cwd
+        ? deliveryContract.handoffManifestRevision(deliveryContract.readManifest(deliveryRoot(handle.cwd, handle.deliveryWorkspace)))
+        : undefined;
+      // The history gallery and reply links share a resolved reader. Overlap
+      // both reads, then recheck the window after the last authorization.
+      const withLinks = options?.replyFiles === true;
+      const reader = withLinks && handle.historyArtifacts;
+      const historyFirst = Boolean(reader && options?.historyFirst === true && !options?.handoff);
+      const inventory = artifactRuntime.viewSnapshotAsync(handle, { historyFirst });
+      const pendingLinks = reader
+        ? replyFiles(event, ref, undefined, { original, handle }).catch(() => null) : null;
+      const { got, delivery, items, pendingPackages } = await inventory;
+      const index = withLinks ? await (pendingLinks || replyFiles(event, ref).catch(() => null)) : null;
+      const links = withLinks ? { replyFiles: index ? index.result : [] } : {};
+      if (reader && reader !== handle.historyArtifacts) throw Error('会话已变化，请重新打开成果');
       if (handle.historyArtifacts) {
-        const artifacts = artifactRuntime.decorate(ref, { items }, handle);
+        // Until the worker has identified the packages, hide both their
+        // manifests and loose pages, including copies from previous turns.
+        const packages = require('../conversation/device-history-plugins.cjs');
+        const ordinary = item => !item.pluginDraft && !item.matePlugin && !item.pluginRelativePath &&
+          !require('./plugin-draft-candidates').SKILL_ARCHIVE.test(item.relative) &&
+          !packages.candidate(item.relative) && !packages.resource(item.relative);
+        const artifacts = artifactRuntime.decorate(ref, { items: pendingPackages ? items.filter(ordinary) : items }, handle);
         const primary = new Set(delivery.items.map(item => item.artifactId));
         const deliverables = artifacts.filter(item => primary.has(item.artifactId));
         await handle.historyArtifacts.authorize();
+        if (reader) index?.assertActive();
         const missing = options?.handoff === true ? handle.historyArtifacts.missingOutputs?.(items) : undefined;
-        return { ok: true, files: [], deliverables, artifacts, ...(missing?.length ? { missing } : {}), delivery: { ...delivery, items: deliverables }, truncated: false };
+        return { ok: true, files: [], deliverables, artifacts, ...links, ...(pendingPackages ? { pendingPackages: true } : {}),
+          ...(missing?.length ? { missing } : {}), delivery: { ...delivery, items: deliverables }, truncated: false };
       }
       const artifacts = await artifactRuntime.decorateForSharing(ref, { items }, handle);
-      return { ok: true, files: got.files || [], deliverables: delivery.items || [], artifacts, delivery,
+      return { ok: true, files: got.files || [], deliverables: delivery.items || [], artifacts, delivery, ...links,
+        ...(listedManifestRevision && { listedManifestRevision }),
         cloudOutputs: got.cloudOutputs, truncated: Boolean(got.truncated) };
     } catch (error) { return { ok: false, reason: String(error.message || error) }; }
   });
@@ -216,6 +268,8 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
     try {
       return await artifactRuntime.action(await resolveSession(s), ref, artifactId, action, { shell, nativeImage });
     } catch (error) {
+      if (action === 'image' && ['EBUSY', 'EAGAIN', 'ETIMEDOUT'].includes(error?.code))
+        return { ok: false, code: 'IMAGE_PREVIEW_TEMPORARY', reason: error.message };
       return { ok: false, reason: String((error && error.message) || error),
         ...(error?.code === 'ARTIFACT_SOURCE_CHANGED' ? { code: error.code } : {}) };
     }
@@ -266,10 +320,15 @@ function install({ app, ipcMain, BrowserWindow, session, workDir, resolveSession
       if (mode === 'thumbnail') {
         const source = nativeImage.createFromBuffer(image.data);
         if (source.isEmpty()) return { ok: false, reason: '图片内容无法识别' };
-        const thumb = source.resize({ width: 192, quality: 'good' }).toPNG();
+        const { width, height } = source.getSize();
+        const scale = Math.min(1, 192 / Math.max(width, height));
+        const thumb = (scale === 1 ? source : source.resize({
+          width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'good',
+        })).toPNG();
         return { ok: true, mimeType: 'image/png', size: image.size, data: thumb.toString('base64') };
       }
-      return { ok: true, mimeType: image.mimeType, size: image.size, data: image.data.toString('base64') };
+      return { ok: true, mimeType: image.mimeType, size: image.size, data: image.data.toString('base64'),
+        ...(image.sourceSha256 ? { sourceSha256: image.sourceSha256 } : {}) };
     } catch (error) {
       return { ok: false, reason: inputError(error) };
     }

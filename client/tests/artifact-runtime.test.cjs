@@ -433,6 +433,91 @@ test('opening a historical image by its ordinary ID avoids loading the entire ou
   assert.equal((await runtime.action(session, 'historical', artifactId, 'image-full', {})).ok, false);
 });
 
+test('inline thumbnails reuse only resized pixels after verifying the current file and scope', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-thumbnails-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const file = path.join(cwd, 'shot.png');
+  fs.writeFileSync(file, 'pixel-a');
+  let authorized = true, decodes = 0, opaque = true, width = 1920;
+  const session = { cwd, sessionId: 'first', historyArtifacts: {
+    authorize() { if (!authorized) throw Error('unauthorized'); },
+    findImage: artifactId => ({ artifactId, path: file }), verify: () => true,
+  } };
+  const nativeImage = { createFromBuffer(bytes) {
+    decodes++;
+    return {
+      isEmpty: () => false, getSize: () => ({ width, height: 1080 }),
+      resize(options) {
+        assert.equal(options.width, 720);
+        return { toBitmap: () => Buffer.from([1, 2, 3, opaque ? 255 : 0]),
+          toJPEG: () => Buffer.from('jpeg:' + bytes), toPNG: () => Buffer.from('png:' + bytes) };
+      },
+    };
+  } };
+  const read = (mode = 'image') => runtime.action(session, 'ref', 'shot', mode, { nativeImage });
+  const preview = await read();
+  assert.equal(preview.mimeType, 'image/jpeg');
+  assert.equal(Buffer.from(preview.data, 'base64').toString(), 'jpeg:pixel-a');
+  assert.deepEqual(await read(), preview);
+  assert.equal(Buffer.from((await read('image-full')).data, 'base64').toString(), 'pixel-a');
+  assert.equal(decodes, 1);
+  authorized = false;
+  await assert.rejects(read(), /unauthorized/);
+  authorized = true;
+  session.sessionId = 'second';
+  await read();
+  assert.equal(decodes, 2, 'another session cannot inherit a cached preview');
+  opaque = false;
+  fs.writeFileSync(file, 'pixel-b');
+  const changed = await read();
+  assert.equal(changed.mimeType, 'image/png');
+  assert.equal(Buffer.from(changed.data, 'base64').toString(), 'png:pixel-b');
+  width = 50000;
+  fs.writeFileSync(file, 'pixel-c');
+  assert.equal((await read()).ok, false, 'the pixel limit still applies');
+});
+
+test('a gallery drops bytes if the owner or file changes during an asynchronous read', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-gallery-read-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const file = path.join(cwd, 'shot.png');
+  fs.writeFileSync(file, 'before');
+  const session = { cwd, deliveryOwner: 'first', historyArtifacts: {
+    authorize() {}, findImage: artifactId => ({ artifactId, path: file }), verify: () => true,
+  } };
+  const open = fs.promises.open;
+  let change;
+  t.mock.method(fs.promises, 'open', async (...args) => {
+    const fd = await open(...args);
+    if (args[0] === file) {
+      const read = fd.read.bind(fd);
+      fd.read = async (...args) => { const result = await read(...args); change(); return result; };
+    }
+    return fd;
+  });
+  const preview = () => runtime.action(session, 'ref', 'shot', 'image', {});
+  change = () => { session.deliveryOwner = 'second'; };
+  await assert.rejects(preview(), { code: 'ARTIFACT_SOURCE_CHANGED' });
+  change = () => fs.appendFileSync(file, 'new');
+  await assert.rejects(preview(), /成果文件已改变/);
+});
+
+test('inline animated images and small PNGs keep their original bytes', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-inline-media-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==', 'base64');
+  const session = { cwd, historyArtifacts: {
+    authorize() {}, findImage: artifactId => ({ artifactId, path: path.join(cwd, artifactId) }), verify: () => true,
+  } };
+  const nativeImage = { createFromBuffer() { assert.fail('unnecessary main process decode'); } };
+  for (const [name, bytes] of [['one.gif', Buffer.from('GIF89a')], ['two.webp', Buffer.from('RIFF')], ['three.png', png]]) {
+    fs.writeFileSync(path.join(cwd, name), bytes);
+    const reply = await runtime.action(session, 'ref', name, 'image', { nativeImage });
+    assert.equal(reply.mimeType, 'image/' + name.split('.')[1]);
+    assert.deepEqual(Buffer.from(reply.data, 'base64'), bytes);
+  }
+});
+
 test('the image index still rejects unlisted, deleted and out-of-workspace files', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-image-boundary-'));
   try {
@@ -596,6 +681,63 @@ test('snapshot-only readers keep previously issued single links and exclude repl
   assert.equal((await group([ids[0]])).items[0].artifactId, ids[0]);
   assert.deepEqual((await group(ids.slice(1))).items.map(row => row.artifactId), ids.slice(1));
   await assert.rejects(group([ids[0], ids[1]]), /原件不可用/);
+});
+
+function frozenWireFixture(turnId, versionHash, authorize = () => {}) {
+  const item = { artifactId: 'document:winter.md', relative: 'winter.md', name: 'winter.md',
+    kind: 'document', size: 357, primary: true, versionId: 'a'.repeat(64), versionHash };
+  const handle = { adapterId: 'opencode', historyArtifacts: { snapshotAsync: async () => ({ items: [] }) } };
+  const reader = { authorize, snapshot: () => ({ items: [item] }), verify: () => true };
+  runtime.bindTurnArchives(handle, () => [{ turnId, userMessageIndex: 0, reader }]);
+  return { item, handle, async wire() {
+    return runtime.decorate('frozen-wire', await runtime.viewSnapshotAsync(handle));
+  } };
+}
+
+test('frozen artifact wire preserves verified SHA-256 for OpenCode submissions and legacy archive turns', async t => {
+  const fingerprint = require('node:crypto').createHash('sha256').update('Synthetic winter essay').digest('hex');
+  for (const turnId of ['ui-synthetic-submission', 'opencode-submission', 'legacy-archive:session', 'pi-archive:session']) {
+    await t.test(turnId, async () => {
+      let authorizations = 0;
+      const f = frozenWireFixture(turnId, fingerprint, () => { authorizations++; });
+      const [row] = await f.wire();
+      assert.ok(authorizations > 0, 'the host must authorize the frozen reader before publishing metadata');
+      assert.equal(row.artifactId, 'version:' + f.item.versionId);
+      assert.equal(row.versionId, f.item.versionId);
+      assert.equal(row.turnId, turnId);
+      assert.equal(row.versionHash, fingerprint, 'the published attachment can match the verified frozen bytes');
+      assert.equal(row.originalArtifactId, 'document:winter.md');
+      assert.equal(row.archivedReadOnly, true);
+      assert.equal(Object.hasOwn(row, 'path'), false, 'the fingerprint does not expose an archive path');
+    });
+  }
+});
+
+test('frozen artifact wire omits missing or malformed content fingerprints', async t => {
+  const fingerprints = [undefined, null, 123, {}, '', 'not-a-digest', 'g'.repeat(64),
+    'a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), 'a'.repeat(64) + '\n'];
+  for (const turnId of ['ui-synthetic-submission', 'legacy-archive:session', 'pi-archive:session']) {
+    await t.test(turnId, async () => {
+      for (const fingerprint of fingerprints) {
+        const f = frozenWireFixture(turnId, fingerprint);
+        const [row] = await f.wire();
+        assert.equal(row.versionId, f.item.versionId, 'an absent optional fingerprint does not invalidate the version');
+        assert.equal(Object.hasOwn(row, 'versionHash'), false, String(JSON.stringify(fingerprint)));
+      }
+    });
+  }
+});
+
+test('ordinary items and unauthorized archive readers cannot publish frozen version identities or hashes', async () => {
+  const f = frozenWireFixture('ui-synthetic-submission', 'a'.repeat(64), () => { throw Error('Archive access revoked'); });
+  await assert.rejects(f.wire(), /Archive access revoked/);
+  const [untrusted] = runtime.decorate('untrusted-item', { items: [f.item] });
+  for (const field of ['versionId', 'versionHash', 'turnId', 'originalArtifactId', 'archivedReadOnly'])
+    assert.equal(Object.hasOwn(untrusted, field), false, field);
+  const cloned = { ...f.item, turnId: 'legacy-archive:forged' };
+  const [ordinary] = runtime.decorate('ordinary-item', { items: [cloned] });
+  for (const field of ['versionId', 'versionHash', 'turnId', 'originalArtifactId', 'archivedReadOnly'])
+    assert.equal(Object.hasOwn(ordinary, field), false, field);
 });
 
 test('legacy frozen aliases require a matching regular file receipt on the archive volume', t => {

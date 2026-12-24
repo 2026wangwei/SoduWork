@@ -90,15 +90,15 @@ test('declared ACP extension reaches real desktop registration, detect, dispatch
   } finally { if (handle) await handle.close(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('all additional Multica providers dispatch through their own account-backed Runner adapter', async t => {
-  const ids = ('claude-acp codebuddy copilot cursor devin dim droid grok kiro muse qoder amp antigravity mcode ' +
-    'openclaw hermes reasonix qoderclicn traecli qwenpaw zeroclaw omp codearts deveco zcode museapp').split(' ');
+test('catalog account adapters dispatch through the Runner without requesting enterprise credentials', async t => {
+  const ids = source.agents.filter(row => row.install.probe === 'acp' && row.modelMode === 'account').map(row => row.id);
+  assert.ok(ids.includes('cursor'));
   const catalog = createRuntimeCatalog(source);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-acp-accounts-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const dispatched = [];
   const runtime = { async rpc(op, payload) {
-    if (op === 'runtime.detect') return { ok: true, data: { installed: true, state: 'ready' } };
+    if (op === 'runtime.detect') return require('./fixture/runner-access.cjs').runnerDetected(payload.key, catalog);
     if (op === 'job.dispatch') {
       dispatched.push(payload.cfg.local_cli);
       assert.equal(payload.cfg.llm, undefined);
