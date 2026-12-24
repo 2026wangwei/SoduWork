@@ -22,8 +22,14 @@ async function fixture(t) {
   const ids = indexed.delivery.items.map(item => item.artifactId);
   const result = await require('../main/conversation/delivery-package').prepare(handle, ids);
   const app = { getPath: () => data };
-  const target = path.join(data, 'delivery-archives', createHash('sha256').update(owner).digest('hex'),
-    result.manifest.revision, result.filename);
+  const input = { app, owner, result, guard: async () => {} };
+  // Resolve the platform-specific destination through the production path
+  // before fault injection. Windows may select the compact archive folder for
+  // long bundle extraction paths; duplicating that decision in this fixture
+  // makes the retry assertions brittle and can point them at a file that the
+  // implementation never uses.
+  const target = await create(input);
+  await fs.unlink(target);
   const calls = [], handlers = new Map(), frame = {};
   const event = { senderFrame: frame, sender: { mainFrame: frame, isDestroyed: () => false,
     getURL: () => pathToFileURL(path.resolve(__dirname, '../desk.html')).href } };
@@ -33,7 +39,7 @@ async function fixture(t) {
     snapshotFiles: () => indexed,
     shell: { openPath: async file => { calls.push(['open', file]); return ''; },
       showItemInFolder: file => calls.push(['reveal', file]) } });
-  return { target, result, calls, input: { app, owner, result, guard: async () => {} },
+  return { target, result, calls, data, owner, input,
     action: name => handlers.get('conversation-delivery-' + name)(event, 'local', ids,
       { bundle: true, revision: result.manifest.revision }) };
 }
@@ -290,7 +296,8 @@ test('long bundle extraction uses a compact Windows path and preserves both lega
   const f = await fixture(t);
   const name = 'Web demo 测试 🧭 ' + 'a'.repeat(68) + '.zip';
   f.result.filename = name;
-  const legacy = path.join(path.dirname(f.target), name);
+  const legacy = path.join(f.data, 'delivery-archives', createHash('sha256').update(f.owner).digest('hex'),
+    f.result.manifest.revision, name);
   const compact = await create(f.input);
   if (process.platform !== 'win32') {
     assert.equal(compact, legacy);
@@ -318,7 +325,8 @@ test('long bundle extraction uses a compact Windows path and preserves both lega
 
 test('deep members affect automatic bundles only and link fallback keeps renamed files separate', async t => {
   const f = await fixture(t);
-  const folder = path.dirname(f.target);
+  const folder = path.join(f.data, 'delivery-archives', createHash('sha256').update(f.owner).digest('hex'),
+    f.result.manifest.revision);
   const files = [{ path: 'assets/'.repeat(20) + 'index.js' }];
   const manifest = { ...f.result.manifest, files };
   const original = { ...f.result, filename: 'upload.zip', manifest: { ...manifest, kind: 'file' } };
