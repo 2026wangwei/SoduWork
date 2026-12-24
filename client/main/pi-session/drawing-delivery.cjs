@@ -4,6 +4,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { MARKER, lastAssistantText } = require('./output-continuation');
 const namedFiles = require('../../core/named-deliverables');
+const { formatExclusions } = require('../conversation/delivery-selection');
+const floorPlans = require('../../core/floor-plan-request');
 
 const DRAW = /^(?:(?:请|帮我|给我|麻烦|再|能不能|可以)\s*)*(?:绘制|画(?!面|质|风|法|笔|师|家))|^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:draw|paint|illustrate)\s+/i;
 const MAKE_IMAGE = /^(?:(?:请|帮我|给我|麻烦|再|能不能|可以)\s*)*(?:生成|制作|创作|设计)[^。！？\n]{0,80}(?:图片|图像|插画|插图|海报|图(?=$|[，。！？\s]))|^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:create|make|generate)\s+[^.!?\n]{0,80}\b(?:image|illustration|poster|drawing)\b/i;
@@ -18,14 +20,51 @@ const RECOVERY = [
   '</soduwork-internal-output-continue>',
 ].join('\n');
 
-function requested(text) {
+// The drawing can be the content of a page or document. Look for an
+// output instruction, not just a format in the subject or a reference.
+function outputPattern(formats) {
+  return new RegExp(
+    String.raw`(?:导出|保存|输出|交付|只要|给我|制作|生成|做成|制成|存成|格式|形式|用|以|[,;\n]|\b(?:as|in|using|with|into)\s+)` +
+    String.raw`\s*(?:为|成|是|:|an?\s+)?\s*(?:一[个份张]\s*)?(?:单文件|单页|(?:single(?:[- ]file)?|standalone)\s+)?(?:[^\s,;]{1,80}\.)?` + formats +
+    '|' + formats + String.raw`\s*(?:格式|文件|页面|网页|形式|版本|内嵌|实现|format\b)`, 'i');
+}
+const pageFormat = String.raw`(?:\b(?:html5?|htm|web\s*page)\b|网页)`;
+const pageOutput = outputPattern(pageFormat);
+const imageFormat = String.raw`\b(png|jpe?g|gif|webp|svg)\b`;
+const joinFormats = String.raw`\s*(?:和|与|及|、|\band\b)\s*`;
+const separate = /分别|各一份|各一个|\b(?:both|separately)\b/i;
+const pair = new RegExp(pageFormat + joinFormats + imageFormat + '|' + imageFormat + joinFormats + pageFormat, 'i');
+const documentOutput = outputPattern(String.raw`(?:\b(?:pdf|docx?|word|pptx?|powerpoint|markdown|md|xlsx?|excel)\b|幻灯片|演示文稿)`);
+
+function outputIntent(value) {
+  const { positive } = formatExclusions(value.normalize('NFKC'));
+  // A reference may be followed immediately by the actual output instruction.
+  const output = positive.replace(/\b\w+\b\s*(?:作为|用作|仅供|仅作|作)\s*(?:参考|背景|素材)/gi, '')
+    .replace(/(?:参考|根据|\b(?:from|based on)\b)(?:(?!生成|输出|导出|保存|制作|做成|\b(?:export|save|as)\b)[^,;。!?\n])*/gi, '')
+    .replace(/(?:不需要|无需|不用|不要|别用|\b(?:not|no)\b)[^,;。!?\n]*/gi, '');
+  return { positive, output };
+}
+
+function target(text) {
   const value = String(text || '').trim();
-  return value.length <= 2048 && !INLINE.test(value) && !OTHER_FORMAT.test(value) &&
-    (DRAW.test(value) || MAKE_IMAGE.test(value) && !IMAGE_SOFTWARE.test(value));
+  if (value.length > 2048 || !(DRAW.test(value) || MAKE_IMAGE.test(value) && !IMAGE_SOFTWARE.test(value))) return '';
+  const { positive, output } = outputIntent(value);
+  const page = pageOutput.test(output) || /[\u4e00-\u9fff]\s+html5?\s*[。.!]?\s*$/i.test(output);
+  const request = page ? positive.replace(/\binline\s+svg\b/gi, 'embedded SVG') : value;
+  if (INLINE.test(request) || OTHER_FORMAT.test(output) || /\bhtml5?\s*(?:源码|源?代码|code\b)/i.test(output)) return '';
+  if (separate.test(output) && pair.test(output)) return 'both';
+  if (requestedType(output) || /\b(?:png|jpe?g|webp|gif)\b/i.test(output)) return 'image';
+  if (documentOutput.test(output)) return '';
+  return page || floorPlans.matches(output) ? 'html' : 'image';
+}
+
+function requested(text) {
+  return ['image', 'both'].includes(target(text));
 }
 
 function requestedType(text) {
-  const match = /(?:导出|保存|输出|存)(?:成|为)?\s*(png|jpe?g|gif|webp|svg)\b|\b(png|jpe?g|gif|webp|svg)\s*格式|\b(?:as|in)\s+(?:an?\s+)?(png|jpe?g|gif|webp|svg)\b/i.exec(text);
+  const match = separate.test(text) && pair.exec(text) ||
+    /(?:导出|保存|输出|存)(?:成|为)?\s*(png|jpe?g|gif|webp|svg)\b|\b(png|jpe?g|gif|webp|svg)\s*格式|\b(?:as|in|export|save|separate)\s+(?:an?\s+)?(png|jpe?g|gif|webp|svg)\b/i.exec(text);
   return match && FORMATS['.' + (match[1] || match[2] || match[3]).toLowerCase()];
 }
 
@@ -37,7 +76,7 @@ function needsFile(state, firstMessage) {
     .replace(/```[\s\S]*?(?:```|$)|https?:\/\/[^\s)>"']+|\{[^\n]*\}/gi, ' ');
   const claimed = /(?:已(?:经)?|成功)(?:为你|帮你)?(?:生成|绘制|创建|画好|保存)|(?:画好|做好|画完)了|\b(?:I(?:'ve| have)? (?:drawn|generated|created|saved)|(?:image|drawing) is ready)\b/i.test(prose);
   if (claimed) return true;
-  const blocked = /(?:无法|不能|没法|未能|没有办法|尚未能)(?:实际|直接|为你|继续|在[^，。\n]{1,24})*(?:绘制|生成|创建|画|保存|使用.{0,10}(?:工具|模型))|(?:生图|图片生成)(?:工具|模型)?(?:失败|不可用|未配置)|\b(?:unable to|cannot|can't|could not|couldn't) (?:generate|create|draw|paint|save)\b/i;
+  const blocked = /(?:无法|不能|没法|未能|没有办法|尚未能)(?:实际|直接|为你|继续|在[^，。\n]{1,24})*(?:绘制|生成|创建|画|保存|写入|使用.{0,10}(?:工具|模型))|(?:生图|图片生成)(?:工具|模型)?(?:失败|不可用|未配置)|\b(?:unable to|cannot|can't|could not|couldn't) (?:generate|create|draw|paint|save|write)\b/i;
   if (blocked.test(prose)) return false;
   const question = /(?:你(?:希望|想|喜欢|需要|偏好)|想要什么|请(?:先)?(?:告诉|确认|选择|提供)|需要.{0,8}确认)[^。！？?\n]{0,140}[?？]|\b(?:which|what|would you|do you|could you|can you)\b[^.!?\n]{0,180}\?/i.exec(prose);
   if (!question) return true;
@@ -139,7 +178,15 @@ function stagedDrawing(file, digest, ctx, tools, journal) {
   }));
 }
 
-async function verify(ctx, toolFrom, firstMessage, userText, stopped) {
+// Match the Runner's bounded standalone page check, including Windows
+// writers that emit a UTF-16 BOM. A drawing need not use any particular tag.
+function isPage(bytes) {
+  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' :
+    bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+  return /<!doctype\s+html\b|<(?:html|body|main)\b/i.test(new TextDecoder(encoding).decode(bytes.subarray(0, 65536)));
+}
+
+async function verify(ctx, toolFrom, firstMessage, userText, stopped, kind = target(userText)) {
   const tools = ctx.acc.state.tools.slice(toolFrom).filter(tool => tool.state === 'done' && !readOnly.has(tool.name));
   if (!tools.length) return null;
   const scanned = await ctx.handle.outputSnapshotAsync();
@@ -169,10 +216,16 @@ async function verify(ctx, toolFrom, firstMessage, userText, stopped) {
   const validation = require('./local-image-validation.cjs');
   const versions = require('../conversation/runtime-artifacts.cjs');
   const signal = AbortSignal.timeout(30000);
-  const expected = requestedType(userText);
+  const expected = kind === 'html' ? null : requestedType(outputIntent(userText).output);
+  const pending = new Set(kind === 'both' ? ['html', 'image'] : [kind]);
+  const links = [];
   for (const file of candidates) {
-    const type = FORMATS[path.extname(file.relative).toLowerCase()];
-    if (!type || expected && expected !== type || file.unverifiedTurnReceipt || !file.size || file.size > validation.MAX_BYTES) continue;
+    const ext = path.extname(file.relative).toLowerCase();
+    const page = /^\.html?$/.test(ext);
+    const type = FORMATS[ext];
+    if (!pending.has(page ? 'html' : 'image')) continue;
+    if (page ? file.processEvidence : !type || expected && expected !== type) continue;
+    if (file.unverifiedTurnReceipt || !file.size || file.size > validation.MAX_BYTES) continue;
     if (stopped() || signal.aborted) break;
     let produced, write;
     if (file.processEvidence) {
@@ -195,15 +248,17 @@ async function verify(ctx, toolFrom, firstMessage, userText, stopped) {
       const bytes = await storage.readVersion(root, file.relative, stamp);
       const written = bytes && typeof write?.args.content === 'string' && bytes.equals(Buffer.from(write.args.content));
       if (bytes && (generated || written || associatedChange && crypto.createHash('sha256').update(bytes).digest('hex') === digest) &&
-          await validation.validate(bytes, signal, type) === type) {
+          (page ? isPage(bytes) : await validation.validate(bytes, signal, type) === type)) {
         const shown = refs.linked.has(path.resolve(file.path)) || scanned.delivery?.items?.some(item => item.path === file.path);
         const target = file.relative.split('/').map(encodeURIComponent).join('/').replace(/[()]/g, char =>
           '%' + char.charCodeAt(0).toString(16));
-        return { link: shown ? '' : '[' + file.name.replace(/[\\[\]]/g, '\\$&') + '](' + target + ')' };
+        if (!shown) links.push('[' + file.name.replace(/[\\[\]]/g, '\\$&') + '](' + target + ')');
+        pending.delete(page ? 'html' : 'image');
+        if (!pending.size) return { link: links.join('\n') };
       }
-    } catch { /* Unreadable or invalid image bytes cannot verify delivery. */ }
+    } catch { /* Unreadable or invalid files cannot verify delivery. */ }
   }
-  return null;
+  return kind === 'both' ? { missing: pending.has('html') ? 'html' : 'image' } : null;
 }
 
-module.exports = { requested, needsFile, canCorrect, verify, RECOVERY };
+module.exports = { target, requested, needsFile, canCorrect, verify, RECOVERY };

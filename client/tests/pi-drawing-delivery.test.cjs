@@ -72,6 +72,56 @@ test('a read-only turn cannot report a nonexistent drawing as completed', async 
   assert.equal(requests.length, 1, 'A read-only session must not attempt a file-writing correction');
 });
 
+test('a drawing delivered as HTML keeps its website preview without an extra raster', async t => {
+  const page = '<!doctype html><title>Flower</title><body>' + svg + '</body>';
+  const { session, requests, draft } = await setup(t, (count, dir) => count === 1
+    ? write(path.join(dir, 'flower.html'), page) : answer('已完成。[打开花朵](flower.html)'));
+  const result = await session.submit('画一朵花，html格式').completion;
+  assert.equal(fs.readFileSync(path.join(draft, 'flower.html'), 'utf8'), page);
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(requests.length, 2, 'A finished HTML drawing needs no image recovery');
+  const { items } = require('../main/conversation/artifact-runtime').snapshot(session);
+  assert.ok(items.some(item => item.relative === 'flower.html' && item.primary && item.kind === 'website'));
+});
+
+for (const [name, file, content] of [['a stale link'], ['a standalone image', 'flower.svg', svg],
+  ['a renamed text file', 'flower.html', 'not a page']]) {
+  test('an HTML drawing cannot complete on ' + name, async t => {
+    const { session, draft, requests } = await setup(t, (count, dir) => file && count === 1
+      ? write(path.join(dir, file), content) : answer('已完成。[打开花朵](flower.html)'));
+    if (!file) fs.writeFileSync(path.join(draft, 'flower.html'), '<!doctype html><main>Old</main>');
+    const result = await session.submit('画一朵花，html格式').completion;
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /HTML/);
+    assert.equal(requests.length, file ? 2 : 1, 'Never retry an HTML request as an image request');
+  });
+}
+
+test('separate HTML and SVG exports require both files in the same turn', async t => {
+  const prompt = '画一朵花，分别输出 HTML 和 SVG 文件';
+  for (const files of [['flower.svg'], ['flower.html'], ['flower.html', 'flower.svg']]) {
+    const { session } = await setup(t, (count, dir) => {
+      const file = files[count - 1];
+      if (!file) return answer('已完成。[网页](flower.html) [图片](flower.svg)');
+      const call = write(path.join(dir, file), file.endsWith('.svg') ? svg : '<!doctype html>' + svg);
+      call.delta.tool_calls[0].id += '-' + count;
+      return call;
+    });
+    const result = await session.submit(prompt).completion;
+    assert.equal(result.ok, files.length === 2, files.join(', '));
+    if (files.length === 1) assert.match(result.reason, files[0] === 'flower.svg' ? /HTML/ : /本地图片/);
+  }
+});
+
+test('a drawing made in HTML still needs the requested PNG export', async t => {
+  const { session, requests } = await setup(t, (count, dir) => count === 1
+    ? write(path.join(dir, 'flower.html'), '<!doctype html>' + svg) : answer('已完成。[打开花朵](flower.html)'));
+  const result = await session.submit('画一朵花，用 HTML 画布，导出 PNG').completion;
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /本地图片/);
+  assert.equal(requests.length, 2);
+});
+
 test('a named raster needs decodable image evidence from the current turn', async t => {
   const { session, draft, requests } = await setup(t, (count, dir) => count === 1
     ? write(path.join(dir, 'cat.png'), '\0invalid PNG') : answer('小猫已经画好。[成品](cat.png)'));
