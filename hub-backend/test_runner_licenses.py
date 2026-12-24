@@ -38,12 +38,13 @@ class RunnerLicenseTest(unittest.TestCase):
             runpy.run_path(str(ROOT / "hub-backend/runner.spec"), init_globals=namespace)
         metadata = [(Path(source), target) for source, target in captured["datas"] if ".dist-info" in target]
         self.assertTrue(metadata)
-        for prefix in ("websockets-", "pyyaml-", "pg8000-", "pymysql-", "pymongo-", "redis-", "cryptography-", "truststore-"):
+        for prefix in ("websockets-", "pyyaml-", "pg8000-", "pymysql-", "pymongo-", "dnspython-", "redis-", "cryptography-", "truststore-"):
             matches = [source for source, target in metadata if target.lower().startswith(prefix)]
             self.assertTrue(matches, prefix)
             self.assertTrue(any(p.is_file() and any(word in p.name.lower() for word in ("license", "copying"))
                                 for source in matches for p in source.rglob("*")), prefix)
         self.assertIn((str(ROOT / "LICENSE"), "third-party"), captured["datas"])
+        self.assertIn((str(ROOT / "third-party/licenses/soduwork-legacy-MIT.txt"), "third-party"), captured["datas"])
 
     @unittest.skipUnless(importlib.util.find_spec("PyInstaller"),
                          "archive checker requires the Runner build environment")
@@ -65,7 +66,9 @@ class RunnerLicenseTest(unittest.TestCase):
                             check("fixture-runner", platform=platform)
 
     def test_project_license_changes_invalidate_runner_freshness(self):
-        self.assertIn(ROOT / "LICENSE", runner_sources.build_inputs(ROOT / "hub-backend", ROOT))
+        inputs = runner_sources.build_inputs(ROOT / "hub-backend", ROOT)
+        self.assertIn(ROOT / "LICENSE", inputs)
+        self.assertIn(ROOT / "third-party/licenses/soduwork-legacy-MIT.txt", inputs)
 
 
 if __name__ == "__main__":

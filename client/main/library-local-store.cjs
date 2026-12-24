@@ -33,7 +33,7 @@ async function copyLegacyTree(source, target, guard) {
     const from = path.join(source, entry.name), to = path.join(target, entry.name);
     if (entry.isDirectory()) await copyLegacyTree(from, to, guard);
     else if (entry.isFile()) {
-      try { await io.copyFile(from, to, require('node:fs').constants.COPYFILE_EXCL); }
+      try { await io.copyFile(from, to, fs.constants.COPYFILE_EXCL); }
       catch (error) { if (error.code !== 'EEXIST') throw error; }
     } else throw error('LOCAL_LIBRARY_UNSAFE_PATH', '旧资料库包含不支持的文件类型');
   }
@@ -145,13 +145,33 @@ function create(app, owner, guard, configuredWorkRoot = '') {
       throw failure;
     }
   }
-  async function read(row) {
+  async function digestFile(target) {
+    const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(512 * 1024);
+    const handle = await io.open(target, 'r'); let size = 0;
+    try {
+      while (true) {
+        const { bytesRead } = await awaited(handle.read(buffer, 0, buffer.length, null));
+        if (!bytesRead) break;
+        size += bytesRead;
+        if (size > MAX_BYTES) throw error('LOCAL_LIBRARY_TOO_LARGE', '文件超过 64MB，请使用系统打开或导出');
+        hash.update(buffer.subarray(0, bytesRead));
+      }
+    } finally { await handle.close(); }
+    return hash.digest('hex');
+  }
+  async function read(row, digestOnly = false) {
     return existingFile(async () => {
       const target = objectPath(row._object), stat = await checkedFile(target);
       if (stat.size > MAX_BYTES) throw error('LOCAL_LIBRARY_TOO_LARGE', '文件超过 64MB，请使用系统打开或导出');
-      const bytes = await awaited(io.readFile(target));
-      if (bytes.length > MAX_BYTES) throw error('LOCAL_LIBRARY_TOO_LARGE', '文件超过 64MB，请使用系统打开或导出');
-      await checkedFile(target); return bytes;
+      let result;
+      // Keep the native small-file path; only large digest-only reads need bounded storage.
+      if (digestOnly && stat.size > 1024 * 1024) result = await digestFile(target);
+      else {
+        const bytes = await awaited(io.readFile(target));
+        if (bytes.length > MAX_BYTES) throw error('LOCAL_LIBRARY_TOO_LARGE', '文件超过 64MB，请使用系统打开或导出');
+        result = digestOnly ? crypto.createHash('sha256').update(bytes).digest('hex') : bytes;
+      }
+      guard(); await checkedFile(target); return result;
     });
   }
   async function locate(row, displayFilename = '') {
@@ -167,7 +187,7 @@ function create(app, owner, guard, configuredWorkRoot = '') {
       try { await checkedFile(alias); return alias; }
       catch (e) { if (e.code !== 'ENOENT') throw e; }
       guard();
-      try { await awaited(io.copyFile(target, alias, require('node:fs').constants.COPYFILE_EXCL)); }
+      try { await awaited(io.copyFile(target, alias, fs.constants.COPYFILE_EXCL)); }
       catch (e) { if (e.code !== 'EEXIST') throw e; }
       guard(); await checkedFile(alias); return alias;
     });
@@ -205,6 +225,6 @@ function create(app, owner, guard, configuredWorkRoot = '') {
     try { return await pending; }
     finally { if (queues.get(key) === pending) queues.delete(key); }
   }
-  return { root, libraryRoot, run, load, save, write, read, locate, garbageCollect, guard, checkedFile };
+  return { root, libraryRoot, run, load, save, write, read, digest: row => read(row, true), locate, garbageCollect, guard, checkedFile };
 }
 module.exports = { create, error, clone, OWNER, ITEM, FOLDER, MAX_BYTES };

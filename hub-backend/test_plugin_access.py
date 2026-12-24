@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock, patch
 os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///:memory:"
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -28,9 +28,9 @@ from app import automation_models as am, models
 from app.db import Base, get_session
 from app.deps import current_client, current_user
 from app.api import plugin_client_catalog, plugin_client_runs, plugin_permissions, plugins
-from app.services import (plugin_access, plugin_audience, plugin_catalog,
+from app.services import (ai_exec, plugin_access, plugin_audience, plugin_catalog,
                           plugin_drafts, plugin_installed, plugin_mcp_gateway, plugin_package_resources,
-                          plugin_packages, plugin_service, rbac)
+                          plugin_packages, plugin_service, rbac, workflow_contracts, workflow_engine)
 from pack_plugin import pack_app_draft
 from tests.sqlite_schema import create_fresh_sqlite_schema
 
@@ -120,6 +120,58 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.dispose()
         self.temporary._storage_patch.stop()
         self.temporary.cleanup()
+
+    async def test_recover_artifacts_rolls_back_rejected_attempt_and_uses_older_delivery(self):
+        async def owning_client(database=Depends(get_session)):
+            return await database.get(models.Client, "device-employee")
+
+        self.app.dependency_overrides[current_client] = owning_client
+        self.version.workflow = {"nodes": [{"key": "implement", "type": "ai",
+            "outputs": [{"key": "change", "kind": "git", "required": True}]}]}
+        task = models.Task(id="recover-task", owner_client_id="device-employee",
+                           owner_user_id="employee", title="Original", status="todo")
+        run = am.WorkflowRun(id="recover-run", task_id=task.id, plugin_id=self.plugin.id,
+                             plugin_version_id=self.version.id, state="failed")
+        nodes = [am.NodeRun(id=ref, run_id=run.id, node_key="implement", node_type="ai",
+                            state="failed", attempt=attempt, idempotency_key=ref,
+                            executor={"ref": ref}, output={"failureKind": "contract"})
+                 for ref, attempt in (("old-branch", 1), ("new-detached", 2))]
+        self.session.add_all([task, run, *nodes])
+        await self.session.commit()
+
+        def status(_ctx, ref):
+            return {"ok": True, "done": True, "gitHead": "a" * 40,
+                    "gitBranch": "fix/recover-task" if ref == "old-branch" else ""}
+
+        async def verify(session, checked_task, _executor, ref, _status, _contract, **_kwargs):
+            self.assertEqual(checked_task.title, "Original")
+            if ref == "old-branch" and accept_old:
+                return {"branch": "fix/recover-task", "commit": "a" * 40}
+            checked_task.title = "Rejected candidate mutation"
+            await session.flush()
+            raise workflow_contracts.WorkflowContractError("Git branch could not be verified")
+
+        path = "/api/v1/plugin-runs/recover-run/recover-artifacts"
+        with (patch.object(ai_exec, "load", new=AsyncMock(return_value={})),
+              patch.object(ai_exec, "status_sync", side_effect=status),
+              patch.object(ai_exec, "pull_artifacts", new=AsyncMock(return_value={})),
+              patch.object(workflow_engine, "_verified_git_delivery", side_effect=verify),
+              patch.object(workflow_engine, "_schedule", new=AsyncMock())):
+            accept_old = False
+            rejected = await self.http.post(path)
+            self.assertEqual(rejected.status_code, 409, rejected.text)
+            self.assertEqual([item["ref"] for item in rejected.json()["detail"]["attempts"]],
+                             ["new-detached", "old-branch"])
+            accept_old = True
+            recovered = await self.http.post(path)
+
+        self.assertEqual(recovered.status_code, 200, recovered.text)
+        body = recovered.json()
+        self.assertEqual(body["recoveredFrom"]["ref"], "old-branch")
+        self.assertEqual(body["attempts"][0]["recoveryError"], "Git branch could not be verified")
+        self.assertEqual(body["recoveredNode"]["state"], "succeeded")
+        await self.session.refresh(task)
+        self.assertEqual(task.title, "Original")
 
     async def test_manager_can_toggle_legacy_binding_for_project_in_scope(self):
         self.plugin.org_id = None

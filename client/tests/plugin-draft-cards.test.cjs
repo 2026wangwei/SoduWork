@@ -95,6 +95,54 @@ test('skill packages identify their destination as the skill library', () => {
   assert.equal(card.querySelector('.nplugin-verification-note'), null);
 });
 
+test('plugin manifests and app packages share the same review action', () => {
+  for (const file of [manifest('name:quiz'), archive('name:app', { pluginName: 'App' })]) {
+    const [card] = cardsOf(render([file]));
+    assert.equal(card.dataset.skillPackage, 'false');
+    assert.equal(card.querySelector('[data-install-plugin-draft]').textContent, '检查并安装');
+  }
+});
+
+test('an installed plugin or app keeps one disabled card on live and historical replies', async () => {
+  const placement = require('../components/panels/chat-plugin-draft-placement');
+  const checksum = 'c'.repeat(64);
+  const plugins = { list: async () => ({ ok: true, items: [{ checksum }] }) };
+  for (const make of [manifest, archive]) {
+    const file = make('key:quiz', { pluginValidation: { state: 'ready', checksum } });
+    const root = render([file]), old = root.querySelector('.nplugin-draft');
+    const installed = await placement.withInstallState([file], plugins);
+    assert.equal(links._supersededDraftCard(old, installed), true, 'streaming carry drops the old action');
+    links.pluginDrafts(root, installed, 'ref-1');
+    const card = root.querySelector('.nplugin-draft');
+    assert.notEqual(card, old);
+    assert.equal(links._supersededDraftCard(card, installed), false);
+    const history = { messages: [{ role: 'assistant' }] };
+    const replay = render([file]);
+    links.pluginDrafts(replay, installed, 'ref-1', history);
+    for (const list of [root, replay]) {
+      links.pluginDrafts(list, installed, 'ref-1', history);
+      assert.equal(list.querySelectorAll('.nplugin-draft').length, 1);
+      const button = list.querySelector('.btn-mini');
+      assert.equal(button.disabled, true);
+      assert.equal(button.textContent, '已安装');
+      assert.equal(list.querySelector('[data-install-plugin-draft]'), null);
+      assert.equal(list.querySelector('[data-plugin-draft-ref]'), null);
+      assert.equal(list.querySelector('.nplugin-draft-copy').children[1].textContent, '插件已安装到本机。');
+    }
+    assert.equal(replay.querySelector('.nplugin-draft').dataset.pluginDraftHistorical, 'true');
+    links.pluginDrafts(replay, await placement.withInstallState(installed, { list: async () => ({ items: [] }) }), 'ref-1', history);
+    assert.equal(replay.querySelector('[data-install-plugin-draft]').textContent, '检查并安装');
+    const changed = { ...file, pluginValidation: { state: 'ready', checksum: 'd'.repeat(64) } };
+    links.pluginDrafts(root, await placement.withInstallState([changed], plugins), 'ref-1');
+    assert.ok(root.querySelector('[data-install-plugin-draft]'), 'changed content still reaches version review');
+    const offline = { list: async () => { throw Error('offline'); } };
+    assert.ok(render(await placement.withInstallState([file], offline)).querySelector('[data-install-plugin-draft]'));
+    assert.equal(render(await placement.withInstallState(installed, offline)).querySelector('.btn-mini').disabled, true);
+  }
+  const skill = archive('skill:quiz', { skillPackage: true, pluginValidation: { state: 'ready', checksum } });
+  assert.ok(render(await placement.withInstallState([skill], plugins)).querySelector('[data-install-plugin-draft]'));
+});
+
 test('package cards explain verification scope before installation, including failed checks and old replies', () => {
   for (const state of ['ready', 'invalid', 'pending']) {
     const root = render([manifest('name:quiz', { pluginValidation: { state } })]);
@@ -465,4 +513,25 @@ test('validation receipt changes refresh an existing card without changing file 
   const root=render([file]);assert.equal(root.querySelector('[data-install-plugin-draft]'),null);
   links.pluginDrafts(root,[{...file,pluginValidation:{state:'ready'},pluginInstallable:true}],'ref-1');
   assert.ok(root.querySelector('[data-install-plugin-draft]'));
+});
+
+test('a connector action belongs to its verified final reply and disappears when its receipt is revoked', () => {
+  const root = element(), owner = message(), next = message();
+  root.ownerDocument = { createElement: tag => element(tag) };
+  owner.dataset.deliveryTurn = 'first'; owner.dataset.deliveryFinal = 'true';
+  next.dataset.deliveryTurn = 'next'; next.dataset.deliveryFinal = 'true';
+  root.append(owner, next);
+  const file = { versionId: 'a'.repeat(64), versionHash: 'b'.repeat(64), turnId: 'first', archivedReadOnly: true,
+    artifactId: 'version:' + 'a'.repeat(64), connectorDraft: { name: 'Orders', type: 'http', target: 'example.org' } };
+  links.connectorDrafts(root, [file], 'ref');
+  const action = owner.querySelector('[data-open-connector-draft]');
+  assert.equal(action.dataset.openConnectorDraft, file.artifactId);
+  assert.equal(action.dataset.connectorDraftRevision, file.versionHash);
+  assert.equal(action.dataset.connectorDraftRef, 'ref');
+  assert.equal(next.querySelector('[data-open-connector-draft]'), null);
+  assert.equal(owner.querySelector('[data-install-plugin-draft]'), null);
+  for (const rejected of [{ failedTurn: true }, { archivedReadOnly: false }, { connectorDraft: null }]) {
+    links.connectorDrafts(root, [{ ...file, ...rejected }], 'ref');
+    assert.equal(root.querySelector('[data-open-connector-draft]'), null);
+  }
 });

@@ -37,9 +37,19 @@ function finish(before, after, opened, closed, byteLength) {
   // separately so callers can bound or parse the bytes they actually read.
   return { stat: after, byteLength };
 }
+function checkedStat(root, file, direct) {
+  // For a direct child the pathname stat already inspects the final link.
+  // Keep the parent check on both sides of every read, including cache hits.
+  if (direct) {
+    if (fs.lstatSync(root).isSymbolicLink()) throw Error('会话元数据目录不能是链接');
+  } else assertNoLinks(root, file);
+  const stat = fs.lstatSync(file, { bigint: true });
+  if (stat.isSymbolicLink()) throw Error('会话元数据不能是链接');
+  return stat;
+}
 function readHandle(root, file, maxBytes, consume) {
-  assertNoLinks(root, file);
-  const before = fs.lstatSync(file, { bigint: true });
+  const direct = root !== file && path.dirname(file) === root && path.resolve(file) === file;
+  const before = checkedStat(root, file, direct);
   if (!before.isFile()) throw Error('Invalid conversation metadata');
   let fd;
   try {
@@ -47,8 +57,7 @@ function readHandle(root, file, maxBytes, consume) {
     const opened = fs.fstatSync(fd, { bigint: true });
     const byteLength = openedLength(before, opened, maxBytes);
     const result = consume(fd, byteLength);
-    assertNoLinks(root, file);
-    const after = fs.lstatSync(file, { bigint: true }), closed = fs.fstatSync(fd, { bigint: true });
+    const after = checkedStat(root, file, direct), closed = fs.fstatSync(fd, { bigint: true });
     return { ...result, ...finish(before, after, opened, closed, byteLength) };
   } catch (error) { throw afterObservation(error); }
   finally { if (fd !== undefined) fs.closeSync(fd); }
@@ -83,40 +92,68 @@ function readRecorded(root, relative, expected, maxBytes) {
   }
 }
 
-function digest(root, file, maxBytes = Infinity) {
+function digest(root, file, maxBytes = Infinity, { keepSmall = false } = {}) {
   return readHandle(root, file, maxBytes, (fd, byteLength) => {
-    const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(64 * 1024);
+    const hash = crypto.createHash('sha256'), buffer = Buffer.alloc(Math.min(64 * 1024, byteLength + 1));
+    const retain = keepSmall && byteLength < buffer.length;
     const limit = byteLength + 1; let size = 0;
     while (size < limit) {
-      const count = fs.readSync(fd, buffer, 0, Math.min(buffer.length, limit - size), size);
+      const offset = retain ? size : 0;
+      const count = fs.readSync(fd, buffer, offset, Math.min(buffer.length, limit - size), size);
       if (!count) break;
-      hash.update(buffer.subarray(0, count)); size += count;
+      hash.update(buffer.subarray(offset, offset + count)); size += count;
     }
     if (size !== byteLength) throw changed();
-    return { revision: hash.digest('hex') };
+    return { revision: hash.digest('hex'), ...(retain ? { bytes: buffer.subarray(0, size) } : {}) };
   });
 }
 
-async function readChunks(root, file, maxBytes, consume) {
+async function readHandleAsync(root, file, maxBytes, consume, singleLink = false) {
   assertNoLinks(root, file);
   const before = await fs.promises.lstat(file, { bigint: true });
   if (!before.isFile()) throw Error('Invalid conversation metadata');
+  if (singleLink && before.nlink !== 1n) throw changed();
   let handle;
   try {
     handle = await fs.promises.open(file, READ_FLAGS);
     const opened = await handle.stat({ bigint: true });
     const byteLength = openedLength(before, opened, maxBytes);
+    if (singleLink && opened.nlink !== 1n) throw changed();
+    const result = await consume(handle, byteLength);
+    assertNoLinks(root, file);
+    const after = await fs.promises.lstat(file, { bigint: true }), closed = await handle.stat({ bigint: true });
+    if (singleLink && (after.nlink !== 1n || closed.nlink !== 1n)) throw changed();
+    return { ...result, ...finish(before, after, opened, closed, byteLength) };
+  } catch (error) { throw afterObservation(error); }
+  finally { if (handle) await handle.close(); }
+}
+
+function readAsync(root, file, { maxBytes = MAX_BYTES, prefix = false, maxFileBytes = maxBytes, singleLink = false } = {}) {
+  const limit = prefix ? maxFileBytes : Math.min(maxBytes, maxFileBytes);
+  return readHandleAsync(root, file, limit, async (handle, byteLength) => {
+    const capacity = prefix ? Math.min(maxBytes, byteLength) : byteLength + 1;
+    const buffer = Buffer.alloc(capacity);
+    let size = 0;
+    while (size < capacity) {
+      const { bytesRead } = await handle.read(buffer, size, Math.min(64 * 1024, capacity - size), size);
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+    if (size !== (prefix ? capacity : byteLength)) throw changed();
+    const bytes = buffer.subarray(0, size);
+    return { bytes, revision: crypto.createHash('sha256').update(bytes).digest('hex') };
+  }, singleLink);
+}
+
+function readChunks(root, file, maxBytes, consume) {
+  return readHandleAsync(root, file, maxBytes, async (handle, byteLength) => {
     let size = 0;
     for await (const chunk of handle.createReadStream({ autoClose: false, end: byteLength })) {
       size += chunk.length;
       consume(chunk);
     }
     if (size !== byteLength) throw changed();
-    assertNoLinks(root, file);
-    const after = await fs.promises.lstat(file, { bigint: true }), closed = await handle.stat({ bigint: true });
-    return finish(before, after, opened, closed, byteLength);
-  } catch (error) { throw afterObservation(error); }
-  finally { if (handle) await handle.close(); }
+  });
 }
 
 async function digestAsync(root, file, maxBytes = Infinity) {
@@ -132,4 +169,4 @@ async function readText(root, file, maxBytes) {
   return text + decoder.end();
 }
 
-module.exports = { read, readRecorded, digest, digestAsync, readText, MAX_BYTES };
+module.exports = { read, readAsync, readRecorded, digest, digestAsync, readText, MAX_BYTES };

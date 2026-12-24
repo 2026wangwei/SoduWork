@@ -28,7 +28,7 @@ function run(request) {
   if (request.action === 'history-package-cards' || request.action === 'read-history-package') {
     const plugins = require('./conversation/device-history-plugins.cjs'), receipts = new Map(request.receipts);
     if (request.action === 'read-history-package')
-      return plugins.load(request.root, request.relative, receipts, request.skillRuntimeEntry, request.profile, new Map(request.mediaOrigins));
+      return plugins.load(request.root, request.relative, receipts, request.skillRuntimeEntry, request.profile, new Map(request.mediaOrigins), request.frozenFiles);
     const nativeSkills = request.files.filter(file => !plugins.candidate(file.relative));
     const skills = require('./conversation/device-history-skills.cjs').inspect(request.root, nativeSkills, request.skillRuntimeEntry);
     return plugins.inspect(request.root, request.files.filter(file => plugins.candidate(file.relative)), receipts, request.skillRuntimeEntry, new Map(request.mediaOrigins))
@@ -78,9 +78,9 @@ function run(request) {
     const draft = require('./pi-session/plugin-draft').readCandidate({ handle: { cwd }, file }, app, { staticValidation: true });
     if (!draft.ok || request.readOnly) return draft;
     try {
-      const checked = draft.kind === 'skill' ? { ok: true } : require('./personal-plugins').preflight(draft.body);
+      const checked = draft.kind === 'skill' ? draft : require('./personal-plugins').preflight(draft.body);
       const failures = (checked.checks || []).filter(row => row.ok === false);
-      return checked.ok && !failures.length ? { ok: true } :
+      return checked.ok && !failures.length ? { ok: true, ...(checked.checksum ? { checksum: checked.checksum } : {}) } :
         { ok: false, reason: failures.map(row => row.label || row.key).join('; ') };
     } catch (error) { return { ok: false, reason: error.message }; }
   }

@@ -40,9 +40,13 @@ function configure(data) {
   Object.assign(window.SoduWorkAPI, {hubBase:()=> 'https://workspace.invalid',
     clientAuthSnapshot:()=>({state:'active',clientId:'fixture-device',user:{id:'fixture-user'}})});
   window.validation = { opened: [], sends: [] };
+  // Let the starter paint before the (empty) application catalog arrives.
+  const recommendations = new Promise(resolve => { window.finishRecommendations = resolve; });
+  window.fixtureOverrides.composeRecommendations = () => recommendations;
   window.fixtureData.myModels = { usable: [{name:'GLM-5',label:'GLM-5',providerName:'本地模型'}], defaultModel:'GLM-5' };
   const support = { supported:true, modes:['standard','readonly','full'], schema:'soduwork.access-policy/v1' };
-  const runtimes = [{id:'kimi',displayName:'Kimi Code',modelMode:'managed',accessControl:support}];
+  const runtimes = [{id:'kimi',displayName:'Kimi Code',modelMode:'managed',accessControl:support,
+    availability:{ok:true,accessControl:support}}];
   api.runtimes = async () => ({ ok:true, runtimes, availableRuntimes:runtimes, missing:[] });
   api.probe = async () => ({ ok:true, accessControl:support });
   window.validation.discarded = [];
@@ -66,7 +70,11 @@ function configure(data) {
         await changed?.();
         return { ok: true, row: structuredClone(row) };
       };
-      api.waitFirstSend = () => new Promise(resolve => { releaseSend = resolve; });
+      api.waitFirstSend = id => {
+        const row = data.find(item => item.intentId === id);
+        if (row?.status === 'accepted') return Promise.resolve({ ok: true, row: structuredClone(row) });
+        return new Promise(resolve => { releaseSend = resolve; });
+      };
       api.attachFirstSend = id => api.open({ chatId: data.find(row => row.intentId === id).sessionId });
       api.firstSendAssociations = async () => ({ ok: true,
         rows: data.filter(row => row.confirmed && row.sidebarProjectId).map(row => structuredClone(row)) });
@@ -88,7 +96,10 @@ function configure(data) {
   };
   api.history = async () => ({ok:true,chats:data.filter(row=>row.sessionId).map(row => ({id:row.sessionId,title:row.title,adapterId:'kimi',at:row.at,count:1}))});
   api.openApplication = async () => ({ok:true,handled:false});
-  const snapshot = row => ({ status: 'unreachable', statusText: row.reason, messages: [{role:'user',text:row.text,sentAt:row.at}],
+  const snapshot = row => row.status === 'accepted' ? {
+    status:'streaming', messages:[{role:'user',text:row.text,sentAt:row.at}], tools:[], accessPolicy:{mode:'standard'},
+    accessControl:support, execution:{location:'local', turnQueue:{pending:[],paused:false}},
+  } : ({ status: 'unreachable', statusText: row.reason, messages: [{role:'user',text:row.text,sentAt:row.at}],
     tools:[], activePlugins:[], accessPolicy:{mode:'standard'}, accessControl:support, modelSelection:{name:'GLM-5',label:'GLM-5'},
     execution: {location:'local',recoveryRequired:row.status==='uncertain',terminalConfirmed:row.status==='failed',
       turnQueue:{pending:[],paused:row.status==='uncertain',reason:row.reason}},
@@ -123,8 +134,12 @@ async function click(selector) {
   await until('document.querySelector(' + JSON.stringify(selector) + ')?.checkVisibility()');
   const point = await js(`(async()=>{const node=document.querySelector(${JSON.stringify(selector)});node.scrollIntoView({block:'nearest'});
     await new Promise(resolve=>requestAnimationFrame(resolve));const r=node.getBoundingClientRect();
-    const x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);if(!node.contains(document.elementFromPoint(x,y)))throw Error('Occluded control: '+${JSON.stringify(selector)});return{x,y};})()`);
+    const x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);if(!node.contains(document.elementFromPoint(x,y)))throw Error('Occluded control: '+${JSON.stringify(selector)});
+    window.fixtureClickObserved=false;node.addEventListener('click',()=>{window.fixtureClickObserved=true;},{once:true,capture:true});return{x,y};})()`);
   for (const type of ['mouseDown','mouseUp']) win.webContents.sendInputEvent({type,...point,button:'left',clickCount:1});
+  // sendInputEvent can return before the renderer handles mouseUp. A later
+  // mouseUp would undo the textarea selection used by the next insertText.
+  await until('window.fixtureClickObserved');
 }
 async function shoot(name) {
   await js('document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))');
@@ -200,6 +215,17 @@ async function projectFirstSend() {
   await click('#cpInput'); await win.webContents.insertText('普通新会话'); await click('#cpGo');
   await until('projectJournal.row.title === "普通新会话" && document.querySelector("#wsChats").textContent.includes("普通新会话")');
   assert.equal(await js('projectJournal.row.sidebarProjectId'), '');
+  await js(`validation.followUps = [];
+    soduWorkAPI.conversationSession.send = async (ref, text) => {
+      validation.followUps.push({ ref, text }); return { ok: true, queued: true };
+    }; void 0;`);
+  await click('#nchatInput'); await win.webContents.insertText(laterDraft);
+  await click('#nchatSend');
+  await until('document.querySelector("#nchatSend").disabled');
+  assert.deepEqual(await js('validation.followUps'), []);
+  await journal('sending', 'native-ordinary'); await journal('accepted');
+  await until('validation.followUps.length && !document.querySelector("#nchatInput").value');
+  assert.deepEqual(await js('validation.followUps'), [{ ref: 'native-ordinary', text: laterDraft }]);
   report.projectPlacement = 'Opening, sending and accepted in the clicked directory; no Recent flash; a manual move survives confirmation; ordinary chat in Recent.';
 }
 app.whenReady().then(async () => {
@@ -217,6 +243,22 @@ app.whenReady().then(async () => {
     webPreferences:{offscreen:true,backgroundThrottling:false,contextIsolation:true,nodeIntegration:false}});
   await win.loadFile(desk,{query:{panel:'workspace',view:'create'}});
   await until('fixtureReady && WorkspaceHost.view==="create" && document.querySelector("#cpInput")');
+  await until('document.getElementById("cpRecs") && document.activeElement.id==="cpInput"');
+  report.starterFrames = await js(`(async () => {
+    const frames = [];
+    for (let i = 0; i < 6; i++) {
+      await new Promise(requestAnimationFrame);
+      frames.push(['.cp-hero', '#cpTask .cp-box', '#cpInput'].map(selector =>
+        document.querySelector(selector).getBoundingClientRect().top));
+      if (i === 1) finishRecommendations({items:[]});
+    }
+    return frames;
+  })()`);
+  assert.equal(await js('document.getElementById("cpRecs") === null && document.activeElement.id === "cpInput"'), true);
+  for (const frame of report.starterFrames) {
+    assert.ok(frame.every((top, i) => Math.abs(top - report.starterFrames[0][i]) < 0.5),
+      'An empty recommendations response moved the starter: ' + JSON.stringify(report.starterFrames));
+  }
   await js("SoduWorkI18n.setLocale('zh-CN'); WorkspaceShell.refreshConversationHistory(); void 0");
   const button=id=>'.ws-chat[data-first-send="'+id+'"]', edit=button(rows[0].intentId), unknown=button(rows[1].intentId);
   await click(edit);
@@ -225,6 +267,7 @@ app.whenReady().then(async () => {
   await click('#nchatInput');
   await js('document.getElementById("nchatInput").select()');
   await win.webContents.insertText(laterDraft);
+  await until('document.querySelector("#nchatInput")?.value === '+JSON.stringify(laterDraft));
   await click(unknown);
   await until('NativeChat.sessionInfo()?.sessionId==="uncertain-history" && document.querySelector("#cpChat")?.innerText.includes('+JSON.stringify(uncertainText)+')');
   assert.equal(await js('[...document.querySelectorAll("#cpChat button")].some(node=>node.checkVisibility() && /移除发送记录|重试发送|编辑后发送/.test(node.textContent))'),false);

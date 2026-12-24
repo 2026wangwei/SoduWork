@@ -1,6 +1,6 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
-const { desktop, localPoint, localDisplays } = require('../main/overlay-geometry.cjs');
+const { desktop, primaryDesktop, localPoint, localDisplays } = require('../main/overlay-geometry.cjs');
 
 function mixedDpiFixture() {
   const displays = [
@@ -47,6 +47,30 @@ test('mixed Windows scales use physical monitor coverage and the spanning window
     pixels: { x: -3840, y: -300, width: 6400, height: 2160 },
     bounds: { x: -2560, y: -200, width: 4267, height: 1440 },
   });
+});
+
+test('desktop widget hosts use only the selected primary monitor on every platform', () => {
+  const { screen, displays } = mixedDpiFixture();
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    const result = primaryDesktop(screen, platform);
+    assert.deepEqual(result.bounds, displays[0].bounds, platform);
+    if (platform === 'win32') assert.deepEqual(result.pixels, { x: 0, y: 0, width: 2560, height: 1600 });
+    else assert.equal(result.pixels, undefined);
+    result.bounds.width = 1;
+    assert.equal(displays[0].bounds.width, 2048, 'host geometry must not mutate native display metadata');
+    const changed = { ...screen, getPrimaryDisplay: () => displays[1] };
+    assert.deepEqual(primaryDesktop(changed, platform).bounds, displays[1].bounds, platform);
+  }
+});
+
+test('mixed-DPI primary hosts expose local work areas and cursor points in one coordinate space', () => {
+  const { screen, displays } = mixedDpiFixture();
+  const host = primaryDesktop(screen, 'win32');
+  const win = { getContentBounds: () => host.bounds };
+  const primary = localDisplays(screen, win, 'win32').find(d => d.primary);
+  assert.deepEqual(primary.workArea, { x: 0, y: 0, width: 2008, height: 1280 });
+  assert.deepEqual(localPoint(screen, win, { x: 200, y: 100 }, 'win32'), { x: 200, y: 100 });
+  assert.equal(primary.width, displays[0].bounds.width);
 });
 
 test('cursor hit testing crosses DPI boundaries in physical space before converting to local DIP', () => {

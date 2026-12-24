@@ -4,6 +4,7 @@
 const crypto = require('crypto');
 
 const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$/;
+const MAX_INSTRUCTION_LENGTH = 8000;
 const KEY = /^[a-z][a-z0-9-]{1,62}$/;
 const INPUT_KEY = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const SECRET_KEY = /password|passwd|token|secret|private.?key|api.?key/i;
@@ -294,7 +295,7 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
     if (!['method', 'connector', 'workflow', 'app'].includes(template)) throw new Error('请选择工作方法、系统连接、自动化流程或应用');
     const name = text(body.name, 120);
     const description = text(body.description, 600);
-    const instructions = text(body.instructions, 8000);
+    const instructions = text(body.instructions, MAX_INSTRUCTION_LENGTH);
     const version = text(body.version, 40) || '0.1.0';
     const key = slug(body.key || name);
     const skills = names(body.skills).filter((item) => item !== key);
@@ -375,4 +376,4 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
   return { normalizeBody, normalizeInstallSetup, slug };
 }
 
-module.exports = { KEY, VERSION, create };
+module.exports = { KEY, VERSION, MAX_INSTRUCTION_LENGTH, create };

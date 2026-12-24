@@ -34,13 +34,12 @@ cd SoduWork
 | macOS / Linux | `sh start.sh --desktop` |
 | Windows PowerShell | `.\start.cmd --desktop` |
 | Windows Command Prompt | `start.cmd --desktop` |
-| Android / iOS / Web | [Mobile development and Hub setup](mobile/README.md) |
 
 For source setup, we recommend [Python 3.12.x](https://www.python.org/downloads/) and [Node.js 22.x](https://nodejs.org/) (22.19.0 or later in that series). The clone command uses [Git](https://git-scm.com/downloads).
 
 **[Windows desktop app](https://github.com/mdiri-ai/SoduWork/releases/latest)** | [Website](https://soduwork.ai) | [Live demo](https://soduwork.ai) | [Documentation](docs/README.md) | [Docs website](https://dev.soduwork.ai) | [Releases](https://github.com/mdiri-ai/SoduWork/releases) | [Discord](https://discord.gg/AXYNrAYHy)
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/mdiri-ai/SoduWork)](https://github.com/mdiri-ai/SoduWork/releases)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#quick-start)
 [![Discord](https://img.shields.io/badge/chat-Discord-5865F2.svg)](https://discord.gg/AXYNrAYHy)
@@ -247,6 +246,8 @@ A skill tells AI how to do something. An agent wraps AI into an assistant. SoduW
 
 **From your chat to your playbook — yours or the team's**: create or save a plugin in chat → pre-check and try it locally → keep it for yourself, or submit it for review and publish it to the team catalog. Solo use stays light; team sharing adds review, grants and versioning.
 
+Open **Plugins** to pin up to three favorites, find a connection by tag, try a skill in chat, or browse the marketplace. The creation buttons open a regular chat with the corresponding built-in assistant. Changing the accent in **Appearance** updates all four tabs while they are open.
+
 <details>
 <summary>Example: a weekly brief checked against its sources</summary>
 
@@ -424,6 +425,8 @@ Please don't report security issues in public issues. Follow [SECURITY.md](SECUR
 
 ## License and acknowledgements
 
-SoduWork's own code is copyright MDiRi and released under the [MIT License](LICENSE). Third-party code, fonts, graphics and bundled tools keep their own licenses; see [Third-party notices](https://dev.soduwork.ai/docs/reference/third-party). The SoduWork name and logo are trademarks of MDiRi and are not licensed under MIT.
+MDiRi publishes its SoduWork code under **[MITNC-1.0 (MIT + NO CLAUDE)](LICENSE)**. This source-available license excludes Anthropic and the other parties defined in Section 2. Keep the copyright notice, permission notice and Section 2 when redistributing the code.
+
+Earlier MIT grants and separate licenses for third-party code, fonts, graphics and tools remain in effect. See the [license notices](NOTICE.md). MDiRi reserves trademark rights in the SoduWork name and logo.
 
 Thanks to Electron, React, FastAPI, SQLAlchemy and the wider open-source ecosystem, and to the agent projects SoduWork runs. Being listed here doesn't mean a project endorses SoduWork.

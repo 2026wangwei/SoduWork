@@ -52,12 +52,13 @@ const fmt = (ms) => ms
   ? new Date(ms).toLocaleString(getLocale(), { hour12: false }) : '—'
 
 export function PluginRunForm({ plugin, onClose, onStarted }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [tasks, setTasks] = useState([])
   const bindings = (plugin.bindings || []).filter((item) => item.enabled)
   const [taskId, setTaskId] = useState('')
   const [bindingId, setBindingId] = useState((bindings[0] && bindings[0].id) || '')
-  const [inputs, setInputs] = useState({})
+  const [inputsByBinding, setInputsByBinding] = useState({})
+  const inputs = inputsByBinding[bindingId] || {}
   const [busy, setBusy] = useState(false)
   const [taskError, setTaskError] = useState('')
   const selectedBinding = bindings.find((item) => item.id === bindingId) || {}
@@ -130,7 +131,9 @@ export function PluginRunForm({ plugin, onClose, onStarted }) {
       items={[tx("请在需求池完成澄清并设为待交付，或选择其他绑定；已归档、交付中及无执行权限的需求不能启动")]} />}
     {defs.length > 0 && <div className="plugin-inputs"><span className="eyebrow">{tx("本次输入")}</span>
       {defs.map((def) => <InputField key={def.key} def={def} value={inputs[def.key]}
-        onChange={(value) => setInputs((old) => ({ ...old, [def.key]: value }))} />)}
+        onChange={(value) => setInputsByBinding((old) => ({
+          ...old, [bindingId]: { ...old[bindingId], [def.key]: value },
+        }))} />)}
     </div>}
     <div className="run-promise"><span>1</span><p><b>{tx("锁定版本")}</b><small>{tx("运行中不随插件升级漂移")}</small></p><i />
       <span>2</span><p><b>{tx("自动执行")}</b><small>{tx("AI 审查与质量门禁自主推进")}</small></p><i />
@@ -140,7 +143,7 @@ export function PluginRunForm({ plugin, onClose, onStarted }) {
 }
 
 function InputField({ def, value, onChange }) {
-  const uiLocale = useLocale();
+  useLocale();
   const label = def.label || def.name || def.key
   const current = value == null ? def.default : value
   const title = label + (def.required ? ' *' : '')
@@ -176,7 +179,7 @@ function InputField({ def, value, onChange }) {
 }
 
 export function RunDrawer({ run: initial, onClose, onChanged, evidenceOpen = false }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [run, setRun] = useState(initial)
   const [busyNode, setBusyNode] = useState('')
   const [pollError, setPollError] = useState('')
@@ -273,7 +276,7 @@ export function RunDrawer({ run: initial, onClose, onChanged, evidenceOpen = fal
 }
 
 function NodeRunRow({ node, busy, onRetry }) {
-  const uiLocale = useLocale();
+  useLocale();
   const [model, setModel] = useState('')
   const output = node.output || {}
   const checks = output.checks || []

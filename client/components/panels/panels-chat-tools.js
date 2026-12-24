@@ -231,6 +231,20 @@
     const subject = path || pick(args, ['pattern', 'query', 'dir']) || item.name || '';
     return compact((labels[kind] || '\u6267\u884c') + (subject ? ' ' + baseName(subject) : ''), 44);
   }
+  const BATCH_INTENTS = Object.freeze({
+    write: { running: '正在写入文件', done: '已写入文件' },
+    edit: { running: '正在修改文件', done: '已修改文件' },
+    read: { running: '正在读取内容', done: '已读取内容' },
+    delete: { running: '正在删除文件', done: '已删除文件' },
+    search: { running: '正在搜索内容', done: '已完成搜索' },
+    list: { running: '正在查看目录', done: '已查看目录' },
+  });
+  function batchSubject(tool) {
+    const args = (tool && tool.args && typeof tool.args === 'object') ? tool.args : {};
+    const path = filePath(args);
+    if (path) return baseName(path);
+    return compact(pick(args, ['pattern', 'query', 'dir']), 28);
+  }
   function unexecuted(item) {
     return item?.state === 'cancelled' && ['access-change', 'output-limit', 'model-error'].includes(item.cancelReason) && item.isError === false;
   }
@@ -251,6 +265,10 @@
     const current = running[running.length - 1] || items[items.length - 1] || null;
     const state = running.length ? 'running' : errors.length ? 'error' : cancelled.length === items.length && items.length ? 'cancelled' : 'done';
     const commandsOnly = items.length > 0 && items.every(item => isCommandTool(item) && render(item)?.commandOnly);
+    const kinds = new Set(items.map(toolKind));
+    const intent = kinds.size === 1 ? BATCH_INTENTS[[...kinds][0]] : null;
+    const subjects = [...new Set(items.map(batchSubject).filter(Boolean))];
+    const subjectDetail = subjects.length > 3 ? subjects.slice(0, 2).join('、') + '、等' : subjects.join('、');
     return {
       total: items.length,
       complete,
@@ -258,14 +276,15 @@
       state,
       commandsOnly,
       title: running.length
-        ? (commandsOnly ? '正在运行命令' : '正在执行操作')
+        ? (commandsOnly ? '正在运行命令' : intent ? intent.running : '正在执行操作')
         : errors.length
           ? (commandsOnly ? '命令执行有异常' : '执行有异常')
           : cancelled.length === items.length && items.length
             ? (reasons.size === 1 ? cancellationTitle(cancelled[0]) : '操作未执行')
-          : (commandsOnly ? '运行了命令' : '完成了操作'),
+          : (commandsOnly ? '运行了命令' : intent ? intent.done : '完成了操作'),
       detail: running.length ? conciseTool(current)
-        : (errors.length ? errors.length + ' 项异常' : cancelled.length && cancelled.length < items.length ? '部分操作未执行' : ''),
+        : (errors.length ? errors.length + ' 项异常' : cancelled.length && cancelled.length < items.length ? '部分操作未执行' :
+          !commandsOnly && subjectDetail ? subjectDetail : ''),
     };
   }
   function batchHtml(input, key, open, itemHtml) {
@@ -273,13 +292,14 @@
     if (!items.length) return '';
     const summary = batchSummary(items);
     const id = String(key || (items[0] && items[0].id) || 'batch');
-    if (summary.commandsOnly) {
-      const endedWithErrors = summary.state === 'error';
-      const title = endedWithErrors
-        ? summary.total + ' 次命令调用，其中 ' + summary.errors + ' 次异常'
-        : summary.title;
-      const detail = endedWithErrors ? '' : summary.errors ? '其中 ' + summary.errors + ' 次异常'
-        : summary.state !== 'running' ? summary.detail : '';
+    const hasReasoning = summary.commandsOnly && items.some(tool => tool.commandActivity);
+    const endedWithErrors = summary.commandsOnly && summary.state === 'error';
+    const title = endedWithErrors
+      ? summary.total + ' 次命令调用，其中 ' + summary.errors + ' 次异常'
+      : summary.title;
+    const detail = !summary.commandsOnly ? summary.detail : endedWithErrors ? '' :
+      summary.errors ? '其中 ' + summary.errors + ' 次异常' : summary.state !== 'running' ? summary.detail : '';
+    if (summary.commandsOnly && !hasReasoning) {
       return '<div class="ntool-batch ' + summary.state +
         '" data-tool-node="batch:commands:' + esc(id) + '">' +
         '<div class="ntool-batch-head ntool-summary">' + icon(items[0]) +
@@ -288,15 +308,19 @@
           (detail ? '<span class="ntool-batch-detail">' + esc(detail) + '</span>' : '') +
         '</div></div>';
     }
-    const rows = typeof itemHtml === 'function' ? items.map(itemHtml).join('') : '';
-    return '<div class="ntool-batch ' + summary.state + (open ? ' open' : '') +
+    const rows = typeof itemHtml === 'function' ? items.map(item => {
+      const activity = item.commandActivity;
+      return (activity?.before || '') + itemHtml(item) + (activity?.after || '');
+    }).join('') : '';
+    const count = summary.total > 1 && !endedWithErrors ? summary.total + (summary.commandsOnly ? ' 次调用' : ' 项') : '';
+    return '<div class="ntool-batch ' + summary.state + (hasReasoning ? ' has-reasoning' : '') + (open ? ' open' : '') +
       '" data-tool-node="batch:' + esc(id) + '">' +
       '<button class="ntool-batch-head" type="button" data-tool-group="' + esc(id) +
         '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
         icon(items[0]) +
-        "<span class=\"ntool-batch-copy\"><b class=\"ntool-batch-title\">" + esc(summary.title) + '</b>' +
-          (summary.detail ? '<span class="ntool-batch-detail">' + esc(summary.detail) + '</span>' : '') + '</span>' +
-        (summary.total > 1 ? '<span class="ntool-batch-count">' + summary.total + ' 项</span>' : '') +
+        "<span class=\"ntool-batch-copy\"><b class=\"ntool-batch-title\">" + esc(title) + '</b>' +
+          (detail ? '<span class="ntool-batch-detail">' + esc(detail) + '</span>' : '') + '</span>' +
+        (count ? '<span class="ntool-batch-count">' + esc(count) + '</span>' : '') +
         '<svg class="ntool-batch-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>' +
       '</button><div class="ntool-batch-body">' + rows + '</div></div>';
   }
@@ -391,6 +415,33 @@
     });
     return '<div class="nd">' + rows.join('') + '</div>';
   }
+  function setupCard(t) {
+    const action = t.args?.action;
+    if (!['install', 'update', 'status'].includes(action)) return null;
+    const running = t.state === 'running';
+    const raw = running ? t.partial : t.result;
+    let result;
+    try { result = JSON.parse(raw); } catch { /* Pi may return a plain-text error before submission. */ }
+    const operation = result?.operation || action;
+    let label = '底座进度';
+    if (action === 'install') label = operation === 'update' ? '修复底座' : '安装底座';
+    if (action === 'update') label = '更新底座';
+    const target = [t.args.agentKey, t.args.runnerId].filter(Boolean).join(' · ');
+    const denied = !running && t.isError && /^Access denied by user or policy\./.test(raw);
+    const fallback = denied ? '操作未获授权，未执行。' : running ? '正在核对作业状态…' : '未取得最终结果。';
+    const message = typeof result?.message === 'string' ? result.message :
+      global.SoduWorkI18n?.translateText?.(fallback) || fallback;
+    const next = running && result?.state === 'running' ? ' 正在自动跟踪，无需重复提交。' : '';
+    return {
+      setup: true, title: label, tip: '查看作业详情',
+      sub: target + '\n' + message + next,
+      get body() {
+        if (!running && !result && raw) return '<pre><span data-user-content>' + esc(raw) + '</span></pre>';
+        return '<pre>' + esc(result ? JSON.stringify(result, null, 2) : message) + '</pre>';
+      },
+    };
+  }
+
   /* Classify a tool call into icon, title, sub, and body; return null when unrecognized. */
   function render(t) {
     if (t.phase === 'preparing') return {
@@ -409,6 +460,7 @@
           : '此操作在执行前因权限调整而取消，将按新权限继续当前任务。') + '</pre>',
       };
     }
+    if (t.name === 'soduwork_agent_setup') return setupCard(t);
     // Conversation command cards show status only, without expandable command/receipt details or hover payloads.
     // Avoid reading potentially large result/partial payloads here; execution records retain them intact.
     if (isCommandTool(t)) {
@@ -515,21 +567,29 @@
     // runtime snapshots can briefly report idle while the active turn is still
     // settling, so busy alone must not clear this state.
     const stopping = state === 'requested';
-    const canStop = stoppable === undefined ? Boolean(busy) : Boolean(stoppable);
+    const chat = root.closest?.('.nchat') || root;
+    const textContinuation = root.dataset?.historyContinuation === 'true' ||
+      root.dataset?.remoteWorkflow === 'true' || chat.dataset?.workflowContinuation === 'true';
+    const canStop = !textContinuation && (stoppable === undefined ? Boolean(busy) : Boolean(stoppable));
     // Once the runtime has accepted the turn, the same submission may still
     // be awaiting its final IPC receipt. The visible action must already be
     // stop in that window; only a not-yet-stoppable submission shows sending.
-    const sending = String(sendState || root.dataset?.sendState || 'idle') === 'sending' && !canStop;
+    const submission = String(sendState || root.dataset?.sendState || 'idle');
+    const waiting = submission === 'waiting-follow-up' && !canStop;
+    const sending = submission === 'sending' && !canStop;
     // Timeout is an internal cancellation outcome. Keep the action surface in
     // the normal send/stop state instead of exposing a third retry action.
     const showStop = Boolean(canStop || stopping);
-    const transient = Boolean(sending || stopping);
-    const modelBlocked = !showStop && root.dataset?.modelCatalogBlocked === 'true';
+    const transient = Boolean(sending || stopping || waiting);
+    const modelBlocked = !showStop && !textContinuation && root.dataset?.modelCatalogBlocked === 'true';
     const title = stopping ? '\u505c\u6b62\u4e2d\u2026' : sending ? '\u53d1\u9001\u4e2d\u2026' :
-      showStop ? '\u505c\u6b62\u751f\u6210' : modelBlocked ? root.dataset.modelCatalogReason : '\u53d1\u9001';
+      showStop ? '\u505c\u6b62\u751f\u6210' : modelBlocked ? root.dataset.modelCatalogReason :
+      waiting ? '等待首条消息，编辑可取消排队' : submission === 'follow-up' ? '排队发送' : '\u53d1\u9001';
     send.classList.toggle('stop', showStop && !transient);
     send.classList.toggle('stop-pending', transient);
-    send.disabled = transient || modelBlocked || root.querySelector('#nchatInput')?.disabled === true;
+    const input = root.querySelector('#nchatInput');
+    send.disabled = transient || modelBlocked || input?.disabled === true ||
+      (textContinuation && !String(input?.value || '').trim());
     send.setAttribute('aria-busy', String(transient));
     send.title = title;
     send.setAttribute('aria-label', title);
@@ -582,7 +642,15 @@
     if (!input.length) return;
     const staged = narrated && Array.isArray(progressRows) && progressRows.length && progressState;
     if (!staged) {
-      const rows = narrated ? timeline(input, previous) : [{ tools: input, key: anchor }];
+      const rows = narrated ? timeline(input, previous) : [];
+      if (!narrated) {
+        for (const tool of input) {
+          const activity = tool.commandActivity?.key;
+          const tail = rows.at(-1);
+          if (tail && tail.activity === activity) tail.tools.push(tool);
+          else rows.push({ tools: [tool], activity, key: activity ? 'commands:' + activity : rows.length ? anchor + ':' + rows.length : anchor });
+        }
+      }
       rows.forEach((row) => {
         if (row.note) {
           parts.push('<div class="nprocess" data-chat-node="process:' + esc(anchor + ':' + row.key) + '">' +
@@ -590,7 +658,7 @@
         }
         if (row.tools && row.tools.length) {
           const groupKey = anchor + ':' + row.key;
-          const content = row.tools.length >= 2
+          const content = row.tools.length >= 2 || row.activity
             ? batchHtml(row.tools, groupKey, openGroups.has(groupKey), itemHtml)
             : row.tools.map(itemHtml).join('');
           parts.push('<div class="nmsg ai" data-chat-node="tools:' + esc(anchor + ':' + row.key) + '">' +

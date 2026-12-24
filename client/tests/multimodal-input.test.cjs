@@ -57,7 +57,7 @@ test('proxy input metadata requires an explicit native image route',async t=>{
 
 test('real Pi session sends original PNG, retains it in history and reads images through its registered tool',async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-modality-wire-'));
-  const cwd=path.join(root,'work'),agentDir=path.join(root,'pi-agent');
+  const cwd=path.join(root,'work'),agentDir=path.join(root,'agent');
   fs.mkdirSync(cwd);fs.mkdirSync(agentDir);
   const captured=[];
   const server=http.createServer((req,res)=>{
@@ -131,43 +131,55 @@ test('real Pi session sends original PNG, retains it in history and reads images
     'text transport receives no historical user or tool image pixels');
   const visibleFollowup=session.snapshot().messages.findLast(message=>message.role==='user');
   assert.equal(visibleFollowup.text,'不考虑截图了，继续按文字沟通。','runtime limitations remain hidden metadata, not user-written text');
-  const request = 'Describe this image with the selected text-only model.';
-  const submissionId = 'first-12345678-1234-1234-1234-123456789012';
-  const rejected = await session.submit(request, [{path:imagePath,name:'fixture.png',mimeType:'image/png'}],
-    { submissionId }).completion;
+  const rejected=await session.send('Describe this image with the selected text-only model.',
+    [{path:imagePath,name:'fixture.png',mimeType:'image/png'}]);
   assert.equal(rejected.ok,false);
   assert.match(rejected.reason,/原图已保留.*未自动更换模型/);
-  const retained = session.snapshot().messages.filter(message => message.submissionId === submissionId);
-  assert.equal(retained.length, 1);
-  assert.equal(retained[0].text, request);
-  assert.equal(retained[0].attachments[0].name, 'fixture.png');
+  assert.equal(rejected.retrySafe,true,'the composer must restore the submitted draft including its original image');
+  assert.equal(rejected.failureKind,'image-input');
   assert.equal(captured.length,5,'new attachments still call neither the text model nor an adapter');
   assert.equal(fs.readFileSync(imagePath).toString('base64'),png,'original pixels remain available');
+  const svg='<svg xmlns="http://www.w3.org/2000/svg"><text>VectorOnly-739</text></svg>';
+  const svgPath=path.join(cwd,'figure.SVG');fs.writeFileSync(svgPath,svg);
+  const vector={path:svgPath,name:'figure.SVG',mimeType:'image/svg+xml'};
+  const svgTurn=await session.send('Read the XML.',[vector]);
+  assert.equal(svgTurn.ok,true,svgTurn.reason);
+  const textRequest=JSON.stringify(captured.at(-1).messages);
+  assert.match(textRequest,/soduwork-svg-source.*VectorOnly-739/);
+  assert.doesNotMatch(textRequest,/data:image/);
+  assert.equal(session.snapshot().messages.findLast(message=>message.role==='user').text,'Read the XML.');
+  assert.doesNotMatch(JSON.stringify(session.snapshot()),/VectorOnly-739/);
   assert.equal((await session.selectModel('fixture')).ok,true);
+  const mixed=await session.send('Compare the images.',[vector,{path:imagePath,name:'fixture.png',mimeType:'image/png'}]);
+  assert.equal(mixed.ok,true,mixed.reason);
+  const nativeRequest=JSON.stringify(captured.at(-1).messages.findLast(message=>message.role==='user'));
+  assert.match(nativeRequest,/VectorOnly-739/);
+  assert.ok(nativeRequest.includes('data:image/png;base64,'+png));
+  assert.doesNotMatch(nativeRequest,/data:image\/svg/);
+  assert.ok(!nativeRequest.includes(Buffer.from(svg).toString('base64')));
   assert.equal((await session.submit('Describe the original screenshot again with the native model.').completion).ok,true);
-  const submitted = captured.at(-1).messages.find(message => message.role === 'user' && JSON.stringify(message.content).includes(request));
-  assert.ok(JSON.stringify(submitted?.content).includes('data:image/png;base64,'+png), 'the rejected request keeps its own pixels on continuation');
+  assert.ok(JSON.stringify(captured.at(-1).messages).includes('data:image/png;base64,'+png),'switching back recovers original history pixels');
 
-  const app = { isPackaged: false, getPath: () => root };
-  const workspace = require('../main/conversation/delivery-workspace.cjs').allocate(cwd);
-  const fresh = await sessions.open({ app, identity: {}, cwd, ref: 'first-image', deliveryWorkspace: workspace });
-  assert.ok(fresh.ok, fresh.reason);
-  try {
-    const chat = fresh.session;
-    assert.equal(chat.historyRow().id, chat.sessionId, 'a real Pi project run can register output ownership before its first send');
-    assert.equal(chat.historyRow().nativeSessionStarted, false);
-    assert.ok((await chat.selectModel('text-only')).ok);
-    const first = await chat.submit(request, [{ path: imagePath, name: 'fixture.png', mimeType: 'image/png' }],
-      { submissionId }).completion;
-    assert.equal(first.ok, false);
-    const receipt = await require('../main/conversation/first-send-receipt.cjs').received({
-      app, session: sessions, row: { adapterId: 'pi', sessionId: chat.sessionId, nativeSubmissionId: submissionId }, guard() {},
-    });
-    assert.equal(receipt, true, 'the sidebar can confirm the very first submission directly from disk');
-    assert.ok((await chat.selectModel('fixture')).ok);
-    assert.ok((await chat.submit('继续').completion).ok);
-    assert.deepEqual(chat.snapshot().messages.filter(row => row.role === 'user').map(row => row.text), [request, '继续']);
-  } finally {
-    await fresh.session.close();
-  }
+  await session.close();
+  const initial=[{path:imagePath,name:'fixture.png',mimeType:'image/png'}];
+  const attachments=require('../main/pi-session/attachments');
+  assert.match(attachments.prompt(initial),/fixture\.png/,'other runtimes keep their opening context');
+  const fresh=await sessions.open({app:{isPackaged:false,getPath:()=>root},identity:{},cwd,ephemeral:true,
+    inputAttachments:initial,contextPrompts:[attachments.prompt(initial,{turnScoped:true})]});
+  assert.equal(fresh.ok,true,fresh.reason);
+  session=fresh.session;
+  assert.equal((await session.selectModel('text-only')).ok,true);
+  const before=captured.length;
+  const blocked=await session.submit('Read the initial image.').completion;
+  assert.equal(blocked.ok,false);
+  assert.equal(blocked.retrySafe,true);
+  assert.equal(captured.length,before);
+  const removed=await session.submit('Text only after removing the image.',[]).completion;
+  assert.equal(removed.ok,true,removed.reason);
+  assert.equal(captured.length,before+1);
+  assert.doesNotMatch(JSON.stringify(captured.at(-1).messages),/fixture\.png|data:image|iVBORw0KGgo/);
+  assert.equal((await session.selectModel('fixture')).ok,true);
+  const restored=await session.submit('Read the restored image.',initial).completion;
+  assert.equal(restored.ok,true,restored.reason);
+  assert.ok(JSON.stringify(captured.at(-1).messages).includes('data:image/png;base64,'+png));
 });

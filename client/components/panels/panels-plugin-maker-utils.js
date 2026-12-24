@@ -63,11 +63,8 @@
   }
   const MAX_PACKAGE_BYTES = 10 * 1024 * 1024;
   async function preflightArchive(api, file) {
-    if (api && typeof api.preflightPluginArchive === 'function') {
-      try { return await api.preflightPluginArchive(file); }
-      catch (_) { /* Enterprise adapters still use the Hub preflight below. */ }
-    }
-    return api.preflightPlugin(file);
+    if (typeof api?.preflightPluginArchive !== 'function') throw Error('请使用最新版 SoduWork 桌面端在本机检查和安装插件。');
+    return api.preflightPluginArchive(file);
   }
   async function choosePackage(api, callbacks) {
     const bridge = global.soduWorkAPI && global.soduWorkAPI.personalPlugins;
@@ -107,16 +104,18 @@
     input.click();
   }
   const repairs = new Set();
-  async function openSkillPackage(result, ctx, isCurrent = () => true) {
+  async function openSkillPackage(result, ctx, isCurrent = () => true, receipt) {
     const scope = global.SoduWorkAPI?.taskStorageKey?.('ops');
     const packet = result.skillPackage;
     if (!packet?.base64 || !packet.name || typeof ctx.openSkillImport !== 'function') throw Error('技能安装入口不可用，请更新并重启 SoduWork');
+    const current = () => isCurrent() && scope === global.SoduWorkAPI?.taskStorageKey?.('ops');
+    if (!current()) return false;
     const bytes = Uint8Array.from(atob(packet.base64), char => char.charCodeAt(0));
     const file = new File([bytes], packet.name, { type: 'application/zip' });
     const preview = await global.SoduWorkAPI.preflightMySkill(file);
-    if (!isCurrent() || scope !== global.SoduWorkAPI?.taskStorageKey?.('ops')) return false;
+    if (!current()) return false;
     if (preview?.ok !== true) throw Error('技能包预检没有通过');
-    ctx.openSkillImport(file, preview);
+    ctx.openSkillImport(file, preview, receipt);
     return true;
   }
   async function openConversationDraft(ref, target, button, ctx) {
@@ -152,9 +151,23 @@
       const result = revision ? await api.pluginDraft(ref, target, revision) : await api.pluginDraft(ref, target);
       if (!isCurrent()) return;
       if (!result || !result.ok) throw Error(result && result.reason || '草稿读取失败');
+      // A modal can stay open across another turn. Reauthorize the displayed
+      // revision before writing, then apply only the already reviewed bytes.
+      const receipt = {
+        installed: global.NativeChat?.creationReceipt?.(ref, result.kind === 'skill' ? 'skill' : 'plugin'),
+        async verify() {
+          if (!isCurrent()) throw Error('成果已变化，请重新打开最新草稿');
+          if (!revision && result.kind !== 'skill') return;
+          const current = revision ? await api.pluginDraft(ref, target, revision) : await api.pluginDraft(ref, target);
+          if (!isCurrent() || !current?.ok || result.kind === 'skill' && (current.kind !== 'skill' ||
+              current.skillPackage?.name !== result.skillPackage.name || current.skillPackage?.base64 !== result.skillPackage.base64)) {
+            throw Error('成果已变化，请重新打开最新草稿');
+          }
+        },
+      };
       if (result.kind === 'skill') {
         skillArtifact = true;
-        if (!await openSkillPackage(result, ctx, isCurrent)) return;
+        if (!await openSkillPackage(result, ctx, isCurrent, receipt)) return;
         checks.push({ state: 'passed', label: '技能包检查通过' }); paint();
         return;
       }
@@ -170,7 +183,7 @@
       for (const check of preview.checks || []) checks.push({state:check.state==='pending'||check.ok==null ? 'pending' : check.ok ? 'passed' : 'failed',label:check.label});
       checks.push({state:'pending',label:preview.runtime?.executed ? '真实AI、业务授权与视觉质量：待实际操作验收；隔离首屏不代表业务完成' : '业务运行、真实服务授权和视觉质量：尚未执行；安装预检不代表业务验收'}); paint();
       if (preview.ok === false || preview.checks?.some(check => check.ok === false)) throw Error((preview.checks||[]).filter(check=>check.ok===false).map(check=>check.label).join('\n')||'预检仍有未通过项');
-      global.SoduWorkCapabilityPlugins.openLocalImport(result.body, preview, ctx);
+      global.SoduWorkCapabilityPlugins.openLocalImport(result.body, preview, { ...ctx, receipt });
     } catch (error) {
       if (!isCurrent()) return;
       const message = errorText(error);

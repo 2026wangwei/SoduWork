@@ -115,6 +115,28 @@ function historicalModel(app, identity, modelName = '') {
   return { ok: true, historical: true, provider: 'soduwork', agentDir: agentDir(app), model };
 }
 
+// A bot can repeat the same configuration GET within its original deadline.
+// Never retry the send, switch providers, or turn a quota denial into a poll.
+async function readConfig(identity, url, signal, fetchImpl, bot) {
+  const generation = configGeneration, owner = accountScopeKey(identity);
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetchWithDeviceAuthRetry(identity, url, { signal }, fetchImpl);
+    if (res.ok) return { res };
+    const error = await res.json().catch(() => null);
+    const detail = error?.detail;
+    if (!bot || attempt >= 2 || ![408,429,500,502,503,504].includes(res.status) ||
+        detail?.retryable === false || !require('./model-errors').describe({
+          status:res.status, code:detail?.code, quota:detail?.quota,
+          message:typeof detail === 'string' ? detail : detail?.message,
+        }).retryable) return { res, detail };
+    const after = res.headers?.get?.('Retry-After');
+    const delay = after && /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+    if (delay > 3000) return { res, detail };
+    await require('node:timers/promises').setTimeout(Math.max(delay || 0, 500 * 3 ** attempt), null, {signal});
+    if (generation !== configGeneration || owner !== accountScopeKey(identity)) return { res, detail };
+  }
+}
+
 /*
  * Resolve an authorized Hub endpoint or a device-owned model in an explicit
  * local execution context, returning a readable failure when unavailable.
@@ -122,6 +144,8 @@ function historicalModel(app, identity, modelName = '') {
 async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl = global.fetch, force = false,
   agentId = 'pi', options = {}) {
   modelName = String(modelName || '').trim();
+  if (modelName.startsWith(require('../../core/model-choice').VENDOR_PREFIX))
+    return { ok: false, reason: '请选择此底座的账号模型' };
   const requestedAgent = String(agentId || 'pi').trim().toLowerCase().replace(/^local:/, '');
   const runtimeSpec = require('../agent-runtime/runtime-catalog').runtime(requestedAgent);
   // Only on-device calls may inherit a device-owned preference. Cloud and
@@ -143,6 +167,8 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
             reason: 'Agent 原本地默认模型已删除或不可用，请主动选择可用模型' };
         }
         modelName = preferred.modelName;
+        if (String(modelName || '').startsWith(require('../../core/model-choice').VENDOR_PREFIX))
+          return { ok: false, code: 'LOCAL_AGENT_DEFAULT_UNAVAILABLE', reason: '请从底座模型选择器选择厂商账号模型' };
       }
     } catch (_) { return { ok: false, code: 'LOCAL_AGENT_DEFAULT_UNAVAILABLE',
       reason: '本机 Agent 默认模型无法读取，请检查账号和本地模型设置' }; }
@@ -191,6 +217,8 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
       ...contextWindow.resolveContextWindow({ contextWindow: local.ctxWindow, advertisedContextWindow: local.advertisedContextWindow,
         modelName: local.name, provider: local.provider }),
       ...thinking,
+      ...(config.thinkingMode === 'none' && config.supportsReasoningEffort !== false &&
+        typeof config.thinkingLevelMap?.off === 'string' ? { thinkingLevelMap: { off: config.thinkingLevelMap.off } } : {}),
       ...(['none', 'always', 'controllable'].includes(config.thinkingMode) ? { thinkingMode: config.thinkingMode } : {}),
       ...(typeof config.thinkingAlwaysOn === 'boolean' ? { thinkingAlwaysOn: config.thinkingAlwaysOn } : {}),
       ...(config.thinkingFormat || thinking.format ? { thinkingFormat: config.thinkingFormat || thinking.format } : {}),
@@ -242,13 +270,9 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
       ? '&model=' + encodeURIComponent(String(modelName).trim()) : '') +
       (providerId ? '&provider=' + encodeURIComponent(providerId) : '') +
       (ignoreAgentPreference ? '&ignore_preference=1' : '');
-    const res = await fetchWithDeviceAuthRetry(identity,
-      hub + '/api/v1/ai-proxy/config' + query, {
-      signal: ctl.signal,
-      }, fetchImpl);
+    const {res, detail} = await readConfig(identity, hub + '/api/v1/ai-proxy/config' + query,
+      ctl.signal, fetchImpl, options.botModelPreflight === true);
     if (!res.ok) {
-      const error = await res.json().catch(() => null);
-      const detail = error?.detail;
       const message = typeof detail === 'string' ? detail : detail?.message;
       const failure = { ok: false, status: res.status,
         reason: typeof message === 'string' && message.trim()
@@ -286,6 +310,7 @@ async function fetchModel(identity, modelName = '', timeoutMs = 8000, fetchImpl 
       ok: true,
       model: {
         baseUrl: hub + (d.path || '/api/v1/ai-proxy/v1'),
+        providerKind: d.protocol || 'openai-compat',
         key: d.key,
         mcpKey: d.mcpKey || '',
         id: d.model,

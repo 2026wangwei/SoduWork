@@ -6,14 +6,19 @@
   const acceptanceSessions = new Map();
   let generation = 0;
   const text = value => String(value || '').trim();
+  const reviewKey = (id, approval, mode) => JSON.stringify([text(id), text(approval), mode || 'manual']);
   function remoteExecutionId(payload, task) {
-    const context = task?.workRouting?.executionContext || {};
     if (payload.navigation === false || payload.reuseCurrent || payload.forceNew ||
         payload.acceptanceSession || payload.acceptanceExecutionSession ||
         ['acceptance', 'rework', 'task-add', 'task-create', 'task-dispatch'].includes(payload.source)) return '';
-    return ['requirement', 'bug', 'ticket', 'improvement', 'other'].includes(task?.kind) &&
-      task.status !== 'todo' && context.location?.mode === 'remote' && text(context.runner?.runnerId)
-      ? 'task-execution:' + text(task.id) : '';
+    if (!['requirement', 'bug', 'ticket', 'improvement', 'other'].includes(task?.kind) ||
+        task.canViewExecution === false) return '';
+    const { executionContext = {}, issueDelivery = {} } = task.workRouting || {};
+    const workflow = issueDelivery?.state === 'started' && text(issueDelivery.runId);
+    const direct = task.status !== 'todo' && executionContext?.location?.mode === 'remote' &&
+      text(executionContext.runner?.runnerId);
+    // The Hub workflow owns the Runner session even before a desktop opens it.
+    return workflow || direct ? 'task-execution:' + text(task.id) : '';
   }
   function taskIds(row) {
     return [row.taskId, ...(row.taskIds || []), ...(row.taskBindings || []).map(x => x.taskId)].map(text);
@@ -63,7 +68,8 @@
     const currentExecutionAcceptance = info?.acceptanceExecutionSession === true;
     const currentStandaloneAcceptance = info?.acceptanceSession === true && !currentExecutionAcceptance;
     const activeModeCompatible = requestedExecutionAcceptance === currentExecutionAcceptance &&
-      (requestedExecutionAcceptance || requestedStandaloneAcceptance === currentStandaloneAcceptance);
+      (requestedExecutionAcceptance || (requestedStandaloneAcceptance === currentStandaloneAcceptance &&
+        (info?.acceptanceMode || 'manual') === (out.acceptanceMode || 'manual')));
     const activeAcceptance = acceptance && activeModeCompatible && info?.acceptanceSession === true &&
       text(info.acceptanceTaskId || info.taskId) === id &&
       (!requestedApproval || text(info.acceptanceApprovalId) === requestedApproval) &&
@@ -171,10 +177,11 @@
     }
     return out;
   }
-  async function navigate(id, title, options, seq) {
+  async function navigate(id, title, options, seq, isCurrent) {
     const payload = Object.assign({tab: 'chat', taskSession: true, taskId: id, taskTitle: text(title)}, options);
+    // Dedicated review archives retain the mode authorized by the main process.
     const acceptanceKey = (payload.acceptanceSession || payload.source === 'acceptance')
-      ? id + ':' + text(payload.approvalId)
+      ? reviewKey(id, payload.approvalId, payload.acceptanceMode)
       : '';
     if (acceptanceKey && !payload.forceNew) {
       const cached = acceptanceSessions.get(acceptanceKey);
@@ -212,7 +219,7 @@
     }
     // A failed lookup must not manufacture a replacement conversation.
     let task = await global.SoduWorkAPI.getTask(id);
-    if (seq !== generation) return false;
+    if (seq !== generation || (isCurrent && !isCurrent())) return false;
     if (!task?.id) throw new Error('需求不存在或无权访问');
     if (payload.source === 'rework' && task.canContinueExecution !== true) {
       throw new Error('只有执行人可以继续修正这条需求');
@@ -237,7 +244,7 @@
       const sessions = global.soduWorkAPI?.conversationSession || global.soduWorkAPI?.piSession;
       if (sessions?.history) {
         const result = await sessions.history();
-        if (seq !== generation) return false;
+        if (seq !== generation || (isCurrent && !isCurrent())) return false;
         if (result?.ok === false) throw new Error('无法读取验收会话，请重试');
         const matches = (result?.chats || []).filter(row => !row.archived && !row.deleted &&
           row.acceptanceReview?.taskRef === id && row.acceptanceReview?.approvalId === text(payload.approvalId) &&
@@ -287,7 +294,7 @@
         } catch (_) { /* Let normal navigation report the actual error when archive probing fails. */ }
       }
     }
-    if (seq !== generation) return false;
+    if (seq !== generation || (isCurrent && !isCurrent())) return false;
     const resolved = resolve(payload, task, info, history, global.ChatCollaborationStore);
     /*
      * Cross-device reviewers can decide through the task-details card without access to the
@@ -328,19 +335,19 @@
     }
     return result;
   }
-  function open(taskId, title, options) {
+  function open(taskId, title, options, isCurrent) {
     const id = text(taskId);
     if (!id) return Promise.resolve(false);
     // Only identical navigation intents share a lookup. A review click must
     // supersede an ordinary open of the same task, just as another task does.
     const opts = options || {};
     const key = JSON.stringify([id, title || '', Object.keys(opts).sort().map(name => [name, opts[name]])]);
-    if (pending.has(key)) return pending.get(key);
+    if (pending.has(key) && !isCurrent) return pending.get(key);
     const seq = ++generation;
     // A different navigation supersedes earlier lookups. Keeping their entries
     // would swallow A → B → A: the last click would reuse A's cancelled request.
     pending.clear();
-    const work = navigate(id, title, opts, seq).catch(() => {
+    const work = navigate(id, title, opts, seq, isCurrent).catch(() => {
       if (seq === generation && typeof global.petSay === 'function') global.petSay('会话暂时无法打开，请重试。需求和历史内容已保留。');
       return false;
     }).finally(() => { if (pending.get(key) === work) pending.delete(key); });
@@ -348,7 +355,7 @@
     return work;
   }
   global.TaskConversationNavigation = {resolve, open, preferredConversation, forgetAcceptance(taskId, approvalId) {
-    acceptanceSessions.delete(text(taskId) + ':' + text(approvalId));
+    for (const mode of ['manual', 'auto']) acceptanceSessions.delete(reviewKey(taskId, approvalId, mode));
   }};
   global.openTaskConversation = open;
   global.addEventListener?.('soduwork-data-scope-changed', () => { generation++; pending.clear(); acceptanceSessions.clear(); });

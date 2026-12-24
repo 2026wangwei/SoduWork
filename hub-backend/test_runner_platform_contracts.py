@@ -71,7 +71,10 @@ class RunnerPlatformContractTests(unittest.TestCase):
             (project / "third-party/manifest.json").read_text(encoding="utf-8"))["pythonNoticeOverrides"]}
         required = {
             "app/services/darwin_process_tree.py", "app/services/linux_process_tree.py",
-            "app/agent_catalog.json",
+            "app/agent_catalog.json", "app/agent_toolchains.json",
+            "app/services/agent_environments.py", "app/services/agent_python_packages.py",
+            "app/services/connector_database_drivers.py", "app/services/connector_broker.py",
+            "app/services/connector_database_change.py", "app/services/connector_document_change.py",
         }
         for platform in ("win32", "darwin", "linux"):
             with self.subTest(platform=platform):
@@ -101,6 +104,10 @@ class RunnerPlatformContractTests(unittest.TestCase):
                 native = {"win32": "truststore._windows", "darwin": "truststore._macos",
                           "linux": "truststore._openssl"}[platform]
                 self.assertIn(native, captured["hiddenimports"])
+                for module in ("database_drivers", "broker", "database_change", "document_change"):
+                    self.assertIn("app.services.connector_" + module, captured["hiddenimports"])
+                providers = Path("skills/mcp-tools/connectors/providers")
+                self.assertIn((str(project / providers / "postgres.json"), str(providers)), captured["datas"])
                 retired = ("harness2", "claude_runtime", "agent_native_install")
                 self.assertFalse(any(any(name in path for name in retired) for path in inputs))
                 self.assertFalse(any(any(name in module for name in retired)
@@ -108,8 +115,9 @@ class RunnerPlatformContractTests(unittest.TestCase):
                 self.assertFalse(any(part.startswith("harness2") for entry in captured["datas"]
                                      for path in entry for part in Path(path).parts))
                 self.assertIn((str(backend / "app/agent_catalog.json"), "app"), captured["datas"])
+                self.assertIn((str(backend / "app/agent_toolchains.json"), "app"), captured["datas"])
                 original = project / "third-party/licenses/dnspython-LICENSE.txt"
-                self.assertIn((str(original), "third-party/python/dnspython-2.9.0"), captured["datas"])
+                self.assertIn((str(original), "third-party/python/dnspython-2.9.2"), captured["datas"])
 
 
 if __name__ == "__main__":

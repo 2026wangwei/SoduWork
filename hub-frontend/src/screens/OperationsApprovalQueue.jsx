@@ -37,7 +37,11 @@ export default function OperationsApprovalQueue({ onClose, onChanged, formatAge 
         setNotice(result.status === 'pending' ? tx('已记录你的决定，正在等待其他审批人。') : tx('审批已更新'))
         setSelection(null)
         refresh()
-      }} onConflict={refresh} />}
+      }} onConflict={message => {
+        setNotice(message)
+        setSelection(null)
+        refresh()
+      }} />}
   </Modal>
 }
 
@@ -55,17 +59,19 @@ function ApprovalPage({ page, setPage, select, formatAge }) {
       const started = row.createdAt && new Date(row.createdAt)
       const actions = [row.canDecide && 'approve', row.canDecide && 'reject', row.canTransfer && 'transfer', row.canWithdraw && 'withdraw'].filter(Boolean)
       return <li key={row.id}>
-        <strong>{row.taskTitle || row.id}</strong>
-        <div>{gateNames[row.action] || row.action}{row.artifactLabel && ' · ' + row.artifactLabel}{row.environmentId && ' · ' + row.environmentId}</div>
-        {started && <div title={started.toLocaleString(locale)}>{tx('已等待 {0}', [formatAge(Math.floor((Date.now() - started.getTime()) / 1000))])}
-          {row.overdue && <strong className="ops-approval-overdue"> · {tx('审批已超时')}</strong>}</div>}
-        {row.dueAt && <div>{tx('审批提醒时间：{0}', [new Date(row.dueAt).toLocaleString(locale)])}</div>}
-        <div>{row.canViewDetails
-          ? tx('待处理人：{0}', [assignees || tx('未分配')])
-          : tx('当前账号无权查看这项审批的对象和处理人。')}</div>
+        <div className="ops-approval-summary">
+          <strong>{row.taskTitle || row.id}</strong>
+          <div>{gateNames[row.action] || row.action}{row.artifactLabel && ' · ' + row.artifactLabel}{row.environmentId && ' · ' + row.environmentId}</div>
+          {started && <div title={started.toLocaleString(locale)}>{tx('已等待 {0}', [formatAge(Math.floor((Date.now() - started.getTime()) / 1000))])}
+            {row.overdue && <strong className="ops-approval-overdue"> · {tx('审批已超时')}</strong>}</div>}
+          {row.dueAt && <div>{tx('审批提醒时间：{0}', [new Date(row.dueAt).toLocaleString(locale)])}</div>}
+          <div>{row.canViewDetails
+            ? tx('待处理人：{0}', [assignees || tx('未分配')])
+            : tx('当前账号无权查看这项审批的对象和处理人。')}</div>
+        </div>
         <div className="ops-approval-actions">
           {row.canViewDetails && can('task.view') && <button className="btn btn-ghost xs" onClick={() => select(row, 'task')}>{tx('查看需求')}</button>}
-          {actions.map(action => <button key={action} className="btn btn-ghost xs" onClick={() => select(row, action)}>{actionNames[action]}</button>)}
+          {actions.map(action => <button key={action} className={action === 'approve' ? 'btn btn-primary xs' : 'btn btn-ghost xs'} onClick={() => select(row, action)}>{actionNames[action]}</button>)}
         </div>
       </li>
     })}</ul>
@@ -82,7 +88,7 @@ function ApprovalEditor({ row, action, onClose, onSaved, onConflict }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const transfer = action === 'transfer'
-  const canSubmit = !busy && (action === 'approve' || !!note.trim()) && (!transfer || !!toUserId)
+  const canSubmit = !busy && (action === 'approve' || !!note.trim()) && (!transfer || !!(fromUserId && toUserId))
   async function submit() {
     if (!canSubmit) return
     setBusy(true)
@@ -95,17 +101,22 @@ function ApprovalEditor({ row, action, onClose, onSaved, onConflict }) {
       const result = await api.updateOperationsApproval(row.id, isDecision ? 'decision' : action, body)
       onSaved(result)
     } catch (err) {
+      if ([403, 404, 409].includes(err.status)) {
+        onConflict(err.message)
+        return
+      }
       setError(err.message)
       setBusy(false)
-      if ([403, 404, 409].includes(err.status)) onConflict()
     }
   }
-  return <Modal title={actionNames[action]} icon="shield" size="compact" busy={busy} onClose={onClose}
+  return <Modal title={actionNames[action]} icon="shield" size="compact" busy={busy} draft={[note, fromUserId, toUserId]} onClose={onClose}
     foot={dismiss => <><button className="btn btn-ghost" disabled={busy} onClick={dismiss}>{tx('取消')}</button>
       <button className={'btn ' + (action === 'withdraw' || action === 'reject' ? 'btn-danger' : 'btn-primary')} disabled={!canSubmit}
         onClick={submit}>{busy ? tx('处理中…') : tx('确认{0}', [actionNames[action]])}</button></>}>
     <div className="ops-approval-editor">
-      <div><strong>{row.taskTitle || row.id}</strong><div>{gateNames[row.action] || row.action} · {row.artifactLabel || row.artifactVersionId}{row.environmentId && ' · ' + row.environmentId}</div></div>
+      <div><strong>{row.taskTitle || row.id}</strong>
+        <div>{[gateNames[row.action] || row.action, row.artifactLabel || row.artifactVersionId, row.environmentId].filter(Boolean).join(' · ')}</div>
+      </div>
       {action === 'approve' && row.action === 'merge' && <p>{tx('所需审批全部通过后，系统会尝试将此版本合入目标分支。')}</p>}
       {action === 'approve' && row.action === 'deploy' && <p>{tx('所需审批全部通过后，系统会将此版本加入目标环境的发布队列。')}</p>}
       {transfer && <>

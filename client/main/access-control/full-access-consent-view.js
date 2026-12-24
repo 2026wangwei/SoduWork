@@ -5,8 +5,12 @@
   const close = document.getElementById('consentClose');
   const allow = document.getElementById('consentAllow');
   const checkbox = document.getElementById('consentAcknowledged');
+  // Session-level escalation is already an explicit user choice from the
+  // permission picker. Keep persistent defaults and automated grants explicit.
+  checkbox.checked = false;
+  allow.disabled = true;
   const appearanceKeys = ['--bg-0','--bg-1','--bg-2','--bg-3','--ink','--ink-2','--ink-3','--ink-4',
-    '--line','--line-2','--line-3','--accent','--accent-hover','--accent-soft','--accent-soft-2','--font-ui','--font-display','--font-scale'];
+    '--line','--line-2','--line-3','--accent','--accent-hover','--accent-soft','--accent-soft-2','--access-risk','--font-ui','--font-display','--font-scale'];
   let data, finished = false, newestTheme;
   function applyAppearance(appearance) {
     if (!appearance) return;
@@ -53,7 +57,9 @@
     el.style.height = prev;
     if (natural <= 0) return;
     const current = ++measurement;
-    const reply = await bridge.size(natural + 4); // Includes the native window's body padding.
+    const bodyStyle = getComputedStyle(document.body);
+    const verticalInset = parseFloat(bodyStyle.paddingTop) + parseFloat(bodyStyle.paddingBottom);
+    const reply = await bridge.size(Math.ceil(natural + verticalInset));
     if (!finished && current === measurement && reply?.bounds) place(reply.bounds);
   }
   document.addEventListener('keydown', event => {
@@ -82,6 +88,9 @@
       adjustment: 'You can change access from the chat composer at any time.',
     };
     data = { ...fallback, ...data };
+    const sessionEscalation = data.scopeId === 'session' || data.scopeId === 'fork';
+    checkbox.checked = sessionEscalation;
+    allow.disabled = !sessionEscalation;
     if (data.bounds) {
       place(data.bounds);
       document.body.classList.add('anchored');
@@ -94,9 +103,11 @@
     for (const element of document.querySelectorAll('[data-text]')) element.textContent = data[element.dataset.text] || '';
     for (const element of document.querySelectorAll('[data-label]')) element.setAttribute('aria-label', data[element.dataset.label] || '');
     cancel.focus();
-    document.body.dataset.ready = 'true';
-    reportSize();
-    document.fonts?.ready?.then(reportSize);
     document.getElementById('permissionDetails').addEventListener('toggle', reportSize);
+    // Font metrics determine the footer position. Publish readiness after the
+    // main process has applied the initial size to the native window.
+    await document.fonts?.ready;
+    await reportSize();
+    document.body.dataset.ready = 'true';
   } catch (_) { /* No data means the confirmation remains disabled. */ }
 })();

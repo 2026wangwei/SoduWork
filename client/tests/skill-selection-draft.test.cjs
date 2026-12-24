@@ -105,7 +105,7 @@ test('opening the new-conversation entry restores its picked skill draft without
   for (const key of ['_rememberComposeDraft', '_restoreComposeDraft', '_clearComposeDraft']) f.global[key] = surface[key];
   f.global.ComposeSurface.newSessionWorkspace = () => ({});
   vm.runInNewContext(source.slice(source.indexOf('  function advanceStarterView()'), source.indexOf('  function _leaveStarterForHistory()')), f.global);
-  vm.runInNewContext(source.slice(source.indexOf('  function openComposePanel(payload)'), source.indexOf('  function closeComposePanel()')), f.global);
+  vm.runInNewContext(source.slice(source.indexOf('  const historySubmissions = new WeakMap()'), source.indexOf('  function closeComposePanel()')), f.global);
   f.global._skillPicker = f.global.ComposeSkills.create({ input: f.input, host: element(),
     onChange: () => f.global._rememberComposeDraft() });
   f.input.value = '#1 写作文\n#2 去AI味';

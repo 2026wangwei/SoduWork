@@ -82,6 +82,7 @@ test('reasoning recovery respects the total continuation cap and unsettled contr
 });
 
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { resultState } = require('../main/pi-session/task-turn');
 async function nativeFixture(t, opts = {}, thinkingLevel = 'medium') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-reasoning-recovery-'));
@@ -91,11 +92,47 @@ async function nativeFixture(t, opts = {}, thinkingLevel = 'medium') {
   await f.open({ thinkingLevel });
   return f;
 }
-function reasoningLength(response) {
+for (const withTool of [false, true]) {
+  test('native Pi pauses on an empty final reply' + (withTool ? ' after a tool' : ' with billed tokens'), { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t);
+    f.reply((body, count) => withTool && count === 1
+      ? { tool: 'web_search', args: { query: 'once-before-empty' } }
+      : { text: withTool ? '' : '  ' });
+    const first = f.handle.submit('Check the isolated fixture.');
+    const result = await first.completion;
+    assert.equal(resultState(result), 'failed');
+    assert.equal(result.failureKind, 'output-incomplete');
+    assert.equal(f.handle.snapshot().completion.incompleteReason, 'missing-answer');
+    assert.equal(f.requests.length, withTool ? 2 : 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.handle.snapshot().execution.modelRecovery.id, first.queueId);
+    f.reply(() => ({ text: 'Finished from the previous checkpoint.' }));
+    assert.equal(resultState(await f.handle.submit('Continue.').completion), 'completed');
+    assert.equal(f.requests.length, withTool ? 3 : 2);
+    if (withTool) {
+      assert.ok(f.requests.at(-1).messages.some(row => row.role === 'tool'));
+      assert.equal(fs.readFileSync(f.executed, 'utf8'), 'once-before-empty\n');
+    }
+  });
+}
+
+test('an empty terminal payload preserves text already delivered for the same message', () => {
+  const acc = stream.create();
+  acc.push({ type: 'agent_start' });
+  acc.push({ type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex: 0, content: 'Already delivered.' } });
+  acc.push({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: '  ' } });
+  acc.push({ type: 'agent_settled' });
+  assert.equal(acc.status(), 'idle');
+  assert.equal(continuation.lastAssistantText(acc), 'Already delivered.');
+});
+
+function reasoningLength(response, outputTokens) {
   response.writeHead(200, { 'content-type': 'text/event-stream' });
   for (const [delta, finish_reason] of [[{ role: 'assistant', reasoning_content: 'Preserved reasoning checkpoint.' }, null], [{}, 'length']]) {
     response.write('data: ' + JSON.stringify({ id: 'reasoning-fixture', object: 'chat.completion.chunk',
-      choices: [{ index: 0, delta, finish_reason }] }) + '\n\n');
+      choices: [{ index: 0, delta, finish_reason }],
+      ...(finish_reason && Number.isInteger(outputTokens) ? { usage: { prompt_tokens: 32,
+        completion_tokens: outputTokens, total_tokens: 32 + outputTokens } } : {}) }) + '\n\n');
   }
   response.end('data: [DONE]\n\n');
 }
@@ -200,6 +237,47 @@ test('repeated native reasoning truncation pauses queued work after one recovery
   assert.match(JSON.stringify(f.requests[3].messages.at(-1)), /Wait for the first request/);
 });
 
+test('explicitly resuming a reasoning-limited Pi turn immediately lowers effort and preserves only useful history on the wire', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t);
+  f.reply(() => ({ respond: reasoningLength }));
+  const first = f.handle.submit('Finish the isolated response.');
+  assert.equal((await first.completion).failureKind, 'output-incomplete');
+  await new Promise(resolve => setImmediate(resolve));
+  const retry = f.handle.snapshot().execution.modelRecovery;
+  assert.equal(retry.id, first.queueId);
+  f.reply(body => body.reasoning_effort === 'low' ? { text: 'Recovery answer.' } : { respond: reasoningLength });
+  assert.equal(f.handle.updateQueue(retry.id, 'retry-model').ok, true);
+  for (let i = 0; i < 160 && !JSON.stringify(f.handle.snapshot().messages).includes('Recovery answer.'); i++) {
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  assert.equal(f.requests.length, 3, 'the explicit retry should start with the lower effort');
+  assert.equal(f.requests[2].reasoning_effort, 'low');
+  assert.doesNotMatch(JSON.stringify(f.requests[2].messages), /Preserved reasoning checkpoint/);
+  assert.match(JSON.stringify(f.requests[2].messages), /Finish the isolated response/);
+  assert.match(JSON.stringify(f.handle.snapshot().messages), /Recovery answer/);
+});
+
+test('a model without thinking controls keeps its output budget and stops after an unsuccessful explicit recovery', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { reasoning: false, thinkingMode: 'none', thinkingFormat: '',
+    supportsReasoningEffort: false, maxOutputTokens: 16384 }, 'off');
+  f.reply(() => ({ respond: reasoningLength }));
+  const original = f.handle.submit('Draw the isolated landmark.');
+  assert.equal((await original.completion).failureKind, 'output-incomplete');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.handle.updateQueue(original.queueId, 'retry-model').ok, true);
+  for (let i = 0; i < 160 && (f.requests.length < 3 || !f.handle.snapshot().execution.modelRecovery); i++) {
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  assert.equal(f.requests.length, 3, 'the user-authorized recovery must not repeat an equally stalled request');
+  assert.ok(f.requests.every(body => (body.max_tokens ?? body.max_completion_tokens) === 16384 &&
+    body.reasoning_effort === undefined && body.thinking === undefined));
+  assert.equal(f.handle.snapshot().completion.incompleteReason, 'reasoning-limit');
+  assert.doesNotMatch(JSON.stringify(f.requests[2].messages), /Preserved reasoning checkpoint/);
+  assert.match(JSON.stringify(f.requests[2].messages), /Draw the isolated landmark/);
+  assert.equal(fs.existsSync(f.executed), false);
+});
+
 test('a new ordinary message can follow a reasoning limit without replaying the failed request', { timeout: 30000 }, async t => {
   const f = await nativeFixture(t);
   f.reply(() => ({ respond: reasoningLength }));
@@ -301,12 +379,390 @@ test('an auto-detected gateway alias can finish after a thinking-only length sto
   assert.ok(f.requests.every(body => body.reasoning_effort === undefined && body.thinking === undefined));
 });
 
-test('switching stop reasons cannot start a second reasoning-only recovery', async () => {
-  for (const [first, second] of [['length', 'stop'], ['stop', 'length']]) {
+test('a private OpenAI-compatible server receives its declared off value in an ordinary Pi turn', { timeout: 30000 }, async t => {
+  const id = 'local:model-' + '7'.repeat(32);
+  const declaration = { thinkingMode: 'none', thinkingFormat: 'openai', thinkingLevelMap: { off: 'none' }, maxOutputTokens: 16384 };
+  t.mock.method(require('../main/local-model-store.cjs'), 'resolve', () => ({ localOnly: true, modelRef: id,
+    name: 'private-alias', key: '', authMode: 'none', modality: 'chat', config: declaration }));
+  const prepared = await require('../main/pi-session/model-config').fetchModel(null, id, 1000,
+    () => assert.fail('private model lookup cannot contact Hub'), false, 'pi', { allowLocal: true });
+  assert.equal(prepared.ok, true);
+  const { baseUrl, ...metadata } = prepared.model;
+  const f = await nativeFixture(t, metadata, 'off');
+  f.reply(body => body.reasoning_effort === 'none' ? { text: 'Done.' } : { respond: reasoningLength });
+  const result = await f.handle.submit('Reply briefly.').completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.deepEqual(f.requests.map(body => [body.model, body.reasoning_effort]), [['private-alias', 'none']]);
+});
+
+test('Pi recovers a truncated page update with a targeted edit and returns to its ordinary toolset', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { id: 'gateway-chat-large', thinkingMode: 'auto',
+    reasoning: undefined, thinkingFormat: undefined, supportsReasoningEffort: undefined, maxOutputTokens: 16384 });
+  const file = path.join(f.cwd, 'scene.html'), before = '<main>Old scene</main>', after = '<main>Updated scene</main>';
+  fs.writeFileSync(file, before);
+  const guide = path.join(f.cwd, 'SKILL.md');
+  fs.writeFileSync(guide, 'Keep the existing page layout.');
+  const names = body => body.tools.map(tool => tool.function.name);
+  f.reply((body, count) => {
+    if (count === 1) return { tool: 'read', args: { path: file } };
+    if (count === 2) return { tool: 'read', args: { path: guide } };
+    if (count === 3 || (count === 4 && names(body).includes('write'))) return { respond: reasoningLength };
+    if (count === 4) {
+      return { tool: 'edit', args: { path: file, edits: [{ oldText: before, newText: after }] } };
+    }
+    return { text: 'Updated scene.html.' };
+  });
+
+  const fileUrl = pathToFileURL(file).href;
+  const result = await f.handle.submit(fileUrl + '请把这个页面继续完善，让长城更逼真。').completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.equal(fs.readFileSync(file, 'utf8'), after);
+  assert.deepEqual(f.handle.snapshot().tools.map(tool => [tool.name, tool.state]), [['read', 'done'], ['read', 'done'], ['edit', 'done']]);
+  assert.equal(f.requests.length, 5);
+  assert.ok(names(f.requests[0]).includes('write'));
+  const recovery = f.requests[3], instruction = JSON.stringify(recovery.messages.at(-1).content);
+  assert.ok(names(recovery).includes('edit'));
+  assert.ok(!names(recovery).includes('write'));
+  assert.equal(recovery.max_tokens ?? recovery.max_completion_tokens, 16384);
+  assert.match(instruction, /scene\.html/);
+  assert.doesNotMatch(instruction, /SKILL\.md/);
+  const toolResults = recovery.messages.filter(row => row.role === 'tool');
+  assert.equal(toolResults.length, 2);
+  assert.match(JSON.stringify(toolResults[0].content), /Old scene/);
+  assert.match(JSON.stringify(toolResults[1].content), /Keep the existing page layout/);
+  assert.deepEqual(names(f.requests[4]), names(f.requests[0]));
+  assert.match(JSON.stringify(f.handle.snapshot().messages), /Updated scene\.html/);
+});
+
+test('a private model at off recovers a reasoning-only 16384-token stop by writing the requested standalone HTML', { timeout: 30000 }, async t => {
+  const id = 'local:model-' + '4'.repeat(32);
+  const f = await nativeFixture(t, { id, modelRef: id, wireModelId: 'private-fixture-alias', localOnly: true,
+    thinkingMode: 'auto', reasoning: false, thinkingFormat: '', supportsReasoningEffort: false, maxOutputTokens: 16384 }, 'off');
+  const request = '用 HTML 和 SVG 创建一个骑自行车的动画，保存为 cycling.html。';
+  const filename = 'cycling.html';
+  const html = '<!doctype html><html><title>Cycling</title><svg viewBox="0 0 100 50"><g><circle cx="20" cy="35" r="8"/><circle cx="50" cy="35" r="8"/><path d="M20 35L32 18L50 35H20"/><animateTransform attributeName="transform" type="translate" from="0 0" to="42 0" dur="2s" repeatCount="indefinite"/></g></svg></html>';
+  f.reply((body, count) => {
+    if (count === 1) return { respond: reasoningLength };
+    const latest = body.messages.at(-1);
+    if (latest.role === 'user') {
+      if (!JSON.stringify(latest.content).includes(request)) return { respond: reasoningLength };
+      return { tool: 'write', args: { path: filename, content: html } };
+    }
+    return { text: '[cycling.html](cycling.html)' };
+  });
+  const result = await f.handle.submit(request).completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.equal(fs.readFileSync(path.join(f.cwd, filename), 'utf8'), html);
+  const [initial, recovery, afterWrite] = f.requests;
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.handle.snapshot().thinking.level, 'off');
+  for (const body of f.requests) {
+    assert.equal(body.model, 'private-fixture-alias');
+    assert.equal(body.max_tokens ?? body.max_completion_tokens, 16384);
+    assert.equal(body.thinking, undefined);
+    assert.equal(body.reasoning_effort, undefined);
+  }
+  assert.ok(JSON.stringify(recovery.messages.at(-1).content).includes(request));
+  assert.deepEqual(recovery.tools, initial.tools);
+  assert.doesNotMatch(JSON.stringify(recovery.messages), /Preserved reasoning checkpoint/);
+  assert.deepEqual(afterWrite.tools, initial.tools);
+  assert.deepEqual(f.handle.snapshot().tools.map(tool => [tool.name, tool.state]), [['write','done']]);
+});
+
+test('Pi can start a new file after two reasoning-only cutoffs and restores its tools for the result', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { reasoning: false, thinkingMode: 'none', thinkingFormat: '',
+    supportsReasoningEffort: false, maxOutputTokens: 16384 }, 'off');
+  const request = '创建一个 HTML，内容是 SVG 绘制的时钟。';
+  const html = '<!doctype html><title>Clock</title><svg><circle r="20" cx="22" cy="22"/></svg>';
+  f.reply((body, count) => {
+    if (count <= 2) return { respond: reasoningLength };
+    if (count === 3) return { tool: 'write', args: { path: 'clock.html', content: html } };
+    return { text: '[clock.html](clock.html)' };
+  });
+  const result = await f.handle.submit(request).completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.equal(f.requests.length, 4);
+  const [initial, retry, focused, afterWrite] = f.requests;
+  assert.deepEqual(retry.tools, initial.tools);
+  assert.match(JSON.stringify(retry.messages.at(-1).content), /最小可用初稿/);
+  const names = body => body.tools.map(tool => tool.function.name);
+  assert.ok(names(focused).includes('write') && names(focused).includes('read'));
+  assert.ok(names(focused).length < names(initial).length);
+  assert.ok(names(focused).every(name => names(initial).includes(name)));
+  assert.deepEqual(afterWrite.tools, initial.tools);
+  assert.equal(afterWrite.messages.at(-1).role, 'tool');
+  for (const body of [focused, afterWrite]) {
+    assert.equal(body.max_tokens ?? body.max_completion_tokens, 16384);
+    assert.equal(body.reasoning_effort, undefined);
+    assert.equal(body.thinking, undefined);
+    const wire = JSON.stringify(body.messages);
+    assert.equal(wire.split(request).length, 2);
+    assert.equal(wire.split(continuation.MARKER).length, 2);
+    assert.doesNotMatch(wire, /Preserved reasoning checkpoint/);
+    assert.match(wire, /Previous report is preserved/);
+  }
+  assert.ok(JSON.stringify(focused.messages.at(-1).content).includes(request));
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'clock.html'), 'utf8'), html);
+  assert.deepEqual(f.handle.snapshot().tools.map(tool => [tool.name, tool.state]), [['write', 'done']]);
+  f.handle.close();
+  await f.open();
+  const snapshot = f.handle.snapshot();
+  assert.equal(snapshot.messages.filter(row => row.role === 'user').length, 2);
+  assert.match(JSON.stringify(snapshot.messages.at(-1)), /clock\.html/);
+  assert.ok(!snapshot.completion.incompleteReason);
+});
+
+test('new local Pi chat recovers a 3D scene without a named file after two thinking-only stops', { timeout: 30000 }, async t => {
+  const id = 'local:model-' + '6'.repeat(32);
+  const f = await nativeFixture(t, { id, modelRef: id, wireModelId: 'scene-fixture', localOnly: true,
+    reasoning: false, thinkingMode: 'none', thinkingFormat: '', supportsReasoningEffort: false, maxOutputTokens: 16384 }, 'off');
+  f.handle.close();
+  await f.open({ resumePath: undefined, thinkingLevel: 'off' });
+  const request = '你做一个3D的美丽的乡村。要求非常的精美。';
+  const names = body => body.tools.map(tool => tool.function.name);
+  f.reply(body => {
+    if (body.messages.at(-1).role === 'tool') return { text: 'Saved scene.js.' };
+    if (names(body).includes('bash')) return { respond: response => reasoningLength(response, 16384) };
+    return { tool: 'write', args: { path: 'scene.js', content: 'const scene = {};' } };
+  });
+  const result = await f.handle.submit(request).completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.equal(f.requests.length, 4);
+  const [initial, draft, focused, afterWrite] = f.requests;
+  assert.match(JSON.stringify(initial.messages.at(-1)), /最小可运行/);
+  assert.match(JSON.stringify(draft.messages.at(-1)), /最小可用初稿/);
+  assert.ok(names(focused).includes('write') && names(focused).includes('read'));
+  assert.deepEqual(afterWrite.tools, initial.tools);
+  for (const body of f.requests) {
+    assert.equal(body.max_tokens ?? body.max_completion_tokens, 16384);
+    assert.equal(body.reasoning_effort, undefined);
+    assert.equal(body.thinking, undefined);
+    const wire = JSON.stringify(body.messages);
+    assert.equal(wire.split(request).length, 2);
+    assert.doesNotMatch(wire, /Preserved reasoning checkpoint/);
+  }
+  assert.deepEqual(f.handle.snapshot().tools.map(tool => [tool.name, tool.state]), [['write', 'done']]);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'scene.js'), 'utf8'), 'const scene = {};');
+  assert.doesNotMatch(JSON.stringify(f.handle.snapshot().messages), /最小可运行/);
+  f.reply(() => ({ text: 'A short answer.' }));
+  await f.handle.submit('Explain the result.').completion;
+  assert.doesNotMatch(JSON.stringify(f.requests.at(-1).messages), /最小可运行/);
+});
+
+test('new-file recovery uses one remaining slot, then waits for an explicit continuation even across reopen', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t);
+  f.handle.close();
+  await f.open({ resolveConnectors: async () => ({ guide: 'Previous connector context' }) });
+  const request = 'Create a clock.html file using #fixture.';
+  f.reply(() => ({ respond: reasoningLength }));
+  const initial = f.handle.submit(request, [], { interactiveConnectors: true, submissionId: 'file-fixture' });
+  assert.equal((await initial.completion).failureKind, 'output-incomplete');
+  assert.equal(f.requests.length, 3);
+  assert.match(JSON.stringify(f.requests[0].messages.at(-1).content), /Previous connector context/);
+  assert.equal(f.handle.snapshot().completion.incompleteReason, 'reasoning-limit');
+  assert.equal(f.handle.snapshot().tools.length, 0);
+  f.handle.close();
+  const resolveConnectors = t.mock.fn(async () => ({ guide: 'Current connector context' }));
+  await f.open({ resolveConnectors });
+  f.reply((_body, count) => count === 4
+    ? { tool: 'write', args: { path: 'clock.html', content: '<title>Clock</title>' } }
+    : { text: 'Saved clock.html.' });
+  const continuation = f.handle.submit('继续', [], { interactiveConnectors: true, submissionId: 'continue-file' });
+  assert.equal(resultState(await continuation.completion), 'completed');
+  const resumed = f.requests[3];
+  assert.ok(JSON.stringify(resumed.messages.at(-1).content).includes(request));
+  assert.equal(resolveConnectors.mock.callCount(), 0);
+  assert.doesNotMatch(JSON.stringify(resumed.messages), /Preserved reasoning checkpoint|Previous connector context|Current connector context/);
+  assert.deepEqual(resumed.tools, f.requests[2].tools);
+  assert.deepEqual(f.requests[4].tools, f.requests[0].tools);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'clock.html'), 'utf8'), '<title>Clock</title>');
+  assert.equal(f.handle.snapshot().tools.length, 1);
+});
+
+test('an explicit continue can recover an older file request but cannot skip another user message', () => {
+  const { resume } = require('../main/pi-session/edit-recovery.cjs');
+  const { augment } = require('../main/pi-session/connector-context.cjs');
+  const { skillReminder } = require('../main/conversation/agent-contract');
+  const user = (content, timestamp) => ({ role: 'user', content, timestamp });
+  const cutoff = { role: 'assistant', stopReason: 'length', content: [{ type: 'thinking', thinking: 'Unfinished' }] };
+  const task = '你做一个3D的美丽的乡村。要求非常的精美。';
+  const original = user(augment(task, 'Old tools'), 1);
+  const retry = user(continuation.continuationPrompt(1, 'reasoning-limit'), 2);
+  const sent = user(augment('继续', 'Current tools'), 3);
+  const skills = [{ name: 'test', description: 'Isolated guide' }];
+  const followup = user(sent.content + '\n\n' + skillReminder(skills), 3);
+  const session = {
+    sessionManager: { getBranch: () => [original, cutoff, retry, cutoff, sent].map(message => ({ type: 'message', message })) },
+    resourceLoader: { getSkills: () => ({ skills }) },
+    getActiveToolNames: () => ['read', 'write', 'bash'],
+  };
+  const projected = resume({ messages: [original, retry, followup] }, session);
+  assert.equal(projected.messages.at(-1).content[0].text, task);
+  assert.ok(projected.messages.at(-1).content[1].text.includes(followup.content));
+  assert.deepEqual(projected.messages.at(-2).toolsRemoved, [{ name: 'bash' }]);
+  for (const correction of ['继续\n\n别写文件', sent.content + '\n请先说明', '继续\n\n<soduwork-conversation-connectors>文字</soduwork-conversation-connectors>']) {
+    const context = { messages: [original, retry, user(correction, 3)] };
+    assert.equal(resume(context, session), context);
+  }
+  for (const extra of [user('仅说明思路', 4), { role: 'toolResult' }, { role: 'assistant', content: 'Done.' }]) {
+    const context = { messages: [original, retry, extra, followup] };
+    assert.equal(resume(context, session), context);
+  }
+});
+
+test('file recovery requires a creation request and a clean tool boundary', async () => {
+  const { newFileRequest } = require('../main/pi-session/edit-recovery.cjs');
+  for (const text of ['帮我做个精美的 3D 小镇', '创建一个三维森林场景', 'Build a 3D village.']) {
+    assert.equal(newFileRequest(text), true, text);
+  }
+  for (const text of ['如何创建 HTML 文件？', '创建一个 HTML 示例，只输出代码', 'Write an explanation of HTML.',
+    '做一个3D场景的方案', '你做一个 3D 村庄，只给我代码', '制作一个三维小镇，先别写文件', '做一个3D的乡村图片',
+    '做一个3D村庄，不写文件', '做一个3D场景，别保存', '创建一个三维数组', '生成一个三维向量',
+    '做一个3D风景图', '做一个3D村庄，请勿创建文件', '做一个三维场景，仅返回代码', 'Build a 3D scene, no file.',
+    '做一个3D打印机介绍', '写一首关于3D的诗', 'Make a 3D illustration', 'Build a 3D scene without files',
+    '做一个总结\n<soduwork-input-attachments>创建一个3D城市</soduwork-input-attachments>',
+    '创建文档前先给我确认', 'Create a webpage without writing files', '设计标题\n<soduwork-input-attachments>创建网页</soduwork-input-attachments>']) {
+    assert.equal(newFileRequest(text), false, text);
+  }
+  for (const [second, writable, cancel] of [
+    [{}, false, false], [{}, true, true], [{ pendingUi: true }, true, false],
+    [{ tool: true, error: 'Write failed.' }, true, false], [{ stop: 'stop' }, true, false],
+  ]) {
+    const f = fixture([{}, second]);
+    f.session.getActiveToolNames = () => writable ? ['write'] : ['read'];
+    await continuation.complete(f.session, f.acc, '创建一个 HTML 文件', {}, {
+      fileCreation: true, shouldStop: () => cancel && f.calls.length === 2,
+    });
+    assert.equal(f.calls.length, 2);
+  }
+});
+
+test('read-only Pi keeps the same tool boundary after the same HTML request hits its thinking limit', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t, { reasoning: false, thinkingMode: 'none', maxOutputTokens: 16384 }, 'off');
+  f.handle.close();
+  await f.open({ readOnly: true, accessPolicy: require('../main/access-control/policy').create('readonly', f.cwd) });
+  f.reply(() => ({ respond: reasoningLength }));
+  const result = await f.handle.submit('创建一个 HTML 文件，用 SVG 展示骑自行车动画，保存为 cycling.html。').completion;
+  assert.equal(result.failureKind, 'output-incomplete');
+  assert.equal(f.requests.length, 2);
+  for (const body of f.requests) assert.ok(!body.tools.some(tool => tool.function.name === 'write'));
+  assert.doesNotMatch(JSON.stringify(f.requests[1].messages.at(-1)), /<svg/);
+  assert.equal(fs.existsSync(path.join(f.cwd, 'cycling.html')), false);
+});
+
+for (const [request, file] of [['Write the numbers 3 and 7 to totals.csv.', 'totals.csv'],
+  ['Définis le mot « vélo » en une phrase, sans créer de fichier.', '']]) {
+  test('no-progress recovery preserves the user request, scope and normal tools for ' + (file || 'an explanation'), { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t);
+    f.reply((body, count) => {
+      if (count === 1) return { respond: reasoningLength };
+      const latest = body.messages.at(-1);
+      if (latest.role === 'tool') return { text: 'Saved totals.csv.' };
+      assert.ok(JSON.stringify(latest.content).includes(request));
+      return file ? { tool: 'write', args: { path: file, content: '3,7\n' } } : { text: 'Un vélo est un véhicule à deux roues.' };
+    });
+    const result = await f.handle.submit(request).completion;
+    assert.equal(resultState(result), 'completed', result.reason);
+    assert.deepEqual(f.requests[1].tools, f.requests[0].tools);
+    const input = f.requests[1].messages.filter(row => row.role === 'user' && JSON.stringify(row.content).includes(request));
+    assert.equal(input.length, 1);
+    assert.deepEqual(f.handle.snapshot().tools.map(tool => tool.name), file ? ['write'] : []);
+    if (file) assert.equal(fs.readFileSync(path.join(f.cwd, file), 'utf8'), '3,7\n');
+  });
+}
+
+test('recovering an explanation about an existing file preserves the original tools and does not suggest an edit', { timeout: 30000 }, async t => {
+  const f = await nativeFixture(t);
+  const source = path.join(f.cwd, 'guide.html');
+  fs.writeFileSync(source, '<main>Guide</main>');
+  f.reply((_body, count) => {
+    if (count === 1) return { tool: 'read', args: { path: source } };
+    if (count === 2) return { respond: reasoningLength };
+    return { text: 'The page contains a main element.' };
+  });
+  const url = pathToFileURL(source).href;
+  const result = await f.handle.submit(url + '请解释这个页面，先不要修改。').completion;
+  assert.equal(resultState(result), 'completed', result.reason);
+  assert.equal(f.requests.length, 3);
+  assert.deepEqual(f.requests[2].tools, f.requests[0].tools);
+  assert.doesNotMatch(JSON.stringify(f.requests[2].messages.at(-1).content), /guide\.html/);
+  assert.equal(fs.readFileSync(source, 'utf8'), '<main>Guide</main>');
+  assert.deepEqual(f.handle.snapshot().tools.map(row => row.name), ['read']);
+});
+
+for (const followup of ['继续', 'Explain the difference between two colors.']) {
+  test('a reopened truncated file edit respects the new user message: ' + followup, { timeout: 30000 }, async t => {
+    const f = await nativeFixture(t);
+    const file = path.join(f.cwd, 'scene.html'), before = '<p>draft</p>', after = '<p>ready</p>';
+    fs.writeFileSync(file, before);
+    f.reply((_body, count) => count === 1 ? { tool: 'read', args: { path: file } } : { respond: reasoningLength });
+    const original = pathToFileURL(file).href + '请继续完善这个文件。';
+    assert.equal((await f.handle.submit(original).completion).failureKind, 'output-incomplete');
+    assert.equal(f.requests.length, 3);
+    const sessionId = f.handle.sessionId;
+    f.handle.close();
+    await f.open();
+
+    f.reply((body, count) => {
+      if (count === 4 && followup === '继续') {
+        if (body.tools.some(tool => tool.function.name === 'write')) return { respond: reasoningLength };
+        return { tool: 'edit', args: { path: file, edits: [{ oldText: before, newText: after }] } };
+      }
+      return { text: followup === '继续' ? 'Applied the change.' : 'The colors have different hues.' };
+    });
+    const result = await f.handle.submit(followup).completion;
+    assert.equal(resultState(result), 'completed', result.reason);
+    assert.equal(f.handle.sessionId, sessionId);
+    const wire = f.requests[3];
+    if (followup === '继续') {
+      assert.equal(f.requests.length, 5);
+      assert.match(JSON.stringify(wire.messages.at(-1).content), /scene\.html/);
+      assert.ok(!wire.tools.some(tool => tool.function.name === 'write'));
+      assert.ok(wire.messages.some(row => row.role === 'tool' && JSON.stringify(row.content).includes(before)));
+      assert.doesNotMatch(JSON.stringify(wire.messages), /Preserved reasoning checkpoint/);
+      assert.equal(wire.messages.filter(row => row.role === 'user' && JSON.stringify(row.content).includes(original)).length, 1);
+      assert.equal(fs.readFileSync(file, 'utf8'), after);
+    } else {
+      assert.equal(f.requests.length, 4);
+      assert.deepEqual(wire.tools, f.requests[0].tools);
+      assert.doesNotMatch(JSON.stringify(wire.messages.at(-1).content), /scene\.html/);
+      assert.equal(resultState(await f.handle.submit('继续').completion), 'completed');
+      assert.equal(f.requests.length, 5);
+      assert.deepEqual(f.requests[4].tools, f.requests[0].tools);
+      assert.doesNotMatch(JSON.stringify(f.requests[4].messages.at(-1).content), /scene\.html/);
+      assert.equal(fs.readFileSync(file, 'utf8'), before);
+    }
+  });
+}
+
+test('a partial edit must be supported by the current request, its own read result and available tools', () => {
+  const { forReadFile } = require('../main/pi-session/edit-recovery.cjs');
+  for (const [why, options] of [
+    ['full rewrite requested', { request: 'Update scene.html with a full rewrite.' }],
+    ['write explicitly requested', { request: 'Update scene.html now. Use write for the change.' }],
+    ['read failed', { isError: true }],
+    ['other directory', { request: 'Update other/scene.html now.' }],
+    ['different read receipt', { resultId: 'unrelated' }],
+    ['edit is not enabled', { tools: ['read', 'write'] }],
+  ]) {
+    const context = { messages: [
+      { role: 'user', content: options.request || 'Update scene.html now.' },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'read-1', name: 'read', arguments: { path: 'scene.html' } }] },
+      { role: 'toolResult', toolName: 'read', toolCallId: options.resultId || 'read-1', isError: !!options.isError,
+        content: [{ type: 'text', text: options.isError ? 'Access denied.' : '<p>Old scene</p>' }] },
+      { role: 'user', content: continuation.continuationPrompt(1, 'reasoning-limit') },
+    ] };
+    assert.equal(forReadFile(context, 0, options.tools || ['edit', 'read', 'write']), context, why);
+  }
+});
+
+test('terminal thinking stops keep a recoverable reason without starting another request', async () => {
+  for (const [first, second] of [['length', 'stop'], ['stop', 'length'], ['stop', 'stop']]) {
     const f = fixture([{stop:first}, {stop:second}]);
     const result = await continuation.complete(f.session, f.acc, 'Complete the request', {});
     assert.equal(result.continuations, 1);
     assert.equal(result.incomplete, true);
+    assert.equal(result.incompleteReason, second === 'stop' ? 'missing-answer' : 'reasoning-limit');
     assert.equal(f.calls.length, 2);
   }
 });

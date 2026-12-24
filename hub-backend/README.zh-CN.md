@@ -9,8 +9,6 @@ FastAPI + SQLAlchemy(async) + PostgreSQL（本地开发可回退 SQLite）。
 
 模块职责与状态归属见[首版范围](../docs/release-scope.md)。
 
-首次对话清单根据可用模型目录和当前管理员最近一次桌面端报告显示进度。设备上报底座和模型选择是否就绪。五分钟内未收到新报告时，Hub 会将这两步显示为等待桌面端报告。
-
 ## 更改账号邮件设置
 
 平台 SMTP 设置仅由超级管理员保存。首次设置或更改 SMTP 主机、发件地址时，需输入当前管理员的登录密码。API 客户端在同一个 `PUT /api/v1/admin/mail-settings` 请求中通过 `currentPassword` 提交登录密码，另一个字段 `password` 用于邮件服务商的 SMTP 授权凭据。主机和发件地址与已保存值相同时，无需再次确认。
@@ -22,6 +20,14 @@ FastAPI + SQLAlchemy(async) + PostgreSQL（本地开发可回退 SQLite）。
 有请求人的任务每次办结只保存一条回执。重试同一次办结会复用该回执。重新打开任务并再次办结会产生独立回执。实时通知采用至少一次投递语义。管理端回执列表默认每页 50 条，最多 200 条。
 
 通过 tasks API 新建或编辑任务时，允许标题 200 字符、请求人姓名 64 字符、联系方式 200 字符、请求人 ID 36 字符。字段超限时返回 HTTP 422 并指出字段名。如果已有任务超过这些限制，回执和通知用省略号标明缩短的标题或姓名，超长联系方式和 ID 会省略，以免将回复发给错误的收件人。可选的 `fieldWarnings` 对象会为受影响字段标记 `truncated` 或 `omitted`。办结响应在 `receiptFieldWarnings` 中返回相同提示，并保留任务原值。
+
+## GitHub Issue 交付
+
+在管理端项目的交付设置中选择 GitHub 仓库，开启「自动同步 Issue」，执行方式选「自动交给 AI」。启用后新建的 Issue 会进入需求池。系统从映射负责人名下选择可用执行机；开启「未分配的 Issue 交给项目负责人」时，可以由项目负责人接单。已指定执行机的任务沿用该设备。未指定设备时，若第一台无法读取仓库，Hub 会尝试其他符合条件的设备。
+
+Runner 推送任务分支并报告提交。审核人在 Hub 验收该版本后，Hub 从任务分支向项目配置的合并目标创建或复用 PR。请为待交付代码配置 GitHub 检查。Hub 等待检查成功以及仓库的审查和合并条件满足；任务分支提交发生变化后，需要重新验证和授权。
+
+GitHub 确认 PR 已合并、目标分支已包含合并提交后，Hub 关闭关联的来源 Issue 并回读其状态。发布回执记录仓库、Issue、PR 和合并提交。关闭失败时可从流程运行记录重试发布节点，沿用已有合并记录。GitHub 集成账号需要具备读取检查及提交状态、管理 Issue 和 PR、按仓库分支规则合并的权限。
 
 ## 个人 Git 凭据
 
@@ -226,6 +232,36 @@ Runner 确认停止后，同一轮的冲突快照可以补齐历史，执行状�
 `GET /api/v1/admin/plugins/governance` 的 `summary.pendingReview` 和 `summary.attention` 分别统计当前用户可见的待审核插件数和需要处理的插件数。同一插件只计一次。即使新版本已经批准，只要旧版本仍在隔离区，该插件仍计入待审核。
 
 `counts.review` 和 `summary.pendingReviewVersions` 统计待审核版本数。`summary.attentionItems` 是各类待办事项数之和。`pluginCounts` 按插件给出待审核版本数（`review`）和待办事项数（`attention`）。接口先统计，再为每类队列返回最多 30 条预览。每条审核待办保留独立的 `versionId`。评测事项的统计范围仍为最近 1,000 条评测，运行事项的统计范围仍为近 30 天内最近 500 次运行。
+
+## 会话写入声明
+
+经审阅的内置连接器可通过 `conversationWriteTool` 指定一个声明为 `readOnly: false` 的工具。桌面端支持 `create_issue`、`create_page`、邮件 `send_message` 和旧版 SQL `insert_row` 的确认预览。未声明时，普通会话无法使用这些写入动作。Hub 另行根据已启用的数据库权限范围决定是否提供 `database_change`。声明本身不授予写入权限，执行时仍须核对连接策略和当前工具权限，并由用户确认本次操作的完整参数。
+
+Gmail 的 `send_message` 仍要求填写 `from`、`to`、`subject` 和 `body`。回复原邮件时额外传入宿主核验过的 `reply` 对象，其中包括 `messageId`、`threadId`、`inReplyTo` 和 `references`。编码器接受带尖括号且采用点分原子格式的邮件标识，拒绝格式错误或重复的引用。它将原会话标识随编码后的邮件一起提交，并在 MIME 邮件中加入两项回复头。普通新邮件省略这些信息。
+
+内置连接器可声明 `conversationResult`。用 `list` 和 `get` 指向已审阅的只读列表与详情工具，用 `items`、`id` 和 `argument` 分别指定结果数组、元素标识和详情输入参数。可选的 `page` 对象通过 `argument` 和 `next` 指定列表工具的游标参数和响应中的下一页游标字段。`next` 可以是一个顶层字段名，也可以是由 2 至 4 个字段名组成的路径数组，如 HubSpot 联系人的 `["paging", "next", "after"]`。Hub 与桌面端都校验声明及对应的工具结构。该映射只用于核对已有结果，不会增加授权。
+
+## 独立 Runner 连接器验证
+
+在 Hub 测试环境中进入 `hub-backend`，运行 `python3 e2e_runner_connectors.py`。脚本创建仅监听本机的隔离 Hub、临时 Runner 身份和 SQLite 数据库，验证认证、读取范围、拒绝未确认写入以及正常退出。
+
+Windows 实机验收时，在 Windows 的隔离工作目录中使用 `requirements-runner-build.txt` 准备构建环境，通过 `build-runner.ps1` 生成可执行文件。再使用 Hub 测试环境运行 `python e2e_runner_connectors.py --require-windows --runner-exe ..\client\runner\soduwork-runner.exe`。脚本还会停止测试 Hub，通过独立程序的私有通道验证连接和读取。Windows 验收参数会拒绝其他平台和纯源码运行。
+
+## Runner 数据库适配器
+
+MySQL 账号只需对完整主键拥有 `SELECT` 权限、对修改列拥有 `UPDATE` 权限，即可按主键修改一行。如果数据库拒绝回读修改列，已提交的更新会返回 `readback: unavailable`。新增记录无需全表读取权限。可选的测试表仍需具备读取权限。MySQL 拒绝默认的 `SELECT *` 时，Runner 只查询有读取权限且未标记为 `INVISIBLE` 的列，原筛选和排序保持不变。可读列超过 64 个时请明确指定查询列。Runner 使用行标识前会核对[主键索引](https://dev.mysql.com/doc/refman/8.4/en/show-index.html)和[列权限](https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html)，禁止只凭部分主键或普通唯一索引执行变更。
+
+按主键更新或删除时，MySQL、PostgreSQL 和 SQLite 保留原等值条件，并在同一条语句中对字符串参数追加精确比较。每个复合主键分量独立校验，授权回读沿用相同条件。MongoDB 按字符串 `_id` 更新、删除及核验时显式指定 `simple` 排序规则。兼容服务如果拒绝该选项，禁止改用默认排序规则重试。普通查询沿用数据库原有的比较语义。
+
+`database_change` 的 `completed` 表示操作已完成。MongoDB 更新分别返回匹配数 `matchedCount` 和实际修改数 `modifiedCount`。Elasticsearch 更新未改变内容时，`modifiedCount` 为零。ClickHouse 的预查与变更可能命中不同的行，更新和删除返回 `affectedRows: null`。
+
+收到更新或删除的成功回执后，MySQL、PostgreSQL、SQLite、MongoDB、Redis 和 Elasticsearch 可以核对原目标。Runner 要求本轮明确授权相应读取工具，并遵守表级读取限制。回读只返回 `readback` 状态。`verified` 表示回读时修改值一致或删除目标已不存在，`mismatch` 表示观察到不同状态，`unavailable` 表示无法核验，`not_authorized` 表示授权范围不允许回读。缺少状态时不能判定已核验。并发写入可能改变结果，禁止自动重放写操作。MongoDB 和 Redis 新增后若未收到确认，也必须具备读取权限才能查询原目标。
+
+将经过审阅的定义放在 `skills/mcp-tools/connectors/providers/` 下。文件名去掉扩展名后应与 `id` 和 `runtimeKind` 一致，分类为“数据库”，工具仅限只读。将 `setup.kind` 设为 `database` 并声明客户端使用的字段用途。每个执行工具的 Runner 进程都需由受信 Python 代码调用 `app.services.connector_database.register_driver(id, probe=probe, read=read, validate=validate, api_version=1)` 注册驱动。连接器 JSON 和对话输入无法加载代码。
+
+连接器定义的 `schemaVersion` 使用整数 `1`。`setup.schemaVersion` 和驱动的 `api_version` 均默认为 `1`。Hub 会逐个跳过无效定义，批量保存时保留相关账号、OAuth 引用及标签。恢复已审阅的定义并重启后，可重新访问这些账号。原有七种内置数据库也兼容未声明 `setup` 的旧定义。
+
+回调均为同步函数。可选的 `validate(values)` 检查配置副本，输入无效时抛出异常。只读探测函数 `probe(values, timeout)` 返回是否已验证身份及验证范围。匿名探测成功时返回 `(False, None)`，失败时抛出异常。`read(values, tool, arguments, timeout)` 返回声明工具的数据。Runner 校验配置与工具权限，限制返回大小并隐藏驱动异常详情。注册返回的卸载函数会拒绝移除调用中的驱动和已替换的驱动。若有调用正在执行，请在结束后重试。变更驱动对应的定义后，请重新注册驱动。运行 `python3 -m unittest test_connector_catalog.DatabaseDriverContracts` 可验证合成示例。
 
 ## 质量门禁
 
@@ -443,7 +479,7 @@ AI 代理的图片和视频生成接口按媒体类型接收创作参数，例�
 
 省略 `sourceType` 时使用 `chat`。允许的类型为 `chat`、`task`、`workflow`、`automation` 和 `system`，使用所列的小写拼写。任务和工作流上报须关联本设备拥有或当前账号获派的任务。无效类型返回 HTTP 422。每条回执均包含已入账的累计计数，以及 `created`（新建）、`updated`（计数增长）或 `duplicate`（计数没有增长）状态。
 
-聊天用量的 `sourceId` 和 `conversationId` 均表示本地会话 ID，可任选其一，同时提供时两者必须一致。同一回执在重试时保留首次上报的会话，归属冲突时整批返回 HTTP 422。仅提供幂等键也可以累计用量。Hub 按账号、设备和本地会话核对会话目录，匹配后，回执和用量明细返回会话 ID 及 `sourceVerification: "verified"`。尚未匹配时返回空 ID 和 `"unverified"`。如果会话晚于用量同步，下次查询即可看到核验结果。
+聊天用量的 `sourceId` 和 `conversationId` 均表示本地会话 ID，可任选其一，同时提供时两者必须一致。同一回执在重试时保留首次上报的会话，归属冲突时整批返回 HTTP 422。仅提供幂等键也可以累计用量。Hub 按账号、设备和本地会话核对会话目录，匹配后，回执和用量明细返回会话 ID 及 `sourceVerification: "verified"`。尚未匹配时返回空 ID 和 `"unverified"`。本机会话仅能通过已有匹配记录核验。用量上报不会上传会话历史。
 
 - 客户端契约（员工登录或管理员配对 → 短期 `Device` 会话，Hub 只保存设备密钥摘要）
   - `GET/POST /api/v1/tasks`、`GET/PATCH/DELETE /api/v1/tasks/{id}`
@@ -469,6 +505,10 @@ AI 代理的图片和视频生成接口按媒体类型接收创作参数，例�
 
 需要固定响应结构时，使用 `GET /api/v1/admin/client-inventory`。每次响应都包含 `items`、`total`、`counts`、`page`、`pageSize` 和 `offset`。可使用 `page` 和 `pageSize`（1–100，默认 25），或使用 `offset` 和 `limit`。旧的 `admin/clients` 调用仍可获取原有数组，也可通过 `paged=1` 获取对象。
 
+桌面端会为同一 Hub、同一操作系统用户下的多个账号上报共用的随机标识。默认清单、统计、概览和 CSV 将同一标识计为一台设备，优先展示查看者权限范围内的已激活登记，并标明其他登记的数量。同时在线时展示最近激活的账号，全部离线时展示最近上报心跳的账号。搜索和分页在去重后执行。该标识不参与登录、分配或任务归属判断。不同系统用户或缺少标识时可能分别计数，系统不会凭同名或同版本合并设备。
+
+通过清单或 CSV 接口的 `state=history` 可查看其他登记，包括曾上报心跳、目前离线且已解绑或被替换的待激活桌面登记。原有数组中仍可按 ID 查找这些记录，其 `inventoryHistory` 为 `true`。旧 ID、归属和任务均保留。缺少共同标识的旧版已激活设备仍单独显示。
+
 资料库同样支持可选的条数和偏移量，先排列文件夹，再排列文件。返回体保留独立的 `folders` 和 `items` 数组，分页时提供两者合计的 `total`。审批和交付列表接受正整数条数和从 0 开始的偏移量。
 
 ## 客户端接入
@@ -482,7 +522,7 @@ AI 代理的图片和视频生成接口按媒体类型接收创作参数，例�
 
 禁用账号会使其已有设备会话及 AI/工具凭据失效，将设备退回待登录状态，并断开事件、终端和 Runner 连接；保留设备密钥、配置和历史归属。同一设备可以登录其他正常账号，原账号重新启用后需要重新登录，旧会话不会恢复。管理员单独停用的设备继续保持停用，阻止所有账号登录。旧版账号禁用逻辑已造成的设备停用，需要管理员核实后激活；重新启用账号不会自动解除设备停用。
 
-PC 本地历史不再向账号上传目录或正文。`POST /api/v1/account-conversations/sync` 返回 `410` 和 `LOCAL_CONVERSATION_SYNC_DISABLED`，旧客户端需要升级。已有记录与正文继续保留；旧目录、来源、Hub 保留正文和归档/删除接口同时验证原账号与来源设备，通知也仅发给来源设备。旧分支接口返回 HTTP 410；新的本地显式转云交接仍独立保留。终端历史读取和上下文拼接在服务层直接拒绝，不联系任何电脑；插件回执不再附带旧历史目录投影。账号正文迁移的候选发现与访问遵守同一来源边界。云端会话仍在同账号设备之间共享。共享会话分组只接受已验证的本账号云端任务；旧版本留下的本地成员不再对账号展示，编辑云端成员时也不会丢弃这些历史关联。
+PC 本地历史不再向账号上传目录或正文。`POST /api/v1/account-conversations/sync` 返回 `410` 和 `LOCAL_CONVERSATION_SYNC_DISABLED`，旧客户端需要升级。已有记录与正文继续保留；旧目录、来源、Hub 保留正文和归档/删除接口同时验证原账号与来源设备，通知也仅发给来源设备。原账号可在来源设备上从 Hub 保留的会话正文显式创建分支。仅存于设备的正文可通过设备直传或主动转云交接。终端历史读取和上下文拼接在服务层直接拒绝，不联系任何电脑；插件回执不再附带旧历史目录投影。账号正文迁移的候选发现与访问遵守同一来源边界。云端会话仍在同账号设备之间共享。共享会话分组只接受已验证的本账号云端任务；旧版本留下的本地成员不再对账号展示，编辑云端成员时也不会丢弃这些历史关联。
 
 旧 `personal-conversation-relay` 的目标定位、新请求和领取接口返回 HTTP 410。兼容轮询不再返回指令或更新在线状态，升级前已准备的记录也不会下发。经过授权的历史回执查询、确认和明确核实未知结果仍可使用；确认仅保存固定状态说明。原电脑显式导入旧 Hub 存档时，只返回固定校验和与大小回执，不能回传任意本地历史或错误正文。
 
@@ -501,6 +541,18 @@ AI 验收可在保留旧文本报告的同时，为检查项保存固定 gate �
 升级前必须备份数据库和匹配版本程序。0053 在事务中迁移并删除旧表；文件内容及对象存储键不变。同一交付 Task 的原需求若来自不同可见范围，升级明确失败并回滚，不能静默扩大权限。重复执行不会重复迁移。统一需求开始产生新写入后，自动降级被禁止，应使用升级前数据库备份和对应程序一起回滚。旧 `/work-items` 路由返回 410，旧插件 `work.task.create` 仅作为统一 Task 创建的别名。
 
 隔离验证入口：`python3 -B tests/unified_requirements_upgrade.py --sqlite` 和 `python3 -B tests/unified_requirements_upgrade.py`。后者仅创建随机本机 PostgreSQL 临时实例，完成后停止并清理，不使用业务数据库。权限回归为 `test_unified_requirements_acl.py`，包含真实迁移后的 HTTP 多身份和 WebSocket 投影检查。
+
+## 桌面端升级与历史工作场景维护
+
+建议先升级 Hub。新版拒绝远程 `set-skin` 指令，含 `character`、`theme`、`tube`、`_lastSkinId`、`_defaultLogoVersion` 或 `remind` 的远程 `config.patch` 会整包拒绝。个人配置仍能同步，已保存的设置没有来源标记，升级时保留原值。新版桌面端使用 `GET /api/v1/team/inbox`。分批升级期间保留已标记弃用的只读接口 `GET /api/v1/team` 和 `GET /api/v1/team/tasks`，分别仅返回分派权限和权限范围内的候选成员。
+
+如果自建职业画像或场景阻止部门清理，可按需使用下列接口。路径前缀均为 `/api/v1/admin`。升级不会自动迁移数据。源部门和目标部门都需在管理范围内、未归档且属于同一企业，测试部门和非测试部门之间不能迁移。
+
+1. 持有 `work.catalog.manage` 权限时，可用 `GET /positions?orgId=src&includeManaged=true` 查看本部门自建画像，含归档及测试记录。普通分派列表仍会过滤这两类记录。向 `PATCH /positions/{pid}` 提交 `{"orgId":"dest"}` 迁移未归档的自建画像。先处理目标部门的同名冲突，以及迁移后会失去画像访问权的员工和场景引用。
+2. 场景维护还需 `org.manage` 权限。用 `GET /orgs/{oid}/scenario-references` 列出本部门自建场景，含已禁用项。加上 `?positionId=p` 可查找本企业管理范围内引用该部门自建画像 `p` 的场景。
+3. 使用场景当前所属部门，向 `POST /orgs/{oid}/scenario-references/move` 提交 `{"scenarioId":"legacy","targetOrgId":"dest","positionReplacements":{"p":"p2"}}` 可同时迁移场景和替换画像。省略映射可保留原引用，目标部门与原部门相同时仅替换引用。请先核对两边下属部门的继承关系，禁用场景也会覆盖上级同键规则。迁移保留启用状态，遇到同键冲突或目标画像不可用时拒绝操作。可在审计日志中核对 `profession.update` 和 `work_scenario.update`。
+
+若历史引用指向不存在或其他企业的画像，仅超级管理员可在原部门内将其替换为当前部门可用的画像。此操作只修改本地场景引用。
 
 ## 非 Pi 底座的任务续跑
 

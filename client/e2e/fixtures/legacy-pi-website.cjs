@@ -7,7 +7,8 @@ const segments = require('../../main/conversation/runtime-segments');
 
 async function create(app, root, sessions) {
   const identity = require('../../tests/helpers/platform-session-fixture.cjs').identity();
-  const session = { historyEntry: require('../../main/pi-session/session').historyEntry, findBySessionId: () => null };
+  const session = { historyEntry: require('../../main/pi-session/session').historyEntry, findBySessionId: () => null,
+    historyExecutionsIdle: ids => ![...sessions.values()].some(handle => ids.includes(handle.sessionId) && !handle.localReplica) };
   const store = require('../../main/conversation/replica-store.cjs').create(path.join(root, 'legacy.sqlite'));
   const history = require('../../main/conversation/shared-history.cjs').create({ app, session, store, identityOf: () => identity, workRoot: () => root });
   const oldHeading = '旧版 Pi 生成的网站', newHeading = '新临时目录生成的网站';
@@ -91,8 +92,14 @@ async function create(app, root, sessions) {
   await segments.save(app, { version: 1, id: logicalId, owner, originAdapter: 'pi', cwd: active.cwd,
     deviceHistoryComplete: true, segments: [part(retired)], active: part(active), prefix, at: Date.now() });
   await saveLegacy({ ...active, id: logicalId, runtimeConversationId: logicalId });
+  async function cachedHistory(source, message) {
+    await history.capture({ snapshot: () => ({ messages: [{ role: 'assistant', blocks: [{ kind: 'text', text: message }] }] }),
+      historyRow: () => ({ cloud: true, remoteProjection: true, locationMode: 'remote', ...source }) }, identity);
+    return (await history.list()).items.find(row => row.source?.id === source.id).id;
+  }
   return { id: row.id, cwd: row.cwd, retiredId: logicalId, oldHeading, newHeading, retiredRoot, continued,
     indexedRow: id => history.indexedRow(id), register: rows => history.register(rows),
+    cachedHistory, open: id => history.open(id), prepareContinuation: history.prepareContinuation,
     preview: id => history.open(id, { historyPreview: true, allowContinuation: true }), close: () => history.close() };
 }
 module.exports = { create };

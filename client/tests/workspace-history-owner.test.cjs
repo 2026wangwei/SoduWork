@@ -18,7 +18,8 @@ function fixture(user = 'user-a', options = {}) {
       onEventBatch(fn) { const sub = { fn, closed: false }; subscriptions.push(sub); return () => { sub.closed = true; }; },
     } },
   };
-  const sandbox = vm.createContext({ window, URL, Event, document: options.document });
+  const sandbox = vm.createContext({ window, URL, Event, document: options.document,
+    ...(options.now && { Date: class extends Date { static now() { return options.now(); } } }) });
   for (const name of ['workspace-chat-history', 'workspace-sidebar-state', 'workspace-chat-list']) {
     let source = fs.readFileSync(path.join(__dirname, '../components/workspace', name + '.js'), 'utf8');
     if (options.realHistory && name === 'workspace-chat-list') {
@@ -37,6 +38,9 @@ function fixture(user = 'user-a', options = {}) {
   const api = window.WorkspaceChatList.create(ctx);
   if (options.realHistory) { ctx.setChats = api.setChats; ctx.upsertChat = api.upsertChat; ctx.updateChatState = api.updateChatState; }
   return { ctx, api, pending, subscriptions, renders, history: window.WorkspaceChatHistory, window,
+    taskChanged(task) {
+      for (const fn of events.get('soduwork-work-task-change') || []) fn({ detail: { taskId: task.id, task } });
+    },
     unload() { for (const fn of events.get('beforeunload') || []) fn(); },
     async switch(nextUser, name = 'soduwork-data-scope-changed', nextHub = hub, nextDevice = device) {
       user = nextUser; hub = nextHub; device = nextDevice;
@@ -45,6 +49,27 @@ function fixture(user = 'user-a', options = {}) {
   };
 }
 const row = (id = 'private-a') => ({ id, title: 'Private A', usedHarnesses: ['pi', 'qwen'] });
+
+test('an automatic Issue execution refreshes Recent once after a burst of task updates', async () => {
+  const timers = new Map();
+  let sequence = 0, reads = 0;
+  const execution = { id: 'task-execution:issue', title: 'Imported Issue', adapterId: 'codex', workflow: true };
+  const f = fixture('one', {
+    setTimeout: fn => (timers.set(++sequence, fn), sequence), clearTimeout: id => timers.delete(id),
+    history: async () => (reads++, { ok: true, chats: [execution] }),
+  });
+  const issue = { id: 'issue', workRouting: { issueDelivery: { state: 'started', runId: 'run' } } };
+  f.taskChanged({ id: 'manual' });
+  f.taskChanged({ ...issue, canViewExecution: false });
+  assert.equal(timers.size, 0);
+  f.taskChanged(issue);
+  f.taskChanged(issue);
+  assert.equal(timers.size, 1);
+  [...timers.values()][0]();
+  await f.ctx.historyLoad;
+  assert.equal(reads, 1);
+  assert.equal(f.ctx.chatItems[0].id, execution.id);
+});
 
 async function cloudCacheFixture(t) {
   const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'sw-cloud-cache-display-'));
@@ -392,6 +417,27 @@ test('ordinary requests coalesce and failed history loads release the slot for r
   assert.equal(await first, false); assert.equal(await second, false); assert.equal(f.ctx.historyLoad, null);
   const retry = f.api.refreshConversationHistory(); await tick(); assert.equal(f.pending.length, 2);
   f.pending[1].resolve({ ok: true, chats: [row()] }); assert.equal(await retry, true); assert.equal(f.ctx.chatItems[0].id, 'private-a');
+});
+
+test('initial sidebar loading stays active until local and account history both settle', async () => {
+  const local = Promise.withResolvers(), account = Promise.withResolvers();
+  let localReads = 0;
+  const localResult = { ok: true, chats: [], next: null,
+    localCatalog: { workspace: 'profile-one', revision: 1, items: [] } };
+  const f = fixture('user-a', { local: true, realHistory: true, history: options => {
+    if (options.source === 'local') return localReads++ === 0 ? local.promise : Promise.resolve(localResult);
+    return account.promise;
+  } });
+  const loading = f.api.refreshConversationHistory();
+  await tick();
+  assert.equal(f.ctx.chatsLoading, true);
+  account.resolve({ ok: true, chats: [] });
+  await tick();
+  assert.equal(f.ctx.chatsLoading, true, 'an early account response must not expose the empty state');
+  local.resolve(localResult);
+  await loading;
+  await tick();
+  assert.equal(f.ctx.chatsLoading, false);
 });
 
 test('after logout a shell remount cannot reload or resubscribe to private history before authentication', async () => {
@@ -823,6 +869,57 @@ test('meaningful native presence coalesces one delayed durable read and retains 
   assert.equal(timers.size, 1); f.unload(); assert.equal(timers.size, 0);
 });
 
+test('a saved work-only conversation survives account-only refreshes and either directory completion order', async () => {
+  const card = { id: 'work-only', title: 'Requirement', workOnly: true, state: 'idle', count: 0 };
+  const timers = new Map();
+  let now = 100000, saved = false, hold = null;
+  const f = fixture('user-a', { local: true, realHistory: true, now: () => now,
+    setTimeout(fn, delay) { timers.set(delay, fn); return delay; }, clearTimeout: delay => timers.delete(delay),
+    async history({ source }) {
+      if (hold) await hold[source].promise;
+      if (source === 'account') return { ok: true, chats: [] };
+      return { ok: true, chats: saved ? [card] : [], localCatalog: { workspace: 'work-cards',
+        revision: saved ? 1 : 0, items: saved ? [{ id: card.id }] : [] } };
+    },
+  });
+  const fire = async delay => {
+    const fn = timers.get(delay);
+    timers.delete(delay);
+    if (fn) fn();
+    await tick();
+  };
+  const accountOnly = async () => {
+    f.taskChanged({ id: 'an-issue', workRouting: { issueDelivery: { state: 'started', runId: 'run' } } });
+    await fire(5500);
+    await f.ctx.historyLoad;
+  };
+  const visible = () => Array.from(f.ctx.paintedRows, row => row.id);
+  await f.api.refreshConversationHistory(); await tick();
+  f.api.updateChatState({ kind: 'work-conversation-created', presence: card });
+  await fire(1200); // The initial presence read finishes before the user saves the card.
+  await accountOnly();
+  now += 31000;
+  saved = true;
+  f.api.updateChatState({ kind: 'work-card-saved', presence: card });
+  await accountOnly();
+  assert.deepEqual(visible(), [card.id], 'A late account reply cannot use a gap observed before the save');
+  await fire(1200);
+  now += 31000;
+  await accountOnly();
+  assert.deepEqual(visible(), [card.id], 'An empty account directory cannot expire a successfully saved card');
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryId(card.id), card.id);
+
+  for (const first of ['local', 'account']) {
+    hold = { local: Promise.withResolvers(), account: Promise.withResolvers() };
+    const pending = f.api.refreshConversationHistory(); await tick();
+    hold[first].resolve(); await tick();
+    assert.deepEqual(visible(), [card.id]);
+    hold[first === 'local' ? 'account' : 'local'].resolve();
+    await pending; await tick();
+    assert.deepEqual(visible(), [card.id]);
+  }
+});
+
 test('verified account display links suppress only loaded native duplicates without changing either lifecycle identity', async () => {
   const f = localFixture('', 123);
   await f.api.refreshConversationHistory(); await tick();
@@ -929,15 +1026,45 @@ test('display placement does not reconcile native aliases without an authenticat
 });
 
 
+function chatButton(id) {
+  const classes = new Set(), attributes = {};
+  return { dataset: { chatId: id }, attributes,
+    classList: { contains: name => classes.has(name), toggle(name, on) { if (on) classes.add(name); else classes.delete(name); } },
+    setAttribute(name, value) { attributes[name] = value; } };
+}
+
+test('cloud selection scans once, respects local copy order and drops stale aliases', async () => {
+  const copies = Array.from({ length: 40 }, (_, i) => ({ id: 'copy-' + i, displayCloudSourceId: 'source-' + i }));
+  const f = fixture('user-a', { local: true, history: async () => ({
+    ok: true, chats: copies, localCatalog: { workspace: 'profile-one', revision: 1, items: copies.map(({ id }) => ({ id })) },
+  }) });
+  await f.api.refreshLocalHistory();
+  let reads = 0;
+  const remote = { get id() { reads++; return 'remote'; }, cloud: true, historyAliasIds: ['source-1', 'source-0'] };
+  f.ctx.chatItems = [...copies, remote];
+  const button = chatButton('remote');
+  const buttons = [button, ...copies.map(row => chatButton(row.id))];
+  f.ctx.root = { querySelectorAll: () => buttons };
+  f.ctx.active = 'create';
+  f.api.setActiveChat('copy-0');
+  assert.equal(button.attributes['aria-current'], 'page');
+  assert.ok(reads <= 4, 'a cloud row should not be searched once per sidebar button');
+  f.api.setActiveChat('copy-1');
+  assert.equal(button.attributes['aria-current'], 'false');
+  remote.historyAliasIds = ['source-1'];
+  f.api.setActiveChat('source-1');
+  assert.equal(button.attributes['aria-current'], 'page');
+  remote.historyAliasIds = [];
+  f.api.setActiveChat('copy-1');
+  assert.equal(button.attributes['aria-current'], 'false');
+});
+
 test('a displayed account representative follows only its verified native active selection', async () => {
   const f=localFixture('',2);await f.api.refreshConversationHistory();await tick();await f.switch('user-a');
   const row={id:'acct-owned',accountProjection:true,accountConversation:true,sourceClientId:'device-a',
     sourceSessionId:'saved-0',displayNativeId:'saved-0',at:100};
   const pending=f.ctx.historyLoad;f.remote[0]({ok:true,chats:[row,{...row,id:'acct-foreign',sourceClientId:'foreign',displayNativeId:undefined}]});await pending;
-  const button=id=>{const classes=new Set(),attributes={};return{dataset:{chatId:id},attributes,
-    classList:{contains:name=>classes.has(name),toggle(name,on){if(on)classes.add(name);else classes.delete(name)}},
-    setAttribute(name,value){attributes[name]=value}}};
-  const owned=button(row.id),foreign=button('acct-foreign');
+  const owned=chatButton(row.id),foreign=chatButton('acct-foreign');
   f.ctx.root={querySelectorAll:()=>[owned,foreign]};f.ctx.active='create';
   f.api.setActiveChat('saved-0');
   assert.equal(owned.classList.contains('is-active'),true,'The retained account representative highlights the opened native session');
@@ -1119,4 +1246,113 @@ test('a later executed history row can add genuine usage to a previously unused 
     count: 2, usedHarnesses: ['kimi'] }] }); await loading;
   assert.deepEqual(Array.from(f.ctx.chatItems[0].usedHarnesses), ['kimi']);
   assert.equal(f.ctx.chatItems[0].workOnly, false);
+});
+
+test('pins outside the loaded page use the current catalog for device routing', async () => {
+  const pinned = { id: 'pinned', deviceHistory: true };
+  let revision = 1;
+  const f = fixture('user-a', { local: true, realHistory: true, history: () => ({
+    ok: true, chats: [{ id: 'first', deviceHistory: true, title: 'First', at: 10 }],
+    next: { id: 'first', at: 10 },
+    localCatalog: { workspace: 'profile-one', revision, items: [
+      { id: 'first', deviceHistory: true }, { ...pinned },
+      { id: 'app', deviceHistory: false }, { id: 'download' },
+      { id: 'archived', deviceHistory: true, archived: true },
+      { id: 'deleted', deviceHistory: true, deleted: true },
+    ] },
+  }) });
+  f.window.soduWorkAPI.conversationSession.readLocalHistory = () => {};
+  assert.equal(await f.api.refreshLocalHistory(), true);
+  assert.deepEqual(Array.from(f.ctx.chatItems, row => row.id), ['first']);
+  assert.equal(f.api.isDeviceHistory('pinned'), true);
+  for (const id of ['missing', 'app', 'download', 'archived', 'deleted']) {
+    assert.equal(f.api.isDeviceHistory(id), false, id);
+  }
+  pinned.deviceHistory = false;
+  revision++;
+  assert.equal(await f.api.refreshLocalHistory(), true);
+  assert.equal(f.api.isDeviceHistory('pinned'), false);
+});
+
+test('device catalog survives sign-in with its selection, drops downloads and ignores old account responses', async () => {
+  const f = localFixture('user-a', 3);
+  const api = f.window.soduWorkAPI.conversationSession;
+  api.readLocalHistory = () => {};
+  f.rows[0].deviceHistory = true;
+  f.rows[1].deviceHistory = true;
+  f.rows[2].cached = true;
+  const first = f.api.refreshConversationHistory();
+  await tick();
+  assert.equal(f.calls[0].deviceHistory, true);
+  f.ctx.activeChatId = f.rows[1].id;
+  let resolve;
+  api.history = options => {
+    f.calls.push(options);
+    return new Promise(done => { if (options.source === 'local') resolve = done; });
+  };
+  await f.switch('user-b');
+  assert.equal(f.ctx.activeChatId, f.rows[1].id);
+  assert.deepEqual(Array.from(f.ctx.chatItems, row => row.id), ['saved-0', 'saved-1']);
+  assert.equal(f.calls.filter(call => call.source === 'local').at(-1).catalogRevision, undefined);
+  assert.equal(f.window.WorkspaceSidebarState.localHistoryId('saved-2'), '');
+  f.remote[0]({ ok: true, chats: [{ id: 'old-account' }] });
+  await first;
+  assert.equal(f.ctx.chatItems.some(row => row.id === 'old-account'), false);
+  resolve({ ok: false }); await tick();
+  assert.equal(f.ctx.activeChatId, f.rows[1].id);
+  assert.deepEqual(Array.from(f.ctx.chatItems, row => row.id), ['saved-0', 'saved-1']);
+});
+
+test('device discovery waits for the first click only when a page exists, idle prefetch uses two stable neighbors', async () => {
+  for (const count of [0, 5]) {
+    const f = localFixture('', count), timers = [], idle = [], neighbors = [];
+    const api = f.window.soduWorkAPI.conversationSession;
+    api.readLocalHistory = () => {};
+    api.prefetchLocalHistory = ids => neighbors.push(Array.from(ids));
+    f.window.setTimeout = (fn, ms) => timers.push({ fn, ms });
+    f.window.requestIdleCallback = fn => idle.push(fn);
+    for (const row of f.rows) row.deviceHistory = true;
+    if (count) f.rows[1].deviceHistory = false;
+    await f.api.refreshConversationHistory(); await tick();
+    assert.ok(f.calls.every(call => call.source === 'local' && call.deviceHistory && call.limit === 50));
+    if (!count) {
+      assert.equal(f.calls[1].refresh, true);
+      assert.equal(timers.length, 0);
+      continue;
+    }
+    assert.equal(f.calls.length, 1);
+    assert.equal(timers[0].ms, 1000);
+    f.ctx.active = 'create'; f.ctx.activeChatId = 'saved-0';
+    f.api.prefetchLocalHistory('saved-0');
+    f.ctx.activeChatId = 'saved-2';
+    f.api.prefetchLocalHistory('saved-2');
+    for (const fn of idle) fn();
+    await tick();
+    assert.deepEqual(neighbors, [['saved-0', 'saved-3']]);
+    timers[0].fn(); await tick();
+    assert.equal(f.calls[1].refresh, true);
+  }
+});
+
+test('device paging settles while authentication is pending and resumes account reads on activation', async () => {
+  const f = localFixture('user-a', 61);
+  f.window.soduWorkAPI.conversationSession.readLocalHistory = () => {};
+  for (const row of f.rows) row.deviceHistory = true;
+  const snapshot = f.window.SoduWorkAPI.clientAuthSnapshot;
+  let state = 'pending';
+  f.window.SoduWorkAPI.clientAuthSnapshot = () => ({ ...snapshot(), state });
+  await f.switch('user-a', 'soduwork-device-auth');
+  await f.api.refreshConversationHistory();
+  await tick();
+  assert.equal(f.remote.length, 0);
+  assert.equal(f.ctx.chatsLoading, false);
+  assert.equal(f.ctx.chatItems.length, 50);
+  state = 'active';
+  await f.switch('user-a', 'soduwork-device-auth');
+  assert.equal(f.remote.length, 1);
+  f.remote[0]({ ok: true, chats: [] });
+  await tick();
+  assert.equal(await f.api.refreshLocalHistory({ append: true }), true);
+  assert.deepEqual(Array.from(f.ctx.chatItems, row => row.id), f.rows.map(row => row.id));
+  assert.equal(f.calls.at(-1).after.id, 'saved-49');
 });

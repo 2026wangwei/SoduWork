@@ -32,11 +32,24 @@ function harness(t) {
   return {state,root,api,open:filename=>renderer().openTaskAttachment({url,filename,contentType:state.type},{api})};
 }
 
-test('shared task preview routes documents separately from raster images, including metadata-free delivery files', async()=>{
-  for(const [filename,contentType,image] of [['报告.html','text/html',false],['报告.md','text/markdown',false],['文件.pdf','application/pdf',false],['资料.docx','',false],['图片.JPG','',true],['图片.png','application/octet-stream',true],['download','IMAGE/PNG; charset=binary',true],['伪装.png','image/svg+xml',false],['脚本.svg','image/svg+xml',false]]){
+test('shared task preview requests images including SVG for native rasterization and keeps documents separate', async()=>{
+  for(const [filename,contentType,image] of [
+    ['报告.html','text/html',false],['报告.md','text/markdown',false],['文件.pdf','application/pdf',false],['资料.docx','',false],
+    ['图片.JPG','',true],['图片.png','application/octet-stream',true],['download','IMAGE/PNG; charset=binary',true],
+    ['伪装.png','image/svg+xml',false],['脚本.svg','text/html',false],['图.svg.exe','image/svg+xml',false],
+    ['图.svg','image/svg+xml',true],['图.SVG','application/octet-stream',true],['图.svg','',true],
+    ['图.svg','application/xml',true],['download','IMAGE/SVG+XML; charset=utf-8',true],
+  ]){
     let payload;await renderer().openTaskAttachment({url,filename,contentType},{api:{previewAttachment:async p=>{payload=p;return{ok:true,native:true}}}});
     assert.equal(payload.inlineImage,image,filename);assert.equal(payload.url,url);
   }
+});
+
+test('SVG preview never accepts raw SVG as an image reply from the main process', async () => {
+  const file = { url, filename: '图.svg', contentType: 'image/svg+xml' };
+  await assert.rejects(renderer().openTaskAttachment(file, { api: {
+    previewAttachment: async () => ({ ok: true, mimeType: 'image/svg+xml', data: 'PHN2Zy8+' }),
+  } }), /附件不是受支持的图片/);
 });
 
 test('HTML and Office documents download once to a contained Unicode path before system handoff', async t=>{
@@ -314,6 +327,49 @@ test('HTTP authorization, missing file, server and redirect failures preserve a 
   assert.equal(h.state.opened.length,0);
 });
 
+test('inline downloads distinguish gateway outages from lost files and authorization failures', async t => {
+  const h = harness(t);
+  const preview = () => h.api.previewAttachment({ url, filename: 'image.png', inlineImage: true });
+  for (const status of [408, 502, 503, 504]) {
+    h.state.status = status;
+    const reply = await preview();
+    assert.equal(reply.ok, false);
+    assert.equal(reply.code, 'IMAGE_PREVIEW_TEMPORARY');
+    await assert.rejects(h.api.previewAttachment({ url, filename: 'image.png' }), new RegExp('HTTP ' + status));
+  }
+  h.state.status = 502;
+  h.state.data = Buffer.from(JSON.stringify({ detail: '当前固定版本的源文件已丢失，拒绝返回不完整压缩包' }));
+  await assert.rejects(preview(), /源文件已丢失/);
+  h.state.data = Buffer.from(JSON.stringify({ detail: 'Incomplete content' }));
+  await assert.rejects(preview(), /HTTP 502/);
+  h.state.status = 503;
+  h.state.data = Buffer.from(JSON.stringify({ detail: { retryable: false } }));
+  await assert.rejects(preview(), /HTTP 503/);
+  h.state.status = 403;
+  await assert.rejects(preview(), /凭证.*失效/);
+  h.state.status = 503;
+  h.state.waitFetch = () => { h.state.owner = 'different'; };
+  await assert.rejects(preview(), { code: 'ATTACHMENT_CONTEXT_CHANGED' });
+});
+
+test('the artifact bridge only signals temporary file errors for inline image reads', async t => {
+  const handlers = {};
+  require('../main/pi-session/artifact-ipc').install({ app: {}, BrowserWindow: {},
+    ipcMain: { handle: (name, fn) => { handlers[name] = fn; } }, session: { get: () => ({}) } });
+  let code;
+  t.mock.method(require('../main/conversation/artifact-runtime'), 'action', async () => {
+    throw Object.assign(Error('Synthetic failure'), { code });
+  });
+  const read = action => handlers['pi-session-artifact-action']({}, 'chat', 'art', action);
+  for (code of ['EBUSY', 'EAGAIN', 'ETIMEDOUT']) {
+    assert.equal((await read('image')).code, 'IMAGE_PREVIEW_TEMPORARY');
+    for (const action of ['open', 'image-full', 'read']) assert.equal((await read(action)).code, undefined);
+  }
+  for (code of ['EACCES', 'EPERM', 'ENOENT']) assert.equal((await read('image')).code, undefined);
+  code = 'ARTIFACT_SOURCE_CHANGED';
+  assert.equal((await read('image')).code, code);
+});
+
 test('downloads preserve bytes, cancellation is silent, and missing system apps do not prevent saving', async t=>{
   const h=harness(t);h.state.openError='No association';await assert.rejects(h.open('报告.html'),/系统没有可打开/);
   assert.equal((await h.api.downloadAttachment({url,filename:'报告.html'})).ok,true);assert.deepEqual(fs.readFileSync(path.join(h.root,'saved.bin')),h.state.data);
@@ -552,6 +608,35 @@ test('missing bundle sources report recovery and never create a phantom download
   h.state.data=Buffer.from(JSON.stringify({detail:'当前固定版本的源文件已丢失，拒绝返回不完整压缩包'}));
   await assert.rejects(h.api.downloadAttachment({taskId:'task',artifactVersionId:'v2',filename:'作品.zip'}),/源文件已丢失.*原执行电脑/);
   assert.deepEqual(fs.readdirSync(h.root),[]);
+});
+
+test('task vectors use isolated PNGs, preserve the download, and recheck the account after decoding', async t => {
+  const h = harness(t);
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle r="3"/></svg>');
+  const png = { mimeType: 'image/png', data: 'iVBORw0KGgo=', sourceSha256: 'fixture' };
+  h.state.data = svg;
+  let changeOwner = false;
+  const render = t.mock.method(require('../main/svg-preview.cjs'), 'renderSvg', async bytes => {
+    assert.deepEqual(bytes, svg);
+    if (changeOwner) h.state.owner = 'another-account';
+    return png;
+  });
+  for (const type of ['image/svg+xml; charset=utf-8', 'application/octet-stream', 'text/plain', 'application/xml', '']) {
+    h.state.type = type;
+    const result = await h.api.previewAttachment({ url, filename: '绘图.SVG', inlineImage: true });
+    assert.deepEqual(result, { ok: true, ...png });
+  }
+  h.state.type = 'image/svg+xml';
+  assert.deepEqual(await h.api.previewAttachment({ url, filename: 'vector', inlineImage: true }), { ok: true, ...png });
+  assert.equal((await h.api.previewAttachment({ url, filename: 'vector.svg' })).native, true);
+  assert.equal(h.state.windows[0].url, 'data:image/png;base64,' + png.data);
+  assert.equal((await h.api.downloadAttachment({ url, filename: 'vector.svg' })).ok, true);
+  assert.deepEqual(fs.readFileSync(path.join(h.root, 'saved.bin')), svg);
+  assert.equal(render.mock.callCount(), 7);
+  changeOwner = true;
+  await assert.rejects(h.api.previewAttachment({ url, filename: 'vector.svg', inlineImage: true }),
+    { code: 'ATTACHMENT_CONTEXT_CHANGED' });
+  assert.equal(h.state.opened.length, 0);
 });
 
 test('active SVG or executable attachments cannot use the passive-image path or launch via the OS', async t=>{

@@ -49,7 +49,6 @@ const { sessionResources, initializeExtensions, independentReview } = require('.
 const mediaArtifacts = require('./media-artifacts');
 const fileChangeJournal = require('../conversation/file-change-journal');
 const snapshotWindow = require('./snapshot-window');
-const thinkingCapabilities = require('../conversation/thinking-capabilities');
 const deviceAuth = require('../device-auth');
 let _sdk = null;          // Cache the dynamic SDK import result.
 let _sdkError = '';
@@ -132,31 +131,35 @@ function _appendTaskBinding(manager,taskId,taskTitle) {
     return {ok:true,taskId:id,taskTitle:title,tasks,taskIds:tasks.map((row)=>row.taskId),taskBindings:tasks.slice(),activeTaskId:id};
   }catch(error){return {ok:false,reason:"Issue binding save failed: "+String((error&&error.message)||error)};}
 }
-/* Probe SDK import directly to verify required runtime APIs. */
+// Startup, model discovery and the first open can arrive together in the worker.
+// Coalesce the entire load, including the local SDK patch and package discovery.
+let sdkPending;
 async function loadSdk(app) {
+  if (_sdk) return _sdk;
+  if (!sdkPending) sdkPending = importSdk(app).finally(() => { sdkPending = null; });
+  return sdkPending;
+}
+async function importSdk(app) {
   require('../windows-fs-watch-guard.cjs').install();
-  if (_sdk) return { ok: true, sdk: _sdk };
-  // The Pi SDK invalidates its extension factory cache for every cwd. SoduWork
-  // creates a private scratch cwd per chat, so apply the small compatibility
-  // patch before the first ESM import; otherwise the first message after every
-  // restart pays the full third-party extension startup cost.
-  try { require('../../scripts/patch-pi-extension-cache.cjs').patchPiExtensionCache(); } catch (_) {}
-  // The bundled Pi runtime uses exponential backoff by default. Apply the
-  // companion schedule patch before its first import so session settings can
-  // express SoduWork's bounded 5/15/30/60/120/240 second retry policy.
-  try { require('../../scripts/patch-pi-retry-schedule.cjs').patchPiRetrySchedule(); } catch (_) {}
   const tried = [];
   for (const entry of sessionHelpers.entryCandidates(app)) {
     if (!fs.existsSync(entry)) { tried.push(entry + '（不存在）'); continue; }
     try {
+      // Source installs skip npm hooks. Packaged resources are patched before
+      // signing, and the user's global Pi installation is never modified.
+      if (!app?.isPackaged && entry === sessionHelpers.localEntry) {
+        require('../../scripts/prepare-pi-runtime.cjs').patchPiRuntime(sessionHelpers.clientRoot);
+      }
       const mod = await require('./sdk-loader').load(entry);
       if (typeof mod.createAgentSession !== 'function') {
         tried.push(entry + '（缺 createAgentSession）');
         continue;
       }
-      _sdk = mod;
+      const aiEntry = await require('./sdk-loader').resolveStage(entry, '@earendil-works/pi-ai');
+      const thinkingApi = await import(require('node:url').pathToFileURL(aiEntry).href);
+      _sdk = { ok: true, sdk: mod, entry, thinkingApi };
       _sdkError = '';
-      return { ok: true, sdk: mod, entry };
+      return _sdk;
     } catch (e) {
       _sdkError = sessionHelpers.explain(e);
       return { ok: false, reason: _sdkError };      // Do not retry alternate paths for an incompatible runtime API.
@@ -176,6 +179,19 @@ async function prewarm(app, identity, modelName = '', providerId = '') {
     loadSdk(app),
     modelConfig.prepare(app, identity, modelName, {providerId}),
   ]);
+  if (sdk.ok && model.ok && identity && require('../agent-runtime/process-context').current()) {
+    // The shell probe is keyed by the prepared model environment. Open still
+    // checks that environment and the executable before reusing the result.
+    const shell = require('./shell-runtime').resolveAsync({ bundledOnly: true }).catch(() => {});
+    // Prime the worker's own first-turn modules without creating a session,
+    // running tools, or loading extensions from the user's workspace.
+    require('./session-send');
+    require('./plugin-generation-gate.cjs');
+    require('./outputs');
+    require('./agent-setup-tool.cjs');
+    require('./tool-lifecycle');
+    await shell;
+  }
   return { ok: !!(sdk.ok && model.ok), sdk, model };
 }
 
@@ -247,9 +263,18 @@ async function archivedAccessPolicy(app, id, cwd, binding) {
   const modes = ['readonly', 'standard', 'full'];
   return modes.indexOf(last.mode) < modes.indexOf(branch.mode) ? last : branch;
 }
-async function archivedModelName(app, id) {
+async function archivedModelSelection(app, id, { preview = false } = {}) {
   const { entry } = await historyEntry(app, id, { strict: true });
-  return _archiveModels.get(entry) || '';
+  const saved = _archiveModels.get(entry);
+  if (!saved) return;
+  // Preserve the existing name-only preview contract outside native forks.
+  if (preview && !saved.inherited) return { name: saved.name };
+  return { name: saved.name, ...(saved.forkAdapterId ? { adapterId: saved.forkAdapterId } : {}),
+    ...(saved.providerId ? { providerId: saved.providerId } : {}),
+    ...(saved.thinkingLevel ? { thinkingLevel: saved.thinkingLevel } : {}) };
+}
+async function archivedModelName(app, id) {
+  return (await archivedModelSelection(app, id))?.name || '';
 }
 function _historyIndex(app) {
   const root = path.resolve(modelConfig.agentDir(app));
@@ -275,7 +300,8 @@ function _historyIndex(app) {
       };
       if (s.accessPolicy) _archivePolicies.set(row, { current: s.accessPolicy, pending: s.pendingAccessPolicy,
         last: s.lastAccessPolicy, lastPending: s.lastPendingAccessPolicy });
-      if (s.modelName) _archiveModels.set(row, s.modelName);
+      if (s.modelName || s.forkAdapterId) _archiveModels.set(row, { name: s.modelName, forkAdapterId: s.forkAdapterId,
+        providerId: s.modelProviderId, thinkingLevel: s.thinkingLevel, inherited: s.inherited });
       return row;
     } });
     _historyIndexes.set(root, index);
@@ -457,7 +483,6 @@ const openContext = {
   get nativeLocale() { return nativeLocale; },
   get outputContinuation() { return outputContinuation; },
   get PLUGIN_SELECTION_ENTRY_TYPE() { return PLUGIN_SELECTION_ENTRY_TYPE; },
-  get pluginContext() { return pluginContext; },
   get protocolGuard() { return protocolGuard; },
   get runControl() { return runControl; },
   get SCOPE_ENTRY_TYPE() { return SCOPE_ENTRY_TYPE; },
@@ -465,7 +490,6 @@ const openContext = {
   get skillTurn() { return skillTurn; },
   get snapshotWindow() { return snapshotWindow; },
   get stream() { return stream; },
-  get thinkingCapabilities() { return thinkingCapabilities; },
   get toolGuard() { return toolGuard; },
   get imageRouting() { return imageRouting; },
   get vision() { return vision; },
@@ -493,7 +517,7 @@ async function probe(app) {
 
 module.exports = {
   open, get, list, findBySessionId, closeAll, probe, loadSdk, prewarm, prewarmResources,
-  sessionResources, history, archivedHistory, historyEntry, archivedModelName, archivedAccessPolicy, archiveHistory, restoreHistory,
+  sessionResources, history, archivedHistory, historyEntry, archivedModelName, archivedModelSelection, archivedAccessPolicy, archiveHistory, restoreHistory,
   permanentlyDeleteHistory, archiveRoot, isArchived, setArchived, archiveState,
   SCOPE_ENTRY_TYPE, TASK_BINDING_ENTRY_TYPE,
   _taskBindingFromEntries,

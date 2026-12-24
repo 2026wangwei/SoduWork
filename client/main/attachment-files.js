@@ -8,6 +8,7 @@ const path = require('path');
 const { createHash, randomUUID } = require('node:crypto');
 const { Readable } = require('node:stream');
 const { marked } = require('../core/markdown.js');
+const { isSvg } = require('./conversation/svg-source.cjs');
 
 const ATTACHMENT_PATH = /^\/api\/v1\/attachments\/([A-Za-z0-9-]{8,64})$/;
 const ATTACHMENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -207,7 +208,10 @@ async function fetchAttachmentResponse(url, identity, renew) {
     throw new Error('\u9644\u4ef6\u670d\u52a1\u8fd4\u56de\u4e86\u4e0d\u5b89\u5168\u7684\u8df3\u8f6c');
   }
   if (!response.ok) {
-    throw new Error(await require('./delivery-download-error.cjs').message(response, statusError(response.status)));
+    const { message, retryable } = await require('./delivery-download-error.cjs').failure(response, statusError(response.status));
+    const error = new Error(message);
+    if (retryable) error.code = 'ATTACHMENT_UNAVAILABLE';
+    throw error;
   }
   return response;
 }
@@ -567,7 +571,15 @@ async function preview(event, raw) {
   const found = identityFor(event);
   const parsed = parseAttachmentUrl(payload.url, found.identity.hub, 'preview');
   const filename = safeFilename(payload.filename, parsed.id);
-  const result = await fetchAttachment(parsed.url, undefined, () => refreshAttachment(event, found, parsed, 'preview'));
+  let result;
+  try {
+    result = await fetchAttachment(parsed.url, undefined, () => refreshAttachment(event, found, parsed, 'preview'));
+  } catch (error) {
+    assertCurrent(event, found);
+    if (payload.inlineImage === true && (error?.code === 'ATTACHMENT_UNAVAILABLE' || error?.name === 'TimeoutError'))
+      return { ok: false, code: 'IMAGE_PREVIEW_TEMPORARY', reason: error.message };
+    throw error;
+  }
   assertCurrent(event, found);
   // Local message uploads intentionally store a generic MIME type. Route only
   // known passive extensions to existing isolated viewers, never the OS shell.
@@ -580,6 +592,29 @@ async function preview(event, raw) {
     const cap = 2 * 1024 * 1024;
     return { ok: true, text: result.data.subarray(0, cap).toString('utf8'),
       tooBig: result.data.length > cap, size: result.data.length };
+  }
+  // SVG is active as a document. Accept generic upload types only for .svg
+  // files, reject conflicting names/types and return only a rasterized copy.
+  if (isSvg(filename, result.contentType)) {
+    const ext = path.extname(filename).toLowerCase();
+    const compatible = isSvg('', result.contentType) ||
+      ['', 'application/octet-stream', 'text/plain', 'text/xml', 'application/xml'].includes(result.contentType);
+    let png;
+    if ((!ext || ext === '.svg') && compatible) {
+      try { png = await require('./svg-preview.cjs').renderSvg(result.data); }
+      catch (error) {
+        if (payload.inlineImage === true) return { ok: false, reason: error.message };
+        throw error;
+      }
+      assertCurrent(event, found);
+    }
+    if (!png) {
+      if (payload.inlineImage === true) return { ok: false, reason: '这份附件不是支持内嵌预览的图片' };
+      throw Error('这份附件不支持直接打开');
+    }
+    if (payload.inlineImage === true) return { ok: true, ...png };
+    result.contentType = png.mimeType;
+    result.data = Buffer.from(png.data, 'base64');
   }
   // Opt-in from the shared renderer preview; never return HTML/SVG as image data.
   if (payload.inlineImage === true && isInlinePreview(result.contentType) &&

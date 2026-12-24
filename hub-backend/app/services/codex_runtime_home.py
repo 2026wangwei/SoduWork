@@ -22,6 +22,7 @@ from . import durable_file
 log = logging.getLogger("uvicorn.error")
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
+_WINDOWS = os.name == "nt"
 
 
 class CodexLoginError(RuntimeError):
@@ -219,8 +220,13 @@ def prepare(env: dict, data_root: str, ref: str = "") -> str:
     runtime_home = codex_account_home.conversation_dir(data_root, ref)
     selected = codex_account_home.runtime_home(data_root, runtime_home)
     env["CODEX_HOME"] = env["CODEX_SQLITE_HOME"] = selected or runtime_home
-    internal_temp = os.path.join(runtime_home, ".soduwork-tmp")
-    os.makedirs(internal_temp, exist_ok=True)
+    if _WINDOWS:
+        # Leave room for Git Credential Manager's sentinel directory beneath TEMP.
+        digest = hashlib.sha256(os.path.normcase(runtime_home).encode("utf-8")).hexdigest()[:16]
+        internal_temp = codex_account_home._directory(data_root, "tmp", "codex-" + digest, create=True)
+    else:
+        internal_temp = os.path.join(runtime_home, ".soduwork-tmp")
+        os.makedirs(internal_temp, exist_ok=True)
     env["TEMP"] = env["TMP"] = env["TMPDIR"] = internal_temp
     if not selected:
         clean_skills(env)

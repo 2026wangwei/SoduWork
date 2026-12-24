@@ -223,15 +223,6 @@ export const api = {
   batchUpdateUsers: (b) => call('POST', '/admin/users/batch', b),
   createUser: (b) => call('POST', '/admin/users', b),
   updateUser: (id, b) => call('PATCH', '/admin/users/' + id, b),
-  // Occupational profiles describe work without granting permissions; scenarios link intent, capabilities, workflows, and delivery criteria.
-  workCatalog: (orgId = '') => call('GET', '/admin/work-catalog' +
-    (orgId ? '?orgId=' + encodeURIComponent(orgId) : '')),
-  createProfession: (b) => call('POST', '/admin/work-catalog/professions', b),
-  updateProfession: (id, b) => call('PATCH', '/admin/work-catalog/professions/' + encodeURIComponent(id), b),
-  deleteProfession: (id) => call('DELETE', '/admin/work-catalog/professions/' + encodeURIComponent(id)),
-  createWorkScenario: (b) => call('POST', '/admin/work-catalog/scenarios', b),
-  updateWorkScenario: (id, b) => call('PATCH', '/admin/work-catalog/scenarios/' + encodeURIComponent(id), b),
-  deleteWorkScenario: (id) => call('DELETE', '/admin/work-catalog/scenarios/' + encodeURIComponent(id)),
   // Compatibility occupation list for the user editor.
   positions: (orgId = '') => call('GET', '/admin/positions' + (orgId ? '?orgId=' + encodeURIComponent(orgId) : '')),
   manageRecords: (kind, body) => call('POST', '/admin/business-records/' + kind, body),
@@ -269,8 +260,6 @@ export const api = {
   exportClients: filters => download('/admin/client-inventory/export.csv?' + new URLSearchParams(filters), 'soduwork-clients.csv'),
   clientAuthPolicy: () => call('GET', '/admin/client-auth-policy'),
   saveClientAuthPolicy: (b) => call('PUT', '/admin/client-auth-policy', b),
-  teamModuleScope: () => call('GET', '/admin/team-module-scope'),
-  setTeamModuleScope: (scope) => call('PUT', '/admin/team-module-scope', { scope }),
   // Retain legacy managed events only in server compatibility and audit history.
   // Project task dependencies and layered graph views.
   projects: (includeManaged = false) => call('GET', '/admin/projects' + (includeManaged === true ? '?includeManaged=true' : '')),
@@ -280,6 +269,8 @@ export const api = {
   addProjectTask: (id, b) => call('POST', '/admin/projects/' + id + '/tasks', b),
   deleteProject: (id) => call('DELETE', '/admin/projects/' + id),
   updateProject: (id, b) => call('PUT', '/admin/projects/' + id, b),
+  projectIssueDelivery: (id) => call('GET', '/admin/automation-projects/' + encodeURIComponent(id) + '/issue-delivery'),
+  saveProjectIssueDelivery: (id, body) => call('PUT', '/admin/automation-projects/' + encodeURIComponent(id) + '/issue-delivery', body, REPOSITORY_TIMEOUT),
   // Manage repositories within projects and associate them with execution-runtime projects.
   repos: (pid, includeManaged = false) => call('GET', '/admin/projects/' + pid + '/repos' + (includeManaged === true ? '?includeManaged=true' : '')),
   addRepo: (pid, b) => call('POST', '/admin/projects/' + pid + '/repos', b),
@@ -311,6 +302,7 @@ export const api = {
   clientUpdateAttempts: (filter = {}) => {
     const q = new URLSearchParams()
     if (filter.releaseId) q.set('releaseId', filter.releaseId)
+    if (filter.page) q.set('page', filter.page)
     if (filter.state && filter.state !== 'all') q.set('state', filter.state)
     const qs = q.toString()
     return call('GET', '/admin/client-update-attempts' + (qs ? '?' + qs : ''))
@@ -380,7 +372,9 @@ export const api = {
   pluginAccessCandidates: (id) => call('GET', '/admin/plugins/' + encodeURIComponent(id) + '/access-candidates'),
   updatePluginAccessPolicy: (id, body) => call('PATCH', '/admin/plugins/' + encodeURIComponent(id) + '/access-policy', body),
   updatePluginCatalogPolicy: (id, body) => call(
-    'PATCH', '/admin/plugins/' + id + '/catalog-policy', body),
+    'PATCH', '/admin/plugins/' + encodeURIComponent(id) + '/catalog-policy', body),
+  previewPluginCover: (id, body) => call(
+    'POST', '/admin/plugins/' + encodeURIComponent(id) + '/cover-preview', body),
   pluginRecommendation: (id) => call('GET', '/admin/plugins/' + encodeURIComponent(id) + '/recommendation'),
   deletePlugin: (id, force = false) => call('DELETE', '/admin/plugins/' + encodeURIComponent(id) + (force ? '?force=true' : '')),
   pluginCategories: () => call('GET', '/admin/plugins/categories'),
@@ -420,8 +414,12 @@ export const api = {
     'POST', '/admin/plugins/evaluation-runs/' + id + '/cancel', {}),
   bindPlugin: (id, b) => call('POST', '/admin/plugins/' + id + '/bindings', b),
   updatePluginBinding: (id, b) => call('PATCH', '/admin/plugins/bindings/' + id, b),
-  pluginRuns: (taskId = '') => call('GET', '/admin/plugin-runs' +
-    (taskId ? '?taskId=' + encodeURIComponent(taskId) : '')),
+  pluginRuns: (taskId = '', pluginId = '') => {
+    const q = new URLSearchParams()
+    if (taskId) q.set('taskId', taskId)
+    if (pluginId) q.set('pluginId', pluginId)
+    return call('GET', '/admin/plugin-runs' + (q.size ? '?' + q : ''))
+  },
   pluginRun: (id) => call('GET', '/admin/plugin-runs/' + id),
   startPluginRun: (taskId, b) => call('POST', '/admin/tasks/' + taskId + '/plugin-runs', b),
   // Delivery overview uses shared task-state semantics for attention, active work, and completion.
@@ -432,7 +430,6 @@ export const api = {
       ...(options.execution && { execution: options.execution }) }),
   /* Separate provider credentials from models; secrets are write-only. */
   modelCatalog: () => call('GET', '/admin/model-catalog'),
-  firstChatReadiness: () => call('GET', '/admin/first-chat-readiness'),
   testModelProviderConnection: (body) => call('POST', '/admin/model-providers/test-connection', body),
   checkModelCapabilities: (body) => call('POST', '/admin/model-capabilities/check', body, 140000),
   saveModelProvider: (pid, b) => call('PUT', '/admin/model-providers/' + encodeURIComponent(pid), b),
@@ -451,8 +448,6 @@ export const api = {
   upsertMcpServer: (server, original) => call('POST', '/admin/mcp-servers/upsert', { server, original }),
   deleteMcpServer: (id, original) => call('DELETE', '/admin/mcp-servers/' + encodeURIComponent(id), { original }),
   probeMcpServer: (spec) => call('POST', '/admin/mcp-servers/probe', spec, 150000),
-  mcpSubmissions: () => call('GET', '/admin/capabilities/mcp/submissions'),
-  reviewMcpSubmission: (id, body) => call('POST', '/admin/capabilities/mcp/submissions/' + encodeURIComponent(id) + '/review', body, 150000),
   skills: () => call('GET', '/admin/skills'),
   saveSkills: (cfg) => call('PUT', '/admin/skills', { cfg }),
   skillSubmissions: () => call('GET', '/admin/capabilities/skill-submissions'),
@@ -486,7 +481,7 @@ export const api = {
   rotateIntegrationToken: (id) => call('POST', '/admin/integrations/' + id + '/token/rotate', {}),
   pullIntegration: (id) => call('POST', '/admin/integrations/' + id + '/pull', {}),
   deleteIntegration: (id) => call('DELETE', '/admin/integrations/' + id),
-  // Organization defaults for reports and compatibility execution; model catalogs are managed elsewhere.
+  // Organization defaults for legacy execution.
   llmConfig: () => call('GET', '/admin/llm-config'),
   saveLlmConfig: (b) => call('PUT', '/admin/llm-config', b),
   // Map external projects to repositories and configure batch dispatch.
@@ -497,6 +492,7 @@ export const api = {
   // Execute only with run=true and the server AUTOBATCH_ENABLED switch enabled.
   autobatch: (run) => call('GET', '/admin/autobatch' + (run ? '?run=true' : '')),
   bindings: () => call('GET', '/admin/bindings'),
+  createBinding: (body) => call('POST', '/admin/bindings', body),
   deleteBinding: (id) => call('DELETE', '/admin/bindings/' + id),
   unassigned: () => call('GET', '/admin/unassigned'),
   assign: (id, b) => call('POST', '/admin/unassigned/' + id + '/assign', b),

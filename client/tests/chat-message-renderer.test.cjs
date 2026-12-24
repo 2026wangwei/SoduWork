@@ -91,6 +91,51 @@ test('reasoning closes when a later block starts despite a stale done flag', () 
   }
 });
 
+test('completed reasoning and consecutive commands preserve the expandable card and original timeline', () => {
+  const { renderer, sandbox, ctx } = setup();
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat-tools.js'), 'utf8'), sandbox);
+  const sourceAgent = { agentId: 'pi', runId: 'work' };
+  const assistant = (kind, text, done = true) => ({ role: 'assistant', done, sourceAgent, blocks: [{ kind, text, done }] });
+  const messages = [assistant('thinking', 'First thought'), assistant('thinking', 'Second thought'),
+    assistant('text', 'Visible progress'), assistant('thinking', 'Third thought'), assistant('thinking', 'Still thinking', false)];
+  const tools = [0, 1, 3].map((after, index) => ({
+    after, id: 'command-' + index, name: 'bash', state: 'done', sourceAgent, args: { command: 'private command' },
+    get result() { throw Error('Command receipts must stay lazy'); },
+  }));
+  const snapshot = { status: 'streaming', messages };
+  const first = renderer._commandTimeline(snapshot, tools);
+  assert.deepEqual([...first.folded], [0, 1, 3]);
+  assert.deepEqual(Array.from(first.tools, tool => tool.after), [0, 0, 3]);
+  assert.deepEqual(tools.map(tool => tool.after), [0, 1, 3], 'underlying tool positions stay intact');
+  const lateReceipt = renderer._commandTimeline(snapshot, [tools[1], tools[0], tools[2]]);
+  assert.deepEqual(Array.from(lateReceipt.tools, tool => tool.id), ['command-0', 'command-1', 'command-2']);
+  const card = sandbox.ChatTools.batchHtml(first.tools.slice(0, 2), 'commands', false, renderer._toolHtml);
+  assert.match(card, /has-reasoning.*aria-expanded="false"/);
+  assert.match(card, /First thought.*data-tool-node="command-0".*Second thought.*data-tool-node="command-1"/s);
+  assert.doesNotMatch(card, /private command|Still thinking/);
+  assert.match(renderer._blockHtml(4, messages[4].blocks[0], 0, snapshot), /nthink open is-live/);
+  ctx._openThink.add('1:0');
+  assert.match(renderer._commandTimeline(snapshot, tools).tools[1].commandActivity.before, /aria-expanded="true"/);
+});
+
+test('command cards respect expanded standalone reasoning, source changes and transcript gaps', () => {
+  const { renderer, sandbox, ctx } = setup();
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat-tools.js'), 'utf8'), sandbox);
+  const source = runId => ({ agentId: 'pi', runId });
+  const thought = (text, runId) => ({ role: 'assistant', sourceAgent: source(runId),
+    blocks: [{ kind: 'thinking', text, done: true }] });
+  const command = (id, after, runId) => ({ id, after, sourceAgent: source(runId), toolKind: 'command', state: 'done' });
+  const messages = [thought('Before first', 'first'), thought('Expanded', 'first'),
+    thought('Another agent', 'second'), thought('After page gap', 'second')];
+  const tools = [command('one', 0, 'first'), command('two', 1, 'first'),
+    command('three', 2, 'second'), command('four', 3, 'second')];
+  ctx._openThink.add('1:0');
+  const plan = renderer._commandTimeline({ messages, history: { messageIndices: [4, 5, 6, 8] } }, tools);
+  assert.deepEqual([...plan.folded], [0, 2, 3]);
+  assert.deepEqual(Array.from(plan.tools, tool => tool.after), [0, 1, 2, 3]);
+  assert.equal(plan.tools[1].commandActivity, undefined);
+});
+
 test('a reasoning-only length stop and the next response are distinguishable in live and saved turns', () => {
   const { renderer, ctx } = setup();
   const thought = { kind: 'thinking', text: 'Working', done: true };
@@ -131,6 +176,94 @@ test('merged Pi thinking blocks retain native response boundaries in live, paged
     assert.deepEqual(labels(acc.uiSnapshot({ messageLimit: 1 }), true), ['续接答复', '深度思考']);
     assert.deepEqual(labels(acc.snapshot(), true), ['深度思考', '思考已达到输出上限', '续接答复', '深度思考']);
   }
+});
+
+test('exhausted reasoning recovery closes its last disclosure and gives passive history an accurate outcome', () => {
+  const { renderer, ctx, list } = setupRender();
+  ctx._pending = '';
+  ctx._sessionOptions = {};
+  const first = { kind: 'thinking', text: 'Synthetic first step', done: true, reasoningPhase: 'limit' };
+  const recovery = { kind: 'thinking', text: 'Synthetic continuation', done: false, reasoningPhase: 'recovery' };
+  const last = { role: 'assistant', done: false, blocks: [first, recovery] };
+  ctx._snap = { status: 'streaming', messages: [{ role: 'user', text: 'Synthetic question' }, last],
+    tools: [], execution: { running: true } };
+  assert.match(renderer._blockHtml(1, recovery, 1), /nthink open is-live[\s\S]+续接答复/);
+  Object.assign(last, { done: true, stopReason: 'length' });
+  recovery.done = true;
+  ctx._snap.status = 'incomplete';
+  ctx._snap.execution.running = false;
+  for (const historicalPage of [false, true]) {
+    assert.match(renderer._blockHtml(1, recovery, 1, ctx._snap, historicalPage),
+      /aria-expanded="false"[\s\S]+续接结束，仍未生成答复/);
+  }
+  ctx._snap.localReplica = true;
+  ctx._snap.status = 'idle';
+  ctx._snap.execution = { readOnly: true };
+  const banner = () => {
+    renderer._render();
+    return list.innerHTML.match(/data-chat-node="runtime-error" class="nbad show">([\s\S]*?)<\/div>/)?.[1] || '';
+  };
+  assert.match(banner(), /自动续接也达到了上限/);
+  assert.doesNotMatch(banner(), /末次响应的输出用量/);
+  last.usage = { output: 16384, input: 19484 };
+  assert.match(banner(), /末次响应的输出用量 16,?384 tokens/);
+  assert.doesNotMatch(banner(), /发送|data-model-retry|<button/);
+  ctx._snap.execution.canContinueOnDevice = true;
+  assert.match(banner(), /可以在当前对话接着说/);
+  ctx._snap.tools = [{ after: 1, id: 'completed-command', state: 'done' }];
+  assert.equal(banner(), '', 'a separately projected tool receipt is progress');
+  ctx._snap.tools = [];
+  ctx._snap.history = { messageEnd: 2, totalMessages: 4 };
+  assert.equal(banner(), '', 'an older page has no authority over the current turn');
+  delete ctx._snap.history;
+  last.blocks.push({ kind: 'text', text: 'Recovered answer', done: true });
+  assert.equal(banner(), '');
+  assert.doesNotMatch(renderer._blockHtml(1, recovery, 1), /仍未生成答复/);
+});
+
+test('a pending follow-up hides the previous output limit, then shows only the confirmed turn failure', () => {
+  const { renderer, ctx, list } = setupRender();
+  ctx._pending = '';
+  ctx._sessionOptions = {};
+  const stopped = { role: 'assistant', done: true, stopReason: 'length',
+    blocks: [{ kind: 'thinking', text: 'Synthetic continuation', done: true, reasoningPhase: 'recovery' }] };
+  ctx._snap = { status: 'incomplete', statusText: 'Previous output limit', tools: [],
+    completion: { incompleteReason: 'reasoning-limit' }, execution: { running: false },
+    messages: [{ role: 'user', text: 'Synthetic question' }, stopped] };
+  const banner = () => {
+    renderer._render();
+    return list.innerHTML.match(/data-chat-node="runtime-error" class="nbad show">([\s\S]*?)<\/div>/)?.[1] || '';
+  };
+  assert.match(banner(), /Previous output limit/);
+  ctx._pendingBaseline = { messageCount: 2 };
+  ctx._pending = '继续';
+  assert.equal(banner(), '');
+  assert.match(list.innerHTML, /data-chat-node="message:pending"/);
+  ctx._pending = '';
+  assert.match(banner(), /Previous output limit/, 'a rejected send leaves the last failure visible');
+  ctx._pending = '继续';
+  ctx._snap.messages.push({ role: 'user', text: '继续' }, { ...stopped });
+  ctx._snap.statusText = 'Next output limit';
+  assert.match(banner(), /Next output limit/);
+  assert.doesNotMatch(list.innerHTML, /data-chat-node="message:pending"/);
+});
+
+test('unmerged recovery requires contiguous assistant messages of the same run at a known turn boundary', () => {
+  const { renderer } = setup();
+  const thought = { kind: 'thinking', text: 'Synthetic step', done: true };
+  const sourceAgent = { agentId: 'pi', runId: 'test' };
+  const row = { role: 'assistant', done: true, stopReason: 'max_tokens', sourceAgent, blocks: [thought] };
+  const snapshot = { messages: [row, { ...row }], status: 'idle', history: { messageIndices: [8, 9] } };
+  const label = () => renderer._blockHtml(1, thought, 0, snapshot, true);
+  assert.match(label(), /续接结束，仍未生成答复/);
+  snapshot.history.messageIndices = [7, 9];
+  assert.doesNotMatch(label(), /续接结束/);
+  snapshot.history.messageIndices = [8, 9];
+  snapshot.messages[1].sourceAgent = { agentId: 'pi', runId: 'other' };
+  assert.doesNotMatch(label(), /续接结束/);
+  snapshot.messages[1].sourceAgent = sourceAgent;
+  snapshot.messages.push({ role: 'assistant', blocks: [{ kind: 'text', text: 'Final answer' }] });
+  assert.doesNotMatch(label(), /续接结束/);
 });
 
 test('manual acceptance analysis is shown as a pending human review result', () => {
@@ -396,6 +529,42 @@ test('a task completed elsewhere hides the stale source acceptance card before t
   assert.doesNotMatch(list.innerHTML, /data-acceptance-marker/);
 });
 
+test('device detail reads are deferred, scoped to the visible session and retryable only after failure', async () => {
+  const { ctx, renderer, list, sandbox } = setupRender();
+  const frames = [], reads = [];
+  sandbox.document.documentElement = { classList: { contains: () => false } };
+  sandbox.requestAnimationFrame = fn => { frames.push(fn); };
+  const paint = async () => { while (frames.length) await frames.shift()(); };
+  ctx._pending = '';
+  ctx._outAt = '';
+  ctx._sessionId = 'active';
+  ctx._api = () => ({ outputs() {} });
+  ctx._ensure = async (id, ref) => { reads.push([id, ref]); return false; };
+  ctx._snap = { status: 'idle', devicePage: true, localReplica: true, hasDeviceDetails: true,
+    messages: [{ role: 'user', text: 'Make a page' }, { role: 'assistant', text: 'Ready' }],
+    execution: { readOnly: true, canContinueOnDevice: false } };
+  list.querySelector = () => null;
+  renderer._render();
+  await paint();
+  assert.deepEqual(reads, []);
+  ctx._snap.execution.canContinueOnDevice = true;
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-device-details|加载工具记录和附件/);
+  ctx._draftScopeEpoch = 1;
+  await paint();
+  assert.deepEqual(reads, [], 'discard work scheduled for a different owner');
+  ctx._ref = 'second-page';
+  renderer._render();
+  renderer._render();
+  assert.deepEqual(reads, [], 'do not block the first text paint');
+  await paint();
+  assert.deepEqual(reads, [['active', 'second-page']]);
+  assert.match(list.innerHTML, /data-device-details>加载工具记录和附件/);
+  renderer._render();
+  await paint();
+  assert.equal(reads.length, 1, 'failed reads must not cause an automatic retry loop');
+});
+
 function setupRender({ earlyTool = false } = {}) {
   const list = {
     innerHTML: '', children: [], dataset: {},
@@ -491,17 +660,21 @@ function setupPickerRender(getTasksSnapshot) {
   return { ...harness, controller, views, transcriptWrites: () => transcriptWrites };
 }
 
-test('read-only history keeps the draft in a visible disabled composer and releases it on navigation', () => {
+test('read-only history hides an empty composer and keeps an existing draft visible', () => {
   const { ctx, renderer } = setupRender();
   const el = ctx._mount(), query = el.querySelector.bind(el);
-  const input = { value: 'Unsent draft', placeholder: '接着说…', disabled: false, hidden: false };
+  el.dataset = {};
+  const input = { value: '', placeholder: '接着说…', disabled: false };
   el.querySelector = selector => selector === '#nchatInput' ? input : query(selector);
   ctx._snap = { status: 'idle', messages: [], tools: [], localReplica: true,
     execution: { readOnly: true, canContinueOnDevice: false } };
   renderer._render();
   assert.equal(input.disabled, true);
-  assert.equal(input.hidden, false);
-  assert.equal(input.placeholder, '这条历史当前仅可查看');
+  assert.equal(el.dataset.emptyHistoryComposer, 'true');
+  assert.equal(input.placeholder, '');
+  input.value = 'Unsent draft';
+  renderer._render();
+  assert.equal(el.dataset.emptyHistoryComposer, 'false');
   assert.equal(input.value, 'Unsent draft');
 
   ctx._snap.execution.canContinueOnDevice = true;
@@ -516,6 +689,80 @@ test('read-only history keeps the draft in a visible disabled composer and relea
   ctx._snap = { ...ctx._snap, localReplica: false, accessPolicy: { mode: 'readonly' } };
   renderer._render();
   assert.equal(input.disabled, false, 'A read-only tool permission still allows chatting');
+});
+
+test('an owned requirement execution copy offers text send with an explicit new-chat hint', () => {
+  const { ctx, renderer, sandbox } = setupRender();
+  sandbox.ChatStatus = require('../components/panels/panels-chat-status.js');
+  const el = ctx._mount(), query = el.querySelector.bind(el);
+  el.dataset = {};
+  const input = { value: '', disabled: true };
+  el.querySelector = selector => selector === '#nchatInput' ? input : query(selector);
+  ctx._snap = { status: 'idle', messages: [], tools: [], localReplica: true,
+    execution: { readOnly: true }, historyRecovery: { reasonCode: 'HISTORY_CACHED_TASK_COPY' } };
+  renderer._render();
+  assert.equal(input.disabled, false);
+  assert.equal(input.placeholder, '发送后将新建对话…');
+  assert.equal(el.dataset.historyContinuation, 'true');
+  assert.equal(el.dataset.showComposerPlaceholder, 'true');
+  assert.equal(el.dataset.emptyHistoryComposer, 'false');
+
+  ctx._snap.cloudHandoff = { canSend: false, workflow: true, workflowRecovery: { canRetry: false } };
+  renderer._render();
+  assert.equal(input.disabled, false);
+  assert.equal(el.dataset.historyContinuation, 'true');
+  ctx._snap.cloudHandoff = { canSend: false };
+  renderer._render();
+  assert.equal(input.disabled, true);
+  assert.equal(el.dataset.historyContinuation, 'false');
+});
+
+test('a writable Codex archive uses the ordinary conversation composer with its saved transcript', () => {
+  const { ctx, renderer, sandbox, list } = setupRender();
+  sandbox.ChatStatus = require('../components/panels/panels-chat-status.js');
+  const el = ctx._mount(), query = el.querySelector.bind(el);
+  el.dataset = {};
+  const input = { value: '', disabled: true };
+  el.querySelector = selector => selector === '#nchatInput' ? input : query(selector);
+  ctx._snap = { status: 'idle', adapterId: 'codex', localReplica: true,
+    messages: [{ role: 'assistant', done: true, blocks: [{ kind: 'text', text: 'Earlier reply' }] }], tools: [],
+    execution: { readOnly: true, canContinueOnDevice: true },
+    historyRecovery: { reasonCode: 'HISTORY_CACHED_TASK_COPY' } };
+  renderer._render();
+  assert.match(list.innerHTML, /Earlier reply/);
+  assert.equal(input.disabled, false);
+  assert.equal(input.placeholder, '接着说…');
+  assert.equal(el.dataset.historyContinuation, 'false');
+  assert.equal(el.dataset.emptyHistoryComposer, 'false');
+  assert.equal(el.dataset.remoteWorkflow, 'false');
+  assert.equal(el.dataset.showComposerPlaceholder, 'true');
+});
+
+test('a completed requirement shows the answer and restores Send while its results settle', () => {
+  const { ctx, renderer, sandbox, list } = setupRender();
+  const status = sandbox.ChatStatus = require('../components/panels/panels-chat-status.js');
+  const thinking = status.createThinking(() => ({ snap: ctx._snap }));
+  const controls = [];
+  sandbox.ChatTools.paintSendButton = (_el, busy, _attachments, _stopState, canStop) => controls.push({ busy, canStop });
+  ctx._thinkingStatusHtml = thinking.statusHtml;
+  ctx._pending = '';
+  ctx._sessionOptions = {};
+  ctx._snap = { status: 'streaming', tools: [],
+    messages: [{ role: 'assistant', done: true, blocks: [{ kind: 'text', text: 'Verified delivery report' }] }],
+    execution: { running: true, turnQueue: {
+      activeQueueId: 'original-turn', activeTaskId: 'requirement',
+      tasks: [{ queueId: 'original-turn', taskId: 'requirement', status: 'completed', at: 500 }],
+    } } };
+
+  renderer._render();
+  assert.match(list.innerHTML, /Verified delivery report/);
+  assert.doesNotMatch(list.innerHTML, /class="nstatus show"/);
+  assert.deepEqual(controls.at(-1), { busy: false, canStop: false });
+
+  ctx._snap.execution.turnQueue.activeQueueId = 'next-turn';
+  renderer._render();
+  assert.match(list.innerHTML, /class="nstatus show"/);
+  assert.deepEqual(controls.at(-1), { busy: true, canStop: true });
 });
 
 test('the undispatched tail appears once as a copyable user bubble without changing history or drafts', () => {
@@ -674,7 +921,7 @@ test('assistant rows expose their absolute history owner even when projected ind
   assert.match(list.innerHTML, /data-message-owner="201"[^>]*data-chat-node="message:1"/);
 });
 
-test('workflow controls have trusted message slots and reconcile after transcript rendering', () => {
+test('workflow actions reconcile only against the composer ref while transcript output remains readable', () => {
   const { renderer, ctx, list, sandbox } = setupRender();
   const reconciled = [];
   sandbox.PluginDebugCard = { reconcile: value => reconciled.push(value) };
@@ -686,12 +933,16 @@ test('workflow controls have trusted message slots and reconcile after transcrip
   ctx._snap.history = { messageIndices: [100, 105, 107] };
   renderer._render();
   assert.match(list.innerHTML, /data-chat-node="message:0"[^>]*data-message-owner="100"/);
-  assert.match(list.innerHTML, /data-workflow-message-key="run-1:start"/);
-  assert.match(list.innerHTML, /data-workflow-message-key="plugin-debug:run-1:design:1:failed"/);
-  assert.equal((list.innerHTML.match(/class="nworkflow-message-slot"/g) || []).length, 2);
-  assert.match(list.innerHTML, /data-chat-node="workflow-history"[^>]*data-workflow-ref="render-test"/);
-  assert.equal(reconciled.at(-1).snapshot, ctx._snap);
-  assert.equal(reconciled.at(-1).list, list);
+  assert.match(list.innerHTML, /Paused/);
+  assert.doesNotMatch(list.innerHTML, /nworkflow-|data-workflow-message-key|data-chat-workflow-actions/);
+  const historical = renderer._historyMessageHtml(ctx._snap, 1, false, -1, []);
+  assert.match(historical, /Paused/);
+  assert.doesNotMatch(historical, /nworkflow-|data-workflow-message-key|data-chat-workflow-actions/);
+  assert.deepEqual(reconciled, ['render-test']);
+  ctx._ref = 'pending-conversation';
+  ctx._snap = null;
+  renderer._render();
+  assert.deepEqual(reconciled, ['render-test', 'pending-conversation'], 'navigation reconciles before the next transcript loads');
 });
 
 test('发送中与恢复历史消息的插件图标都位于正文下方并复用菜单图标', async () => {
@@ -1024,6 +1275,100 @@ for (const withUser of [true, false]) test('ordinary Agent attribution precedes 
   assert.doesNotMatch(list.innerHTML,/data-output-agent="qwen"/);
 });
 
+test('device details load once after text paints, with manual retry only on failure', async () => {
+  const { renderer, ctx, list, sandbox } = setupRender();
+  const frames = [], calls = [];
+  sandbox.document.documentElement = { classList: { contains: () => false } };
+  sandbox.requestAnimationFrame = callback => frames.push(callback);
+  ctx._pending = ''; ctx._sessionOptions = {}; ctx._sessionId = 'saved';
+  ctx._snap = { localReplica: true, devicePage: true, status: 'idle', tools: [],
+    messages: [{ role: 'user', text: 'Create a skill' }], execution: { canContinueOnDevice: true } };
+  ctx._ensure = async (...args) => { calls.push(args); throw Error('Unavailable'); };
+  renderer._render();
+  assert.equal(frames.length, 0, 'plain text has no details to load');
+  ctx._snap.hasDeviceDetails = true;
+  renderer._render();
+  renderer._render();
+  assert.match(list.innerHTML, /Create a skill/);
+  assert.doesNotMatch(list.innerHTML, /data-device-details/);
+  assert.equal(calls.length, 0);
+  assert.equal(frames.length, 1);
+  await frames.shift()();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'saved');
+  assert.equal(calls[0][1], ctx._ref);
+  assert.equal(calls[0].at(-1).previewOnly, true);
+  assert.match(list.innerHTML, /data-device-details>加载工具记录和附件/);
+  assert.equal(frames.length, 0, 'failure must not schedule a retry loop');
+  ctx._ref = 'another-page';
+  renderer._render();
+  ctx._viewEpoch = 2;
+  await frames.shift()();
+  assert.equal(calls.length, 1, 'navigation cancels a queued preview');
+  ctx._ref = 'missing-page';
+  ctx._snap.historyRecovery = { bodyMissing: true };
+  renderer._render();
+  assert.match(list.innerHTML, /data-device-details>加载原始记录/);
+  assert.equal(frames.length, 0);
+});
+
+test('a device page painted behind login requests details only under the newly signed-in owner', async () => {
+  const { renderer, ctx, sandbox } = setupRender();
+  const frames = [], calls = [];
+  let pending = true, login, owner = 'guest';
+  sandbox.document.documentElement = { classList: { contains: () => pending } };
+  sandbox.MutationObserver = class { constructor(callback) { login = callback; } observe() {} disconnect() {} };
+  sandbox.requestAnimationFrame = callback => frames.push(callback);
+  ctx._pending = ''; ctx._sessionOptions = {}; ctx._sessionId = 'saved';
+  ctx._snap = { devicePage: true, hasDeviceDetails: true, status: 'idle', tools: [],
+    messages: [{ role: 'user', text: 'Saved' }], execution: { canContinueOnDevice: true } };
+  ctx._draftOwnerScope = () => owner;
+  ctx._ensure = async () => { calls.push(owner); return true; };
+  renderer._render();
+  await frames.shift()();
+  assert.deepEqual(calls, []);
+  owner = 'signed-in'; ctx._viewEpoch = 2; ctx._draftScopeEpoch = 2;
+  pending = false; login();
+  await frames.shift()();
+  assert.deepEqual(calls, ['signed-in']);
+});
+
+test('compact history keeps progress visible when a tool or page break follows the last text', () => {
+  for (const state of ['tool', 'cut', 'untimed']) {
+    const { renderer, ctx, list } = setupRender();
+    ctx._pending = ''; ctx._sessionOptions = {};
+    ctx._snap = { localReplica: true, devicePage: true, status: 'idle', tools: [],
+      history: { messageEnd: 3, totalMessages: state === 'cut' ? 4 : 3 },
+      messages: [{ role: 'user', text: 'Draw', sentAt: 1000 },
+        { role: 'assistant', blocks: [{ kind: 'text', text: 'Checking' }] },
+        { role: 'assistant', blocks: [{ kind: 'text', text: 'Rendering' }],
+          completedAt: state === 'untimed' ? undefined : 10000, stopReason: state === 'tool' ? 'toolUse' : undefined }] };
+    renderer._render();
+    assert.match(list.innerHTML, /Checking/);
+    assert.match(list.innerHTML, /Rendering/);
+    assert.doesNotMatch(list.innerHTML, /turn-summary:|turn-metrics|未记录/);
+    if (state !== 'untimed') assert.doesNotMatch(list.innerHTML, /data-delivery-final="true"/);
+  }
+});
+
+test('a retired tool receipt cannot manufacture a completed timer or suppress a real failure', () => {
+  const { renderer, ctx, list } = setupRender();
+  ctx._pending = ''; ctx._sessionOptions = {};
+  ctx._snap = { localReplica: true, status: 'idle', tools: [{ id: 'old', state: 'unknown', after: 1 }],
+    historyRecovery: { reasonCode: 'HISTORY_RETIRED_TOOL_RECEIPT' },
+    messages: [{ role: 'user', text: 'Draw' },
+      { role: 'assistant', blocks: [{ kind: 'text', text: 'Rendering' }], stopReason: 'toolUse' }] };
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /turn-summary:|turn-metrics|data-delivery-final="true"/);
+  ctx._snap.messages.push({ role: 'assistant', blocks: [{ kind: 'text', text: 'Check the saved image' }] });
+  renderer._render();
+  assert.match(list.innerHTML, /Check the saved image/);
+  assert.doesNotMatch(list.innerHTML, /turn-summary:|turn-metrics|未记录/);
+  ctx._snap.status = 'failed';
+  renderer._render();
+  assert.match(list.innerHTML, /turn-metrics/);
+});
+
 test('reopened latest completed turn uses persisted timing instead of a reset runtime clock', () => {
   const { renderer, ctx, list } = setupRender();
   ctx._pending = ''; ctx._sessionOptions = {};
@@ -1113,6 +1458,29 @@ test('quota guidance never renders a red conversation error while genuine failur
   renderer._render();
   assert.match(list.innerHTML, /class="nbad show"/);
   assert.match(list.innerHTML, /Provider authentication failed/);
+});
+
+test('interruption guidance follows the usable recovery record on each render', () => {
+  const { renderer, ctx, list } = setupRender();
+  const statusText = '模型服务在回答过程中中断了这一轮（ECONNRESET）。已自动重试 1 次。已有内容和工具结果已保留，可恢复这一轮继续。';
+  const execution = { running: false };
+  const valid = { id: 'turn-1', available: true };
+  ctx._snap = { status: 'unreachable', statusText, messages: [], tools: [], execution };
+  for (const entry of [null, valid, null, { ...valid, available: false }, { ...valid, id: '' }, valid]) {
+    execution.modelRecovery = entry;
+    renderer._render();
+    assert.match(list.innerHTML, /ECONNRESET.*已自动重试 1 次/);
+    assert.equal(list.innerHTML.includes('data-model-retry="turn-1"'), entry === valid);
+    assert.equal(list.innerHTML.includes('可恢复这一轮继续'), entry === valid);
+    assert.equal(list.innerHTML.includes('请检查模型服务或配置后再继续'), entry !== valid);
+    assert.equal(ctx._snap.statusText, statusText);
+  }
+  execution.readOnly = true;
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-model-retry|可恢复这一轮继续/);
+  ctx._snap.statusText = 'Provider message: 可恢复这一轮继续。';
+  renderer._render();
+  assert.match(list.innerHTML, /Provider message: 可恢复这一轮继续。/);
 });
 
 test('historical open failures offer session reopen instead of a dead model retry', () => {

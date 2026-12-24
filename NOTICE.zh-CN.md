@@ -2,9 +2,13 @@
 
 **简体中文** · [English](NOTICE.md) · [文档导航](docs/README.zh-CN.md)
 
-自有源码使用根目录 MIT 许可证；第三方源码、技能、字体和素材适用各自原始许可证。具体来源、版本与原文见 third-party/manifest.json、client/THIRD_PARTY_NOTICES.md 以及技能目录内的 LICENSE、UPSTREAM.md、ADAPTATIONS.md。
+[MITNC-1.0（MIT + NO CLAUDE）](LICENSE) 适用于 MDiRi 自有或已获授权按该协议发布的内容。[原 MIT 声明](third-party/licenses/soduwork-legacy-MIT.txt) 仅适用于此前已按 MIT 发布的内容。除非权利人同意变更，既有贡献保留原许可。
 
-连接器图标来源记录在 client/assets/connector-brands/sources.json。开源许可不等同于第三方商标授权。
+第三方源码、字体、素材和单独授权的技能适用各自的原始许可。具体来源、版本与原文见[第三方清单](third-party/manifest.json)、[客户端第三方声明](client/THIRD_PARTY_NOTICES.md) 以及各组件目录内的 LICENSE、UPSTREAM.md、ADAPTATIONS.md。
+
+[连接器图标清单](client/assets/connector-brands/sources.json) 记录了各个图标的来源。开源许可不等同于第三方商标授权。
+
+[底座图标清单](client/assets/agent-brands/sources.json)记录各图标的来源和文件哈希。[底座图标许可声明](client/assets/agent-brands/LICENSE.runtime-brands.txt)随桌面端素材一起分发。
 
 `client/tests/dsh-acp-settlement.test.cjs` 中的提示结算和工具预览测试样例保留了 `@openma/deepseek-harness-acp` 0.4.40/0.4.41 的代码片段。Copyright 2026 The @openma/deepseek-harness-acp authors。该片段仍适用 Apache-2.0，原文见 `third-party/licenses/deepseek-harness-acp-LICENSE.txt`。SoduWork 的兼容加载器及周边测试为项目自有代码。
 

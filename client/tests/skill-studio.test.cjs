@@ -13,7 +13,8 @@ const example = path.resolve(__dirname, '../../skills/skill-studio/assets/purcha
 const writer = path.resolve(__dirname, '../../skills/skill-studio/scripts/skill-package.cjs');
 
 async function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-skill-studio-'));
+  // macOS aliases /var to /private/var. Keep the archive validator's link checks intact.
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'soduwork-skill-studio-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const source = path.join(root, 'purchase-check');
   await fs.promises.cp(example, source, { recursive: true });
@@ -39,11 +40,18 @@ test('built-in is usable in the existing conversation catalog, without any enter
   const detail = personal.get(f.app, item.pluginId);
   const resolved = personal.resolve(f.app, [item.pluginId], { cwd: f.root });
   assert.match(resolved.items[0].context, /references\/studio\/SKILL.md/);
+  assert.match(resolved.items[0].context, /直接制作草稿/);
+  assert.match(resolved.items[0].context, /不调用真实业务接口/);
   const bundle = resources.materialize(detail.localDraft.resources, f.root, 'skill-studio');
   const executable = path.join(bundle.directory, 'references/studio/scripts/skill-package.cjs');
   const run = spawnSync(process.execPath, [executable, 'build', '--source', f.source, '--out', f.out], { encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(JSON.parse(run.stdout).exports.length, 5);
+  const install = fs.readFileSync(path.join(f.out, 'INSTALL.md'), 'utf8');
+  for (const text of [install, detail.localDraft.instructions]) {
+    assert.match(text, /检查并安装.*安装技能.*确认后.*安装并启用/);
+    assert.doesNotMatch(text, /Hub 预检|技能导入入口|插件 → 技能/);
+  }
   assert.equal(fs.existsSync(path.join(f.root, 'personal-plugins.json')), false);
 });
 test('all targets contain real packages and SoduWork exports a native skill package', async t => {

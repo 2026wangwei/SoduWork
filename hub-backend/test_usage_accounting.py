@@ -84,6 +84,35 @@ class UsageAccountingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((entry["sourceId"], entry["sourceVerification"], entry["title"]),
                              ("", "unverified", "对话"))
 
+    async def test_recent_rows_use_displayed_occurrence_after_updates_and_backfills(self):
+        day = (datetime.now(timezone.utc) - timedelta(days=1)).replace(minute=0, second=0, microsecond=0)
+        for source, hour, tokens in [('A', 1, 10), ('B', 2, 20), ('A', 3, 15), ('C', 0, 5)]:
+            await ledger.from_client(self.session, self.client, {
+                'sourceId': source, 'model': source, 'agent': 'pi', 'usage': {'input': tokens},
+                'occurredAt': day.replace(hour=hour).isoformat()})
+            await self.session.commit()
+        rows = (await analytics.overview(self.session))['recent']
+        self.assertEqual([row['model'] for row in rows], ['B', 'A', 'C'])
+        self.assertEqual([row['tokens'] for row in rows], [20, 15, 5])
+
+    async def test_personal_work_limit_keeps_all_scoped_deltas(self):
+        for i in range(1, 34):
+            await self.report(i, model=f'model-{i}', requests=i)
+        report = await analytics.overview(self.session, user_id=self.user.id, work_view=True)
+        self.assertTrue(report['recentByWork'])
+        self.assertEqual(len(report['recent']), 33)
+        self.assertEqual(len({row['eventId'] for row in report['recent']}), 1)
+        for field in ('tokens', 'input', 'requests'):
+            self.assertEqual(sum(row[field] for row in report['recent']), report['summary'][field])
+        normal = await analytics.overview(self.session, user_id=self.user.id)
+        self.assertEqual(len(normal['recent']), 30)
+        self.assertEqual(normal['summary'], report['summary'])
+        daily = (await self.session.scalars(select(models.AIUsageDaily))).first()
+        daily.billing_user_id = 'other-owner'
+        await self.session.commit()
+        scoped = await analytics.overview(self.session, user_id='other-owner', work_view=True)
+        self.assertEqual([row['id'] for row in scoped['recent']], [daily.id])
+
     async def test_model_changes_do_not_relabel_old_daily_facts(self):
         await self.report(100, model='A', cost=0.0000015)
         await self.report(300, model='B', cost=0.000004)

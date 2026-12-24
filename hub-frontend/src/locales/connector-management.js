@@ -1,4 +1,5 @@
 export default {
+  "还没有集成源。点击「新建集成源」选择来源类型。": "No integrations yet. Choose New integration to select a source type.",
   "已配置机器人地址。输入新地址可替换，清除可关闭外部告警。": "A webhook is configured. Enter a new URL to replace it, or clear it to turn off external alerts.",
   "尚未配置机器人地址。": "No webhook is configured.",
   "清除地址": "Clear URL",
@@ -13,6 +14,12 @@ export default {
   '同一工具不能同时启用和禁用': 'A tool cannot be both allowed and blocked',
   '请检查超时设置': 'Check the timeout settings',
   '仅在需要创建、修改或发送内容时开启': 'Enable only when creating, changing or sending content is needed',
+  '连接器目录不可用，请刷新后重试': 'Connector catalog unavailable. Refresh and try again.',
+  '连接地址无效，请检查后重试': 'Invalid connection URL. Check the address and try again.',
+  '使用 TLS 加密': 'Use TLS encryption',
+  '关闭后，数据将以明文传输。': 'With TLS off, data is sent in plain text.',
+  '当前 Hub 需要 CA 证书才能在本机使用 TLS。请在高级设置中填写。': 'This Hub requires a CA certificate for local TLS connections. Add it in Advanced settings.',
+  '请先清除高级设置中的 CA 证书，再关闭 TLS。': 'Remove the CA certificate in Advanced settings before turning off TLS.',
   '选填': 'Optional',
   '管理连接': 'Manage connection',
   '保存并连接': 'Save and connect',
@@ -52,6 +59,7 @@ export default {
 }
 
 export const ja = {
+  "还没有集成源。点击「新建集成源」选择来源类型。": "連携元がありません。「連携元を新規作成」で種類を選んでください。",
   "已配置机器人地址。输入新地址可替换，清除可关闭外部告警。": "Webhook は設定済みです。新しい URL を入力すると置き換えられます。削除すると外部通知が停止します。",
   "尚未配置机器人地址。": "Webhook は未設定です。",
   "清除地址": "URL を削除",
@@ -66,6 +74,12 @@ export const ja = {
   '同一工具不能同时启用和禁用': '同じツールを許可とブロックの両方に設定することはできません',
   '请检查超时设置': 'タイムアウト設定を確認してください',
   '仅在需要创建、修改或发送内容时开启': 'コンテンツの作成、変更、送信が必要な場合のみ有効にしてください',
+  '连接器目录不可用，请刷新后重试': 'コネクターの一覧を表示できません。更新してもう一度お試しください。',
+  '连接地址无效，请检查后重试': '接続先 URL が無効です。確認してからもう一度お試しください。',
+  '使用 TLS 加密': 'TLS 暗号化を使用',
+  '关闭后，数据将以明文传输。': 'オフにするとデータが平文で送信されます。',
+  '当前 Hub 需要 CA 证书才能在本机使用 TLS。请在高级设置中填写。': 'この Hub でローカル TLS 接続を使用するには CA 証明書が必要です。詳細設定で追加してください。',
+  '请先清除高级设置中的 CA 证书，再关闭 TLS。': 'TLS をオフにする前に、詳細設定から CA 証明書を削除してください。',
   '选填': '任意',
   '管理连接': '接続を管理',
   '保存并连接': '保存して接続',
@@ -107,6 +121,7 @@ export const ja = {
 }
 
 export const ko = {
+  "还没有集成源。点击「新建集成源」选择来源类型。": "연동 소스가 없습니다. 새 연동 소스에서 유형을 선택하세요.",
   "已配置机器人地址。输入新地址可替换，清除可关闭外部告警。": "웹훅이 설정되어 있습니다. 새 URL을 입력하여 교체하거나 지워서 외부 알림을 끄세요.",
   "尚未配置机器人地址。": "설정된 웹훅이 없습니다.",
   "清除地址": "URL 지우기",
@@ -121,6 +136,12 @@ export const ko = {
   '同一工具不能同时启用和禁用': '같은 도구를 허용과 차단으로 동시에 설정할 수 없습니다',
   '请检查超时设置': '시간 제한 설정을 확인하세요',
   '仅在需要创建、修改或发送内容时开启': '콘텐츠를 만들거나 변경하거나 보낼 때만 사용하세요',
+  '连接器目录不可用，请刷新后重试': '연결기 목록을 불러올 수 없습니다. 새로 고친 후 다시 시도하세요.',
+  '连接地址无效，请检查后重试': '연결 주소가 올바르지 않습니다. 확인 후 다시 시도하세요.',
+  '使用 TLS 加密': 'TLS 암호화 사용',
+  '关闭后，数据将以明文传输。': 'TLS를 끄면 데이터가 평문으로 전송됩니다.',
+  '当前 Hub 需要 CA 证书才能在本机使用 TLS。请在高级设置中填写。': '이 Hub에서는 로컬 TLS 연결에 CA 인증서가 필요합니다. 고급 설정에서 추가하세요.',
+  '请先清除高级设置中的 CA 证书，再关闭 TLS。': 'TLS를 끄기 전에 고급 설정에서 CA 인증서를 제거하세요.',
   '选填': '선택 사항',
   '管理连接': '연결 관리',
   '保存并连接': '저장 후 연결',

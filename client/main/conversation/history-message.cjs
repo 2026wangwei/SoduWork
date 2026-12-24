@@ -10,6 +10,7 @@ function project(message) {
 }
 
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
+const MAX_REPLAY_BYTES = 128 * 1024 * 1024;
 const omission = '单条历史消息过大，请在原执行底座查看完整内容';
 const bytes = value => Buffer.byteLength(JSON.stringify(value));
 
@@ -96,4 +97,4 @@ function display(message, budget = MAX_MESSAGE_BYTES, toolDetailsAvailable = fal
   return { row: bounded, size: bytes(bounded) };
 }
 
-module.exports = { project, display, MAX_MESSAGE_BYTES };
+module.exports = { project, display, MAX_MESSAGE_BYTES, MAX_REPLAY_BYTES };

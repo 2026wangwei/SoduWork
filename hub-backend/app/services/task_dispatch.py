@@ -127,6 +127,14 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
     if active_dispatch is not None:
         return {**active_dispatch, "task": await svc.task_to_api_live(session, t)}
     conversation_brief = execution_instruction(body.get("brief"), body.get("conversationTurn"))
+    # Only the admitted desktop turn can supply raw connector intent. The
+    # assembled brief also includes task context and review feedback.
+    connector_text = ""
+    if instruction_scope and not handoff and actor is None and "connectorUserText" in body:
+        raw = body["connectorUserText"]
+        if not isinstance(raw, str) or len(raw) > 50000 or raw.strip() not in conversation_brief:
+            raise HTTPException(422, "连接器选择内容与本轮用户输入不一致")
+        connector_text = raw.strip()
     aid = str(body.get("assigneeId") or "").strip()
     atype = str(body.get("assigneeType") or "").strip().lower()
     if atype not in ("agent", "squad"):
@@ -405,11 +413,33 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
 
     # Use the execution device's supplied repository workspace path.
     extra["repo"] = _repo_ctx(body)
+    imported_issue = getattr(t, "origin", "") in {"github_issue", "gitlab_issue"} and bool(t.repo_id)
     try:
+        if explicit_direct and imported_issue:
+            requested_repo = extra["repo"].get("id")
+            if requested_repo and requested_repo != t.repo_id:
+                raise HTTPException(409, "请选择此 Issue 已绑定的项目仓库")
+            # The source binding owns the base repository and checkout location.
+            extra["repo"] = {"id": t.repo_id}
+        elif explicit_direct and not extra["repo"] and t.repo_id:
+            extra["repo"] = {"id": t.repo_id}
         _repo = await _resolve_repo(session, extra["repo"])
         # Use the configured work root, cloning project code when needed and isolating temporary tasks beneath temp.
         _remote = str((picked or {}).get("id") or "").startswith(ai_exec.REMOTE_PREFIX)
-        _wd = await _settle_work_dir(session, client, _repo, extra["repo"], tid, remote=_remote)
+        if explicit_direct and not handoff:
+            if extra["repo"].get("id") and _repo is None:
+                raise HTTPException(409, "所选工程已不存在，请重新选择工程")
+            if imported_issue and (_repo is None or _repo.is_archived or _repo.project_id != t.project_id):
+                raise HTTPException(409, "此 Issue 的项目仓库已失效，请检查来源配置")
+            if _repo is not None:
+                extra["repo"]["gitUrl"] = str(_repo.git_url or "")
+                extra["workspacePolicy"] = {
+                    "isolated": True,
+                    "isolationKey": attempt_id,
+                    "requireFresh": True,
+                }
+        _wd = await _settle_work_dir(session, client, _repo, extra["repo"], tid, remote=_remote,
+                                     workspace_policy=extra.get("workspacePolicy"))
     except HTTPException as error:
         await _fail("workspace", error.detail, error.status_code, error.status_code >= 500)
     except Exception as error:  # noqa: BLE001
@@ -418,6 +448,9 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
         await _fail("workspace", _wd.get("detail") or "工作目录没准备好", 409)
     extra["workDir"] = _wd.get("dir", "")
     extra["workRoot"] = _wd.get("workRoot", "")
+    if _wd.get("isolated"):
+        extra["workspacePrepared"] = True
+        extra["workspaceManaged"] = True
     # Fill missing project association so code-delivery checks can resolve the repository.
     try:
         newly_linked = _repo is not None and not t.repo_id
@@ -426,7 +459,8 @@ async def dispatch(tid, body, client, session, *, actor=None, handoff_claim=None
             # The credential lookup before routing could not yet bind this repository.
             ctx = await ai_exec.with_task_git(session, ctx, t, lock_to_client=False)
         await _attach_dev_flow(session, extra["repo"], _repo)   # Merge global development-flow defaults with repository overrides.
-        await _attach_skills(session, extra, extra["repo"], client)   # Resolve selected skills against their availability policy.
+        await _attach_skills(session, extra, extra["repo"], client,
+                             connector_user_text="" if personal_plugin else connector_text)
         # Use the provider's project association when the task project has an explicit binding.
         extra["extProjectId"] = await _ext_project_id(session, t)
         extra = await ai_exec.with_project_context(session, extra, t, _repo)

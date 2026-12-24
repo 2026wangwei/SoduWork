@@ -75,7 +75,6 @@ if (typeof electron === 'string') {
     win.webContents.on('console-message', event => { if (event.level === 'error') report.errors.push(event.message); });
     win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_request, callback) => callback({ cancel: true }));
     add('overlay-a'); add('overlay-b');
-    ipcMain.handle('pi-session-open-application', () => ({ ok: true, handled: false }));
     const guestId = 'guest-preview', guestSteps = [], guest = add(guestId);
     guest.data = {...base(), localReplica:true, historyPreview:true, accessPolicy:null, accessControl:null,
       execution:{readOnly:true,canContinueOnDevice:false}, messages:[{role:'assistant',blocks:[{kind:'text',text:'Offline on this device'}]}]};

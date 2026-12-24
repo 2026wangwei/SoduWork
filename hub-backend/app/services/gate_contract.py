@@ -6,6 +6,7 @@ contains only typed, auditable references.
 """
 from __future__ import annotations
 
+import re
 from datetime import timezone
 
 from sqlalchemy import select
@@ -34,6 +35,37 @@ def _ms(value) -> int | None:
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return int(value.timestamp() * 1000)
+
+
+def issue_criteria(task):
+    """Use explicit acceptance lists from imported Issues, never examples in code blocks."""
+    if task.origin not in {"github_issue", "gitlab_issue"}:
+        return []
+    section, fence, found = False, "", False
+    rows, checklist = [], []
+    for raw in (task.note or "").splitlines():
+        line = raw.strip()
+        if fence:
+            if line.startswith(fence):
+                fence = ""
+            continue
+        if line.startswith(("```", "~~~")):
+            fence = line[:3]
+            continue
+        if re.fullmatch(r"#{0,6}\s*(?:验收标准|验收要求|完成标准|acceptance criteria|definition of done)[:：]?",
+                        line, re.I):
+            section, found = True, True
+            continue
+        if line.startswith("#"):
+            section = False
+        bullet = re.fullmatch(r"(?:[-*+]|\d+[.)、])\s+(\[[ xX]\]\s+)?(.+)", line)
+        if bullet and (section or bullet[1]):
+            (rows if section else checklist).append(bullet[2].strip())
+        elif section and rows and line and raw[:1].isspace():
+            rows[-1] += " " + line
+    labels = list(dict.fromkeys(rows if found else checklist))
+    # Never silently truncate a long checklist to a passing subset.
+    return labels if len(labels) <= 30 and all(0 < len(s) <= 500 for s in labels) else []
 
 
 def _criterion_lines(context: dict, artifact: am.ArtifactVersion,
@@ -164,11 +196,16 @@ async def prepare_context(session: AsyncSession, task: models.Task,
                           environment_id: str, context: dict | None) -> dict:
     """Freeze the gate declaration before an ApprovalRequest is persisted."""
     base = dict(context or {})
+    if action == "review" and not (base.get("acceptanceCriteria") or base.get("criteria")
+                                   or task.acceptance_criteria or _criterion_lines(base, artifact, {})):
+        criteria = issue_criteria(task)
+        if criteria:
+            base["acceptanceCriteria"] = criteria
     env = await session.get(am.Environment, environment_id) if environment_id else None
     refs = _manifest_attachment_ids(artifact)
     refs.update(_declared_attachment_ids(base))
     rows = []
-    if artifact.source_ref:
+    if artifact.source_ref and action != "review":
         rows = list((await session.execute(select(models.Attachment).where(
             models.Attachment.task_id == task.id,
             models.Attachment.source_ref == artifact.source_ref,
@@ -256,6 +293,12 @@ async def packet(session: AsyncSession, task: models.Task,
                     for index, value in enumerate(lines)]
     refs = {str(x) for x in (gate.get("evidenceRefs") or []) if x}
     manifest_refs = _manifest_attachment_ids(artifact)
+    # Older review gates also copied every file in the source conversation
+    # into evidenceRefs. A delegated review covers the frozen manifest,
+    # explicitly submitted evidence and uploads made to this exact gate.
+    routed_review = request.action == "review" and policy.get("reviewRoutingVersion") == 2
+    if routed_review:
+        refs = _declared_attachment_ids(context)
     rows = attachment_rows if attachment_rows is not None else \
         list((await session.execute(select(models.Attachment).where(
             models.Attachment.task_id == task.id
@@ -267,7 +310,7 @@ async def packet(session: AsyncSession, task: models.Task,
         role = str(getattr(row, "role", "") or "")
         linked = (str(row.id) in refs or str(row.id) in manifest_refs or
                   str(meta.get("gateRequestId") or "") == request.id or
-                  bool(artifact.source_ref and source == artifact.source_ref and role != "input"))
+                  bool(not routed_review and artifact.source_ref and source == artifact.source_ref and role != "input"))
         if linked and belongs_to_artifact(row, artifact):
             evidence.append(task_execution_contract.attachment_evidence(attachment_to_api(row)))
 
@@ -361,11 +404,15 @@ async def packet(session: AsyncSession, task: models.Task,
     # Expose failedEvidenceCount and per-item failure status to reviewers.
     # Preserve traceability without treating every historical failure as a current blocker.
     can_approve = not blockers
+    title = task.title
+    if routed_review:
+        from .task_requirements import public_content
+        title = public_content(task)["title"]
     return {
         "schemaVersion": SCHEMA_VERSION, "id": request.id,
         "kind": request.action, "title": gate.get("title") or _TITLES.get(request.action, "确认当前关口"),
         "status": request.status, "createdAt": _ms(request.created_at),
-        "subject": {"taskId": task.id, "taskTitle": task.title,
+        "subject": {"taskId": task.id, "taskTitle": title,
                     "artifactVersionId": artifact.id, "artifactSeq": artifact.seq,
                     "artifactKind": artifact.kind, "fingerprint": artifact.commit_sha or artifact.checksum,
                     "environmentId": request.environment_id,

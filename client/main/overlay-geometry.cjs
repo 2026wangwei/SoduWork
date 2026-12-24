@@ -23,6 +23,14 @@ function desktop(screen, platform = process.platform) {
   } };
 }
 
+// Desktop widgets share one host on the primary monitor on every platform.
+// Keep the Windows physical rectangle for comparing mixed-DPI native bounds.
+function primaryDesktop(screen, platform = process.platform) {
+  const bounds = { ...screen.getPrimaryDisplay().bounds };
+  return platform === 'win32' && screen.dipToScreenRect
+    ? { bounds, pixels: screen.dipToScreenRect(null, bounds) } : { bounds };
+}
+
 function localPoint(screen, win, point, platform = process.platform) {
   const bounds = win.getContentBounds();
   if (platform !== 'win32' || !screen.dipToScreenPoint || !screen.dipToScreenRect) {
@@ -62,4 +70,4 @@ function localDisplays(screen, win, platform = process.platform) {
   });
 }
 
-module.exports = { desktop, localPoint, localDisplays };
+module.exports = { desktop, primaryDesktop, localPoint, localDisplays };

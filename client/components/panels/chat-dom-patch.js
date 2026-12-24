@@ -48,7 +48,8 @@
       if (node !== wanted) {
         if (node.classList.contains('ntool-batch') && wanted.classList.contains('ntool-batch')) {
           _syncBatch(node, wanted);
-        } else _syncTool(node, wanted);
+        } else if (node.classList.contains('nthink')) _syncThinking(node, wanted);
+        else _syncTool(node, wanted);
       }
       const at = current.children[index];
       if (at !== node) current.insertBefore(node, at || null);
@@ -57,7 +58,6 @@
     old.forEach((node) => node.remove());
   }
   function _messageChildKey(node, index) {
-    if (node?.dataset?.workflowMessageKey) return 'workflow:' + node.dataset.workflowMessageKey;
     if (node && node.classList && node.classList.contains('nthink')) {
       const head = node.querySelector('.nthink-head[data-think]');
       return 'thinking:' + String(head && head.getAttribute('data-think') || index);
@@ -133,9 +133,6 @@
       let node = old.get(key);
       if (!node) {
         node = wanted;
-      } else if (sameOwner && next.dataset.messageOwner !== undefined && key.startsWith('workflow:')) {
-        // Workflow decisions belong to this exact native message, including
-        // failed/waiting replies. Keep their live controls and keyboard focus.
       } else if (node.classList.contains('nthink') &&
           wanted.classList.contains('nthink')) {
         _syncThinking(node, wanted);
@@ -232,11 +229,7 @@
         global.TaskTraceApproval.remember(node);
       }
       if (node !== wanted) {
-        if (key === 'workflow-history' && node.dataset.workflowRef === wanted.dataset.workflowRef) {
-          // The one active workflow owns this compact older-history entry.
-          // Reconciliation after the patch handles its run/ref and visibility.
-        }
-        else if (key.startsWith('work-card:') && node.dataset.workCardSlot === wanted.dataset.workCardSlot) {
+        if (key.startsWith('work-card:') && node.dataset.workCardSlot === wanted.dataset.workCardSlot) {
           // The card controller owns its form, receipt and focus inside this slot.
         }
         else if (key.startsWith('tools:')) _syncTools(node, wanted);
@@ -246,8 +239,7 @@
       }
       const at = host.children[index];
       if (at !== node) {
-        // Moving a message past a metrics row must not blur a focused workflow
-        // decision. Chromium's state-preserving move keeps the live subtree.
+        // Moving a row past metrics preserves focus in its live controls.
         if (typeof host.moveBefore === 'function' && host.isConnected && node.parentNode === host) host.moveBefore(node, at || null);
         else {
           const focused = host.ownerDocument?.activeElement;

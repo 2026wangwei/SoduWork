@@ -39,6 +39,7 @@ async def bootstrap_example(session: AsyncSession, provenance_api) -> None:
         "document-studio.json",
         "engineering-delivery.json",
         "goal-delivery-harness.json",
+        "issue-code-delivery.json",
         "knowledge-synthesis.json",
         "mcp-studio.json",
         "meeting-to-action.json",

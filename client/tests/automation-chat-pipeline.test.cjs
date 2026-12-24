@@ -4,16 +4,18 @@ const { createRequire } = require('node:module');
 const { pathToFileURL } = require('node:url');
 
 test('a webpage delivery gets one correction only when an automation returns the document as source', () => {
-  const { returnedSource } = require('../main/pi-session/automation-web-delivery.cjs');
-  const check = (request, answer) => returnedSource('网页交付说明\n【已保存的工作说明】\n' + request,
+  const { pageReply } = require('../main/pi-session/automation-web-delivery.cjs');
+  const check = (request, answer) => pageReply('网页交付说明\n【已保存的工作说明】\n' + request,
     { state: { messages: [{ role: 'assistant', blocks: [{ kind: 'text', text: answer }] }] } }, 0);
   const page = '结果如下\n\x60\x60\x60html\n<!DOCTYPE html>\n<html lang="zh-CN"><body>报价</body></html>\n\x60\x60\x60';
-  for (const request of ['查询金价直接返回html格式', '将结果以 HTML 网页的格式直接返回', 'Return the result as an HTML page']) {
-    assert.equal(check(request, page), true);
-    assert.equal(check(request, '[打开网页](report.html)'), false);
+  for (const request of ['查询金价直接返回html格式', '将结果以 HTML 网页的格式直接返回', 'Return the result as an HTML page',
+    '返回 HTML 文件，不要贴源码']) {
+    assert.equal(check(request, page), 'source');
+    assert.equal(check(request, '[打开网页](report.html)'), 'link');
   }
-  for (const request of ['查询金价', '解释这段 HTML', '返回网页源码', '返回 HTML，禁止写文件', '生成 PDF，不要生成网页']) {
-    assert.equal(check(request, page), false);
+  for (const request of ['查询金价', '解释这段 HTML', '返回网页源码', '返回 HTML，禁止写文件', '生成 PDF，不要生成网页',
+    '返回 HTML，请勿创建文件', '返回 HTML，不要保存到本地文件', 'Return HTML but do not save files']) {
+    assert.equal(check(request, page), '');
   }
 });
 
@@ -22,26 +24,46 @@ test('Pi turns a source-only automation response into a file in the same run', a
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const html = '<!doctype html><html><body>Fixture result</body></html>';
   const answer = content => ({ index: 0, finish_reason: 'stop', delta: { role: 'assistant', content } });
-  let calls = 0;
-  const opened = await require('./fixture/pi-skill-model.cjs').open(t, root, {}, { respond() {
-    calls++;
-    if (calls === 1 || calls === 4) return answer(html);
-    if (calls === 5) return answer('[打开网页](missing.html)');
-    if (calls === 2) return { index: 0, finish_reason: 'tool_calls', delta: { role: 'assistant', tool_calls: [
-      { index: 0, id: 'save-page', type: 'function', function: { name: 'write',
-        arguments: JSON.stringify({ path: 'report.html', content: html }) } },
-    ] } };
-    return answer('[打开网页](report.html)');
-  } });
-  const result = await opened.session.submit('【已保存的工作说明】\n查询金价直接返回html格式', [],
-    { source: 'automation', submissionId: 'automation-fixture' }).completion;
+  const write = (id, name, content) => ({ index: 0, finish_reason: 'tool_calls', delta: { role: 'assistant', tool_calls: [
+    { index: 0, id, type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: name, content }) } },
+  ] } });
+  const responses = [];
+  const opened = await require('./fixture/pi-skill-model.cjs').open(t, root, {}, {
+    respond: () => responses.shift() || answer('Unexpected call'),
+  });
+  async function run(request, ...steps) {
+    responses.push(...steps);
+    const before = opened.received.length;
+    const result = await opened.session.submit('【已保存的工作说明】\n' + request, [],
+      { source: 'automation', submissionId: 'automation-fixture-' + before }).completion;
+    assert.equal(opened.received.length - before, steps.length, request);
+    return result;
+  }
+  const request = '查询金价直接返回html格式';
+  const link = answer('[打开网页](report.html)');
+  const result = await run(request + '，不要贴源码', answer(html), write('save-page', 'report.html', html), link);
   assert.equal(result.ok, true, result.reason);
-  assert.equal(calls, 3);
   assert.equal(fs.readFileSync(path.join(root, 'work', 'report.html'), 'utf8'), html);
   assert.equal(opened.session.snapshot().messages.filter(row => row.role === 'user').length, 1);
-  const missing = await opened.session.submit('将本轮结果以 HTML 网页格式直接返回', [], { source: 'automation' }).completion;
-  assert.equal(calls, 5);
-  assert.equal(missing.ok, false, 'a link to a nonexistent page cannot complete this run');
+  assert.equal((await run(request, write('new-page', 'report.html', html.replace('Fixture', 'Updated')), link)).ok, true);
+  assert.equal((await run(request, link)).ok, false, 'a link alone cannot reuse an old file');
+  assert.equal((await run(request, answer(html), link)).ok, false, 'a previous run cannot satisfy this one');
+  assert.equal((await run(request, answer(html), answer('[打开网页](missing.html)'))).ok, false);
+  assert.equal((await run(request, answer(html + '\n[打开网页](missing.html)'))).ok, false);
+  const invalid = await run(request, answer(html), write('bad-page', 'bad.html', 'unavailable'), answer('[打开网页](bad.html)'));
+  assert.equal(invalid.ok, false, 'non-HTML content does not verify a page');
+  assert.equal((await run(request + '，请勿创建文件', answer(html))).ok, true);
+});
+
+test('a read-only automation never asks the model to write a webpage', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-readonly-html-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const opened = await require('./fixture/pi-skill-model.cjs').open(t, root, { readOnly: true }, {
+    respond: () => ({ index: 0, finish_reason: 'stop', delta: { role: 'assistant', content: '<html>Result</html>' } }),
+  });
+  const result = await opened.session.submit('返回 HTML 网页', [], { source: 'automation' }).completion;
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(opened.received.length, 1);
 });
 
 test('automation and UI really call the same chat open/send pipeline; internal completion stays out of IPC', async t => {
@@ -82,9 +104,11 @@ test('automation and UI really call the same chat open/send pipeline; internal c
     const handle = { ref: options.ref, sessionId: 'ordinary-' + handles.length, cwd: options.cwd,
       on(listener) { this.listener = listener; }, close() {}, snapshot: () => ({ messages: [] }), inFlight: () => false, status: () => 'idle',
       submit(text, files, opts) { submits.push({ text, files, opts }); return { accepted: true, completion: Promise.resolve({ ok: true }) }; } };
-    if (options.deliveryWorkspace) {
+    // Only a new Pi session uses the draft binding before its first message.
+    if (options.deliveryWorkspace && !options.accessConversationId) {
+      handle.adapterId = options.adapterId;
       handle.deliveryWorkspace = options.deliveryWorkspace;
-      handle.historyRow = () => ({ id: handle.sessionId, adapterId: 'pi', cwd: handle.cwd, state: 'idle' });
+      handle.historyRow = () => null;
     }
     handles.push(handle); return { ok: true, session: handle };
   }, list: () => handles, closeAll() {}, get: ref => handles.find(x => x.ref === ref),
@@ -103,7 +127,7 @@ test('automation and UI really call the same chat open/send pipeline; internal c
       assert.fail('Opening local chats must not open or replay the legacy account outbox');
     } },
     '../conversation/account-sync': { create(options) {
-      assert.equal(options.enabled, false, 'production native chats must not publish even directory metadata');
+      assert.equal(options.legacyOnly, true, 'desktop history is limited to saved copies on the source device');
       return realRequire('../conversation/account-sync').create(options);
     } },
     electron: { shell: {}, clipboard: {}, nativeImage: {}, dialog: {} },
@@ -134,8 +158,7 @@ test('automation and UI really call the same chat open/send pipeline; internal c
       ipcMain: { handle: (name, listener) => handlers.set(name, listener), on() {} },
       BrowserWindow: { fromWebContents: () => owner, getAllWindows: () => [] }, identityOf: async () => identity,
     });
-    const syncResult = await service.sync();
-    assert.equal(syncResult.disabled, true);
+    assert.equal(service.sync, undefined);
     assert.equal(typeof service.captureAutomationAccess, 'function', 'manual runs must use a main-process preference source');
     assert.equal(typeof service.openAutomation, 'function', 'worker access context needs a dedicated non-IPC entry');
     assert.equal(typeof handlers.get('pi-session-automation-open'), 'function',
@@ -200,11 +223,13 @@ test('automation and UI really call the same chat open/send pipeline; internal c
     fs.writeFileSync(bindingFile, JSON.stringify({ owner: bindingOwner, hub: new URL(identity.hub).origin, ids: ['memory-id'] }));
     identity = { ...identity, session: require('./helpers/platform-session-fixture.cjs').sessions().two };
     trustedOwner = require('../main/platform-connections/runtime.cjs').scope(identity);
-    const foreign = await handlers.get('pi-session-open')(event, { chatId: 'archived-chat' });
-    assert.equal(foreign.ok, false);
-    assert.match(foreign.reason, /当前账号或服务/);
-    assert.equal(foreign.ref, undefined, 'a foreign account receives neither a transcript nor a new handle');
-    assert.equal(opens.length, count, 'foreign history must not resume another account runtime');
+    const foreign = await handlers.get('pi-session-open')(event, { chatId: 'archived-chat', historyIntent: 'view' });
+    assert.equal(foreign.ok, true, foreign.reason);
+    assert.equal(foreign.sharedOnDevice, true);
+    assert.equal(foreign.snapshot.messages[0].text, 'Shared local history');
+    assert.equal((await service.open({ chatId: 'archived-chat' }, identity)).ok, false,
+      'An unattended automation cannot inherit a desktop sharing grant');
+    assert.equal(opens.length, count, 'previewing local history must not resume another account runtime');
     const foreignSend = await handlers.get('pi-session-send')({ sender: {} }, archived.ref, 'Must not execute', [], {});
     assert.equal(foreignSend.ok, false);
     // Exercise the registered production entry points. Loading a capability
@@ -248,9 +273,9 @@ test('automation and UI really call the same chat open/send pipeline; internal c
   }
 });
 
-test('automation turns bypass the interactive plugin-debug bridge', () => {
+test('scheduled automation and the first execution or review bot turn bypass interactive plugin debugging', () => {
   const source = fs.readFileSync(path.resolve(__dirname, '../main/pi-session/ipc.js'), 'utf8');
   assert.match(source, /const automationTurn = rawOptions\?\.source === 'automation'/);
   assert.match(source, /const debugBlocked = automationTurn \? '' : pluginDebug\.guard\(s\)/);
-  assert.match(source, /workflowTurn = automationTurn \? null/);
+  assert.match(source, /workflowTurn = automationTurn \|\| s\.requirementBotStart \? null/);
 });

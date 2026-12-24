@@ -13,6 +13,38 @@ from runner_main import Runner
 
 
 class RunnerUsageReceiptTests(unittest.TestCase):
+    def test_pi_receipts_keep_nested_subsets_and_higher_explicit_totals(self):
+        from app.services import runtime_messages
+        from app.services.usage_values import normalize_usage
+
+        samples = [
+            ({"input_tokens": 100, "output_tokens": 9, "input_tokens_details": {"cached_tokens": 12},
+              "output_tokens_details": {"reasoning_tokens": 4}}, (100, 9, 12, 4, 109)),
+            ({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15,
+              "prompt_tokens_details": {"cached_tokens": 3},
+              "completion_tokens_details": {"reasoning_tokens": 2}}, (10, 5, 3, 2, 15)),
+            ({"input": 100, "output": 5, "totalTokens": 108}, (100, 5, 0, 0, 108)),
+            ({"input": 100, "output": 5, "total": 2}, (100, 5, 0, 0, 105)),
+        ]
+        for key in ("totalTokens", "total", "total_tokens"):
+            samples.append(({"input": 100, "output": 5, "reasoning": 2, key: 107}, (100, 5, 0, 2, 107)))
+        fields = ("input", "output", "cacheRead", "reasoning", "total")
+        public_fields = ("input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens", "total_tokens")
+        for raw, expected in samples:
+            with self.subTest(usage=raw):
+                run = {"cli": "pi", "cfg": {}, "state": "running", "lines": []}
+                event = {"type": "message_end", "message": {"role": "assistant", "usage": raw}}
+                with patch.dict(local_stream._RUNS, {"fixture": run}), patch.object(local_stream, "_append_raw"), \
+                        patch.object(local_stream, "_append_events"), patch.object(local_stream, "_save_meta"):
+                    local_stream._on_line("fixture", json.dumps(event), {})
+                self.assertEqual(len(run["usageReceipts"]), 1)
+                normalized = runtime_messages.usage(raw)
+                self.assertEqual(normalized["totalTokens"], expected[-1])
+                for row in (normalized, run["usage"], run["usageReceipts"][0]["usage"]):
+                    self.assertEqual(tuple(row[k] for k in fields), expected)
+                for row in (normalize_usage(raw), runner_usage_receipts.public_usage(run)):
+                    self.assertEqual(tuple(row[k] for k in public_fields), expected)
+
     def test_deadline_stop_public_copy_requires_current_host_outcome_and_matching_snapshot(self):
         from app.services import local_turn_outcome
         code = local_turn_outcome.TOOL_CLEANUP_DEADLINE
@@ -174,6 +206,26 @@ class RunnerUsageReceiptTests(unittest.TestCase):
         warning = {"kind": "out", "tool": "", "text": "Warning: private-wire metadata is unavailable"}
         self.assertEqual(runner_usage_receipts.sanitize_event(run, warning)["text"],
                          "Warning: [local model] metadata is unavailable")
+
+    def test_zeroclaw_only_publishes_exact_known_bridge_failures(self):
+        run = {"cli": "zeroclaw", "seq": 0, "modelLocalOnly": True}
+        overflow = "本次请求超过所选模型的上下文容量。请减少请求内容或启用的工具，或选择上下文容量更大的模型。"
+        with tempfile.TemporaryDirectory() as root, patch.object(local_base, "_STORE", root), \
+                patch.dict(local_base._RUNS, {"fixture": run}):
+            for message, expected in [(overflow, "上下文容量"), ("模型提供商返回了无效的语义完成结果。", "有效结果"),
+                                      (overflow + " secret", "Local model request failed")]:
+                terminal = {}
+                event = {"error": {"name": "AcpBridgeError", "message": message}}
+                local_stream._on_line("fixture", json.dumps(event), terminal)
+                text = run["lines"][-1]["text"]
+                self.assertIn(expected, text)
+                self.assertEqual(terminal["result"], text)
+                self.assertTrue(terminal["isError"])
+                self.assertFalse(terminal.get("overflow"), "a previous tool execution must not be replayed")
+                remote = runner_usage_receipts.public_snapshot({"error": text}, run)
+                if "secret" not in message:
+                    self.assertEqual(remote["error"], text)
+                self.assertNotIn("secret", str(run["lines"]) + str(remote))
 
     def test_missing_delivery_has_a_fixed_public_reason_but_later_errors_are_sanitized(self):
         from app.services.dialogue_delivery import MISSING

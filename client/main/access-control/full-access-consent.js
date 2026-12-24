@@ -11,9 +11,10 @@ const ANSWER = 'soduwork-full-access-consent:answer';
 const SIZE = 'soduwork-full-access-consent:size';
 const THEME = 'soduwork-full-access-consent:theme';
 
-function content(scope) {
+function content(scope, bot) {
   const t = locale.translate;
   const value = {
+    scopeId: scope,
     lang: locale.getLocale(), title: t('允许完全访问？'),
     description: t('仅对此会话生效，可随时调整'),
     category: t('权限调整'), scope: t('访问范围'), scopeValue: t('仅此会话'), full: t('完全访问'),
@@ -26,18 +27,26 @@ function content(scope) {
     acknowledge: t('我已了解这些权限的影响'), allow: t('允许完全访问'),
     cancel: t('取消'), close: t('关闭'),
   };
+  if (scope === 'fork') value.scopeValue = t('新建对话') + ' · ' + t('仅此会话');
   if (scope === 'default') Object.assign(value, {
     title: t('默认使用完全访问？'), description: t('此设备上新建的对话将默认拥有完全访问权限'),
     category: t('默认授权模式'), scopeValue: t('此设备的新建对话'),
     adjustment: t('持续生效，直到在设置中更改；已有会话不受影响。'),
     allow: t('设为默认完全访问'),
   });
+  if (scope === 'requirement-bot') Object.assign(value, {
+    title: bot.mode === 'review' ? t('允许自动验收完全访问？') : t('允许自动处理完全访问？'),
+    description: t('仅限本机当前账号的后续任务'),
+    scope: t('底座和插件'),
+    scopeValue: [bot.adapterId, bot.pluginId].filter(Boolean).join(' · '),
+    adjustment: t('适用于本机此账号的当前及后续任务，重启后仍有效。可在需求池切回标准权限。'),
+  });
   return value;
 }
 
 // The confirmation renderer is a dedicated sandbox, never a workspace preview
 // or a normal chat renderer. There is no renderer-supplied "consent" flag.
-function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, platform = process.platform,
+function create({ app, BrowserWindow, View, WebContentsView, ipcMain, screen, platform = process.platform,
   linuxSession = process.env.XDG_SESSION_TYPE, timeoutMs = 180000, themeSource = require('../native-theme.cjs') }) {
   const ozone = platform === 'linux' && app?.commandLine?.getSwitchValue('ozone-platform');
   const x11 = ozone === 'x11' || ((!ozone || ozone === 'auto') && linuxSession === 'x11');
@@ -57,7 +66,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, platform
     const item = entry(event);
     if (!item || !item.ownerValid()) return null;
     item.presented = true;
-    return { requestId: item.id, ...content(item.scope), appearance: themeSource.snapshot(item.parent),
+    return { requestId: item.id, ...content(item.scope, item.bot), appearance: themeSource.snapshot(item.parent),
       ...(item.overlay ? { bounds: item.position(item.naturalHeight) } : {}) };
   });
   ipcMain.handle(ANSWER, (event, value) => {
@@ -100,8 +109,10 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, platform
       const anchoredView = wayland && !!WebContentsView && Number.isFinite(options.anchor?.left) && Number.isFinite(options.anchor?.top);
       const systemPlacement = !anchoredView && platform === 'linux' && !embedded && !x11;
       const disposers = [];
-      let window, view, timer, done = false;
-      const item = { id: randomUUID(), presented: false, window: null, contents: null, overlay: anchoredView, parent, scope: options.scope === 'default' ? 'default' : 'session',
+      let window, view, backdrop, timer, done = false;
+      const item = { id: randomUUID(), presented: false, window: null, contents: null, overlay: anchoredView, parent,
+        scope: ['default', 'requirement-bot', 'fork'].includes(options.scope) ? options.scope : 'session',
+        bot: options.scope === 'requirement-bot' ? options : null,
         ownerValid: () => validOwner(parent) && parent.webContents === ownerContents && ownerContents.getURL() === ownerURL &&
           (!view || parent.contentView.children.at(-1) === view) &&
           (!source || ((systemPlacement || anchoredView) && source === ownerContents) ||
@@ -114,6 +125,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, platform
           if (item.contentsId != null) pending.delete(item.contentsId);
           for (const dispose of disposers.splice(0)) dispose();
           try {
+            if (backdrop && validOwner(parent) && parent.contentView.children.includes(backdrop)) parent.contentView.removeChildView(backdrop);
             if (window && !window.isDestroyed()) window.destroy();
             if (view) {
               try {
@@ -152,7 +164,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, platform
         } else {
           const [ownerWidth, ownerHeight] = systemPlacement ? parent.getContentSize() : [];
           const bounds = item.position ? item.position(item.naturalHeight)
-            : { width: Math.min(384, ownerWidth), height: Math.min(item.naturalHeight, ownerHeight) };
+            : { width: Math.min(placement.preferredWidth, ownerWidth), height: Math.min(item.naturalHeight, ownerHeight) };
           window = new BrowserWindow({
             parent, modal: true, ...bounds,
             show: false, frame: systemPlacement, useContentSize: systemPlacement,
@@ -163,6 +175,19 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, platform
             webPreferences,
           });
           item.window = window;
+          if (View && parent.contentView) {
+            // This native layer shades embedded WebContentsViews as well as the
+            // owner renderer. The modal window continues to own all input.
+            backdrop = new View();
+            backdrop.setBackgroundColor('rgba(24, 27, 33, 0.25)');
+            const fitBackdrop = () => {
+              const { width, height } = parent.contentView.getBounds();
+              backdrop.setBounds({ x: 0, y: 0, width, height });
+            };
+            fitBackdrop();
+            parent.contentView.addChildView(backdrop);
+            on(parent.contentView, 'bounds-changed', fitBackdrop);
+          }
         }
         const wc = item.contents = (view || window).webContents;
         item.contentsId = wc.id;
@@ -175,8 +200,8 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, platform
         wc.session.setPermissionCheckHandler(() => false);
         wc.session.on('will-download', event => event.preventDefault());
         // Even the isolated page has no network or arbitrary file access.
-        const resources = new Set([PAGE_URL, ...['full-access-consent.css', 'full-access-consent-view.js'].map(file =>
-          pathToFileURL(path.join(__dirname, file)).href), pathToFileURL(path.join(__dirname, '../../theme/variables.css')).href]);
+        const resources = new Set([PAGE_URL, ...['full-access-consent.css', 'full-access-consent-view.js',
+          '../../theme/variables.css', '../../theme/buttons.css'].map(file => pathToFileURL(path.join(__dirname, file)).href)]);
         wc.session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !resources.has(details.url) }));
         wc.setWindowOpenHandler(() => { cancel(); return { action: 'deny' }; });
         on(wc, 'will-navigate', event => { event.preventDefault(); cancel(); });

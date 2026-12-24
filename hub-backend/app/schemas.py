@@ -238,9 +238,13 @@ class BatchUpdate(BaseModel):
     patch: TaskUpdate
 
 
+InventoryKey = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+
+
 class ClientRegister(BaseModel):
     model_config = ConfigDict(extra="ignore")
     device: str
+    inventoryKey: InventoryKey | None = None
     name: Optional[str] = None
     platform: Optional[str] = None
     version: Optional[str] = None
@@ -278,13 +282,10 @@ class DispatchCreate(BaseModel):
 
 
 @with_config(ConfigDict(extra="allow"))
-class TeamTaskCreate(TypedDict, total=False):
-    """Preserve the team's dispatch and inbox options alongside its external requester fields."""
+class AssignedTaskCreate(TypedDict, total=False):
+    """Preserve assignment options alongside the validated requester fields."""
     requesterName: Optional[RequesterName]
     requesterContact: Optional[RequesterContact]
-
-
-class AssignedTaskCreate(TeamTaskCreate, total=False):
     requesterUserId: Optional[RequesterUserId]
 
 
@@ -535,13 +536,7 @@ def attachment_to_api(a) -> dict[str, Any]:
     evidence_meta = getattr(a, "evidence_meta", None) or {}
     if "outputContent" in evidence_meta:
         evidence_meta = {key: value for key, value in evidence_meta.items() if key != "outputContent"}
-    explicit_category = str(evidence_meta.get("category") or "").strip().lower()
-    if delivery_manifest.is_capture_path(a.filename):
-        category = "evidence"
-    elif explicit_category in {"primary", "supporting", "evidence", "internal"}:
-        category = explicit_category
-    else:
-        category = delivery_manifest.classify_name(a.filename, role=role, meta=evidence_meta)
+    category = delivery_manifest.classify_name(a.filename, role=role, meta=evidence_meta)
     return {
         "id": a.id,
         "taskId": a.task_id,
@@ -549,7 +544,7 @@ def attachment_to_api(a) -> dict[str, Any]:
         "contentType": ct,
         "size": a.size,
         "sha256": (getattr(a, "evidence_meta", None) or {}).get("sha256", ""),
-        "isImage": resource_access.is_inline_image(ct),
+        "isImage": resource_access.is_inline_image(ct, a.filename),
         "url": resource_access.attachment_url(a.id),
         "createdAt": _ms(a.created_at),
         # Uploader identity: device ID, agent:SoduWork, or agent:multica.

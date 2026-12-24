@@ -13,6 +13,8 @@ import time
 import uuid
 from types import SimpleNamespace
 
+from ..agent_catalog import LOCAL_DIALOGUE_ONLY
+
 from . import (
     access_policy,
     agent_naming,
@@ -22,6 +24,7 @@ from . import (
     declared_outputs,
     dispatch_identity,
     execution_policy,
+    git_ops,
     local_artifacts,
     runner_usage_receipts,
 )
@@ -229,14 +232,15 @@ _HUB_CLUSTER_MODE = False  # Set only by Hub lifespan, never by standalone Runne
 
 def configured(cfg: dict | None = None) -> bool:
     """A real installed CLI is sufficient for local-provider availability."""
-    if _HUB_CLUSTER_MODE:
+    if _HUB_CLUSTER_MODE or _cfg_profile(cfg or {}) in LOCAL_DIALOGUE_ONLY:
         return False
     prof = _PROFILES.get(_cfg_profile(cfg or {}))
     return bool(prof and prof["bin"]() and not _profile_runtime_issue(prof))
 
 
 def default_assignee(cfg: dict | None = None) -> dict:
-    return {"id": "local:" + _cfg_profile(cfg or {}), "type": "agent"}
+    key = _cfg_profile(cfg or {})
+    return {} if key in LOCAL_DIALOGUE_ONLY else {"id": "local:" + key, "type": "agent"}
 
 
 def assignee_type(cfg: dict | None = None) -> str:
@@ -255,6 +259,8 @@ def list_assignees_sync(cfg: dict) -> dict:
     capability_report = execution_capabilities.runtime_report(_workspace_root(cfg or {}))
     agents = []
     for key, prof in list(_PROFILES.items()):
+        if key in LOCAL_DIALOGUE_ONLY:
+            continue
         exe = prof["bin"]()
         if not exe or _profile_runtime_issue(prof):
             continue
@@ -284,6 +290,8 @@ def _busy(cli: str) -> bool:
 
 def resolve_assignee_sync(cfg: dict, aid: str, atype: str = "") -> dict | None:
     key = (aid or "").split(":", 1)[-1]
+    if key in LOCAL_DIALOGUE_ONLY:
+        return None
     prof = _PROFILES.get(key)
     if not prof or not prof["bin"]() or _profile_runtime_issue(prof):
         return None
@@ -385,6 +393,9 @@ def _compose(t, ctx: dict) -> str:
         if blk:
             parts.append(blk.strip())
     mcp_specs = dict(dict(ctx.get("mcpConfig") or {}).get("servers") or {})
+    if ctx.get("mcpSelectionRequired"):
+        parts.append("本轮未能确定唯一可用的连接。请先让用户确认目标连接的标签或平台，"
+                     "确认前不要执行查询或写入，不要索取凭据或改用默认账号、其他授权或历史配置。")
     if mcp_specs:
         from . import skills as _skills
         bridge = os.path.join(_skills.bundled_root(), "mcp-tools", "scripts", "mcp.mjs")
@@ -392,7 +403,7 @@ def _compose(t, ctx: dict) -> str:
             bridge_arg = json.dumps(bridge, ensure_ascii=False)
             names = "、".join(str(name) for name in mcp_specs)[:500]
             parts.append(
-                "【本节点获准使用的 MCP】\n连接：" + names + "。凭据只在本轮进程内，"
+                "【本节点获准使用的 MCP】\n连接：" + names + "。凭据由执行机保管，"
                 "不得读取、回显或写入成果。只能通过 SoduWork MCP 桥调用；桥会隐藏并拒绝"
                 "绑定未批准的工具，不得改用底座自己的全局 MCP 配置绕过。\n"
                 "先查看允许的工具：`node " + bridge_arg + " list <连接名>`\n"
@@ -560,7 +571,7 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
                         assignee: dict | None = None, ctx: dict | None = None, *,
                         capability_grants: list[str] | None = None) -> dict:
     ctx = dict(ctx or {})
-    key = ((assignee or {}).get("id") or default_assignee(cfg)["id"]).split(":", 1)[-1]
+    key = ((assignee or {}).get("id") or default_assignee(cfg).get("id", "")).split(":", 1)[-1]
     prof = _PROFILES.get(key)
     if not prof:
         return {"ok": False, "code": "AGENT_UNAVAILABLE",
@@ -580,12 +591,10 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     scope_skills = skill_read_scope.localize(_sk)
     _native = bool(_sk) and key == "pi"
     ctx["skillsNative"] = _native
-    if (_sk or ctx.get("mcpServers") or ctx.get("mcpConfig")
+    if (_sk or ctx.get("mcpConfig")
             or ctx.get("runtimeSecrets") or "networkAllowed" in ctx):
         cfg = dict(cfg or {})
-        # Keep MCP configuration outside the repository; the bridge reads its path from SODUWORK_MCP_SERVERS.
-        if ctx.get("mcpServers"):
-            cfg["mcpServers"] = ctx["mcpServers"]
+        # The launch worker owns the private plan and grants an ephemeral capability.
         if isinstance(ctx.get("mcpConfig"), dict):
             cfg["mcpConfig"] = ctx["mcpConfig"]
         if "networkAllowed" in ctx:
@@ -639,7 +648,8 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
             root, repo_wire, getattr(t, "id", "") or "task", primary,
             dict((cfg or {}).get("git") or {}),
             execution_key=str(workspace_policy.get("isolationKey") or ""),
-            base_ref=str(workspace_policy.get("baseRef") or ""),
+            base_ref=str(workspace_policy.get("baseRef") or repo_ctx.get("branch") or ""),
+            require_fresh=bool(workspace_policy.get("requireFresh")),
         )
         if not prepared.get("ok"):
             return {"ok": False, "error": prepared.get("detail") or "隔离工作目录没准备好"}
@@ -651,6 +661,9 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     # Prefer the dispatched repository directory, then the resolved workDir for temporary work.
     # Use the legacy default workspace only when neither explicit location is available.
     ws = (ctx.get("repo") or {}).get("path") or ctx.get("workDir") or ""
+    if workspace_policy.get("requireFresh") and not (ctx.get("workspacePrepared") and
+            ws and os.path.exists(os.path.join(ws, ".git"))):
+        return {"ok": False, "error": "工程工作区尚未检出，无法启动 Agent"}
     if not ws or not os.path.isdir(ws):
         ws = os.path.join(_workspace_root(cfg), f"{getattr(t,'id','task')}_{int(time.time())}")
         os.makedirs(ws, exist_ok=True)
@@ -685,7 +698,9 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
         return {"ok": False, "error": str(exc)}
     cfg.pop("accessPolicy", None)  # dispatch policy comes from the validated context
     try:
-        policy = access_policy.prepare(key, ctx.get("accessPolicy"), ws)
+        policy = access_policy.prepare_turn(
+            key, ctx.get("accessPolicy"), ws, mode=ctx.get("mode"),
+            local_dialogue=cfg.get("_eventDestination") == "local" and ctx.get("conversationMode") == "adaptive")
     except access_policy.PolicyError as exc:
         return {"ok": False, "code": exc.code, "error": str(exc)}
     if policy:
@@ -699,7 +714,15 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     native = dict(ctx.get("agentExecution") or {})
     native_model = ""
     reasoning_effort = ""
-    if key == "codex" and native:
+    if cfg.get("agentModelSource") == "vendor":
+        from . import agent_execution_options
+        try:
+            native = agent_execution_options.vendor_options(key, cfg)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        native_model = native["model"]
+        reasoning_effort = native["reasoningEffort"]
+    elif key == "codex" and native:
         from . import agent_execution_options
         try:
             native = agent_execution_options.runtime_options(
@@ -741,11 +764,6 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
                 "error": "项目上下文准备失败：" + type(exc).__name__,
             }
     staged = _stage_inputs(sid, files)
-    from . import runtime_images
-    try:
-        cfg = runtime_images.prepare(cfg, staged, os.path.join(_store_dir(sid), "inputs"))
-    except (runtime_images.ImageInputError, OSError) as exc:
-        return {"ok": False, "error": str(exc)}
     if staged:
         ctx["inputFiles"] = staged
     from . import local_task_goal
@@ -757,6 +775,11 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
         return {"ok": False, "error": "当前底座尚未验证任务级自动续跑，请使用受支持的底座"}
     # Runner attaches its current, bounded skill catalog at each process launch.
     prompt = _compose(t, {**ctx, "skills": []})
+    from . import runtime_images
+    try:
+        cfg, prompt = runtime_images.prepare_turn(cfg, staged, os.path.join(_store_dir(sid), "inputs"), prompt)
+    except (runtime_images.ImageInputError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
     mode = "plan" if ctx.get("mode") == "plan" or (policy or {}).get("mode") == "readonly" else "work"
     artifact_mode = str(ctx.get("deliveryMode") or "").strip().lower()
     if artifact_mode not in ("files", "git", "mixed"):
@@ -769,10 +792,23 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
     guard = workspace_guard.capture(ws, workspace_policy, ctx.get("expectedOutputs") or [])
     if guard.get("enabled") and not guard.get("ok"):
         return {"ok": False, "error": guard.get("reason") or "仓库只读门禁初始化失败"}
+    base_head = ""
+    if ctx.get("workspaceManaged") and ctx.get("repo"):
+        base_head = guard.get("baselineHead") or git_ops.checked_out_commit(ws)
     win, win_known = _window_for(cfg)     # Use observed context limits when known, otherwise use estimates.
     if key == "codex":
         model = native_model or str(cfg.get("codex_model") or "")
+    elif cfg.get("agentModelSource") == "vendor":
+        model = native_model
     else:
+        if acp_key := prof.get("acp_key"):
+            from .agent_execution_options import managed_effort
+            llm = cfg.get("llm") or {}
+            try:
+                if managed_effort(acp_key, llm):
+                    reasoning_effort = llm["thinkingLevel"]
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
         model = str(dict(cfg.get("llm") or {}).get("model") or "") if prof.get("needs_llm") else ""
     with _LOCK:
         _RUNS[sid] = {
@@ -781,6 +817,7 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
             "eventDestination": cfg.get("_eventDestination") or "hub",
             "desktopDeliveryKey": ctx.get("_desktopDeliveryKey") if cfg.get("_eventDestination") == "local" else "",
             "model": model,
+            "agentModelSource": cfg.get("agentModelSource", ""),
             "modelLocalOnly": dict(cfg.get("llm") or {}).get("localOnly") is True,
             "modelSelectionName": (cfg.get("llm") or {}).get("selectionName", model) if prof.get("needs_llm") else model,
             "providerId": (cfg.get("llm") or {}).get("quotaProvider", "") if prof.get("needs_llm") else "",
@@ -797,6 +834,7 @@ def _dispatch_sync_once(cfg: dict, t, files: list | None = None,
             "expectedOutputPaths": expected_output_paths,
             "expectedOutputBaseline": expected_output_baseline,
             "workspaceManaged": bool(ctx.get("workspaceManaged")),
+            "baseHead": base_head,
             "executionPolicy": execution_policy.normalize(ctx.get("executionPolicy")),
             "executionPolicyState": {},
             "skillSelection": scope_skills,
@@ -928,6 +966,7 @@ def status_sync(cfg: dict, ref: str, *, read_only: bool = False) -> dict:
         for rel, mtime in declared:
             by_path[str(rel).replace("\\", "/")] = (rel, mtime)
         entries = sorted(by_path.values(), key=lambda item: (-(item[1] or 0), item[0]))
+        entries = local_artifacts.report_entries(run, entries, declared)
     files = [rel for rel, _m in entries]
     bundle = _bundle_artifact(run, entries) if entries and not read_only else None
     room = _ART_CAP - (1 if bundle else 0)
@@ -986,6 +1025,7 @@ def status_sync(cfg: dict, ref: str, *, read_only: bool = False) -> dict:
         "artifactUrl": "",
         "deliveryKind": "code" if artifact_mode == "git" else artifact_mode,
         "workDirAbs": run["ws"],     # Local outputs are read directly from this location.
+        "baseHead": run.get("baseHead") or "",
         "gitBranch": git_delivery.get("branch") or "",
         "gitRemoteBranch": git_delivery.get("remoteBranch") or "",
         "gitHead": git_delivery.get("head") or "",
@@ -1002,7 +1042,7 @@ def runner_info_sync(cfg: dict, ref: str) -> dict:
         if not run:
             return {}
         prof = _PROFILES.get(run["cli"]) or {}
-        return {"workDir": run["ws"], "workDirAbs": run["ws"],
+        return {"workDir": run["ws"], "workDirAbs": run["ws"], "baseHead": run.get("baseHead") or "",
                 "taskStatus": run["state"],
                 "done": run["state"] not in ("running",),
                 "failed": run["state"] in ("failed", "interrupted"),
@@ -1076,6 +1116,7 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
             win, detached = run.get("ctxWindow"), bool(run.get("detached"))
             known = bool(run.get("ctxWindowKnown"))
             err, ws = run.get("error") or "", run.get("ws") or ""
+            base_head = run.get("baseHead") or ""
             failure_kind = run.get("failureKind") or ""
             failure_path = run.get("failurePath") or ""
             cli = run.get("cli") or ""
@@ -1145,7 +1186,7 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
             "seq": seq, "segment": seg, "round": round_no, "detached": detached,
             "admissionKey": admission_key, "admissionStartSeq": admission_start, "turnCorrelationVersion": 1,
             "tokens": tokens, "ctxPct": round(pct, 1), "ctxWindow": win,
-            "ctxWindowKnown": known, "error": err, "workDir": ws,
+            "ctxWindowKnown": known, "error": err, "workDir": ws, "baseHead": base_head,
             "failureKind": failure_kind, "failurePath": failure_path,
             "deviceTransfer": device_transfer,
             **goal,
@@ -1193,7 +1234,7 @@ def console_list_sync(cfg: dict, task_ids: list[str] | None = None) -> dict:
                 "queued": len(run.get("queue") or []), "error": run.get("error") or "",
                 "failureKind": run.get("failureKind") or "",
                 "failurePath": run.get("failurePath") or "",
-                "workDir": run.get("ws") or "", "local": True,
+                "workDir": run.get("ws") or "", "baseHead": run.get("baseHead") or "", "local": True,
             }
             out.append(item)
     out.sort(key=lambda x: (x["state"] != "running", -(x["started"] or 0)))

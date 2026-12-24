@@ -179,9 +179,9 @@
       ]
     },
     {
-      "id": "dompurify-3.4.13",
+      "id": "dompurify-3.5.1",
       "license": "Apache-2.0",
-      "source": "https://github.com/cure53/DOMPurify/tree/3.4.13",
+      "source": "https://github.com/cure53/DOMPurify/tree/3.5.1",
       "reviewBasis": "Version and transformation recorded in client/vendor/markdown/README.md; original notice and license headers preserved. DOMPurify uses its Apache-2.0 licensing option where applicable.",
       "notices": [
         {
@@ -196,25 +196,25 @@
         },
         {
           "path": "client/vendor/markdown/purify.min.js",
-          "sha256": "9ab3d44d73c3e3947f9ab72e0f0bc15c7f1931d60b365ba261fc85fe59013c56"
+          "sha256": "a13be6d8a4a810f42894a3112b219d642e403146100afee22d923a0ae9476d64"
         }
       ]
     },
     {
       "id": "markdown-resource-documentation",
-      "license": "MIT",
+      "license": "LicenseRef-MITNC-1.0",
       "source": "project:LICENSE",
-      "reviewBasis": "Project-maintained technical documentation; root MIT declaration supplied by the project, not third-party re-licensing.",
+      "reviewBasis": "Project-maintained documentation covered by the root license. Vendored libraries retain their own licenses.",
       "notices": [
         {
           "path": "LICENSE",
-          "sha256": "7641cd9112d103778b5232bb049cd2cec4285b9c8ba0b1b220cf40b579b6ce8d"
+          "sha256": "b4cf176671825e8f2b98086f07b982d844d83337a996b55aadf5761719a1c207"
         }
       ],
       "files": [
         {
           "path": "client/vendor/markdown/README.md",
-          "sha256": "d2bd78d89ba4d5749d880bb74d6385202b5c05a714946e1c462056c0a8f74f5f"
+          "sha256": "2192f1cca9ec9f4286ac65ecf6b2fd7f405f729a9f6f1a1dc01d0a13d741fc9f"
         }
       ]
     },
@@ -510,13 +510,13 @@
     },
     {
       "id": "connector-record-README",
-      "license": "MIT",
+      "license": "LicenseRef-MITNC-1.0",
       "source": "project:client/assets/connector-brands/sources.json",
-      "reviewBasis": "Existing original license text or project-maintained source metadata; retain per-artwork license and trademark limitations.",
+      "reviewBasis": "Project-maintained connector documentation and source metadata. Each icon retains its separate license and trademark restrictions.",
       "notices": [
         {
           "path": "LICENSE",
-          "sha256": "7641cd9112d103778b5232bb049cd2cec4285b9c8ba0b1b220cf40b579b6ce8d"
+          "sha256": "b4cf176671825e8f2b98086f07b982d844d83337a996b55aadf5761719a1c207"
         }
       ],
       "files": [
@@ -528,13 +528,13 @@
     },
     {
       "id": "connector-record-sources",
-      "license": "MIT",
+      "license": "LicenseRef-MITNC-1.0",
       "source": "project:client/assets/connector-brands/sources.json",
-      "reviewBasis": "Existing original license text or project-maintained source metadata; retain per-artwork license and trademark limitations.",
+      "reviewBasis": "Project-maintained connector documentation and source metadata. Each icon retains its separate license and trademark restrictions.",
       "notices": [
         {
           "path": "LICENSE",
-          "sha256": "7641cd9112d103778b5232bb049cd2cec4285b9c8ba0b1b220cf40b579b6ce8d"
+          "sha256": "b4cf176671825e8f2b98086f07b982d844d83337a996b55aadf5761719a1c207"
         }
       ],
       "files": [

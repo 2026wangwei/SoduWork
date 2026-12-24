@@ -73,14 +73,22 @@ async function annotateFrozen(items, reader) {
         }
         if (read !== bytes.length || !reader.verify(item.path, await fd.stat({ bigint: true })) ||
             candidates.hash(bytes) !== digest) continue;
-        let members = [];
-        try { members = declarations(candidates.parseJson(bytes)); } catch (_) { /* No loose references. */ }
+        let manifest;
+        try { manifest = candidates.parseJson(bytes); } catch (_) { /* Invalid draft. */ }
+        const plugin = manifest && ['app', 'workflow', 'method', 'connector'].includes(manifest.template);
+        const members = declarations(manifest || {});
+        const info = { plugin, members, name: plugin && typeof manifest.name === 'string' ? manifest.name.slice(0, 240) : '' };
         if (manifests.size >= 64) manifests.delete(manifests.keys().next().value);
-        manifests.set(digest, members);
+        manifests.set(digest, info);
       } catch (_) { continue; }
       finally { await fd?.close(); }
     }
-    const members = manifests.get(digest);
+    const { members, plugin, name } = manifests.get(digest);
+    if (plugin || path.posix.basename(item.relative) === 'soduwork-plugin-draft.json') {
+      item.matePlugin = true;
+      item.pluginName ||= name;
+      item.pluginDeliveryPaths = members.map(row => path.posix.join(path.posix.dirname(item.relative), row.name));
+    }
     if (members?.length) {
       item.pluginRelativePath = path.posix.basename(item.relative);
       drafts.push({ relative: item.relative, pluginDraft: true, looseResources: members });

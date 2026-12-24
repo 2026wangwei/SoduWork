@@ -10,4 +10,12 @@ function statIdentity(stat) {
 function directoryIdentity(directory) {
   return statIdentity(fs.statSync(directory, { bigint: true }));
 }
-module.exports = { directoryIdentity, statIdentity };
+// macOS supplies temporary directories under /var and /tmp even when the
+// saved directory identity uses /private. Resolve only the system-owned prefix.
+function expandMacSystemAlias(absolute) {
+  if (process.platform !== 'darwin') return absolute;
+  const prefix = /^\/(?:tmp|var)(?=\/|$)/.exec(absolute)?.[0];
+  if (prefix && fs.realpathSync.native(prefix) === '/private' + prefix) return '/private' + absolute;
+  return absolute;
+}
+module.exports = { directoryIdentity, statIdentity, expandMacSystemAlias };

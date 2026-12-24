@@ -54,7 +54,8 @@ function fixture(first, options = {}) {
   if (options.clock) Object.assign(ctx, { setTimeout: options.clock.setTimeout, clearTimeout: options.clock.clearTimeout });
   ctx.window = ctx;
   vm.runInNewContext(source, ctx);
-  const bind = () => ctx.ComposeRuntime.bind(root, { api: () => api, refresh: () => { refreshes++; } }); bind();
+  const bind = () => ctx.ComposeRuntime.bind(root, { api: () => api, refresh: () => { refreshes++; },
+    allowAccess: options.allowAccess }); bind();
   return { api, context: ctx, runtime: ctx.ComposeRuntime, calls: () => calls, refreshes: () => refreshes,
     bind, click: () => handlers.get('#cpRuntime:click')(),
     more: () => handlers.get('#cpRuntimeMore:click')({stopPropagation() {}}),
@@ -64,6 +65,36 @@ function fixture(first, options = {}) {
       return handlers.get('#cpRuntimePop:click')({ target: { closest: () => row } }); },
     expire: () => { for (const fn of [...timers.values()]) fn(); } };
 }
+
+test('the health-checked catalog keeps provider restrictions through the new-chat model picker', async () => {
+  const catalog = require('../main/agent-runtime/runtime-catalog');
+  const runtimes = catalog.runtimes().map(row => catalog.publicRuntime(row));
+  const f = fixture(() => ({ ok: true, runtimes,
+    availableRuntimes: runtimes.map(row => ({ ...row, availability: { ok: true } })) }));
+  const ctx = f.context;
+  ctx.document.getElementById = id => ctx.document.querySelector('#' + id);
+  ctx.document.querySelector('.cp-modelwrap').style = {};
+  ctx.SoduWorkModelChoice = require('../core/model-choice');
+  ctx.SoduWorkAPI.myModels = async () => ({ usable: [
+    { name: 'local:anthropic', providerId: 'device:first', providerKind: 'anthropic', localOnly: true },
+    { name: 'gpt-5.4', providerId: 'org', providerKind: 'openai-compat', reasoning: true, thinkingMode: 'controllable' },
+  ] });
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-compose-model-picker.js'), 'utf8'), ctx);
+  const picker = ctx.ComposeModelPicker;
+  for (const id of ['hermes', 'zeroclaw', 'omp', 'codebuddy', 'copilot', 'mcode']) {
+    assert.equal(await f.runtime.restoreSelection(id), true, id);
+    assert.equal(await picker.ready(), true, id);
+    const choice = picker.value(), spec = catalog.runtime(id);
+    assert.equal(choice.modelName, 'gpt-5.4', id + ' must skip the incompatible local provider');
+    assert.equal(choice.providerId, 'org', id);
+    assert.equal(f.runtime.catalog().find(row => row.id === id).managedProvider, spec.managedProvider, id);
+    assert.equal(choice.thinkingLevel, spec.managedReasoning ? 'medium' : '', id);
+    if (!spec.managedReasoning) assert.doesNotMatch(ctx.document.getElementById('cpModelPop').innerHTML, /data-thinking-toggle/, id);
+  }
+  ctx.SoduWorkAPI.myModels = async () => ({ usable: [{ name: 'only', providerKind: 'anthropic' }] });
+  assert.equal(await f.runtime.restoreSelection('hermes'), true);
+  assert.equal(await picker.ready(), false, 'an incompatible-only catalog cannot admit a first send');
+});
 
 function directoryPicker(f, saved, modelReady = async () => true) {
   f.context.ComposeModelPicker = { resetNewDraft() {}, ready: modelReady,
@@ -101,12 +132,29 @@ for (const saved of [null, 'pi', 'qwen']) {
       await send; assert.equal(admitted, false, 'never replace a saved unavailable selection with Pi');
     } else {
       assert.equal(admitted, true, 'unrelated adapter inventory must not delay the selected local Pi');
+      assert.deepEqual(probes, ['pi'], 'a remembered Pi must not start a second probe after loading the model');
       assert.equal(f.runtime.accessSupported(), true);
       inventory.resolve({ ok: true, runtimes: fullCatalog }); await send;
     }
     await flush(); assert.ok(f.runtime.catalog().some(row => row.id === 'opencode'));
   });
 }
+
+test('restoring the resident Pi still checks permission and probes again for a new draft', async () => {
+  let allowed = false, checks = 0, probes = 0;
+  const f = fixture(() => ({ ok: true, runtimes: fullCatalog }), {
+    allowAccess(id) { assert.equal(id, 'pi'); checks++; return allowed; },
+  });
+  f.api.probe = async () => { probes++; return { ok: true }; };
+  const prefs = directoryPicker(f, 'pi');
+  assert.equal(await prefs.begin({ newSession: true }), false);
+  assert.equal(await prefs.ready(), false);
+  allowed = true;
+  assert.equal(await prefs.begin({ newSession: true }), true);
+  assert.equal(await prefs.ready(), true);
+  assert.equal(probes, 2);
+  assert.equal(checks, 2);
+});
 
 test('a resident Pi probe failure blocks admission while the inventory is still pending', async () => {
   const inventory = deferred(), pi = deferred(), f = fixture(() => inventory.promise);
@@ -161,7 +209,7 @@ test('a pending manual switch fences submissions and a superseded selection cann
 
 test('runtime maintenance follows the selected location and never falls back from cloud to local', () => {
   const f = fixture(() => ({ok:true,runtimes:fullCatalog})), calls = [];
-  f.context.openAgentsEntry = () => calls.push('agents');
+  f.context.openAgentsEntry = options => calls.push(options.tab);
   f.context.WorkspaceHost = {open: page => calls.push(page)};
   f.more();
   f.runtime.setLocation('cloud'); f.more();
@@ -187,6 +235,37 @@ test('an incomplete health projection cannot remove the resident Pi entry', asyn
     missing: [] }));
   await f.runtime.ready();
   assert.equal(Array.from(f.runtime.catalog(), row => row.id).join(','), 'pi,opencode');
+});
+
+test('a fresh local catalog reopens without full discovery and never grants permission to a selected runtime', async () => {
+  const accessControl = { schema: 'soduwork.access-policy/v1', supported: true, modes: ['full'] };
+  const rows = fullCatalog.map(row => ({ ...row, availability: { ok: true, accessControl } }));
+  const f = fixture(() => ({ ok: true, checkedAt: Date.now(), runtimes: rows, availableRuntimes: rows }));
+  await f.runtime.ready(); await flush();
+  assert.equal(f.runtime.accessSupported('full', 'opencode'), false, 'the display projection cannot grant access');
+  const probes = [];
+  f.api.probe = async id => { probes.push(id); return { ok: false, reason: 'authorization changed' }; };
+  f.click(); await flush();
+  assert.equal(f.calls(), 1);
+  assert.deepEqual(probes, ['pi']);
+  assert.equal(await f.runtime.ready(), false);
+  await f.select('opencode');
+  assert.equal(probes.at(-1), 'opencode');
+  assert.equal(f.runtime.value(), 'pi');
+});
+
+test('an expired host projection is refreshed and account changes remove old choices synchronously', async () => {
+  const f = fixture(() => ({ ok: true, runtimes: fullCatalog, checkedAt: Date.now() - 31000 }));
+  await f.runtime.ready(); await flush();
+  f.click(); await flush();
+  assert.equal(f.calls(), 2);
+  assert.equal(f.runtime.catalog().length, fullCatalog.length);
+  const next = deferred();
+  f.api.runtimes = () => next.promise;
+  f.owner('other-account');
+  assert.deepEqual(Array.from(f.runtime.catalog(), row => row.id), ['pi']);
+  assert.doesNotMatch(f.runtime.controls(''), /data-runtime='opencode'/);
+  next.resolve({ ok: true, runtimes: [fullCatalog[0]] }); await flush();
 });
 
 for (const failed of ['rejection', 'invalid', 'empty']) {
@@ -357,7 +436,7 @@ test('a slow last ACP runtime cannot discard the ready OpenCode projection after
   const { createPiSessionBridge } = require('../main/agent-runtime/pi-session-bridge');
   const document = require('../../hub-backend/app/agent_catalog.json');
   const extension = { ...structuredClone(document.agents.find(row => row.id === 'dsh')),
-    id: 'atelier', displayName: 'Atelier', order: 95,
+    id: 'atelier', displayName: 'Atelier', order: Math.max(...document.agents.map(row => row.order)) + 1,
     runner: { adapter: 'acp', bins: ['atelier'], args: ['acp'] },
     install: { installer: 'manual', pkg: 'atelier', source: 'local build' } };
   const catalog = createRuntimeCatalog({ ...document, agents: [...document.agents, extension] });
@@ -384,6 +463,9 @@ test('a slow last ACP runtime cannot discard the ready OpenCode projection after
     }, { clock: time });
     f.api.probe = id => bridge.probe(null, id);
     await flush(); await time.advance(1);
+    // Let the bounded workers drain all immediately ready rows before advancing
+    // the fake clock. The number of Promise continuations grows with the catalog.
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(calls.at(-1), 'atelier');
     assert.ok(calls.indexOf('opencode') < calls.indexOf('atelier'));
     let ready;
@@ -515,6 +597,38 @@ for (const [label, latest, ready, state] of [
     if (latest.reason) assert.equal(f.runtime.availability().reason, latest.reason);
   });
 }
+
+test('permission labels follow the execution receipt, including missing replies and remote execution', async () => {
+  const request = { schema: 'soduwork.access-policy/v1', supported: false, modes: [], approval: 'acp-request' };
+  const f = fixture(() => ({ ok: true, runtimes: [{ id: 'pi', accessControl: request }] }));
+  const ctx = f.context;
+  ctx.document.getElementById = id => ctx.document.querySelector('#' + id);
+  ctx.document.addEventListener = () => {};
+  ctx.ComposeCapabilities = { summary: () => '' };
+  for (const file of ['work-composer', 'compose-surface']) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/' + file + '.js'), 'utf8'), ctx);
+  }
+  const panel = ctx.ComposeSurface.create({ _workspace: {}, _mode: 'full' });
+  await f.runtime.ready();
+  for (const [reply, label] of [
+    [{ ok: false }, '检查失败'],
+    [{ ok: true }, '权限未确认'],
+    [{ ok: true, accessControl: { ...request, schema: 'future' } }, '权限未确认'],
+    [{ ok: true, accessControl: { ...request, approval: 'unsupported' } }, '底座管理'],
+    [{ ok: true, accessControl: request }, '按次确认'],
+  ]) {
+    f.api.probe = async () => reply;
+    await f.runtime.refreshAccess();
+    panel._paintSetup();
+    assert.equal(ctx.document.getElementById('cpPermissionName').textContent, label);
+    assert.equal(f.runtime.accessSupported(), false);
+  }
+  assert.match(ctx.document.getElementById('cpPermissionStatus').textContent, /SoduWork.*只读/);
+  f.api.cloud = { targets: async () => ({ ok: true, targets: [{ runnerId: 'fixture' }] }) };
+  f.runtime.setLocation('cloud'); await f.runtime.ready(); panel._paintSetup();
+  assert.equal(ctx.document.getElementById('cpPermissionName').textContent, '云端权限');
+  assert.equal(ctx.document.getElementById('cpPermissionRetry').hidden, true);
+});
 
 test('directory runtime restoration requires an installed available Agent and never substitutes Pi', async () => {
   const f = fixture(() => ({ ok: true, runtimes: fullCatalog })); await f.runtime.ready();

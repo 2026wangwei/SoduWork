@@ -105,28 +105,44 @@ if (typeof electron === 'string') {
       controls.render();void 0;
     `);
     await open();
-    assert.equal(await js('document.querySelector(".nmodel-heading>span").textContent'), '用于本次会话');
-    assert.equal(await js('document.querySelector(".nmodel-heading>b").textContent'), '选择模型');
-    assert.equal(await js('document.querySelector("[data-model-name=qwen-max] .nmodel-row-subtitle").textContent'), '阿里云百炼（通义） · 自己的额度');
+    assert.equal(await js('document.querySelector(".nmodel-pop").getAttribute("aria-label")'), '切换模型');
+    assert.equal(await js('document.querySelector(".nmodel-search input").getAttribute("aria-label")'), '搜索模型');
+    assert.equal(await js('document.querySelector(".nmodel-header .model-count").innerText'), '12 个模型');
+    assert.equal(await js('document.querySelector("[data-model-name=qwen-max] .nmodel-row-subtitle").innerText'), '阿里云百炼（通义）');
+    assert.match(await js('document.querySelector("[data-model-name=qwen-max]").title'), /阿里云百炼（通义） · 自己的额度/);
     assert.equal(await js('document.querySelector("[data-model-name=qwen-plus] .nmodel-row-subtitle").textContent'), '阿里云百炼（通义）');
-    assert.equal(await js('document.querySelectorAll(".nmodel-symbol").length'), 12);
+    assert.equal(await js('document.querySelectorAll(".nmodel-symbol .model-mark").length'), 12);
     assert.equal(await js('document.querySelector(".nmodel-pop>footer")'), null);
     await geometry('managed-1160');
-    report.checks.push('Chat picker matches homepage header, icon rows, public provider/quota metadata, selected check and one thinking footer');
+    report.checks.push('Chat picker uses a searchable header, result count, provider labels, model icons and quota details on hover');
     for (const [width, height] of [[600, 700], [390, 600], [320, 480], [900, 400]]) {
       win.setContentSize(width, height); await delay(180);
       await geometry('managed-' + width + 'x' + height);
     }
     report.checks.push('Only model list scrolls; search, close and thinking switch stay reachable at narrow and short viewports');
     win.setContentSize(1160, 820); await delay(100);
+    await search('无匹配的模型');
+    assert.equal(await js('document.querySelector(".nmodel-header .model-count").innerText'), '0 个模型');
+    assert.equal(await js('document.querySelector(".nmodel-options .nmodel-message").innerText'), '没有匹配的可用模型');
     await search('自己的额度');
     assert.equal(await js('document.querySelectorAll("[data-model-name]").length'), 1);
+    assert.equal(await js('document.querySelector(".nmodel-header .model-count").innerText'), '1 个模型');
+    assert.equal(await js('document.querySelector("[data-model-name]").dataset.modelName'), 'qwen-max');
     await search('qwen-plus');
-    await click('[data-model-name=qwen-plus]');
+    await js(`const searchInput=document.querySelector('.nmodel-search input');searchInput.focus();
+      searchInput.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true}))`);
+    assert.deepEqual(await js('selected'), [], 'IME confirmation must not activate the first model');
+    await key('Enter');
     assert.deepEqual(await js('selected'), [{ ref: 'isolated-chat', name: 'qwen-plus' }]);
     assert.deepEqual(await js('sent'), []);
     assert.ok(await js('document.activeElement===document.querySelector(".nmodel-button")'));
     await open();
+    await key('Up');
+    assert.equal(await js('document.activeElement.dataset.modelName'), 'other-9');
+    await key('Home');
+    assert.equal(await js('document.activeElement.dataset.modelName'), 'qwen-max');
+    await key('End');
+    assert.equal(await js('document.activeElement.dataset.modelName'), 'other-9');
     await key('Down');
     assert.equal(await js('document.activeElement.dataset.modelName'), 'qwen-max');
     await key('Down');
@@ -146,6 +162,37 @@ if (typeof electron === 'string') {
     await until('document.querySelector(".nmodel-pop").hidden');
     assert.ok(await js('document.querySelector(".nmodel-pop").hidden'));
     report.checks.push('Provider search, selection, focus restoration and thinking switch preserve existing next-message semantics; fixed/unsupported thinking cannot be toggled');
+    await js(`state.adapterId='fixture-agent'; state.thinking={}; state.model=null;
+      state.selection={name:'same-id',providerId:'org',model:{id:'same-id',label:'SoduWork model'}};
+      fixtureRuntimes.push({id:state.adapterId,displayName:'Fixture',modelMode:'managed',vendorModels:true,
+        managedReasoning:['low','medium','high']});
+      const oldModels=SoduWorkAPI.myModels;
+      window.restoreModels=()=>{SoduWorkAPI.myModels=oldModels;};
+      SoduWorkAPI.myModels=async()=>({usable:[{name:'same-id',providerId:'org',label:'SoduWork model',
+        thinkingLevels:['low','high'],reasoning:true}]});
+      soduWorkAPI.conversationSession.runtimeModels=async(id,ref,compatible,model)=>({ok:true,catalogAvailable:true,
+        nativeDefaultAvailable:true,models:[{id:'same-id',label:'Account model',reasoningLevels:model?['minimumcomputationbudget','auto','deep','maximumcomputationbudget']:[],
+          defaultReasoning:'auto'}]});
+      controls.render()`);
+    await open();
+    await until('document.querySelector("[data-native-list]")');
+    await click('[data-native-list]');
+    const account = '[data-model-name="vendor::fixture-agent::same-id"]';
+    assert.ok(await js(`Boolean(document.querySelector('[data-model-name="same-id"][data-model-provider="org"]'))`));
+    await click(account);
+    await until('document.querySelector("[data-effort-slider]")?.max === "3" && document.querySelector("[data-effort-label]")?.textContent === "auto"');
+    win.setContentSize(320, 480); await delay(150);
+    await js('document.querySelector("[data-effort-slider]").focus()');
+    await key('End');
+    await until('thinkingCalls.at(-1)?.enabled === "maximumcomputationbudget"');
+    assert.ok(await js(`(()=>{const [first,last]=document.querySelectorAll('.cp-effort-endpoints span');
+      return first.scrollWidth<=first.clientWidth && last.scrollWidth<=last.clientWidth &&
+        first.getBoundingClientRect().right+3<=last.getBoundingClientRect().left})()`),
+      'Custom vendor effort labels fit on both ends of a narrow slider');
+    win.setContentSize(1160, 820); await delay(150);
+    assert.equal(await js('state.selection.name'), 'vendor::fixture-agent::same-id');
+    await key('Escape'); await js('restoreModels()');
+    report.checks.push('Identically named vendor and enterprise models retain separate identities; the active account model exposes its own custom effort levels.');
     await js(`state.adapterId='codex';state.model=null;state.selection={name:'',model:{id:''}};window.nativeCalls=0;
       soduWorkAPI.conversationSession.runtimeModels=async()=>++nativeCalls===1 ? new Promise(resolve=>window.finishCold=resolve)
         : nativeCalls===2 ? {ok:false,catalogAvailable:false,models:[]}
@@ -236,6 +283,9 @@ if (typeof electron === 'string') {
     assert.deepEqual(await js('sent'), []);
     report.checks.push('A restored device preview keeps its Codex model through cold discovery and honors an explicit runtime change');
     assert.deepEqual(await js('errors'), []); assert.deepEqual(await js('notices'), []);
+    await win.loadFile(path.join(__dirname, 'fixtures/compact-chat-model.html'));
+    await until('window.fixtureReady');
+    report.runtimeMatrix = await require('./fixtures/active-model-matrix.cjs').verify({ js, click, until, key, search });
     if (process.argv.includes('--benchmark')) await benchmarkCachedMenu();
     report.ok = true;
   }).catch(async error => { report.error = error.stack; if (win) fs.writeFileSync(path.join(out, 'failure.png'), (await win.webContents.capturePage()).toPNG()); })

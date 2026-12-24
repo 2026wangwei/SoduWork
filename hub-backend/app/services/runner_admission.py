@@ -602,7 +602,8 @@ def with_native_history(queued: dict, native: dict) -> dict:
 def status_data(item: AdmissionItem, position: int = 0) -> dict:
     state = standard_state(item.state)
     return {
-        "ok": state != "failed", "status": state, "state": state,
+        # The journal answered the query even when the admitted job failed to launch.
+        "ok": True, "status": state, "state": state,
         "admissionKey": item.key, "turnCorrelationVersion": 1,
         "running": state == "running", "done": state in TERMINAL_STATES,
         "queued": state == "queued", "queuePosition": position if state == "queued" else 0,

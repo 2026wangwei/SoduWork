@@ -63,7 +63,7 @@
   function stage(task) {
     if (task.archivedAt || task.status === 'cancel') return 'closed';
     // Marking work complete submits it for review; only an accepted review transitions it to completed.
-    if (task.status === 'done') return task.reviewedAt ? 'delivered' : 'reviewing';
+    if (task.status === 'done') return task.reviewedAt || task.issueDeliveryCompleted ? 'delivered' : 'reviewing';
     if (task.requirementStage === 'reviewing') return 'reviewing';
     if (task.status === 'doing' || task.status === 'paused') return 'delivering';
     if (lanes.some(row => row[0] === task.requirementStage)) return task.requirementStage;
@@ -76,9 +76,29 @@
     capture_failed:'成果整理失败，请查看执行记录，修正文件后重试交付。',
     review_unassigned:'请恢复需求创建人账号后重试验收；创建人归属缺失时，请联系管理员核实。',
   };
+  // The implementation session may have finished before a workflow gate failed.
+  // Use only Hub's current-run diagnosis, never the text of an old AI reply.
+  const issueBlocks = {
+    review_access: ['PR 授权受阻', '代码已提交。请检查仓库授权，在执行记录中重试当前关口。'],
+    merge_access: ['合并权限受阻', '请检查仓库合并权限，在执行记录中重试当前关口。'],
+    no_changes: ['无代码改动', '与基线相比没有代码改动，尚未交付。请查看执行记录。'],
+    execution_failed: ['执行失败', '请查看执行记录，排除故障后重试当前关口。'],
+  };
+  function issueBlocked(task) {
+    return task.canViewExecution === true && Object.hasOwn(issueBlocks, task.issueDeliveryBlock) &&
+      ['ready', 'delivering'].includes(stage(task));
+  }
   // Presentation only: a finished model turn is not an accepted delivery.
   function deliveryProgress(task, context) {
     const phase = stage(task), routing = task.workRouting || {}, turn = routing.conversationTurn || {};
+    if (issueBlocked(task)) {
+      const [label, guidance] = issueBlocks[task.issueDeliveryBlock];
+      const mr = task.issueDeliveryBlock === 'review_access' &&
+        (task.origin === 'gitlab_issue' || task.repositoryIssue?.provider === 'gitlab');
+      const owner = roles(task).includes('executor') && task.readOnly !== true && task.canContinueExecution !== false;
+      return {text:mr ? 'MR 授权受阻' : label, className:'is-stalled', blocked:true, issueBlocked:true, issueOwner:owner,
+        guidance:owner || task.issueDeliveryBlock === 'no_changes' ? guidance : '请联系执行人查看执行记录。'};
+    }
     if (task.canViewExecution === false || task.reviewedAt || ['closed', 'delivered'].includes(phase)) return null;
     const issue = turn.deliveryIssue?.code === 'review_unassigned' && phase === 'delivering' &&
       task.reviewSubmission?.ok ? null : turn.deliveryIssue;
@@ -182,6 +202,7 @@
     if (canSubmitReview(task) || canResumeRework(task)) return true;
     if (task.needsMe === true) return true;
     if (!roles(task).some(role => ['executor', 'assignee'].includes(role))) return false;
+    if (issueBlocked(task)) return true;
     // Formal submission may retain status=doing; the reviewer now owns the decision.
     if (stage(task) === 'reviewing') return task.ai?.attentionRaised === true;
     // Owning a device is not an instruction to interrupt its running agent.
@@ -244,7 +265,15 @@
         uat: '确认环境验收结果', deploy: '确认发布' };
       return { text: labels[pending.action] || '查看证据并确认', action: '查看并确认', icon: 'confirm', attention: true };
     }
+    const issueDelivery = task.workRouting?.issueDelivery;
+    if (task.canViewExecution !== false && ['intake', 'clarifying', 'ready'].includes(phase) &&
+        issueDelivery?.state === 'pending' && issueDelivery.detail) {
+      return { text: issueDelivery.detail, action: '查看详情', icon: 'progress' };
+    }
     if (phase === 'delivered') return { text: '查看成果与验收记录', action: '查看交付', icon: 'complete' };
+    if (phase === 'reviewing' && task.issueDeliveryAwaitingMerge) {
+      return { text: '已提交代码，等待确认合并', action: '查看交付', icon: 'confirm' };
+    }
     if (phase === 'reviewing') return { text: '已提交验收，等待验收人处理', action: '查看交付', icon: 'confirm' };
     if (canResumeRework(task)) return { text: '按验收意见继续修改', action: '继续修正', icon: 'edit', attention: true };
     if (canSubmitReview(task)) return task.reviewSubmission?.ok === false
@@ -280,7 +309,7 @@
   function canManageMaterials(task) { return capability(task, 'canManageRequirementMaterials'); }
   function canSubmitReview(task) {
     return Boolean(task && task.canSubmitReview === true && task.status === 'doing' &&
-      stage(task) === 'delivering' && !task.archivedAt && !task.maintenanceBlocked &&
+      stage(task) === 'delivering' && !issueBlocked(task) && !task.archivedAt && !task.maintenanceBlocked &&
       !executionActive(task));
   }
   function canResumeRework(task) {
@@ -318,13 +347,19 @@
   }
   function canArchive(task) { const state = maintenance(task, 'archive'); return state.visible && !state.disabled; }
   function canDelete(task) { const state = maintenance(task, 'delete'); return state.visible && !state.disabled; }
-  /*
-   * Show conversation links on the execution device because archives are local. Preserve
-   * legacy visibility when task ownership or local device identity is unavailable.
-   */
+  function issueDeliveryRunId(task) {
+    const delivery = task?.workRouting?.issueDelivery;
+    return delivery?.state === 'started' ? String(delivery.runId || '') : '';
+  }
+  function executionConversationLabel(task) {
+    return issueDeliveryRunId(task) ? '查看执行会话' : '打开执行会话（仅本机）';
+  }
   function canOpenConversation(task, localClientId) {
-    // Preparation never opens a stale or unrelated execution conversation.
-    if (!task || task.canViewExecution === false || ['intake', 'clarifying', 'ready', 'reviewing'].includes(stage(task))) return false;
+    if (!task || task.canViewExecution === false) return false;
+    const runId = issueDeliveryRunId(task), phase = stage(task);
+    if (runId) return task.canViewExecution === true && phase !== 'closed' && task.ai?.workflowRunId === runId;
+    // Ordinary execution archives still live on the executing device.
+    if (['intake', 'clarifying', 'ready', 'reviewing'].includes(phase)) return false;
     const owner = String(task.ownerClientId || '');
     if (!owner || !localClientId) return true;
     return localClientId === owner;
@@ -377,5 +412,5 @@
   return { lanes, columns, priorities, sorts, defaults, viewSettings, kinds, scopes, scopeDescriptions, scopeOptions, normalizeScope, content, displayNote, stage, column,
     day, timeInfo, dateTimestamp, overdue, blocked, deliveryProgress, roles, approval, canReview, approvalActionable, waitingOn, actionable, inScope, isRequirement, select, owner, nextStep,
     canEdit, canEditProject, canManageMaterials, canSubmitReview, canManageAutomation, canTriage, executing, maintenance,
-    canArchive, canDelete, canOpenConversation, editPatch, stagePatch, resolveStageMove };
+    canArchive, canDelete, canOpenConversation, executionConversationLabel, editPatch, stagePatch, resolveStageMove };
 });

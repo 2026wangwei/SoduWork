@@ -3,6 +3,7 @@
 // A passive projection of the existing Hub task, never an executor. Reopening
 // a handed-off conversation must not initialize a local model, CLI or SDK.
 const stream = require('../pi-session/event-stream');
+const remoteHistory = require('./remote-history.cjs');
 const windowed = require('../pi-session/snapshot-window');
 const outputs = require('../pi-session/outputs');
 const journal = require('./task-output-journal');
@@ -13,7 +14,17 @@ const preparation = require('../pi-session/tool-preparation');
 const attachmentContract = require('../pi-session/attachment-contract');
 const isTextDelta = row => row.kind === 'runtime' && row.item.kind === 'cloud-text-delta';
 
-async function create({ app, ref, record, saved, recordOf = () => record,
+function remoteHistoryRow(record) {
+  return { id: record.sessionId, title: record.title, titleFromContent: record.titleFromContent === true,
+    at: record.at, ...remoteHistory.locationFields(record.target),
+    adapterId: record.adapterId, taskId: record.taskId, taskIds: record.taskId ? [record.taskId] : [], state: record.remoteState,
+    ref: record.ref, owner: record.owner, ownerClientId: record.ownerClientId || '', workflowKnown: record.workflowKnown,
+    workflow: record.workflow,
+    remoteProjection: true, canSend: record.canSend === true,
+    readOnly: record.canSend !== true };
+}
+
+async function create({ app, ref, record, saved, recordOf = () => record, replayOnly = false,
   artifactDirectory: resolvedDirectory, sendRemote, stopRemote }) {
   // Cloud results are always materialized into a private per-conversation
   // cache. Direct cloud sessions use the cache recorded in the view; a local
@@ -42,7 +53,7 @@ async function create({ app, ref, record, saved, recordOf = () => record,
         size: file.size || known.size, previewRef: file.previewRef || known.previewRef };
     });
   }
-  const log = await journal.create(app, 'cloud:' + record.transferId);
+  const log = replayOnly ? null : await journal.create(app, 'cloud:' + record.transferId);
   let acc, runtimeMessages, textStream;
   let closed = false, cachedSnapshot = null, cachedUi = null, cachedState;
   function apply(row) {
@@ -114,7 +125,7 @@ async function create({ app, ref, record, saved, recordOf = () => record,
     }
   }
   const restored = [];
-  await log.restore(Number.MAX_SAFE_INTEGER, row => restored.push(row));
+  await log?.restore(Number.MAX_SAFE_INTEGER, row => restored.push(row));
   journalRows.append(restored);
   rebuild();
   function emit(kind) {
@@ -127,7 +138,7 @@ async function create({ app, ref, record, saved, recordOf = () => record,
     if (!batch.appended.length) return;
     // Persist the entire delivered page before advancing the view/cursor. A
     // failed write stays retryable; no timer can lose the final tool receipt.
-    log.appendMany(batch.appended.map(row => ({ after: 0, ...row })), { flush: true });
+    log?.appendMany(batch.appended.map(row => ({ after: 0, ...row })), { flush: true });
     batch.commit();
     if (batch.rebuild || batch.appended.some(row => isTextDelta(row) && textStream.needsReplay(row.item))) rebuild();
     else applyBatch(batch.appended);
@@ -160,7 +171,7 @@ async function create({ app, ref, record, saved, recordOf = () => record,
       const remoteState = recordOf()?.remoteState || '';
       if (cachedSnapshot && cachedState === remoteState) return cachedSnapshot;
       cachedState = remoteState; cachedUi = null;
-      if (/^(completed|done|failed|stopped|cancelled|canceled|error)$/.test(recordOf()?.remoteState || '')) preparation.clear(acc.state);
+      if (remoteHistory.isTerminal(remoteState)) preparation.clear(acc.state);
       const remote = acc.snapshot(), count = (base.messages || []).length;
       const pending = base.pendingUser && !remote.messages.some(row => row.role === 'user') ? [base.pendingUser] : [];
       return cachedSnapshot = { ...base, ...remote, adapterId: saved.adapterId, displayName: base.displayName,
@@ -171,7 +182,7 @@ async function create({ app, ref, record, saved, recordOf = () => record,
         turnMetrics: [...(base.turnMetrics || []), ...(remote.turnMetrics || []).map(row => ({ ...row,
           fromMessage: row.fromMessage + count + pending.length, toMessage: row.toMessage + count + pending.length }))],
         tools: [...(base.tools || []), ...remote.tools.map(row => ({ ...row, after: Number(row.after || 0) + count + pending.length }))],
-        toolPreparations: ['running', 'queued'].includes(recordOf()?.remoteState)
+        toolPreparations: remoteHistory.isActive(remoteState)
           ? (remote.toolPreparations || []).map(row => ({ ...row, after: row.after + count + pending.length })) : [],
         execution: { configured: false, visible: false, queue: [] }, status: 'idle' };
     },
@@ -187,12 +198,19 @@ async function create({ app, ref, record, saved, recordOf = () => record,
       require('../pi-session/tool-detail').find(base.tools, id); },
     appendTaskBatch(operations) { appendRows(operations.map(batchRow)); },
     status: () => recordOf()?.remoteState || 'idle',
-    inFlight: () => ['running', 'queued'].includes(recordOf()?.remoteState), goalView: () => null,
+    inFlight: () => remoteHistory.isActive(recordOf()?.remoteState), goalView: () => null,
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     historyRow() {
       const current = recordOf() || record;
-      return { id: record.sessionId, ref, title: current.title, titleFromContent: current.titleFromContent === true, cwd: '',
-      workspaceName: '云端环境', workspaceLabel: '云端环境', location: 'cloud', locationMode: 'remote', cloud: true,
+      // Forms and transcript paging use the same authenticated Hub row as the
+      // directory. The desktop subscription ref belongs only to this handle.
+      if (record.remoteProjection) {
+        const owned = current.owner === record.owner && current.taskId === record.taskId &&
+          current.sessionId === record.sessionId;
+        return remoteHistoryRow(owned ? current : record);
+      }
+      return { id: record.sessionId, ref, title: current.title, titleFromContent: current.titleFromContent === true,
+      ...remoteHistory.locationFields(current.target),
       adapterId: saved.adapterId, at: current.at || 0, state: current.remoteState || 'idle',
       taskId: taskId(), taskIds: handle.taskIds, remoteProjection: current.remoteProjection === true,
       canSend: handle.remoteContinuation, readOnly: !handle.remoteContinuation }; },
@@ -210,11 +228,11 @@ async function create({ app, ref, record, saved, recordOf = () => record,
     submit: () => ({ accepted: false, result: locked() }),
     send: typeof sendRemote === 'function' ? (...args) => sendRemote(handle, ...args) : locked,
     cancel: typeof stopRemote === 'function' ? (...args) => stopRemote(handle, ...args) : locked,
-    selectModel: locked, setAccessPolicy: locked, setThinkingMode: locked,
+    selectModel: locked, setAccessPolicy: locked, setThinkingMode: locked, setThinkingLevel: locked,
     continueGoal: locked, disableGoal: locked, updateQueue: locked,
-    close() { closed = true; log.close(); listeners.clear(); },
+    close() { closed = true; log?.close(); listeners.clear(); },
   };
   return handle;
 }
 
-module.exports = { create };
+module.exports = { create, remoteHistoryRow };

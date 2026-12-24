@@ -282,6 +282,7 @@ async def ai_states(session: AsyncSession, task_ids: list[str]) -> dict:
     refs: dict[str, str] = {}
     for e in rows:
         detail = e.detail or {}
+        engine = detail.get("agentCli") or detail.get("assigneeCli")
         if e.kind == ai_exec.EV_DISPATCH_STARTED:
             refs.pop(e.task_id, None)
             out[e.task_id] = {"state": "dispatching",
@@ -318,8 +319,12 @@ async def ai_states(session: AsyncSession, task_ids: list[str]) -> dict:
                 refs[e.task_id] = ref
             out[e.task_id] = {"state": "running",
                               "name": detail.get("assigneeName") or "AI"}
-        elif e.task_id in out:
-            out[e.task_id]["state"] = "done"
+        else:
+            if e.task_id in out:
+                out[e.task_id]["state"] = "done"
+            continue
+        if engine:
+            out[e.task_id]["engine"] = engine
     if refs:
         session_rows = list((await session.execute(select(am.ExecutionSession).where(
             am.ExecutionSession.ref.in_(set(refs.values()))))).scalars().all())
@@ -332,11 +337,17 @@ async def ai_states(session: AsyncSession, task_ids: list[str]) -> dict:
             # the actual execution location with list/realtime metadata so a
             # sidebar does not need to load each transcript to identify it.
             context = execution_context.public((row.metadata_ or {}).get("executionContext"))
+            engine = row.engine or (context.get("agent") or {}).get("cli")
+            if engine:
+                out[task_id]["engine"] = engine
             runner = context.get("runner") or {}
             if runner.get("clientId"):
                 out[task_id]["runnerKind"] = "work-computer"
             elif runner.get("mode") == "remote":
                 out[task_id]["runnerKind"] = "cloud"
+            if (context.get("strategy") == "workflow" and context["location"]["mode"] == "remote"
+                    and runner.get("runnerId") and runner["runnerId"] == row.runner_id and row.workflow_run_id):
+                out[task_id]["workflowRunId"] = row.workflow_run_id
             state = execution_sessions.canonical_state(row.state, "running")
             out[task_id]["executionState"] = state
             if state in {"done", "running", "queued", "dispatching", "working", "streaming"}:
@@ -377,13 +388,18 @@ async def list_tasks(session: AsyncSession, owner_id: str,
                      models.Task.source == "定时派活")
     from . import task_access
     condition = and_(task_access.owner_clause(client), ~automation)
+    review_cards = {}
     if include_related and client is not None:
-        from . import task_access
-        from . import task_requirements
-        condition = await task_requirements.visible_clause(session, client)
-        condition = condition & ~automation
+        from . import requirement_review_access, task_requirements
+        visible = await task_requirements.visible_clause(session, client)
+        review_cards = await requirement_review_access.private_review_cards(session, client, visible=visible)
+        condition = or_(visible, models.Task.id.in_(review_cards)) & ~automation
     query = select(models.Task).where(condition).order_by(models.Task.created_at.desc(), models.Task.id)
     rows, total = await select_rows(session, query, page)
+    if review_cards:
+        # Page the combined set, but only hydrate fully authorized task rows.
+        ordered = [row.id for row in rows]
+        rows = [row for row in rows if row.id not in review_cards]
     out = [task_to_api(t) for t in rows]
     # Include AI state so cards identify automated work and its progress.
     ai = await ai_states(session, [t["id"] for t in out])
@@ -397,6 +413,9 @@ async def list_tasks(session: AsyncSession, owner_id: str,
         out = await task_access.decorate_many(session, rows, out, client)
         from . import task_requirements
         out = await task_requirements.decorate_many(session, client, rows, out)
+    if review_cards:
+        by_id = {**review_cards, **{item["id"]: item for item in out}}
+        out = [by_id[tid] for tid in ordered]
     return list_result(out, total)
 
 
@@ -756,6 +775,11 @@ async def update_task(session: AsyncSession, owner_id: str, tid: str, patch: dic
             assignment_notice = await task_assignment_notifications.transition(
                 session, t, owner_uid, "assign",
                 {"fromUserId": prev_assignee, "toUserId": t.assignee_user_id}, actor_name)
+    elif prev_assignee and not t.assignee_user_id:
+        # Clearing the assignee ends a self-claim, even if the owner later
+        # assigns it back to themselves (which sends no assignment notice).
+        from . import task_events
+        task_events.record(session, t.id, "unassign", {"fromUserId": prev_assignee})
     from . import task_notifications
     task_notifications.enqueue(session, t, "task.updated", arrival=event_arrival,
         by=event_by, assignee=t.assignee_user_id, previous_org=previous_org,

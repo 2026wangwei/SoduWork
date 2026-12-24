@@ -33,7 +33,7 @@ function create(ctx) {
   const {
     SCOPE_ENTRY_TYPE, fileChangeJournal, goalLoop, goalQuality, goalToolStages,
     mediaArtifacts, messageTime, protocolGuard, runControl, stream,
-    thinkingCapabilities, toolGuard,
+    toolGuard,
   } = ctx.shared;
 function _persistScope(scope) {
     if (!scope || ctx.persistedScope === scope) return;
@@ -138,7 +138,7 @@ function _execution() {
     return runControl.execution(ctx.run, _runContext());
   }
 
-function _thinkingView() { return thinkingCapabilities.view(ctx.piSession); }
+function _thinkingView() { return ctx.thinkingChoice; }
 
 function _snapshot(options, archiveSnapshot) {
     // taskBinding is updated whenever a binding is appended. Re-scanning the
@@ -328,7 +328,7 @@ async function finishTurnJournal(result, verifyDelivery) {
     if (completed) {
       // Carry the Pi run boundary with the journal sent to the history writer.
       // The renderer snapshot describes the session, not this completed turn.
-      const captureJournal = changes && { ...changes, startedAt: journal.startedAt };
+      const captureJournal = changes && { ...changes, startedAt: journal.startedAt, ...(journal.mcpStudio ? { mcpStudio: true } : {}) };
       await deliveryWorkspaces.freezeTurn(ctx.handle, captureJournal, ctx.acc.state.messages,
         reason => {
           ctx.handle.artifactCaptureWarning = reason;

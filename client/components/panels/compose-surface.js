@@ -6,9 +6,19 @@
       typeof window.SoduWorkI18n.translateText === 'function')
       ? window.SoduWorkI18n.translateText(value) : value;
   }
+  // Keep the panel and workspace styles in sync without a document-wide :has()
+  // dependency on the composer, which invalidates styles during chat updates.
+  function setStage(panel, stage) {
+    if (panel.dataset.stage !== stage) panel.dataset.stage = stage;
+    const root = global.document?.documentElement;
+    if (root && root.dataset.composeStage !== stage) root.dataset.composeStage = stage;
+  }
+
   function create(ctx) {
+  const starterKey = () => global.SoduWorkCreation?.draftKey(ctx) || 'new';
   function _composeDraftControls() {
     return { input: document.getElementById('cpInput'), attachments: ctx._attachments,
+      creating: Boolean(global.SoduWorkCreation?.current(ctx)?.kind),
       plugins: ctx._pluginMention, skills: ctx._skillPicker };
   }
   function _rememberComposeDraft() {
@@ -16,20 +26,20 @@
     if (document.getElementById('composePanel')?.dataset?.stage === 'chat') return;
     const controls = _composeDraftControls(), chat = global.NativeChat;
     if (!controls.input || !chat) return;
-    if (chat.rememberComposerDraft) chat.rememberComposerDraft('new', controls);
-    else chat.rememberDraft?.('new', controls.input.value, controls.skills?.selected() || []);
+    if (chat.rememberComposerDraft) chat.rememberComposerDraft(starterKey(), controls);
+    else chat.rememberDraft?.(starterKey(), controls.input.value, controls.skills?.selected() || []);
   }
   function _restoreComposeDraft() {
     const controls = _composeDraftControls(), chat = global.NativeChat;
     if (!controls.input || !chat) return;
-    if (chat.restoreComposerDraft) chat.restoreComposerDraft('new', controls);
+    if (chat.restoreComposerDraft) chat.restoreComposerDraft(starterKey(), controls);
     else {
-      controls.input.value = chat.getDraft?.('new') || '';
-      controls.skills?.restore?.(chat.getDraftSkills?.('new') || []);
+      controls.input.value = chat.getDraft?.(starterKey()) || '';
+      controls.skills?.restore?.(chat.getDraftSkills?.(starterKey()) || []);
       controls.input.dispatchEvent(new Event('input', { bubbles: true }));
     }
   }
-  function _clearComposeDraft() { global.NativeChat?.clearDraft?.('new'); }
+  function _clearComposeDraft() { global.NativeChat?.clearDraft?.(starterKey()); }
   /* UI strings go through the shared translate-text bridge; Chinese source text is the
      catalog key and falls back verbatim when the bridge or locale pack is missing. */
 
@@ -67,11 +77,11 @@
           `<div class='cp-permission-state' id='cpPermissionState' hidden><p id='cpPermissionStatus' role='status'></p>` +
             `<button type='button' id='cpPermissionRetry'>重新检查</button></div>` +
           `<button class='wc-pop-row' data-mode='standard'>` + WorkComposer.icons.shield +
-            `<span><b>默认权限</b><i>常规操作自动执行，敏感操作询问</i></span><b class='wc-check'>✓</b></button>` +
+            `<span><b>默认权限</b><i>工作区内处理文件，其他操作先询问</i></span><b class='wc-check'>✓</b></button>` +
           `<button class='wc-pop-row' data-mode='full'>` + WorkComposer.icons.shieldAlert +
-            `<span><b>完全访问</b><i>读写文件、运行命令、访问网络</i></span></button>` +
+            `<span><b>完全访问</b><i>可读写文件、运行命令、访问网络</i></span></button>` +
           `<button class='wc-pop-row' data-mode='readonly'>` + WorkComposer.icons.shield +
-            `<span><b>只读</b><i>仅分析和读取，不修改文件</i></span></button></div>` +
+            `<span><b>只读</b><i>仅查看和分析，不修改文件</i></span></button></div>` +
         `<div class='wc-popover wc-cap-pop align-right' id='cpAbilityPop'><div class='wc-pop-title'>按需启用本次会话能力</div>` +
           `<div class='cp-caplist' id='cpCapList'><span class='cp-capwait'>正在检查这台电脑…</span></div>` +
           `<span class='wc-cap-note' id='cpCapNote'></span></div></div>`;
@@ -81,13 +91,10 @@
       className: 'cp-box', inputId: 'cpInput', rows: 3,
       placeholder: '告诉 SoduWork 你想完成什么…',
       beforeInput: '<div class="cp-atts catt-tray" id="cpAtts"></div>',
-      afterInput: WorkComposer.syntaxHint() + intentSurface + '<div class="wc-execution-notice" role="status" hidden><span></span><button type="button" data-execution-configure>配置云端电脑</button></div>' +
-        '<div class="wc-execution-notice cp-first-chat-notice" role="status" hidden><span></span><button type="button"></button></div>',
+      afterInput: WorkComposer.syntaxHint() + intentSurface + '<div class="wc-execution-notice" role="status" hidden><span></span><button type="button" data-execution-configure>配置云端电脑</button></div>',
       tools: '<input type="file" id="cpFile" multiple hidden>' + intentTools,
       sendId: 'cpGo', sendClass: 'cp-go', sendTitle: '开始',
       context,
-      actions: '<button type="button" class="wc-voice" id="cpMic" title="语音输入" aria-label="语音输入">' +
-        WorkComposer.icons.mic + '</button>',
     });
     if (composer && global.ChatSendQueue?.addDock) {
       const dock = document.createElement('div');
@@ -95,19 +102,19 @@
       dock.innerHTML = '<div class="nqueue-toolbar"><div></div>' + ChatSendQueue.addDock() + '</div>';
       composer.before(dock);
     }
-    /* Composer controls: add, permissions, workspace, model, Agent, voice, and send. */
+    /* Composer controls: add, permissions, workspace, model, Agent, and send. */
     const toolbarContext = composer && composer.querySelector('#cpContext');
     const intent = composer && composer.querySelector('.wi-tools');
     const model = old.querySelector('.cp-modelwrap');
     const runtime = composer && composer.querySelector('#cpRuntime');
     const workspace = composer && composer.querySelector('#cpWorkspace');
     const actions = composer && composer.querySelector('.wc-actions');
-    const voice = composer && composer.querySelector('#cpMic');
-    if (model && actions) actions.insertBefore(model, voice || actions.firstChild);
+    const send = composer && composer.querySelector('#cpGo');
+    if (model && actions) actions.insertBefore(model, send);
     if (runtime && actions) {
       const runtimeWrap = document.createElement('span');
       runtimeWrap.className = 'cp-runtimewrap';
-      actions.insertBefore(runtimeWrap, voice || null);
+      actions.insertBefore(runtimeWrap, send);
       runtimeWrap.appendChild(runtime);
       const runtimePop = composer.querySelector('#cpRuntimePop');
       const runtimeAvailability = composer.querySelector('#cpRuntimeAvailability');
@@ -169,17 +176,13 @@
                   '<button class="cp-tool" id="cpAtt" title="添加附件">' +
                     '<svg viewBox="0 0 24 24"><path d="M21 12.5l-8.4 8.4a5 5 0 0 1-7.1-7.1l9-9a3.4 3.4 0 0 1 4.8 4.8l-9 9a1.8 1.8 0 0 1-2.5-2.5l8.3-8.3"/></svg>' +
                   '</button>' +
-                  '<button class="cp-tool" id="cpMic" title="说话输入">' +
-                    '<svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>' +
-                  '</button>' +
                   /*
                    * Reuse the conversation's compact model button/menu rather than a native Windows select
                    * with incompatible styling.
                    */
                   '<div class="cp-modelwrap">' +
                     '<button class="cp-modelbtn" id="cpModelBtn" title="用哪个模型">' +
-                      '<svg viewBox="0 0 24 24"><path d="M12 3l1.6 4.6L18 9.2l-4.4 1.6L12 15.4l-1.6-4.6L6 9.2l4.4-1.6z"/>' +
-                        '<path d="M18 15l.8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8z"/></svg>' +
+                      WorkComposer.icons.model +
                       '<span id="cpModelName">选择模型</span>' +
                     '</button>' +
                     '<div class="cp-modelpop" id="cpModelPop"></div>' +
@@ -193,6 +196,9 @@
                 '<div class="cp-caplist" id="cpCapList"><span class="cp-capwait">正在检查这台电脑…</span></div>' +
                 '<span class="cp-capnote" id="cpCapNote"></span></div>' +
             '</div>' +
+            '<div class="cp-starter-extras">' +
+              '<div class="wc-execution-notice cp-first-chat-notice" role="status" hidden><span></span><button type="button"></button></div>' +
+            '</div>' +
             '<p class="ai-disclaimer"><span data-i18n="内容由 AI 生成，请核实重要信息">内容由 AI 生成，请核实重要信息</span></p>' +
           '</div>' +
         '</div>' +
@@ -205,6 +211,7 @@
     // Fresh empty controls must not overwrite a pending new-conversation draft.
     if (global.NativeChat?.withDraftRestore) NativeChat.withDraftRestore(() => ctx._bind(p));
     else ctx._bind(p);
+    global.SoduWorkFirstRun?.mountStarter(p.querySelector('.cp-first-chat-notice'), p.querySelector('#cpInput'));
     return p;
   }
     function _bind(p) {
@@ -238,7 +245,8 @@
         inputContext: () => ({ attachmentNames: ctx._attachments ? ctx._attachments.names() : [] }),
         catalog: ({ fresh } = {}) => global.WorkComposer?.loadMenuPlugins?.(fresh, 5000) || SoduWorkAPI.pluginCatalog(),
         actions: () => global.PluginUIHost ? PluginUIHost.actions() : [],
-        createPlugin: (seed, context) => PluginBuilderEntry.open(seed, context),
+        createPlugin: (seed, context) => global.SoduWorkCreation?.enabled('plugin')
+          ? global.SoduWorkCreation.start(ctx, 'plugin', { brief: seed }) : PluginBuilderEntry.open(seed, context),
         onChange: () => ctx._rememberComposeDraft(),
         say: (message) => { if (typeof petSay === 'function') petSay(message); },
       });
@@ -269,10 +277,6 @@
       onChange: () => { ctx._pluginMention?.refresh?.(); ctx._rememberComposeDraft(); },
     });
     _restoreComposeDraft();
-    p.querySelector('#cpMic').addEventListener('click', (event) => {
-      if (global.ComposeVoice) ComposeVoice.toggle(event.currentTarget, input,
-        (message) => { if (typeof petSay === 'function') petSay(message); });
-    });
     if (global.ComposeModelPicker) {
       ComposeModelPicker.bind({
         api: ctx._setupApi,
@@ -281,6 +285,11 @@
           global.FirstChatReadiness?.paint();
           const previousKey = ctx._capabilityKey();
           ctx._pickedModel = String(selection && selection.modelName || '');
+          // A fresh Pi draft clears its model while checking the directory.
+          // Probing that placeholder queues the real probe behind it. Native
+          // Agents can legitimately use a nameless default.
+          if (!ctx._pickedModel && global.ComposeRuntime?.value?.() === 'pi' &&
+              ComposeModelPicker.modelReadiness?.() === 'checking') return;
           // The model picker also notifies when it repaints a cached
           // catalogue.  Re-probe only when the effective capability key
           // changed; otherwise every paint can start another probe forever.
@@ -307,13 +316,19 @@
       pop.hidden = !show;
       pop.classList.toggle('show', show);
       button.setAttribute('aria-expanded', String(show));
-      if (show) { ctx._loadMorePlugins(); WorkComposer.placeMore(button, pop); }
+      if (show) {
+        pop.scrollTop = 0;
+        ctx._loadMorePlugins();
+        WorkComposer.placeMore(button, pop);
+      }
     });
     p.querySelector('#cpMorePop').addEventListener('click', (e) => e.stopPropagation());
     p.querySelector('#cpMoreFile').addEventListener('click', () => {
       ctx._closeMore(); p.querySelector('#cpFile').click();
     });
     WorkComposer.bindScreenshot(p.querySelector('#cpScreenshot'), ctx._closeMore);
+    WorkComposer.bindCreation?.(p.querySelector('#cpMore'), p.querySelector('#cpMorePop'), ctx._closeMore,
+      { onCreate: kind => global.SoduWorkCreation.start(ctx, kind) });
     p.querySelector('#cpIntentMenu')?.addEventListener('click', ctx._closeMore);
     p.querySelector('#cpMoreAllPlugins').addEventListener('click', () => {
       ctx._closeMore();
@@ -379,15 +394,14 @@ function _renderMorePlugins() {
      enhancement, not a dependency. */
   let _composeRecsLoadedAt = 0;
   function _composeRecHost(p) {
-    const mid = p.querySelector('.cp-mid');
-    const box = mid && mid.querySelector('.cp-box');
-    if (!mid || !box) return null;
-    let host = mid.querySelector('.cp-recs');
+    const extras = p.querySelector('.cp-mid')?.querySelector('.cp-starter-extras');
+    if (!extras) return null;
+    let host = extras.querySelector('.cp-recs');
     if (!host) {
       host = document.createElement('div');
       host.className = 'cp-recs';
       host.id = 'cpRecs';
-      mid.insertBefore(host, box.nextSibling);
+      extras.appendChild(host);
     }
     return host;
   }
@@ -497,24 +511,6 @@ function _renderMorePlugins() {
     module.appendChild(list);
     host.appendChild(module);
   }
-  async function _composeRecInstall(pluginId, item, input) {
-    try {
-      await SoduWorkAPI.setEnterprisePluginInstalled(pluginId, true, item.versionId || '');
-      try { await ctx._pluginMention?.refresh?.(); } catch (_) {}
-      try {
-        await ctx._pluginMention?.select(pluginId, () => true, { keepText: true });
-      } catch (_) { /* selection failure does not affect the install result */ }
-      if (typeof petSay === 'function') {
-        petSay('已安装「' + (item.name || '应用') + '」，可以直接发起对话。');
-      }
-      input && input.focus();
-    } catch (_) {
-      try { if (global.WorkComposer) WorkComposer.openPlugins(); } catch (_e) {}
-      if (typeof petSay === 'function') {
-        petSay('「' + (item.name || '应用') + '」需要在插件中心完成安装。');
-      }
-    }
-  }
 
 function _paintSetup() {
     if (global.ComposeRuntime) ComposeRuntime.paint(document);
@@ -540,7 +536,8 @@ function _paintSetup() {
         : '本次会话会在工作根目录的 temp 下创建独立文件夹';
     }
     const accessSupported = Boolean(global.ComposeRuntime?.accessSupported?.());
-    const accessState = global.ComposeRuntime?.accessState?.() || 'unsupported';
+    const accessState = global.ComposeRuntime?.accessState?.() || (accessSupported ? 'supported' : 'unverified');
+    const access = global.WorkComposer?.permissionInfo?.(global.ComposeRuntime?.availability?.()?.accessControl, accessState);
     if (permissionButton) {
       permissionButton.disabled = false;
       permissionButton.setAttribute('aria-controls', 'cpPermissionPop');
@@ -549,15 +546,13 @@ function _paintSetup() {
     const status = document.getElementById('cpPermissionStatus');
     const statePanel = document.getElementById('cpPermissionState');
     const retry = document.getElementById('cpPermissionRetry');
-    if (statePanel) statePanel.hidden = accessState === 'supported';
-    if (status) status.textContent = accessState === 'checking' ? '正在检查权限支持…'
-      : accessState === 'unavailable' ? '暂时无法检查此 Agent 的权限，请重新检查。'
-        : '当前 Agent 尚不支持切换权限。请更新并重启客户端或执行机，或选择其他 Agent。';
-    if (retry) retry.hidden = accessState === 'checking';
-    const selectedMode = accessSupported ? ctx._mode : undefined;
-    let permissionLabel = '使用设备设置';
-    if (accessState === 'checking') permissionLabel = '检查权限中';
-    else if (!accessSupported) permissionLabel = '兼容权限';
+    const fullOnly = accessSupported && global.ComposeRuntime?.value?.() === 'freehand';
+    if (statePanel) statePanel.hidden = accessState === 'supported' && !fullOnly;
+    if (status) status.textContent = fullOnly ? '仅本机对话，命令执行前不再询问。' : !accessSupported && access ? access.detail : '';
+    if (retry) retry.hidden = !['unverified', 'unavailable'].includes(accessState);
+    const selectedMode = accessSupported && (!fullOnly || ctx._mode === 'full') ? ctx._mode : undefined;
+    let permissionLabel = fullOnly ? '需完全访问' : '使用设备设置';
+    if (!accessSupported) permissionLabel = access?.label || '权限未确认';
     else if (selectedMode) permissionLabel = global.WorkComposer?.permissionLabel(selectedMode) ||
       (selectedMode === 'readonly' ? '只读' : '协作');
     if (permissionName) permissionName.textContent = permissionLabel;
@@ -576,7 +571,8 @@ function _paintSetup() {
     document.querySelectorAll('#cpWorkspacePop [data-workspace]').forEach((row) =>
       row.classList.toggle('on', (row.dataset.workspace === 'pick') === ctx._workspace.direct));
     document.querySelectorAll('#cpPermissionPop [data-mode]').forEach((row) => {
-      row.disabled = !accessSupported || Boolean(ctx._accessConsent?.busy());
+      row.hidden = !accessSupported && accessState !== 'checking';
+      row.disabled = !accessSupported || !global.ComposeRuntime.accessSupported(row.dataset.mode) || Boolean(ctx._accessConsent?.busy());
       row.classList.toggle('on', row.dataset.mode === selectedMode);
     });
     const permissionPop = document.getElementById('cpPermissionPop');
@@ -715,8 +711,7 @@ function _paintSetup() {
     const id = String(taskId || '').trim();
     if (!id || !global.NativeChat || typeof NativeChat.openTask !== 'function') return Promise.resolve(false);
     const label = String(title || '当前协作需求');
-    const p = panel;
-    if (p) p.dataset.stage = 'chat';
+    if (panel) setStage(panel, 'chat');
     if (global.WorkEntrySheet && typeof WorkEntrySheet.close === 'function' &&
         typeof WorkEntrySheet.active === 'function' && WorkEntrySheet.active()) {
       WorkEntrySheet.close(true, true);
@@ -758,5 +753,5 @@ function _paintSetup() {
       panel.removeEventListener('scroll', position, true); host.remove();
     } };
   }
-  global.ComposeSurface = { openCreatedTask, renderLegacyModelPicker, create, taskBridge, newSessionWorkspace, createAccessConsent, requirementPickerHost };
+  global.ComposeSurface = { setStage, openCreatedTask, renderLegacyModelPicker, create, taskBridge, newSessionWorkspace, createAccessConsent, requirementPickerHost };
 })(window);

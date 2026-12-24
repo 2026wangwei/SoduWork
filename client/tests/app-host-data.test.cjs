@@ -49,6 +49,14 @@ test('Runner and cloud history use readonly event pages, cursor continuity and o
  const owner=require('../main/platform-connections/runtime.cjs').connectionScope(identity);fs.writeFileSync(file,JSON.stringify({sessionId:'s',owner,taskId:'t',ref:'remote',phase:'committed'}));
  const cloud=require('../main/app-readonly-history.cjs').create({app:{getPath:()=>root},session,access,runner:{rpc:()=>assert.fail('cloud must not read local runner')},readCloud:async()=>({ref:'remote',last:8,items:[{seq:8,kind:'user',text:'Cloud text'}]})});
  assert.equal((await cloud('conversations.messages',{id:'s'})).items[0].text,'Cloud text');
+ const syncOwner=require('../main/conversation/cloud-execution-sync').scope(identity);
+ const receipt={sessionId:'s',owner:'retired-connection',syncOwner,taskId:'t',ref:'remote',phase:'committed'};
+ fs.writeFileSync(file,JSON.stringify(receipt));
+ assert.equal((await cloud('conversations.messages',{id:'s'})).items[0].text,'Cloud text');
+ for (const patch of [{sessionId:'another'}, {owner:''}, {syncOwner:'other-account'}]) {
+   fs.writeFileSync(file,JSON.stringify({...receipt,...patch}));
+   await assert.rejects(cloud('conversations.messages',{id:'s'}),/\u5f52\u5c5e/);
+ }
  fs.writeFileSync(file,JSON.stringify({sessionId:'s',owner:'foreign'}));await assert.rejects(cloud('conversations.messages',{id:'s'}),/归属/);
 });
 

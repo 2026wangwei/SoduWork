@@ -12,7 +12,26 @@
     return i18n.translateText(value);
   }
 
-  function modelDiagnostic(value) {
+  function canSendHistoryDraft(snapshot) {
+    if (!snapshot || snapshot.openBlocked) return false;
+    if (snapshot.localReplica && !snapshot.cloudHandoff && snapshot.execution?.canForkOnDevice === true &&
+        !snapshot.execution.canContinueOnDevice) return true;
+    if (snapshot.historyRecovery?.bodyMissing) return false;
+    const reason = snapshot.historyRecovery?.reasonCode;
+    if (snapshot.cloudHandoff) return reason === 'HISTORY_CACHED_TASK_COPY' && snapshot.cloudHandoff.workflow === true &&
+      snapshot.cloudHandoff.workflowRecovery?.canRetry !== true;
+    return snapshot.localReplica === true && snapshot.execution?.canContinueOnDevice !== true &&
+      ['HISTORY_UNRESOLVED_TOOLS', 'HISTORY_CACHED_TASK_COPY'].includes(reason);
+  }
+
+  function canReopenHistory(snapshot) {
+    return snapshot?.localReplica === true && !snapshot.openBlocked && !snapshot.cloudHandoff &&
+      snapshot.execution?.readOnly === true && snapshot.execution.canContinueOnDevice === false &&
+      (snapshot.historyRecovery?.bodyMissing ? snapshot.execution.canForkOnDevice === true
+        : snapshot.historyRecovery?.reasonCode === 'HISTORY_INCOMPLETE');
+  }
+
+  function modelDiagnostic(value, inline = false) {
     const source = String(value || '');
     const http = source.match(/^(.*)（HTTP ([45]\d{2})）( \[soduwork-trace:[a-f0-9]{32}\])?$/);
     const detail = http ? http[1] : source;
@@ -21,6 +40,7 @@
     const key = 'model.detail.' + detail;
     const translated = global.SoduWorkI18n?.t?.(key, '');
     if (!translated || translated === key) return source;
+    if (inline && !http) return translated.replace(/[.。]$/, '');
     return http ? tx('{reason}（HTTP {status}）').replace('{reason}', () => translated)
       .replace('{status}', () => http[2]) + (http[3] || '') : translated;
   }
@@ -33,12 +53,22 @@
     if (diagnostic !== source) return diagnostic;
     // Localize system-owned status envelopes only; model replies and user names stay untouched.
     const interrupted = source.match(/^模型服务在回答过程中中断了这一轮(?:（([\s\S]*)）)?。(?:已自动重试 (\d+) 次。)?已有内容和工具结果已保留，(可恢复这一轮继续|请检查模型服务或配置后再继续)。$/);
-    if (interrupted) return [
-      interrupted[1] ? tx('模型服务在回答过程中中断了这一轮（{reason}）。')
-        .replace('{reason}', () => modelDiagnostic(interrupted[1])) : tx('模型服务在回答过程中中断了这一轮。'),
-      interrupted[2] ? tx('已自动重试 {count} 次。').replace('{count}', () => interrupted[2]) : '',
-      tx('已有内容和工具结果已保留，' + interrupted[3] + '。'),
-    ].filter(Boolean).join(' ');
+    if (interrupted) {
+      const [, reason, count, action] = interrupted;
+      const summary = reason ? tx('模型服务在回答过程中中断了这一轮（{reason}）。')
+        .replace('{reason}', () => modelDiagnostic(reason, true)) : tx('模型服务在回答过程中中断了这一轮。');
+      let retry = '';
+      if (count === '1') retry = tx('已自动重试 1 次。');
+      else if (count) retry = tx('已自动重试 {count} 次。').replace('{count}', () => count);
+      return [summary, retry, tx('已有内容和工具结果已保留，' + action + '。')].filter(Boolean).join(' ');
+    }
+    const paused = source.match(/^上一项「([\s\S]+)」尚未完成，请处理后继续队列$/);
+    if (paused) {
+      // The title can contain punctuation or replacement tokens. Only translate the surrounding text.
+      if (paused[1].startsWith('附件 ')) return tx('上一项「附件 {file}」尚未完成，请处理后继续队列')
+        .replace('{file}', () => paused[1].slice('附件 '.length));
+      return tx('上一项「{item}」尚未完成，请处理后继续队列').replace('{item}', () => paused[1]);
+    }
     const wrapped = source.match(/^(这一轮没发出去|这一轮没跑成|打不开对话|开不了对话|需求执行失败)（([\s\S]*)）$/);
     if (wrapped) return tx(wrapped[1] + '（{reason}）').replace('{reason}', () => notice(wrapped[2]));
     const patterns = [
@@ -108,7 +138,10 @@
     return tx(LONG_WORK_COPY[(stable + phase) % LONG_WORK_COPY.length]);
   }
 
-  function work(snapshot, pending, ref) {
+  function work(snapshot, pending, ref, firstStage) {
+    if (!ref && firstStage === 'checking') return tx('正在读取执行选项…');
+    if (!ref && pending && firstStage === 'saving') return tx('正在保存…');
+    if (!ref && pending && firstStage === 'opening') return tx('正在准备对话');
     const snap = snapshot || {};
     const execution = snap.execution || {};
     if (!pending && waiting(snap)) return notice(snap.statusText || execution.controlled?.reason || '等待输入');
@@ -190,6 +223,24 @@
     return snapshot?.status === 'queued' || snapshot?.execution?.waitingForStart === true;
   }
 
+  function activeCompletion(snapshot) {
+    const execution = snapshot?.execution;
+    const queue = execution?.turnQueue;
+    if (!queue?.activeQueueId) return null;
+    const receipt = queue.tasks?.find(task => task.queueId === queue.activeQueueId && task.status === 'completed');
+    if (receipt) return Number(receipt.at) || 0;
+    if (execution.timingTurn === queue.activeQueueId && execution.controlled?.status === 'completed')
+      return Number(execution.terminalAt) || 0;
+    return null;
+  }
+
+  function canStopGeneration(snapshot) {
+    const execution = snapshot?.execution || {};
+    return activeCompletion(snapshot) === null &&
+      (['streaming', 'queued'].includes(snapshot?.status) || execution.running === true || execution.waitingForStart === true ||
+        ['executing', 'implementing', 'reviewing', 'repairing'].includes(execution.quality?.phase));
+  }
+
   function runtimeBusy(snapshot, pending, pendingSentAt) {
     const snap = snapshot || {};
     // An occupied queue is not evidence of model execution while it waits.
@@ -199,6 +250,9 @@
     const queue = execution.turnQueue || {};
     const terminalAt = Number(execution.terminalAt || 0);
     const sentAt = Number(pendingSentAt || 0);
+    const completedAt = activeCompletion(snap);
+    // The finished turn can still own the queue while its output is saved.
+    if (completedAt !== null) return Boolean(pending && completedAt > 0 && sentAt > completedAt);
     const pendingAfterTerminal = Boolean(pending && terminalAt > 0 &&
       Number.isFinite(sentAt) && sentAt >= terminalAt);
     const queuedAfterTerminal = Number(execution.queued || 0) > 0;
@@ -458,7 +512,7 @@
       copy.textContent = displayText(elapsedMs());
       copy.classList.remove('swap');
     }
-    function metricsHtml(busy) {
+    function metricsHtml(busy, savedRecoveryEnded = false) {
       const current = state();
       if (current.snap?.status === 'queued' || !current.pending && waitingForStart(current.snap)) {
         const label = current.snap.status === 'queued' ? '排队中' : '等待启动';
@@ -467,7 +521,7 @@
           '<b data-thinking-elapsed>' + elapsedText(queueElapsedMs(current)) + '</b></span></div>';
       }
       const tokens = tokenInfo();
-      const failed = ['failed', 'unreachable', 'no-output', 'incomplete'].includes(current.snap?.status);
+      const failed = savedRecoveryEnded || ['failed', 'unreachable', 'no-output', 'incomplete'].includes(current.snap?.status);
       const label = busy ? '处理中' : failed ? '执行失败' : '已处理';
       return '<div data-chat-node="turn-metrics" class="nturn-metrics" aria-label="' + escape(tx('当前工作统计')) + '">' +
         '<span class="nstatus-metric"><span data-thinking-label>' + tx(label) + '</span> ' +
@@ -488,19 +542,36 @@
       const current = state();
       const notices = [];
       const reasonCode = current.snap?.historyRecovery?.reasonCode;
+      const reopen = current.ref && current.sessionId && canReopenHistory(current.snap);
+      const fork = canSendHistoryDraft(current.snap) && current.snap.execution?.canForkOnDevice && !current.snap.cloudHandoff;
+      if (fork) {
+        if (reasonCode === 'HISTORY_TOO_LARGE' && current.snap.historyRecovery.reason) notices.push(current.snap.historyRecovery.reason);
+        if (reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL')
+          notices.push('暂时无法确认最后一条消息是否已发送。请重新打开会话核对，避免重复发送。');
+        notices.push(current.snap.historyRecovery?.bodyMissing
+          ? '暂时无法读取历史正文。发送后将在新对话中继续，仅使用当前输入。'
+          : '原记录已保留。发送后将在新对话中继续，不会自动重试之前的操作。');
+      }
       const newChatLabel = current.snap?.localReplica && (reasonCode === 'HISTORY_TOO_LARGE' ? '新建对话' :
-        ['NATIVE_SEGMENT_UNAVAILABLE', 'HISTORY_UNRESOLVED_TOOLS'].includes(reasonCode) ? '在新对话中继续' : '');
-      if (current.snap?.historyRecovery?.bodyMissing || current.snap?.historyRecovery?.incomplete ||
-          reasonCode === 'HISTORY_RETIRED_TOOL_RECEIPT' ||
-          current.snap?.localReplica && !current.snap.execution?.canContinueOnDevice)
+        reasonCode === 'NATIVE_SEGMENT_UNAVAILABLE' ? '在新对话中继续' : '');
+      // After a failed open the error panel already provides the reason and retry.
+      const failedOpen = !current.ref && ['HISTORY_INCOMPLETE', 'HISTORY_CONCURRENT_UPDATE'].includes(reasonCode);
+      if (!failedOpen && !canSendHistoryDraft(current.snap) &&
+          (current.snap?.historyRecovery?.bodyMissing ||
+          current.snap?.historyRecovery?.incomplete || reasonCode === 'HISTORY_RETIRED_TOOL_RECEIPT' ||
+          current.snap?.localReplica && !current.snap.execution?.canContinueOnDevice))
         notices.push(current.snap.historyRecovery?.reason || '这条历史当前仅可查看');
       if (!busy && (current.snap?.artifactCaptureWarning || current.snap?.artifactBackupIncomplete))
         notices.push(current.snap.artifactCaptureWarning || '部分成果尚未保存到会话档案，请保留原工作目录');
-      if (notices.length)
+      if (notices.length) {
+        let action = '';
+        const label = text => global.SoduWorkI18n?.html?.(text, text) || escape(tx(text));
+        if (newChatLabel) action = '<button type="button" data-new-chat-from-history>' + label(newChatLabel) + '</button>';
+        else if (reopen) action = '<button type="button" data-session-retry>' + label('重新打开会话') + '</button>';
         return '<div data-chat-node="runtime-status" class="nstatus show"><span class="nstatus-copy' +
-          (newChatLabel || reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL' ? ' nstatus-history-reason' : '') + '">' +
-          notices.map(note => escape(tx(note))).join('<br>') + '</span>' +
-          (newChatLabel ? '<button type="button" data-new-chat-from-history>' + escape(tx(newChatLabel)) + '</button>' : '') + '</div>';
+          (newChatLabel || reopen || reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL' ? ' nstatus-history-reason' : '') + '">' +
+          notices.map(label).join('<br>') + '</span>' + action + '</div>';
+      }
       if (!current.pending && waiting(current.snap)) return '<div data-chat-node="runtime-status" class="nstatus show">' +
         '<span class="nstatus-copy">' + escape(work(current.snap, '', current.ref)) + '</span></div>';
       return '<div data-chat-node="runtime-status" class="nstatus' + (busy ? ' show' : '') + '">' +
@@ -620,7 +691,8 @@
     };
   }
 
-  const api = { notice, longWork, rotating, work, runtimeBusy, createThinking, outputTokens: usageValue, estimateOutput };
+  const api = { notice, longWork, rotating, work, runtimeBusy, canStopGeneration, canSendHistoryDraft, canReopenHistory, createThinking,
+    outputTokens: usageValue, estimateOutput };
   global.ChatStatus = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

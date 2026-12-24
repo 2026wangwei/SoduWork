@@ -5,6 +5,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const assert = require('node:assert/strict');
 const { pathToFileURL } = require('node:url');
 const hostOnly = process.argv.includes('--host-only');
+const pointerOnly = process.platform === 'darwin';
 function outputFile() {
   const value = process.argv.find(arg => arg.startsWith('--output='))?.slice(9) ||
     process.argv.slice(2).find(arg => !arg.startsWith('-')) ||
@@ -19,9 +20,11 @@ if (typeof electron === 'string') {
   for (const key of ['ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS', 'ELECTRON_NO_ATTACH_CONSOLE',
     'CHROME_CRASHPAD_PIPE_NAME', 'CHROME_CRASHPAD_PIPE_HANDLE']) delete env[key];
   fs.rmSync(output, { force: true });
+  // This fixture needs a visible native workspace. On Windows, SW_HIDE can
+  // leave it focused but invisible, so the overlap guard correctly ignores it.
   const child = require('node:child_process').spawnSync(electron,
     [__filename, '--output=' + output, ...(hostOnly ? ['--host-only'] : [])], {
-    env, windowsHide: true, stdio: 'inherit', timeout: 60000 });
+    env, stdio: 'inherit', timeout: 60000 });
   if (!fs.existsSync(output)) fs.writeFileSync(output, JSON.stringify({ ok: false,
     error: child.error?.message || 'Electron exited without a report', status: child.status }, null, 2));
   process.exit(child.status ?? 1);
@@ -37,8 +40,8 @@ const report = { ok: false, platform: process.platform, electron: process.versio
   skipped: hostOnly ? ['Existing captured pointer-drag placement scenario',
     'Existing native workspace focus, overlap, capture-cancellation and maximized-window scenarios'] : [],
   isolated: true, production: ['main/desktop-overlay.cjs', 'main/overlay-geometry.cjs', 'preload.js',
-    'core/electron.js', 'components/pet/pet-ui.js', 'components/pet/pet.css'], cases: [],
-  boundary: 'Real native window focus/topmost/passthrough state; Chromium sendInputEvent and a synthetic cursor drive production pointer handlers. Display changes use synthetic metadata derived from the native primary display, including the macOS primary-only host and a temporarily moved native viewport narrower than its retained display metadata. These temporary bounds only exercise fallback and do not promise cross-display migration. Physical OS click passthrough, first-click delivery, cross-Spaces painting, and physical keyboard ownership are not asserted. No accounts, HTTP, WebSocket, Hub, models, or production boot.',
+    'core/electron.js', 'components/pet/pet-ui.js', 'components/pet/pet-dock.js', 'components/pet/pet.css'], cases: [],
+  boundary: 'Real native window focus/topmost/passthrough state; Chromium sendInputEvent and a synthetic cursor drive production pointer handlers. Display changes use synthetic metadata derived from the native primary display, with a primary-only host on every platform. Legacy secondary-screen coordinates and out-of-bounds positions are seeded into the isolated configuration to verify primary-screen recovery. Physical OS click passthrough, first-click delivery, cross-Spaces painting, and physical keyboard ownership are not asserted. No accounts, HTTP, WebSocket, Hub, models, or production boot.',
   blockedNetworkRequests: [], rendererErrors: [] };
 const sourceHashes = () => Object.fromEntries(report.production.map(relative => [relative,
   require('node:crypto').createHash('sha256').update(fs.readFileSync(path.resolve(__dirname, '..', relative))).digest('hex')]));
@@ -100,26 +103,31 @@ function html() {
   <link rel="stylesheet" href="${asset('components/pet/pet.css')}">
   <style>html,body{margin:0;background:transparent;overflow:hidden}#pet{background:#5173aa;border-radius:50%}</style>
   </head><body><div id="pet" class="pet awake"></div><div id="petBubble" class="pet-bubble"></div>
+  <div id="edgeDock" class="edge-dock"></div>
   <script>
     window.fixtureErrors=[];window.fixtureKeys=[];window.fixturePointer=[];window.fixtureSaved=[];
     addEventListener('error',e=>fixtureErrors.push(e.message));
     addEventListener('unhandledrejection',e=>fixtureErrors.push(String(e.reason)));
     addEventListener('keydown',e=>fixtureKeys.push(e.key));
     window.pet=document.getElementById('pet');window.tasks=[];
-    window.cfg={petVisible:true,hubX:null,hubY:null,mute:true,dockVisible:false,gender:'boy'};
+    window.cfg={petVisible:true,hubX:null,hubY:null,mute:true,dockVisible:false,tasksOn:true,dockX:null,dockY:null,gender:'boy'};
     window.saveCfg=()=>fixtureSaved.push(JSON.parse(JSON.stringify(cfg)));
     window._syncSidebar=()=>{};window.closeDockMore=()=>{};window.renderPetSVG=()=>{};
     window.getPetShadowColor=()=>'';window.armGrabCursor=()=>{};window.disarmGrabCursor=()=>{};
     window.AudioContext=class{constructor(){this.state='running'}};
     for(const name of ['pointerdown','pointermove','pointerup']) document.addEventListener(name,
-      e=>fixturePointer.push({type:name,x:e.clientX,y:e.clientY,pointerId:e.pointerId,buttons:e.buttons}));
+      e=>fixturePointer.push({type:name,x:e.clientX,y:e.clientY,pointerId:e.pointerId,buttons:e.buttons,
+        target:e.target.closest?.('.ed-grip,.ed-view')?.getAttribute('class')||e.target.id||''}));
   </script>
   <script src="${asset('core/electron.js')}"></script>
   <script src="${asset('components/pet/pet-ui.js')}"></script>
+  <script src="${asset('components/pet/pet-dock.js')}"></script>
   <script>
     window.fixtureState=()=>({pet:pet.getBoundingClientRect().toJSON(),
       bubble:document.getElementById('petBubble').getBoundingClientRect().toJSON(),
       bubbleVisible:document.getElementById('petBubble').classList.contains('show'),
+      dock:document.getElementById('edgeDock').getBoundingClientRect().toJSON(),
+      dockVisible:document.getElementById('edgeDock').classList.contains('show'),
       cfg:JSON.parse(JSON.stringify(cfg)),display:getOverlayDisplay(0,0,0,0,true),
       selected:getOverlayDisplay(pet.offsetLeft,pet.offsetTop,pet.offsetWidth,pet.offsetHeight),
       metadataReady:hasOverlayDisplayInfo(),isMainFrame:window.top===window,viewport:{width:innerWidth,height:innerHeight},
@@ -141,6 +149,7 @@ async function placement(name, expectBubble = true) {
   const state = await js('fixtureState()');
   assert.deepEqual(state.errors, [], name + ': renderer errors');
   assert.equal(state.isMainFrame, true, name + ': production renderer runs in the main frame');
+  assert.equal(state.selected.primary, true, name + ': the pet remains on the primary display');
   inside(state.pet, state.selected.workArea, name + ': pet remains in work area');
   inside(state.pet, { x: 0, y: 0, ...state.viewport }, name + ': pet remains inside actual native viewport');
   if (expectBubble) {
@@ -150,6 +159,26 @@ async function placement(name, expectBubble = true) {
   }
   report.cases.push({ name, pet: state.pet, bubble: expectBubble ? state.bubble : null,
     displayId: state.selected.id, workArea: state.selected.workArea });
+  return state;
+}
+function petDefault(state, name) {
+  const area = state.display.workArea;
+  assert.ok(Math.abs(area.x + area.width - state.pet.right - 24) <= 1.5,
+    name + ': pet leaves 24 px at the primary work-area right edge');
+  assert.ok(Math.abs(area.y + area.height - state.pet.bottom - 24) <= 1.5,
+    name + ': pet leaves 24 px at the primary work-area bottom edge');
+}
+async function dockDefault(name) {
+  const state = await js('fixtureState()'), area = state.display.workArea;
+  assert.deepEqual(state.errors, [], name + ': renderer errors');
+  assert.equal(state.dockVisible, true, name + ': dock visible');
+  inside(state.dock, area, name + ': dock remains in primary work area');
+  inside(state.dock, { x: 0, y: 0, ...state.viewport }, name + ': dock remains inside native viewport');
+  assert.ok(Math.abs(area.x + area.width - state.dock.right) <= 1.5,
+    name + ': dock sits at the primary work-area right edge');
+  assert.ok(Math.abs(state.dock.y + state.dock.height / 2 - area.y - area.height / 2) <= 1.5,
+    name + ': dock is vertically centered');
+  report.cases.push({ name, dock: state.dock, displayId: state.display.id, workArea: area });
   return state;
 }
 function boundsMatch(actual, expected) {
@@ -250,12 +279,20 @@ app.whenReady().then(async () => {
   await until(() => controller.noticeAvailable, 'visible native pet');
   await delay(1700);
   await hostMetadata('the native host retains all display metadata in the local main frame', originalDisplays, primaryId,
-    process.platform === 'darwin' ? fixtureScreen.getPrimaryDisplay().bounds : null);
-  await js('cfg.hubX=null;cfg.hubY=null;restorePetPos()');
+    fixtureScreen.getPrimaryDisplay().bounds);
+  await js(`cfg.hubX=null;cfg.hubY=null;delete cfg.petAnchor;
+    fixtureSaved.length=0;localStorage.setItem('soduwork_work_cfg_v5',JSON.stringify({theme:'newer-local-theme',remind:'strong'}));
+    restorePetPos()`);
   const first = await placement('native primary work area provides a bottom-right default', false);
-  assert.equal(first.selected.primary, true);
-  assert.ok(first.pet.x > first.display.workArea.x + first.display.workArea.width * 0.65);
-  assert.ok(first.pet.y > first.display.workArea.y + first.display.workArea.height * 0.65);
+  petDefault(first, 'first pet placement');
+  assert.equal(await js('fixtureSaved.length'), 0, 'automatic first placement does not publish configuration');
+  assert.deepEqual(await js(`(()=>{const saved=JSON.parse(localStorage.getItem('soduwork_work_cfg_v5'));
+    return {theme:saved.theme,remind:saved.remind}})()`), {theme:'newer-local-theme',remind:'strong'},
+    'automatic first placement preserves newer unrelated local preferences');
+  await js('cfg.dockVisible=true;cfg.dockX=null;cfg.dockY=null;_syncSidebar()');
+  await dockDefault('first shortcut dock placement uses the primary right edge and vertical center');
+  assert.equal(await js('fixtureSaved.length'), 0, 'automatic dock placement does not publish configuration');
+  await js('cfg.dockVisible=false;_syncSidebar()');
 
   const area = first.display.workArea;
   const edges = [
@@ -277,7 +314,8 @@ app.whenReady().then(async () => {
   if (!hostOnly) {
     const bubbleBeforeDrag = state.bubble;
     await pointer('mouseMove', pet.x + pet.width / 2, pet.y + pet.height / 2);
-    overlay.focus(); await delay(80);
+    if (!pointerOnly) overlay.focus();
+    await delay(80);
     await pointer('mouseDown', pet.x + pet.width / 2, pet.y + pet.height / 2, true);
     assert.equal(await js('petPointerId !== null && pet.hasPointerCapture(petPointerId)'), true);
     await pointer('mouseMove', pet.x + pet.width / 2 + 130, pet.y + pet.height / 2 - 80, true);
@@ -303,10 +341,10 @@ app.whenReady().then(async () => {
   await until(() => js('getOverlayDisplay(0,0,0,0,true).id === ' + JSON.stringify(primaryId)), 'original display metadata restored');
   await placement('restored native display metadata retains visible pet and bubble');
 
-  // Deliberately put the primary second in the list. macOS hosts only this
-  // primary while the other platforms retain the full synthetic desktop.
-  // Then temporarily move the real native viewport to the secondary half to
-  // exercise fallback; this is not an application cross-display drag feature.
+  // Deliberately put the primary second in the list. Every platform hosts only
+  // this display, while retaining secondary metadata to recognize legacy saved
+  // positions. Seed those positions directly instead of moving the native host
+  // onto a secondary display, which is no longer a supported resting place.
   const split = Math.floor(primary.bounds.width / 2);
   const leftDisplay = { id: 'synthetic-left-secondary', scaleFactor: primary.scaleFactor,
     bounds: { ...primary.bounds, width: split },
@@ -318,51 +356,59 @@ app.whenReady().then(async () => {
       width: primary.bounds.width - split - 24, height: primary.bounds.height - 72 } };
   displayState.displays = [leftDisplay, rightDisplay]; displayState.primaryId = rightDisplay.id; metricsChanged();
   await until(() => js('getOverlayDisplay(0,0,0,0,true).id === "synthetic-right-primary"'), 'non-first synthetic primary metadata');
-  const restoredHostBounds = process.platform === 'darwin' ? rightDisplay.bounds : primary.bounds;
-  await hostMetadata('a non-first primary determines the macOS host without hiding secondary metadata',
+  const restoredHostBounds = rightDisplay.bounds;
+  await hostMetadata('a non-first primary determines the host on every platform without hiding secondary metadata',
     displayState.displays, rightDisplay.id, restoredHostBounds);
   await js('cfg.hubX=null;cfg.hubY=null;delete cfg.petAnchor;restorePetPos();showPetNotice("Synthetic multi-display primary.",10000)');
   const splitPrimary = await placement('a non-first synthetic primary supplies the default on the native host');
   assert.equal(splitPrimary.selected.id, rightDisplay.id);
-  const savedRight = JSON.stringify(splitPrimary.cfg);
-  overlay.setBounds(leftDisplay.bounds);
-  await until(() => boundsMatch(overlay.getContentBounds(), leftDisplay.bounds), 'the temporary native viewport occupies the secondary display');
-  await js('soduWorkAPI.getOverlayShape().then(rememberOverlayDisplays)');
-  await delay(100);
-  const visibleFallback = await placement('a clipped saved primary falls back inside the actual native secondary viewport');
-  assert.equal(visibleFallback.selected.id, leftDisplay.id);
-  assert.equal(JSON.stringify(visibleFallback.cfg), savedRight, 'temporary surface fallback preserves the saved primary anchor');
-  report.cases.at(-1).nativeBounds = overlay.getContentBounds();
-  report.cases.at(-1).savedPrimaryAnchor = visibleFallback.cfg.petAnchor;
-  metricsChanged();
-  await until(() => boundsMatch(overlay.getContentBounds(), restoredHostBounds), 'the platform-specific native host is restored');
-  await js('soduWorkAPI.getOverlayShape().then(rememberOverlayDisplays)');
-  await delay(100);
-  const restoredPrimary = await placement('restoring the native host returns the pet to its saved primary');
-  assert.equal(restoredPrimary.selected.id, rightDisplay.id);
-  if (process.platform === 'darwin') {
-    overlay.setBounds(leftDisplay.bounds);
-    await until(() => boundsMatch(overlay.getContentBounds(), leftDisplay.bounds), 'temporary secondary host for a genuine saved anchor');
-    await js('soduWorkAPI.getOverlayShape().then(rememberOverlayDisplays)');
-    await js(`(()=>{const area=getOverlayDisplayById(${JSON.stringify(leftDisplay.id)}).workArea;
-      setPetPos(area.x+40,area.y+80);showPetNotice('Synthetic saved secondary position.',10000)})()`);
-    const savedSecondary = await placement('a temporary secondary viewport captures a production saved secondary anchor');
-    assert.equal(savedSecondary.selected.id, leftDisplay.id);
-    assert.equal(savedSecondary.cfg.petAnchor.displayId, leftDisplay.id);
-    const savedSecondaryCfg = JSON.stringify(savedSecondary.cfg);
-    metricsChanged();
-    await hostMetadata('macOS returns to its primary host while retaining secondary metadata',
-      displayState.displays, rightDisplay.id, rightDisplay.bounds);
-    await js('soduWorkAPI.getOverlayShape().then(rememberOverlayDisplays)');
-    await delay(100);
-    const primaryFallback = await placement('a saved secondary anchor stays intact while macOS presents the pet and bubble on the primary host');
-    assert.equal(primaryFallback.selected.id, rightDisplay.id);
-    assert.equal(JSON.stringify(primaryFallback.cfg), savedSecondaryCfg,
-      'the fixed primary host must not replace the saved secondary point or anchor');
-    report.cases.at(-1).savedSecondaryAnchor = primaryFallback.cfg.petAnchor;
+  petDefault(splitPrimary, 'non-first primary default');
+  await js(`(()=>{const display=getOverlayDisplayById(${JSON.stringify(leftDisplay.id)}),area=display.workArea;
+    cfg.hubX=area.x+40;cfg.hubY=area.y+80;
+    cfg.petAnchor={displayId:display.id,offsetX:40,offsetY:80,displayX:display.x,displayY:display.y,
+      scaleX:display.scaleX,scaleY:display.scaleY,savedX:cfg.hubX,savedY:cfg.hubY};
+    fixtureSaved.length=0;restorePetPos();showPetNotice('Synthetic legacy secondary position recovered.',10000)})()`);
+  const primaryFallback = await placement('a legacy saved secondary anchor recovers to the primary bottom-right on every platform');
+  petDefault(primaryFallback, 'legacy secondary pet recovery');
+  assert.equal(primaryFallback.cfg.petAnchor.displayId, rightDisplay.id,
+    'recovered placement records the primary display');
+  assert.equal(await js('fixtureSaved.length'), 0, 'automatic legacy pet recovery does not publish configuration');
+  assert.deepEqual(await js(`(()=>{const saved=JSON.parse(localStorage.getItem('soduwork_work_cfg_v5'));
+    return {theme:saved.theme,remind:saved.remind}})()`), {theme:'newer-local-theme',remind:'strong'},
+    'automatic legacy recovery preserves unrelated local preferences');
+  report.cases.at(-1).recoveredPrimaryAnchor = primaryFallback.cfg.petAnchor;
+
+  await js(`(()=>{const area=getOverlayDisplay(0,0,0,0,true).workArea;
+    cfg.hubX=area.x+area.width+1000;cfg.hubY=area.y-1000;delete cfg.petAnchor;
+    restorePetPos();showPetNotice('Synthetic out-of-bounds position recovered.',10000)})()`);
+  const offscreenFallback = await placement('an out-of-bounds pet position recovers to the primary bottom-right');
+  petDefault(offscreenFallback, 'out-of-bounds pet recovery');
+  assert.equal(await js('fixtureSaved.length'), 0, 'automatic out-of-bounds recovery does not publish configuration');
+
+  await js(`(()=>{const area=getOverlayDisplay(0,0,0,0,true).workArea;
+    setPetPos(area.x+60,area.y+80);fixtureSaved.length=0;restorePetPos()})()`);
+  const validPrimary = await placement('a valid saved primary pet position survives restoration');
+  assert.ok(Math.abs(validPrimary.pet.x - validPrimary.display.workArea.x - 60) <= 1.5);
+  assert.ok(Math.abs(validPrimary.pet.y - validPrimary.display.workArea.y - 80) <= 1.5);
+  assert.equal(await js('fixtureSaved.length'), 0, 'restoring a valid saved pet point does not republish configuration');
+
+  await js(`cfg.dockVisible=true;cfg.dockX=null;cfg.dockY=null;_syncSidebar()`);
+  await dockDefault('a non-first primary supplies the shortcut dock default');
+  for (const [name, point] of [
+    ['legacy secondary', await js(`(()=>{const area=getOverlayDisplayById(${JSON.stringify(leftDisplay.id)}).workArea;
+      return {x:area.x+40,y:area.y+80}})()`)],
+    ['out-of-bounds', { x: 100000, y: -100000 }],
+  ]) {
+    await js(`cfg.dockX=${point.x};cfg.dockY=${point.y};fixtureSaved.length=0;
+      window.dockCfgBeforeAutomatic=JSON.stringify(cfg);_syncSidebar()`);
+    await dockDefault('a ' + name + ' shortcut dock position recovers to the primary right-center');
+    assert.equal(await js('JSON.stringify(cfg) === dockCfgBeforeAutomatic'), true,
+      'automatic dock recovery leaves configuration intact');
+    assert.equal(await js('fixtureSaved.length'), 0, 'automatic dock recovery does not publish configuration');
   }
+  await js('cfg.dockVisible=false;_syncSidebar()');
   displayState.displays = originalDisplays; displayState.primaryId = primaryId; metricsChanged();
-  await until(() => js('getOverlayDisplay(0,0,0,0,true).id === ' + JSON.stringify(primaryId)), 'native display metadata after viewport intersection');
+  await until(() => js('getOverlayDisplay(0,0,0,0,true).id === ' + JSON.stringify(primaryId)), 'native display metadata after primary-only recovery');
 
   await js(`document.documentElement.style.setProperty('--ui-scale','1.22');
     hidePetBubble();pet.style.display='none';pet.classList.add('awake');
@@ -436,7 +482,9 @@ app.whenReady().then(async () => {
   workWindows.push(workspace);
   await workspace.loadURL('data:text/html,' + encodeURIComponent('<meta charset="utf-8"><input autofocus id="field">' +
     '<button id="underlying" style="position:absolute;left:440px;top:190px;width:120px;height:80px">Synthetic work action</button>' +
-    '<script>window.fixtureKeys=[];window.fixtureClicks=0;addEventListener("keydown",e=>fixtureKeys.push(e.key));' +
+    '<script>window.fixtureKeys=[];window.fixtureClicks=0;window.fixtureWorkClicks=[];' +
+    'addEventListener("keydown",e=>fixtureKeys.push(e.key));' +
+    'document.addEventListener("click",e=>fixtureWorkClicks.push({x:e.clientX,y:e.clientY,target:e.target.id}));' +
     'document.getElementById("underlying").addEventListener("click",()=>fixtureClicks++)</script>'));
   workspace.show();
   // On macOS a background Electron app can show a window without obtaining a
@@ -455,7 +503,8 @@ app.whenReady().then(async () => {
   'the synthetic cursor must overlap the actual OS-clamped work-window bounds');
   report.focusPreparation = { appActivationRequested: true, cursorOverlapsWorkWindow: true,
     workspaceBounds: workBounds, overlayBounds: overlay.getBounds(), cursor: { ...cursor } };
-  await until(() => workspace.isFocused() && ignored && overlay.isAlwaysOnTop(), 'focused work window retains input beneath topmost overlay');
+  await until(() => workspace.isVisible() && workspace.isFocused() && ignored && overlay.isAlwaysOnTop(),
+    'focused work window retains input beneath topmost overlay');
   assert.equal(overlay.isFocused(), false);
   const beforeKeys = await js('fixtureKeys.length');
   workspace.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'A' });
@@ -478,7 +527,7 @@ app.whenReady().then(async () => {
   for (const field of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(priority[0][field] - pet[field]) <= 1.5,
     'pet priority follows the actual body without hit padding: ' + field);
   setCursor(petPoint.x, petPoint.y);
-  await until(() => !ignored && overlay.isFocusable(), 'the exact pet body accepts input over the ordinary work window');
+  await until(() => !ignored && overlay.isFocusable() === !pointerOnly, 'the exact pet body accepts input over the ordinary work window');
   assert.equal(workspace.isFocused(), true, 'changing mouse hit priority does not steal workspace keyboard focus');
   report.cases.push({ name: 'the exact pet body overrides work-window mouse priority without stealing keyboard focus',
     petPriorityRects: priority, nativeIgnoreMouseEvents: ignored, workspaceFocused: workspace.isFocused() });
@@ -498,8 +547,13 @@ app.whenReady().then(async () => {
 
   await pointer('mouseMove', petPoint.x, petPoint.y);
   await until(() => !ignored, 'pet drag can start above the work window');
-  overlay.focus();
-  await until(() => overlay.isFocused(), 'native overlay focus for a captured pet drag');
+  const dragFocusStart = report.nativeFocusEvents.length;
+  if (pointerOnly) {
+    assert.equal(overlay.isFocusable(), false, 'macOS mouse capture must not require a key window');
+  } else {
+    overlay.focus();
+    await until(() => overlay.isFocused(), 'native overlay focus for a captured pet drag');
+  }
   await pointer('mouseDown', petPoint.x, petPoint.y, true);
   assert.equal(await js('petPointerId !== null && pet.hasPointerCapture(petPointerId)'), true);
   const button = await workspace.webContents.executeJavaScript('document.getElementById("underlying").getBoundingClientRect().toJSON()');
@@ -516,6 +570,11 @@ app.whenReady().then(async () => {
   await until(() => js('!dragging && petPointerId === null && __ptState().overlayDepth === 0'), 'captured pet drag releases all renderer capture state');
   cursor = globalPoint(workspace, 30, 340);
   await until(() => ignored && !overlay.isFocusable(), 'released capture restores blank-area native passthrough');
+  if (pointerOnly) {
+    assert.equal(workspace.isFocused(), true, 'macOS keeps the keyboard in the workspace through release');
+    assert.equal(overlay.isVisible(), true);
+    assert.deepEqual(report.nativeFocusEvents.slice(dragFocusStart).filter(event => event.windowId === overlay.id), []);
+  }
   workspace.focus();
   await until(() => workspace.isFocused() && !overlay.isFocused(), 'focused work window restores keyboard input after drag release');
   assert.equal(await workspace.webContents.executeJavaScript('fixtureClicks'), 0);
@@ -545,10 +604,17 @@ app.whenReady().then(async () => {
   const beforeMove = overlay.getContentBounds();
   report.geometryCapturePreparation = { renderer: capturing, shape: beforeGeometry,
     overlay: nativeWindowState(overlay), workspace: nativeWindowState(workspace) };
+  const stalePoint = { x: capturing.pet.x + capturing.pet.width / 2, y: capturing.pet.y + capturing.pet.height / 2 };
+  const contains = (rect, point) => point.x >= rect.x && point.x < rect.x + rect.width &&
+    point.y >= rect.y && point.y < rect.y + rect.height;
   overlay.setBounds({ ...beforeMove, x: beforeMove.x + 160, y: beforeMove.y + 120 });
   await until(async () => {
     const current = await js('soduWorkAPI.getOverlayShape()');
+    // Blur can acknowledge cancellation before the renderer applies the moved
+    // display coordinates. Wait for the old hit target to leave the native shape.
     return current.revision > beforeGeometry.revision && !current.awaitingShape &&
+      current.displayRevision > beforeGeometry.displayRevision && current.petPriorityRects.length === 1 &&
+      !contains(current.petPriorityRects[0], stalePoint) &&
       await js('!dragging && petPointerId === null && !_dragMode && _overlayPointerCancels.size === 0 && __ptState().overlayDepth === 0');
   }, 'native geometry revision cancels unfocused pointer capture and acknowledges fresh regions');
   assert.equal(await js('pet.hasPointerCapture(' + heldPointerId + ')'), false);
@@ -561,9 +627,6 @@ app.whenReady().then(async () => {
   for (const field of ['x', 'y', 'width', 'height']) assert.ok(
     Math.abs(afterGeometry.petPriorityRects[0][field] - afterCancel.pet[field]) <= 1.5,
     'the acknowledged priority uses current pet geometry: ' + field);
-  const stalePoint = { x: capturing.pet.x + capturing.pet.width / 2, y: capturing.pet.y + capturing.pet.height / 2 };
-  const contains = (rect, point) => point.x >= rect.x && point.x < rect.x + rect.width &&
-    point.y >= rect.y && point.y < rect.y + rect.height;
   assert.equal(afterGeometry.petPriorityRects.some(rect => contains(rect, stalePoint)), false,
     'the moved coordinate frame does not revive the old priority');
   assert.equal(afterGeometry.requested.some(rect => contains(rect, stalePoint)), false,
@@ -597,12 +660,136 @@ app.whenReady().then(async () => {
   await until(async () => !(await js('soduWorkAPI.getOverlayShape()')).awaitingShape,
     'restored native geometry acknowledges ordinary regions');
 
+  // Run the dock without the pet so its exact targets must independently win
+  // native hit-testing. Every new press waits for the main-process guard first;
+  // injecting directly into WebContents without that precondition masks this bug.
+  const dockFocusStart = report.nativeFocusEvents.length;
+  const dockOrigin = geometry.localPoint(screen, overlay, globalPoint(workspace, 120, 70));
+  await js(`cfg.petVisible=false;pet.style.display='none';hidePetBubble();
+    cfg.dockVisible=true;cfg.dockX=${dockOrigin.x};cfg.dockY=${dockOrigin.y};_syncSidebar();
+    window.fixtureDockActions=0;window.openNoticeEntry=()=>fixtureDockActions++;void 0`);
+  workspace.focus();
+  await until(() => workspace.isFocused() && !overlay.isFocused(), 'focused work window before consecutive dock drags');
+  const dockTargets = () => js(`Array.from(document.querySelectorAll('#edgeDock .ed-grip,#edgeDock .ed-view'),
+    el=>({name:el.className,...el.getBoundingClientRect().toJSON()}))`);
+  const sameRect = (a, b) => ['x', 'y', 'width', 'height'].every(field => Math.abs(a[field] - b[field]) < 0.1);
+  const exactDockPriority = async () => {
+    const targets = await dockTargets(), current = await js('soduWorkAPI.getOverlayShape()');
+    return targets.length === 5 && current.petPriorityRects?.length === targets.length &&
+      targets.every(target => current.petPriorityRects.some(rect => sameRect(rect, target)));
+  };
+  await until(exactDockPriority, 'the pet-hidden dock publishes only its exact grip and four buttons');
+  const consecutiveDrags = [];
+  for (const [index, delta] of [[50, 18], [-28, 24], [40, -12]].entries()) {
+    const targets = await dockTargets(), grip = targets.find(target => target.name.includes('ed-grip'));
+    const start = { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 };
+    setCursor(start.x, start.y);
+    const actualWorkBounds = workspace.getBounds();
+    assert.ok(cursor.x >= actualWorkBounds.x && cursor.x < actualWorkBounds.x + actualWorkBounds.width &&
+      cursor.y >= actualWorkBounds.y && cursor.y < actualWorkBounds.y + actualWorkBounds.height,
+    'dock press ' + (index + 1) + ' is inside the visible work window');
+    await until(() => !ignored && overlay.isFocusable() === !pointerOnly, 'native guard allows dock press ' + (index + 1));
+    assert.equal(workspace.isFocused(), true, 'hovering the grip keeps workspace keyboard focus');
+    assert.equal(overlay.isFocused(), false);
+    await pointer('mouseMove', start.x, start.y);
+    const downCount = await js('fixturePointer.filter(event=>event.type==="pointerdown").length');
+    await pointer('mouseDown', start.x, start.y, true);
+    await until(() => js('_overlayPointerCancels.size === 1'), 'dock press owns pointer capture');
+    const captured = await js(`(()=>{const event=fixturePointer.filter(event=>event.type==='pointerdown').at(-1);
+      return {event,count:fixturePointer.filter(event=>event.type==='pointerdown').length,
+        captured:document.querySelector('#edgeDock .ed-grip').hasPointerCapture(event.pointerId)}})()`);
+    assert.equal(captured.count, downCount + 1, 'each native-eligible press reaches the production dock handler');
+    assert.ok(captured.event.target.includes('ed-grip'));
+    assert.equal(captured.captured, true);
+    const end = { x: start.x + delta[0], y: start.y + delta[1] };
+    await pointer('mouseMove', end.x, end.y, true);
+    await until(() => js('_dragMode && _overlayPointerCancels.size === 1'), 'dock movement retains capture');
+    await pointer('mouseUp', end.x, end.y);
+    // Four native guard cycles and the renderer's release cleanup must elapse at
+    // this same grip position before the next press is eligible to be injected.
+    await delay(160);
+    await until(async () => !ignored && await js('!_dragMode && _overlayPointerCancels.size === 0 && __ptState().overlayDepth === 0'),
+      'released dock remains native-interactive for consecutive press ' + (index + 2));
+    await until(exactDockPriority, 'released dock priority follows its current exact controls');
+    const after = await js('fixtureState()'), afterGrip = (await dockTargets()).find(target => target.name.includes('ed-grip'));
+    assert.ok(Math.abs(afterGrip.x - grip.x - delta[0]) <= 1 && Math.abs(afterGrip.y - grip.y - delta[1]) <= 1,
+      'each consecutive drag moves the dock by the requested amount');
+    assert.ok(contains(afterGrip, end), 'the released cursor remains at the current grip');
+    assert.equal(workspace.isFocused(), true, 'dock drag release keeps workspace keyboard focus');
+    assert.equal(overlay.isFocused(), false);
+    consecutiveDrags.push({ attempt: index + 1, before: grip, after: afterGrip,
+      downEvent: captured.event, nativeIgnoreMouseEventsAfterRelease: ignored,
+      dragMode: after.dragMode, captureOwners: after.captureOwners, guardWaitMs: 160 });
+  }
+  report.cases.push({ name: 'a pet-hidden dock supports three consecutive captured drags over the focused workspace',
+    attempts: consecutiveDrags, workspaceFocused: workspace.isFocused(), overlayFocused: overlay.isFocused(),
+    petPriorityRects: (await js('soduWorkAPI.getOverlayShape()')).petPriorityRects });
+
+  // Check a real rail button after the intentional post-drag click suppression
+  // expires. Pointer injection still follows a successful native guard decision.
+  await delay(400);
+  const noticeButton = (await dockTargets()).find(target => target.name.includes('ed-notice'));
+  const noticePoint = { x: noticeButton.x + noticeButton.width / 2, y: noticeButton.y + noticeButton.height / 2 };
+  setCursor(noticePoint.x, noticePoint.y);
+  await until(() => !ignored, 'native guard permits a dock navigation button above the work window');
+  await pointer('mouseMove', noticePoint.x, noticePoint.y);
+  await pointer('mouseDown', noticePoint.x, noticePoint.y, true);
+  await pointer('mouseUp', noticePoint.x, noticePoint.y);
+  await until(() => js('fixtureDockActions === 1 && _overlayPointerCancels.size === 0'), 'dock button action and capture cleanup');
+  assert.equal(workspace.isFocused(), true);
+  assert.equal(overlay.isFocused(), false);
+  report.cases.push({ name: 'a dock navigation button receives one action over the focused workspace without taking keyboard focus',
+    actionCount: await js('fixtureDockActions'), nativeIgnoreMouseEvents: ignored });
+
+  const targetsAfterDrag = await dockTargets(), buttonsAfterDrag = targetsAfterDrag.filter(target => target.name.includes('ed-view'));
+  const dockAfterDrag = (await js('fixtureState()')).dock;
+  assert.ok(buttonsAfterDrag[1].y - buttonsAfterDrag[0].bottom >= 2, 'the fixture exercises a real gap between dock buttons');
+  const passivePoints = [
+    { name: 'gap between rail buttons', x: dockAfterDrag.x + dockAfterDrag.width / 2,
+      y: buttonsAfterDrag[0].bottom + 1 },
+    { name: 'three pixels beside the rail', x: dockAfterDrag.right + 3,
+      y: targetsAfterDrag[0].y + targetsAfterDrag[0].height / 2 },
+  ];
+  for (const point of passivePoints) {
+    const currentPriority = (await js('soduWorkAPI.getOverlayShape()')).petPriorityRects;
+    assert.equal(currentPriority.some(rect => contains(rect, point)), false, point.name + ' has no priority padding');
+    setCursor(point.x, point.y);
+    await until(() => ignored && !overlay.isFocusable(), point.name + ' passes through the native overlay');
+    const workPoint = geometry.localPoint(screen, workspace, cursor);
+    const clicks = await workspace.webContents.executeJavaScript('fixtureWorkClicks.length');
+    const overlayEvents = await js('fixturePointer.length');
+    for (const type of ['mouseMove', 'mouseDown', 'mouseUp']) workspace.webContents.sendInputEvent({ type,
+      x: Math.round(workPoint.x), y: Math.round(workPoint.y), button: 'left', clickCount: 1,
+      modifiers: type === 'mouseDown' ? ['leftButtonDown'] : [] });
+    await until(async () => await workspace.webContents.executeJavaScript('fixtureWorkClicks.length') === clicks + 1,
+      point.name + ' leaves the underlying work surface usable');
+    assert.equal(await js('fixturePointer.length'), overlayEvents);
+    assert.equal(workspace.isFocused(), true);
+    assert.equal(overlay.isFocused(), false);
+    report.cases.push({ name: point.name + ' preserves native passthrough and workspace click handling',
+      point, nativeIgnoreMouseEvents: ignored, overlayFocusable: overlay.isFocusable(),
+      injectedPointerBoundary: 'Native ignore/focus state is verified before explicit injection into workspace WebContents; physical OS click routing is not asserted.' });
+  }
+  assert.equal(report.nativeFocusEvents.slice(dockFocusStart).some(event =>
+    event.event === 'browser-window-focus' && event.windowId === overlay.id), false,
+  'idle dock targets and injected gestures never activate the overlay');
+  await js("cfg.dockVisible=false;_syncSidebar();cfg.petVisible=true;pet.style.display='';restorePetPos();requestOverlayShapeSync(0,true)");
+  await until(() => controller.noticeAvailable, 'pet restored after consecutive dock regression');
+
   controller.setWorkspaceMaximized(true);
-  await until(() => !overlay.isVisible(), 'maximized workspace policy hides overlay');
+  await until(() => js("document.documentElement.hasAttribute('data-dock-covered')"), 'dock yields on maximize');
+  assert.equal(overlay.isVisible(), true);
+  assert.equal(overlay.isAlwaysOnTop(), true);
+  assert.equal(await js('pet.getBoundingClientRect().width > 0'), true);
+  controller.setWorkWindowFocused(false);
+  await js('soduWorkAPI.setAlwaysOnTop(false)');
+  assert.equal(overlay.isVisible(), true);
+  assert.equal(overlay.isFocused(), false);
   controller.setWorkspaceMaximized(false);
+  await until(() => js("!document.documentElement.hasAttribute('data-dock-covered')"), 'dock returns on restore');
   await until(() => overlay.isVisible(), 'ordinary workspace policy restores overlay');
   assert.equal(overlay.isAlwaysOnTop(), true);
-  report.cases.push({ name: 'controller maximized-workspace hiding and restore policy remains intact' });
+  report.cases.push({ name: 'the pet stays topmost without focus on workspace maximize, focus loss and restore' });
   assert.deepEqual(report.blockedNetworkRequests, []);
   assert.deepEqual(await js('fixtureErrors'), []);
   report.ok = true;

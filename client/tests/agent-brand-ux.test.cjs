@@ -6,6 +6,12 @@ const crypto = require('node:crypto');
 const brand = require('../components/panels/agent-brand');
 const brandAssetDir = path.join(__dirname, '../assets/agent-brands');
 const brandSources = JSON.parse(fs.readFileSync(path.join(brandAssetDir, 'sources.json'), 'utf8'));
+for (const { id, displayName } of require('../main/agent-runtime/runtime-catalog').runtimes()) {
+  assert.ok(brand.ICONS[id], id + ' is missing its runtime artwork');
+  assert.equal(brand.canonical({ key: 'runner:local:' + id }), id);
+  assert.equal(brand.canonical(displayName), id);
+  assert.equal(brand.LABELS[id], displayName);
+}
 const attributes = fs.readFileSync(path.join(__dirname, '../../.gitattributes'), 'utf8');
 assert.match(attributes, /^client\/assets\/agent-brands\/\*\.svg text eol=lf$/m,
   'brand artwork must retain LF bytes on Windows checkouts');
@@ -71,25 +77,8 @@ assert.match(context._agRowHtml(deepseek), /class="ag-ver[^"]*"[^>]*>0\.4\.40<\/
 context.fixtureAgents = [deepseek];
 require('node:vm').runInContext("_agData = { machines: [{ runnerId: 'local', scope: 'current-instance', agents: fixtureAgents }] }; _agOpen = 'local~dsh'", context);
 assert.match(context._agDrawer(), /class="ag-ver">0\.4\.40<\/span>/);
-const aidesk = fs.readFileSync(path.join(__dirname,
-  '../components/panels/panels-aidesk-office.js'), 'utf8');
-const aideskCss = fs.readFileSync(path.join(__dirname,
-  '../components/panels/panels-aidesk-office.css'), 'utf8');
-
 assert.match(agents, /AgentBrand\.html\(a, \{ className: 'ag-agent-brand'/,
   'Agent Management must use the shared commercial identity');
-[
-  'aio-agent-avatar',
-  'aio-work-bot',
-].forEach((slot) => {
-  assert.ok(aidesk.includes("className: '" + slot + "'"),
-    'AI Team is missing the shared brand in ' + slot);
-  assert.ok(aideskCss.includes('.' + slot + '.agent-brand'),
-    'AI Team is missing stable sizing for ' + slot);
-});
-assert.doesNotMatch(aidesk, /_robotSvg\(/,
-  'AI Team must not fall back to decorative robot identities');
-
 for (const htmlName of ['desk.html', 'index.html']) {
   const html = fs.readFileSync(path.join(__dirname, '..', htmlName), 'utf8');
   assert.ok(html.indexOf('components/panels/agent-brand.js') <

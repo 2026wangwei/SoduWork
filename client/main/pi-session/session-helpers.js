@@ -2,6 +2,8 @@
 const path = require('path');
 const attachmentContract = require('./attachment-contract');
 const inputContext = require('./input-context.cjs');
+const clientRoot = path.dirname(path.dirname(__dirname));
+const localEntry = path.join(clientRoot, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'index.js');
 
 function entryCandidates(app) {
   const out = [];
@@ -9,14 +11,18 @@ function entryCandidates(app) {
     out.push(path.join(require('../agent-runtime/process-context').current()?.resourcesPath || process.resourcesPath, 'pi', 'node_modules', '@earendil-works',
       'pi-coding-agent', 'dist', 'index.js'));
   }
-  const clientRoot = path.dirname(path.dirname(__dirname));
-  out.push(path.join(clientRoot, 'node_modules', '@earendil-works',
-    'pi-coding-agent', 'dist', 'index.js'));
+  out.push(localEntry);
   if (process.env.APPDATA) {
     out.push(path.join(process.env.APPDATA, 'npm', 'node_modules',
       '@earendil-works', 'pi-coding-agent', 'dist', 'index.js'));
   }
   return out;
+}
+
+function openArchive(sdk, file) {
+  // Since Pi 1.8, omitting sessionDir redirects new branches to the cwd-based
+  // default instead of keeping them alongside the account's existing archive.
+  return sdk.SessionManager.open(file, path.dirname(file));
 }
 
 function explain(error) {
@@ -106,8 +112,29 @@ function visibleTitleText(value) {
   return text;
 }
 
+const automationHeader = '【执行已有自动化的本轮工作】\n这条自动化已由 SoduWork 保存，现在是一次实际运行。';
+const legacyAutomationTitle = automationHeader.replace('\n', ' ').slice(0, 40);
+
+// Pi archives only contain the dispatch message. Match the complete Hub
+// envelope and keep the schedule's local time, even after a device zone change.
+function automationTitle(message) {
+  if (!message.startsWith('【执行已有自动化的本轮工作】')) return '';
+  const text = message.replace(/\r\n/g, '\n');
+  if (!text.startsWith(automationHeader)) return '';
+  const name = text.match(/\n\n【已保存的工作说明】\n([\s\S]{1,200}?)\n\n/u)?.[1].replace(/\s+/g, ' ').trim();
+  const time = text.match(/\n\n自动化触发时间：(\d{4}-\d{2}-\d{2} \d{2}:\d{2}):\d{2}（(?:北京时间|UTC[+-]\d{2}:\d{2})）$/)?.[1];
+  if (!name || !time) return '';
+  const prefix = '自动化 · ', suffix = ' · ' + time;
+  return prefix + Array.from(name).slice(0, 200 - prefix.length - suffix.length).join('') + suffix;
+}
+
 function repairPersistedTitle(value, reference) {
   const text = String(value || '').trim();
+  if (text === legacyAutomationTitle && reference) {
+    const source = String(reference).trim();
+    if (/^自动化 · .+ · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(source)) return source;
+    return automationTitle(visibleTitleText(source)) || text;
+  }
   const internalMarkers = [
     attachmentContract.START,
     require('./connector-context.cjs').START,
@@ -142,9 +169,14 @@ function title(session) {
   }
   // Clean only appended runtime envelopes in automatic titles, before truncation.
   // Explicit names and the original transcript remain untouched.
-  if (!value.userTitle && !value.customTitle && value.firstMessage) text = visibleTitleText(text);
+  if (!value.userTitle && !value.customTitle && value.firstMessage) {
+    text = visibleTitleText(text);
+    const scheduled = automationTitle(text);
+    if (scheduled) return scheduled;
+  }
   text = String(text).replace(/\s+/g, ' ').trim();
   return text ? text.slice(0, 40) : '\u672a\u547d\u540d\u5bf9\u8bdd';
 }
 
-module.exports = { entryCandidates, explain, lastAssistantText, title, visibleTitleText, repairPersistedTitle };
+module.exports = { clientRoot, localEntry, entryCandidates, openArchive, explain, lastAssistantText, title, visibleTitleText,
+  repairPersistedTitle, legacyAutomationTitle };

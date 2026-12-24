@@ -15,11 +15,22 @@ from fastapi import (
 )
 from sqlalchemy import and_, func, or_, select
 
+from ..automation_models import ExecutionSession, WorkflowRun
 from ..conversation_handoff_models import ConversationHandoff
 from ..db import get_session
 from ..deps import current_ai_client
 from ..models import Task, TaskEvent
-from ..services import ai_exec, conversation_content, conversation_handoffs, task_access
+from ..repository_issue_models import RepositoryIssueLink
+from ..schemas import _ms
+from ..services import (
+    ai_exec,
+    conversation_content,
+    conversation_handoffs,
+    execution_sessions,
+    issue_auto_dispatch,
+    repository_issue_access,
+    task_access,
+)
 from ..services import cloud_conversations as svc
 from ..services import tasks as task_svc
 
@@ -170,6 +181,71 @@ async def directory(
         payload = json.dumps({"at": stamp.isoformat(), "id": str(cloud_rows[-1].id)}, separators=(",", ":")).encode()
         next_cursor = base64.urlsafe_b64encode(payload).decode().rstrip("=")
     return {"ok": True, "chats": rows, "hasMore": has_more, "nextCursor": next_cursor}
+
+
+@router.get("/issue-executions")
+async def issue_execution_directory(
+    client=Depends(current_ai_client), session=Depends(get_session),
+    limit: int = Query(default=100, ge=1, le=100),
+):
+    """Return device-owned, read-only history for actual automatic Issue workflows."""
+    if not client.user_ref:
+        return {"ok": True, "chats": []}
+
+    execution = ExecutionSession
+    stamp = func.coalesce(execution.last_event_at, execution.started_at, execution.created_at)
+    rank = func.row_number().over(
+        partition_by=Task.id,
+        order_by=(func.coalesce(execution.started_at, execution.created_at).desc(),
+                  execution.created_at.desc(), execution.id.desc()))
+    run_user = WorkflowRun.context["issueDeliveryOwner"]["userId"].as_string()
+    run_client = WorkflowRun.context["issueDeliveryOwner"]["clientId"].as_string()
+    enrolled = select(TaskEvent.id).where(
+        TaskEvent.task_id == Task.id, TaskEvent.kind == issue_auto_dispatch.ENROLLED_EVENT,
+        TaskEvent.detail["catalogId"].as_string() == RepositoryIssueLink.catalog_id,
+        TaskEvent.detail["projectId"].as_string() == Task.project_id,
+        TaskEvent.detail["repoId"].as_string() == Task.repo_id,
+        or_(and_(run_user == client.user_ref, run_client == client.id),
+            # Earlier auto-runs retained only the verified import-time assignee.
+            and_(run_user.is_(None), run_client.is_(None),
+                 TaskEvent.detail["sourceAssigneeUserId"].as_string() == client.user_ref)),
+    ).correlate(Task, RepositoryIssueLink, WorkflowRun).exists()
+    latest = select(
+        Task.id.label("task_id"), Task.title, Task.owner_client_id,
+        WorkflowRun.id.label("run_id"), execution.ref, execution.runner_id,
+        execution.runner_client_id, execution.host, execution.engine,
+        execution.model, execution.state, stamp.label("at"), rank.label("rank"),
+    ).join(RepositoryIssueLink, RepositoryIssueLink.task_id == Task.id
+    ).join(WorkflowRun, and_(WorkflowRun.task_id == Task.id,
+        WorkflowRun.id == Task.work_routing["issueDelivery"]["runId"].as_string())
+    ).join(execution, and_(execution.task_id == Task.id, execution.workflow_run_id == WorkflowRun.id)
+    ).where(
+        task_access.owner_clause(client), Task.origin.in_(repository_issue_access.ISSUE_ORIGINS),
+        Task.archived_at.is_(None), Task.status != "cancel",
+        WorkflowRun.state.not_in(("canceled", "cancelled")), enrolled,
+    ).subquery()
+    rows = (await session.execute(select(latest).where(
+        latest.c.rank == 1, latest.c.runner_client_id == client.id,
+        latest.c.runner_id.not_in(("", "backend-local")), latest.c.ref != "",
+    ).order_by(latest.c.at.desc(), latest.c.task_id.desc()).limit(limit))).all()
+    chats = []
+    for row in rows:
+        # The writable routing field is a lookup hint, never authority to expose a run.
+        if row.run_id != issue_auto_dispatch.execution_run_id(row.task_id):
+            continue
+        session_id = "task-execution:" + row.task_id
+        state = execution_sessions.canonical_state(row.state, "queued")
+        chats.append({
+            "id": session_id, "sessionId": session_id, "taskId": row.task_id, "ref": row.ref,
+            "title": row.title, "at": _ms(row.at), "state": state, "remoteState": state,
+            "adapterId": row.engine, "model": row.model,
+            "target": {"runnerId": row.runner_id, "runnerKind": "work-computer",
+                       "runnerName": row.host, "agentId": row.engine},
+            "ownerClientId": row.owner_client_id, "workflow": True, "issueExecution": True,
+            "workflowRunId": row.run_id, "runnerId": row.runner_id,
+            "canSend": False, "canContinue": False,
+        })
+    return {"ok": True, "chats": chats}
 
 
 @router.post("/{request_id}")

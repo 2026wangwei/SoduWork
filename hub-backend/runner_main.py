@@ -210,6 +210,8 @@ def _agents() -> list[dict]:
         for a in agent_setup.detect_all(has_model=True):
             if a.get("installed"):
                 item = {"key": a["key"], "name": a["name"], "version": a.get("version", "")}
+                if a.get("managedProvider"):
+                    item["managedProvider"] = a["managedProvider"]
                 # Include authentication state for runtimes with their own accounts.
                 # This distinguishes installed-but-unauthenticated machines in administration.
                 if a.get("auth"):
@@ -756,7 +758,12 @@ class Runner:
             if key not in agent_setup._SPECS:
                 return {"ok": False, "error": "\u4e0d\u8ba4\u8bc6\u7684\u6267\u884c\u5e95\u5ea7\uff1a" + key}
             if message.get("accessControlOnly") is True:
-                return {"ok": True, "data": {"accessControl": access_policy.capability(key)}}
+                from app.agent_catalog import AGENTS
+                spec = AGENTS[key]["runner"]
+                provider = spec.get("managedProvider")
+                return {"ok": True, "data": {"accessControl": access_policy.capability(key),
+                                            **{field: spec[field] for field in ("vendorModels", "managedReasoning", "managedReasoningModels") if field in spec},
+                                            **({"managedProvider": provider} if provider else {})}}
             item = await runner_local_rpc.to_thread(agent_setup.detect, key, has_model=True)
             item["accessControl"] = access_policy.capability(key)
             return {"ok": True, "data": item}
@@ -765,6 +772,11 @@ class Runner:
             data = await runner_local_rpc.to_thread(codex_account_models.list_models,
                                                     local_base._data_root(), message.get("ref", ""),
                                                     ensure_compatible=message.get("ensureCompatible") is True)
+            return {"ok": True, "data": data}
+        if op == "runtime.models":
+            from app.services import acp_account_models
+            data = await runner_local_rpc.to_thread(acp_account_models.list_models,
+                                                    message.get("key"), message.get("model", ""))
             return {"ok": True, "data": data}
         if op == "runtime.history.imageReceipts":
             from app.services import codex_image_history, local_base
@@ -1049,7 +1061,8 @@ class Runner:
             pass
 
     async def _hello(self) -> list[dict]:
-        from app.services import ws_frames
+        from app.agent_catalog import AGENTS
+        from app.services import access_policy, ws_frames
         admission = self._admission_report(force=True)
         payload = {
             "op": "hello", "runnerId": self.id, "clientId": self.client_id,
@@ -1063,8 +1076,12 @@ class Runner:
             **admission,
             "skills": self._skill_inventory,
             "skillCatalog": _skill_report(self._skill_catalog),
-            "tags": self.tags, "caps": [ws_frames.CAP_BIN1, "handoff1", "executionSelection1", "sessionAck1", "turnFiles1", "turnSkills1", "turnSkillCatalog1", "conversationContent1", "outputSnapshot1"],
+            "tags": self.tags, "caps": [ws_frames.CAP_BIN1, "handoff1", "executionSelection1", "sessionAck1",
+                                       "turnFiles1", "turnSkills1", "turnSkillCatalog1", "conversationContent1",
+                                       "outputSnapshot1", access_policy.ISSUE_CAP],
         }
+        payload["caps"].extend("managedProvider:" + provider for row in AGENTS.values()
+                               if (provider := row.get("runner", {}).get("managedProvider")))
         if getattr(self, "desktop_owned", False):
             payload["caps"].append("desktopCapabilities1")
             payload["caps"].extend(["desktopPluginTurn1", "desktopPluginStart1"])
@@ -1398,6 +1415,7 @@ class Runner:
                 "seq": seq, "items": items, "started": run.get("started") or 0,
                 "executionStartedAt": run.get("executionStartedAt") or 0,
                 "ended": run.get("ended") or 0, "workDir": run.get("workDir") or "",
+                "baseHead": run.get("baseHead") or "",
                 "segment": live.get("segment") or run.get("segment") or 1,
                 "round": live.get("round") or run.get("round") or 1,
                 "admissionKey": live.get("admissionKey") or "", "admissionStartSeq": live.get("admissionStartSeq"),
@@ -1554,7 +1572,7 @@ class Runner:
         background_ops = {
             "runner.probe", "job.dispatch", "job.has", "job.status",
             "job.info", "job.session", "job.file", "job.captureOutput", "job.open_dir",
-            "git.probe", "git.inspect", "git.merge",
+            "git.probe", "git.inspect", "git.merge-pinned",
         }
         if op in background_ops:
             self._dispatch_tasks.add(task)
@@ -1610,12 +1628,29 @@ class Runner:
         """
         op = str(m.get("op") or "")
         if not m.get("_localParent") and op in {"job.dispatch", "job.comment"}:
+            from app.agent_catalog import LOCAL_DIALOGUE_ONLY
             from app.services.model_reference_privacy import is_local_model_reference
-            llm = dict(dict(m.get("cfg") or {}).get("llm") or {})
+            cfg = dict(m.get("cfg") or {})
+            candidates = [m.get("cli"), cfg.get("local_cli")]
+            if op == "job.comment":
+                # A locally authorized conversation must not lend its full
+                # grant to a Hub follow-up, including after Runner restart.
+                from app.services import local_base
+                run = await runner_local_rpc.to_thread(local_base.rehydrate, str(m.get("ref") or ""))
+                candidates.append((run or {}).get("cli"))
+                for selection in (m.get("executionSelection"), cfg.get("_executionSelection")):
+                    if isinstance(selection, dict):
+                        candidates.append(selection.get("agentId"))
+            if any(str(value or "").strip() in LOCAL_DIALOGUE_ONLY for value in candidates):
+                return {"ok": False, "code": "ACCESS_POLICY_UNSUPPORTED",
+                        "error": "所选底座仅支持本机对话，不能远程执行。"}
+            llm = dict(cfg.get("llm") or {})
             if llm.get("localOnly") is True or is_local_model_reference(llm.get("model")):
                 return {"ok": False, "code": "LOCAL_MODEL_REMOTE_FORBIDDEN",
                         "error": "本地模型只能通过本机 SoduWork 执行"}
-        if op in {"git.probe", "git.inspect", "git.merge"}:
+        if op == "git.merge":
+            return {"ok": False, "error": "合并操作需要绑定已审批的完整提交指纹，请更新 Hub"}
+        if op in {"git.probe", "git.inspect", "git.merge-pinned"}:
             blocked = await runner_local_rpc.to_thread(_capability_gate,
                 self.work_root, ["repository", "terminal"], self.capability_grants)
             if blocked:
@@ -1623,7 +1658,7 @@ class Runner:
             from app.services import runner_scm
             func = {"git.probe": runner_scm.probe_sync,
                     "git.inspect": runner_scm.inspect_sync,
-                    "git.merge": runner_scm.merge_sync}[op]
+                    "git.merge-pinned": runner_scm.merge_sync}[op]
             result = await runner_local_rpc.to_thread(func, dict(m.get("payload") or {}))
             return {"ok": bool(result.get("ok")), "data": result,
                     "error": str(result.get("error") or "")}
@@ -1632,8 +1667,16 @@ class Runner:
         def remote_snapshot(data, ref):
             if m.get("_localParent"):
                 return data
+            from app.services.runner_event_scope import is_local
             with ai_local._LOCK:
                 run = dict(ai_local._RUNS.get(ref) or {})
+            if is_local(run, ref):
+                # The local permission UI can include the exact command or
+                # proposed file contents. Keep those on the parent pipe.
+                if data.get("pendingPermissions"):
+                    data = {**data, "pendingPermissions": []}
+                if isinstance(data.get("access"), dict) and data["access"].get("pendingPermissions"):
+                    data = {**data, "access": {**data["access"], "pendingPermissions": []}}
             return runner_usage_receipts.public_snapshot(data, run)
 
         if not m.get("_localParent") and op == "job.comment":
@@ -1743,7 +1786,7 @@ class Runner:
                     except ValueError as exc:
                         return {"ok": False, "error": str(exc)}
                 if isinstance(ctx.get("mcpConfig"), dict):
-                    # Server filesystem paths are not portable; keep actual dispatch configuration in memory and subprocess environment.
+                    # Server filesystem paths are not portable; the launch worker brokers the in-memory plan.
                     ctx["mcpServers"] = ""
                 workspace = dict(ctx.pop("workspace", {}) or {})
                 if workspace and not ctx.get("workspaceHandoff"):
@@ -1757,7 +1800,8 @@ class Runner:
                         str(workspace.get("devicePath") or ""), cfg.get("git"),
                         execution_key=(str(workspace_policy.get("isolationKey") or "")
                                        if workspace_policy.get("isolated") else ""),
-                        base_ref=str(workspace_policy.get("baseRef") or ""))
+                        base_ref=str(workspace_policy.get("baseRef") or ""),
+                        require_fresh=bool(workspace_policy.get("requireFresh")))
                     if not prepared.get("ok"):
                         return {"ok": False, "error": prepared.get("detail") or "工作目录没准备好"}
                     ctx["workDir"] = prepared.get("dir") or ""
@@ -1769,6 +1813,12 @@ class Runner:
                         ctx["repo"] = repo_ctx
                     if root:
                         cfg["local_workspace_root"] = root
+                if "issueExecutionAccess" in ctx:
+                    from app.services import access_policy
+                    try:
+                        access_policy.bind_issue_access(ctx, self.client_id, cfg["local_cli"])
+                    except access_policy.PolicyError as exc:
+                        return {"ok": False, "code": exc.code, "error": str(exc)}
                 personal_resources = ctx.pop('_personalPluginResources', [])
                 if personal_resources:
                     from app.services import plugin_resources
@@ -1871,6 +1921,12 @@ class Runner:
             result = access_broker.manage_grants(str(m.get("ref") or ""), m.get("policyRevision"), m.get("key"))
             return {"ok": result["ok"], "data": result, "error": result.get("error", "")}
         if op == "job.permission":
+            if m.get("_localParent") is not True:
+                from app.services import runner_event_scope
+                ref = str(m.get("ref") or "")
+                with ai_local._LOCK:
+                    if runner_event_scope.is_local(ai_local._RUNS.get(ref) or {}, ref):
+                        return {"ok": False, "error": "Only the local desktop can answer this request"}
             from app.services import access_broker
             result = access_broker.respond(
                 str(m.get("ref") or ""), str(m.get("requestId") or ""),
@@ -1950,7 +2006,6 @@ class Runner:
                 return {"ok": False, "error": "打不开目录（%s）" % type(e).__name__}
             return {"ok": True, "data": {"dir": path, "host": socket.gethostname()}}
         if op == "job.captureOutput":
-            import hashlib
             ref = str(m.get("ref") or "")
             run = await runner_local_rpc.to_thread(_run_snapshot, ai_local, ref) if ref else None
             root, rel = _artifact_location(run, m.get("fileId")) if run else ("", "")
@@ -2032,7 +2087,7 @@ class Runner:
 
     async def _mcp(self, m: dict) -> dict:
         """Run trusted personal/local MCP beside the employee, never on Hub."""
-        from app.services import mcp_http, mcp_servers
+        from app.services import connector_broker, mcp_servers
         op = str(m.get("op") or "")
         spec = dict(m.get("spec") or {})
         timeout = max(3, min(120, int(m.get("timeout") or 25)))
@@ -2056,32 +2111,11 @@ class Runner:
                     "at": int(time.time()),
                 }}
             if op == "mcp.list":
-                if spec.get("type") == "http":
-                    tools = await asyncio.to_thread(
-                        mcp_http.list_tools, spec, timeout)
-                else:
-                    tools = await asyncio.to_thread(
-                        mcp_servers.bridge_list_sync, name, spec,
-                        timeout=timeout)
-                tools = [item for item in tools if mcp_servers.tool_allowed(
-                    spec, str(item.get("name") or ""))]
+                tools = await asyncio.to_thread(connector_broker.discover, name, spec, timeout)
                 return {"ok": True, "data": {"tools": tools}}
             if op == "mcp.call":
-                tool = str(m.get("tool") or "").strip()[:200]
-                if not tool:
-                    raise ValueError("MCP 工具名不能为空")
-                if not mcp_servers.tool_allowed(spec, tool):
-                    raise ValueError("这个工具不在当前 MCP 连接的授权范围内")
-                arguments = m.get("arguments") or {}
-                if not isinstance(arguments, dict):
-                    raise ValueError("MCP 工具参数必须是对象")
-                if spec.get("type") == "http":
-                    result = await asyncio.to_thread(
-                        mcp_http.call, spec, tool, arguments, timeout)
-                else:
-                    result = await asyncio.to_thread(
-                        mcp_servers.bridge_call_sync, name, spec, tool,
-                        arguments, timeout=timeout)
+                result = await asyncio.to_thread(connector_broker.invoke, name, spec, m.get("tool"),
+                                                 m.get("arguments", {}), timeout)
                 return {"ok": True, "data": {"result": result}}
         except Exception as exc:  # noqa: BLE001 - RPC boundary must redact
             return {"ok": False, "error": mcp_servers.redact_diagnostic(
@@ -2098,7 +2132,7 @@ class Runner:
         if op == "agent.setup":
             def discover():
                 return {"env": agent_setup.node_env(),
-                        "agents": agent_setup.detect_all(has_model=bool(m.get("hasModel")))}
+                        "agents": agent_setup.management_agents(has_model=bool(m.get("hasModel")))}
             return {"ok": True, "data": await runner_local_rpc.to_thread(discover)}
         if op == "agent.job":
             job_id = str(m.get("jobId") or "")
@@ -2113,8 +2147,15 @@ class Runner:
                 await self._refresh_agents(force=True)
                 await self._report_beat()
             return ({"ok": True, "data": job} if job is not None
-                    else {"ok": False, "error": "没有这个作业（runner 可能重启过）"})
+                    else {"ok": False, "code": "AGENT_JOB_NOT_FOUND", "error": "没有这个作业（runner 可能重启过）"})
         if key not in agent_setup._SPECS:
+            if (key == agent_setup.agent_python_packages.RETIRED_QWENPAW and op == "agent.install"
+                    and m.get("action") == "uninstall-retired"):
+                try:
+                    jid = await runner_local_rpc.to_thread(agent_setup.start_install, key, "uninstall")
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc)}
+                return {"ok": True, "data": {"jobId": jid}}
             return {"ok": False, "error": "没有这个 AI 助手"}
         llm = dict(m.get("llm") or {})
         if op in {"agent.probe", "agent.configure"}:
@@ -2139,8 +2180,10 @@ class Runner:
                 env = await runner_local_rpc.to_thread(agent_setup.node_env, key)
                 if not env.get("ok"):
                     return {"ok": False, "error": env.get("why") or "这台电脑没有 Node.js"}
-            jid = await runner_local_rpc.to_thread(agent_setup.start_install, key, action,
-                **({"owner_id": str(m.get("ownerId") or "")} if action.startswith("login") else {}))
+            options = {"owner_id": str(m.get("ownerId") or "")} if action.startswith("login") else {}
+            if key == "codex" and action == "update" and m.get("repair") is True:
+                options["repair"] = True
+            jid = await runner_local_rpc.to_thread(agent_setup.start_install, key, action, **options)
             return {"ok": True, "data": {"jobId": jid}}
         if op == "agent.probe":
             private = bool(m.get("_localParent") and llm.get("localOnly") is True)
@@ -2482,6 +2525,15 @@ def _release(handle) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--personal-connector"]:
+        from app.services import personal_connector
+        os.environ["PATH"] = _ensure_node_shim(
+            os.environ.get("PATH", ""), os.environ.get("SODUWORK_BUNDLED_NODE", ""),
+            os.environ.get("SODUWORK_DATA_ROOT", ""))
+        raise SystemExit(personal_connector.main())
+    if sys.argv[1:2] == ["--museapp-acp"]:
+        from app.services import museapp_acp
+        raise SystemExit(museapp_acp.main())
     if len(sys.argv) > 2 and sys.argv[1] == '--soduwork-spool-worker':
         from app.services import local_spool_worker
         raise SystemExit(local_spool_worker.main(sys.argv[2]))
@@ -2490,6 +2542,9 @@ def main() -> None:
         sys.argv = [sys.argv[0], *sys.argv[2:]]
         from app.services import acp_bridge
         raise SystemExit(acp_bridge.main())
+
+    from app.services import museapp_acp
+    museapp_acp.capture_host_account()
 
 
 

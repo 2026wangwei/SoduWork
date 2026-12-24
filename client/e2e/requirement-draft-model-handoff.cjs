@@ -604,6 +604,53 @@ app.whenReady().then(async () => {
     assert.equal(await js('WorkEntrySheet.capture().receipt.id'), taskId);
     await phase('receipt-original-position');
   });
+  for (const devicePage of [false, true]) await runCase('pending requirement in a history preview, device page ' + devicePage, async () => {
+    await setup({ defaults: true });
+    await js(`fixtureTranscript=[{role:'user',text:'Earlier request',sentAt:100},
+      {role:'assistant',done:true,blocks:[{kind:'text',text:'Earlier reply'}],completedAt:200}];
+      fixtureArchives[fixtureOwner+':history-session']={cards:[],started:true};
+      const api = soduWorkAPI.conversationSession, nativeOpen = api.open;
+      const history = {localReplica:true, execution:{readOnly:true, canContinueOnDevice:true}};
+      if (${devicePage}) {
+        window.WorkspaceNavigation = {...window.WorkspaceNavigation, consumeApplicationRoute: route => route?.deviceHistory};
+        api.readLocalHistory = async sessionId => ({ ok:true, sessionId, ref:'device-page',
+          workCards:{ sessionId, cards:[] }, snapshot:{ ...history, devicePage:true, adapterId:'pi',
+            status:'idle', messages:structuredClone(fixtureTranscript), tools:[] } });
+      }
+      api.open = async options => {
+        const result = await nativeOpen(options);
+        if (options.chatId !== 'history-session' || options.historyIntent !== 'view') return result;
+        return {...result, ref:'preview', localReplica:true, snapshot:{...result.snapshot, ...history}};
+      };
+      void 0;`);
+    await js(`openComposePanel({chatId:'history-session', applicationRoute:{deviceHistory:${devicePage}}}).then(()=>true)`);
+    const ref = devicePage ? 'device-page' : 'preview';
+    assert.equal(await js('NativeChat.sessionInfo().ref'), ref);
+    await js("void NativeChat.openWorkAction({id:'work.requirement.create',text:'帮我写一篇关于冬至的100字短文'})");
+    await until('Boolean(pendingParse)', 'history requirement parse');
+    await js("pendingParse('success');successfulRequirements=true;void 0;");
+    await click('#wesTaskDraft #cpCreate');
+    await until('Boolean(document.querySelector("#wesTaskDraft .cp-ok"))', 'requirement receipt in history');
+    const taskId = await js('calls.creates[0]');
+    const start = `[data-queue-action="start"][data-task-id="${taskId}"]`;
+    await until(`Boolean(document.querySelector('${start}'))`, 'pending requirement in history');
+    const pending = await phase('pending-' + ref);
+    assert.doesNotMatch(await js('document.body.innerText'), /协作会话暂时不可用|本地历史为只读/);
+    assert.equal(pending.calls.opens.length, devicePage ? 0 : 1);
+    assert.deepEqual(pending.calls.binds, []);
+    assert.deepEqual(pending.calls.sends, []);
+    await click(start);
+    await until('calls.sends.length===1', 'send requirement after resuming history');
+    const sent = await phase('sent-' + ref);
+    assert.deepEqual(sent.calls.creates, [taskId]);
+    assert.deepEqual(sent.calls.opens.map(row => row.historyIntent), ['view', 'continue']);
+    assert.ok(sent.calls.opens.every(row => row.chatId === 'history-session'));
+    assert.deepEqual(sent.calls.binds.map(row => [row.ref, row.taskId]), [['history-ref', taskId]]);
+    assert.equal(sent.calls.sends[0].ref, 'history-ref');
+    assert.equal(sent.calls.sends[0].options.taskId, taskId);
+    assert.match(await js('document.body.innerText'), /Earlier reply/);
+    assert.doesNotMatch(await js('document.body.innerText'), /协作会话暂时不可用|本地历史为只读/);
+  });
   await runCase('requirement created mid-conversation stays between the same messages during streaming and restore', async () => {
     await setup({ defaults: true });
     await js(`fixtureTranscript=[{role:'user',text:'此前的问题',sentAt:100,taskOutputKey:'before-user'},

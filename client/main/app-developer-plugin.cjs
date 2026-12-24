@@ -10,6 +10,7 @@ const VALIDATION_FILES = ['main/plugin-resources.js', 'main/personal-plugin-sche
 function body(app) {
   const root = app.isPackaged ? path.join(process.resourcesPath, 'skills/app-developer') : path.resolve(__dirname, '../../skills/app-developer');
   const resource = (name, bytes, kind = 'reference') => ({ path: 'references/developer/' + name, kind, encoding: 'base64', content: Buffer.from(bytes).toString('base64') });
+  const pluginBuilder = base.body();
   return {
     template: 'method', key: 'app-developer', name: '即用开发', version: '1.7.5',
     locales: {
@@ -40,11 +41,11 @@ function body(app) {
     ].join('\n'),
     runtimeCapabilities: ['files', 'terminal', 'browser'],
     resources: [
-      ...base.body().resources,
+      ...pluginBuilder.resources,
       ...FILES.map(name => resource(name, fs.readFileSync(path.join(root, name)), name.startsWith('scripts/') ? 'script' : 'reference')),
       ...VALIDATION_FILES.map(name => resource('validation/' + name,
         fs.readFileSync(path.resolve(__dirname, '..', name)))),
-      resource('plugin-development.md', base.body().instructions),
+      resource('plugin-development.md', pluginBuilder.instructions),
       resource('sdk/soduwork-app.js', fs.readFileSync(path.resolve(__dirname, '../sdk/soduwork-app.js'))),
       resource('sdk/soduwork-app.d.ts', fs.readFileSync(path.resolve(__dirname, '../sdk/soduwork-app.d.ts'))),
       resource('sdk/README.md', fs.readFileSync(path.resolve(__dirname, '../sdk/README.md'))),

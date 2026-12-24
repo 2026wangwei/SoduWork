@@ -30,13 +30,12 @@ cd SoduWork
 | macOS / Linux | `sh start.sh --desktop` |
 | Windows PowerShell | `.\start.cmd --desktop` |
 | Windows 命令提示符 | `start.cmd --desktop` |
-| Android / iOS / Web | [移动端开发与 Hub 配置](mobile/README.zh-CN.md) |
 
 源码启动推荐使用 [Python 3.12.x](https://www.python.org/downloads/) 和 [Node.js 22.x](https://nodejs.org/)（22.19.0 及以上的 22 系列版本）。克隆命令需要 [Git](https://git-scm.com/downloads)。
 
 **[Windows 桌面版](https://github.com/mdiri-ai/SoduWork/releases/latest)** | [官网](https://soduwork.ai) | [在线体验](https://soduwork.ai) | [中文文档](docs/README.zh-CN.md) | [在线文档](https://dev.soduwork.ai/zh-CN/) | [Releases](https://github.com/mdiri-ai/SoduWork/releases) | [Discord](https://discord.gg/AXYNrAYHy)
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/mdiri-ai/SoduWork)](https://github.com/mdiri-ai/SoduWork/releases)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#快速开始)
 [![Discord](https://img.shields.io/badge/chat-Discord-5865F2.svg)](https://discord.gg/AXYNrAYHy)
@@ -243,6 +242,8 @@ flowchart LR
 
 **从个人到团队**：对话中生成或沉淀插件 → 本机预检并试用 → 自己用，或提交审核、发布到团队目录。个人使用轻量上手；团队共享增加审核、授权和版本管理。
 
+打开**插件**，可以固定最多三个常用插件、按标签查找连接、在对话中试用技能，或逛插件市场。点击制作插件、添加连接或创建技能，会打开普通新对话并选中对应的内置助手。在**外观**里切换主题色，四个页面会即时更新。
+
 <details>
 <summary>示例：对照来源核对的周报插件</summary>
 
@@ -420,6 +421,8 @@ SoduWork 不替代 Agent Harness，而是把它们接进团队工作台，补上
 
 ## 许可与致谢
 
-SoduWork 自有代码的版权属于 MDiRi，按 [MIT 许可](LICENSE) 开源。第三方代码、字体、图形和随附工具保留各自的许可，见[第三方声明](https://dev.soduwork.ai/zh-CN/docs/reference/third-party)。SoduWork 名称和 Logo 是 MDiRi 的商标，不在 MIT 许可范围内。
+MDiRi 以 **[MITNC-1.0（MIT + NO CLAUDE）](LICENSE)** 发布 SoduWork 自有代码。这是一份源码可用许可证，授权范围排除 Anthropic 和第 2 条列明的其他主体。再次分发时，请保留版权声明、许可声明和第 2 条全文。
+
+此前已授予的 MIT 许可继续有效。第三方代码、字体、图形和随附工具保留各自的许可，详见[许可声明](NOTICE.zh-CN.md)。MDiRi 保留 SoduWork 名称和 Logo 的商标权。
 
 感谢 Electron、React、FastAPI、SQLAlchemy 等开源项目，以及 SoduWork 接入的各个 Agent 项目。列在这里不代表这些项目为 SoduWork 背书。

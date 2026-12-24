@@ -13,13 +13,70 @@ async function click(selector){
   for(const type of ['mouseDown','mouseUp'])win.webContents.sendInputEvent({type,button:'left',clickCount:1,...p});await delay(45);
 }
 async function select(tab){await click('[data-cap-tab="'+tab+'"]');await until('document.querySelector(".cap-tab.on").dataset.capTab==='+JSON.stringify(tab));if(tab==='skills')await until('!document.querySelector("#capSkillRefresh").disabled');await delay(150)}
+async function checkSkillPreviews() {
+  const body = '#capModalBody';
+  const content = body + ' .cap-source-prose';
+  const readContent = 'document.querySelector(' + JSON.stringify(content) + ')?.textContent';
+  const close = async () => {
+    await click('#capModalClose');
+    await until('document.querySelector("#capModalLayer").hidden');
+  };
+  const open = name => click('[data-skill-details="' + name + '"]');
+  const checkLocalContent = async () => {
+    await until(readContent + ' === localSkillText');
+    assert.equal(await js('!!document.querySelector("#preview-fixture-html")'), false);
+    assert.equal(await js('!!document.querySelector("#capModalLayer [data-package-download], #capModalLayer [data-skill-delete], #capModalLayer [data-share-submit]")'), false);
+  };
+
+  await open('fixture-local');
+  await checkLocalContent();
+  await until('document.activeElement.id === "capModalClose"');
+  for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Tab' });
+  await until('document.activeElement.matches(\'#capModalBody .cap-package-content[tabindex="0"][aria-label="SKILL.md"]\')');
+  assert.deepEqual(await js('localPreviewCalls'), [['fixture-local', 'pi']]);
+  assert.deepEqual(await js('hubSkillCalls'), []);
+  await close();
+  report.checks.push('A local skill card renders its main document as read-only text through the device bridge and supports keyboard focus');
+
+  await open('fixture-remote');
+  await until('!!document.querySelector("[data-detail-retry]")');
+  assert.match(await js('document.querySelector("#capModalBody").textContent'), /本机|本地|当前设备|此设备|这台设备/);
+  assert.deepEqual(await js('hubSkillCalls'), []);
+  await js('remoteCopyAvailable = true');
+  await click('[data-detail-retry]');
+  await checkLocalContent();
+  assert.deepEqual(await js('localPreviewCalls'), [['fixture-local', 'pi'], ['fixture-remote', 'pi'], ['fixture-remote', 'pi']]);
+  await close();
+  report.checks.push('A Runner-only skill explains that no local preview is available, then reloads when a local copy appears');
+
+  await js('openCapabilitySearchResult("skill", "fixture-local")');
+  await checkLocalContent();
+  await close();
+  assert.deepEqual(await js('localPreviewCalls'), [
+    ['fixture-local', 'pi'], ['fixture-remote', 'pi'], ['fixture-remote', 'pi'], ['fixture-local', 'pi'],
+  ]);
+  report.checks.push('The global search entry opens the same local skill preview');
+
+  for (const name of ['fixture-company', 'fixture-personal']) {
+    await open(name);
+    await until(readContent + ' === ' + JSON.stringify('Hub skill content for ' + name));
+    assert.equal(await js('document.querySelector("#capModalBody .cap-package-tree [data-package-file]")?.dataset.packageFile'), 'SKILL.md');
+    await close();
+  }
+  assert.deepEqual(await js('hubSkillCalls'), [
+    ['details', 'fixture-company'], ['content', 'fixture-company', 'fixture-checksum', 'SKILL.md', 0],
+    ['details', 'fixture-personal'], ['content', 'fixture-personal', 'fixture-checksum', 'SKILL.md', 0],
+  ]);
+  assert.equal(await js('localPreviewCalls.length'), 4);
+  report.checks.push('Company and personal skills still load the Hub package, including a company skill with a same-name local copy');
+}
 async function shot(name){
   const crop=await js(`(()=>{const r=document.querySelector('.cap-toolbar-inner').getBoundingClientRect();return{x:Math.floor(r.x),y:Math.floor(r.y),width:Math.ceil(r.width),height:Math.ceil(r.height+100)}})()`);
   const capture=await win.webContents.capturePage(crop);
   fs.writeFileSync(path.join(evidence,name+'.png'),capture.resize({width:Math.min(1100,crop.width)}).toPNG());
 }
 async function geometry(){return js(`(()=>{const r=s=>{const b=document.querySelector(s).getBoundingClientRect();return{x:b.x,right:b.right,top:b.top,bottom:b.bottom,width:b.width,height:b.height}};return{viewport:innerWidth,rail:r('.cap-toolbar-inner'),tabs:r('.cap-tabs'),search:r('.cap-search'),actions:r('.cap-actions'),active:r('.cap-tab.on'),overflow:document.documentElement.scrollWidth>innerWidth,buttons:[...document.querySelectorAll('.cap-actions .btn-mini')].map(el=>({id:el.id,width:el.getBoundingClientRect().width,height:el.getBoundingClientRect().height,overflow:el.scrollWidth>el.clientWidth}))}})()`)}
-async function styles(){return js(`(()=>{const take=(s,props)=>{const c=getComputedStyle(document.querySelector(s));return Object.fromEntries(props.map(p=>[p,c[p]]))};return{tabs:take('.cap-tabs',['backgroundColor','borderRadius','padding','borderColor']),active:take('.cap-tab.on',['backgroundColor','borderRadius','fontSize','fontFamily','boxShadow','height']),badge:take('.cap-tab.on i',['backgroundColor','color','borderRadius']),search:take('.cap-search input',['backgroundColor','height','borderRadius']),toolbar:take('.cap-toolbar',['backgroundColor'])}})()`)}
+async function styles(){return js(`(()=>{const take=(s,props)=>{const c=getComputedStyle(document.querySelector(s));return Object.fromEntries(props.map(p=>[p,c[p]]))};return{tabs:take('.cap-tabs',['backgroundColor','borderRadius','padding','borderColor']),active:take('.cap-tab.on',['color','backgroundColor','borderRadius','fontSize','fontFamily','boxShadow','height']),search:take('.cap-search input',['backgroundColor','height','borderRadius']),toolbar:take('.cap-toolbar',['backgroundColor'])}})()`)}
 app.whenReady().then(async()=>{
   win=new BrowserWindow({show:false,width:1920,height:780,webPreferences:{offscreen:true,sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
   const network=[];win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(details,callback)=>{network.push(details.url);callback({cancel:true})});
@@ -41,14 +98,14 @@ app.whenReady().then(async()=>{
       if(tab==='skills'&&(width===1920||width===760||width===390))await shot('skills-'+width);
     }
   }
-  report.checks.push('Eight viewport sizes × five real tab switches: identical segmented styles, stable toolbar height, no collisions; selected tab remains visible');
+  report.checks.push('Eight viewport sizes × four tabs: shared navigation, stable toolbar height, no collisions; selected tab remains visible');
   win.setSize(1160,780);await delay(100);
   const themeColors=[];
   for(const theme of ['azure','warm','minimal','steady']){
-    await js('document.documentElement.dataset.theme='+JSON.stringify(theme));await select('plugins');const baseline=await styles();themeColors.push(baseline.badge.color);
+    await js('document.documentElement.dataset.theme='+JSON.stringify(theme));await select('plugins');const baseline=await styles();themeColors.push(baseline.active.color);
     for(const tab of ['connections','skills','market']){await select(tab);assert.deepEqual(await styles(),baseline)}
   }
-  assert.ok(new Set(themeColors).size>1);report.checks.push('Four themes: shared selected surface, count badge, fonts and search appearance across all tabs');
+  assert.ok(new Set(themeColors).size>1);report.checks.push('Four themes: shared active color, fonts and search appearance across all tabs');
   await js('document.documentElement.dataset.theme="azure"');await select('skills');
   const before=await geometry(),calls=await js('refreshCalls');await js('holdRefresh=true');await click('#capSkillRefresh');
   assert.equal(await js('document.querySelector("#capSkillRefresh").disabled'),true);
@@ -63,6 +120,7 @@ app.whenReady().then(async()=>{
   await js('failRefresh=true');await click('#capSkillRefresh');await until('!document.querySelector("#capSkillRefresh").disabled');
   assert.ok(await js('notices.some(t=>t.includes("模拟本机"))'));await js('failRefresh=false');
   report.checks.push('Real Skill sync: icon and label stay inline; refreshing state is stable and disabled; failure restores retry without layout shift');
+  await checkSkillPreviews();
   await js('document.querySelector("[data-cap-tab=plugins]").focus()');
   for(const type of ['keyDown','keyUp'])win.webContents.sendInputEvent({type,keyCode:'Tab'});
   await until('document.activeElement.dataset.capTab==="connections"');
@@ -72,7 +130,9 @@ app.whenReady().then(async()=>{
   win.webContents.sendInputEvent({type:'keyUp',keyCode:'Enter'});
   await until('document.querySelector(".cap-tab.on").dataset.capTab==="connections"');
   assert.equal(await js('document.activeElement.dataset.capTab'),'connections');
-  await click('#capAddButton');await until('!!document.querySelector("#capMcpName")');
+  await click('#capAddButton');await until('document.activeElement.id === "commonConnectorsHeading"');
+  await click('.connector-toolbar-menu summary');
+  await click('[data-connector-custom]');await until('!!document.querySelector("#capMcpName")');
   assert.equal(await js('document.querySelector("#capModalLayer").hidden'),false);
   assert.equal(await js('document.querySelector("#capAddMenu").hidden'),true);await click('#capModalClose');
   await select('skills');await click('#capAddButton');
@@ -83,7 +143,7 @@ app.whenReady().then(async()=>{
   assert.equal(await js('getComputedStyle(document.querySelector("#capSkillRefresh svg")).animationName'),'none');await js('finishRefresh()');
   await until('!document.querySelector("#capSkillRefresh").disabled');
   assert.deepEqual(await js('errors'),[]);assert.equal(await js('writes'),0);assert.deepEqual(network,[]);
-  report.checks.push('Keyboard focus survives switching; Connections opens the real connection editor; Skills offers only create/import; reduced-motion honored; no external requests or business-data writes');
+  report.checks.push('Keyboard focus survives switching; the Connections library opens the real connection editor; Skills offers only create/import; reduced-motion honored; no external requests or business-data writes');
   await js('closeCapabilityPanel()');report.ok=true;
 }).catch(error=>{report.error=error.stack}).finally(()=>{
   fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));

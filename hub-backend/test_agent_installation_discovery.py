@@ -175,6 +175,7 @@ class InstallationDiscoveryTests(unittest.TestCase):
                 patch.object(N, 'private_bin', return_value=''), patch.object(N, 'private_root', return_value=''), \
                 patch.object(L, '_npm_root', return_value=''), patch.object(L, '_npm_roots', return_value=[]), \
                 patch.dict(os.environ, {'PATH': ''}, clear=True), patch.object(L.shutil, 'which', return_value=None) as which, \
+                patch.object(agent_installation, 'macos_codex_cli', return_value=''), \
                 patch.object(agent_installation, 'known_bin_dirs', return_value=list(map(str, directories))), \
                 patch.object(os, 'access', side_effect=access), patch.object(A, '_short', return_value='codex-cli 1.0.0') as probe:
             with patch.object(A, '_npm_root', return_value=''), patch.object(A, 'node_env', return_value={'ok': True}):
@@ -201,6 +202,7 @@ class InstallationDiscoveryTests(unittest.TestCase):
                 patch.object(L, '_WIN', False), patch.object(N, 'runtime_target', return_value=('darwin', 'arm64')), \
                 patch.object(N, 'private_bin', return_value=''), patch.object(L, '_npm_root', return_value=''), \
                 patch.object(L, '_npm_roots', return_value=[]), patch.object(L, '_real_bin', return_value=None), \
+                patch.object(agent_installation, 'macos_codex_cli', return_value=''), \
                 patch.object(agent_installation, 'known_bin_dirs', return_value=[]), \
                 patch.dict(os.environ, {}, clear=True):
             for directory in (self.root / 'Library/pnpm', self.root / 'Library/pnpm/bin', self.root / '.bun/bin'):
@@ -502,6 +504,38 @@ class InstallationDiscoveryTests(unittest.TestCase):
         output = json.loads(result.stdout)
         self.assertEqual(output['status'], 0, output)
         self.assertTrue(output['sameNode'], output)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows native SDK process launch')
+    def test_claude_spawns_nested_native_sdk_with_long_path_and_preserves_operator_override(self):
+        node, utility = shutil.which('node'), shutil.which('where.exe')
+        if not node or not utility:
+            self.skipTest('requires Node and the Windows where utility')
+        arch = subprocess.check_output([node, '-p', 'process.arch'], text=True, timeout=5).strip()
+        release = self.root / ('managed-release-' + 'a' * 64)
+        adapter = release / 'node_modules/@agentclientprotocol/claude-agent-acp'
+        sdk = adapter / 'node_modules/@anthropic-ai/claude-agent-sdk'
+        native = sdk / f'node_modules/@anthropic-ai/claude-agent-sdk-win32-{arch}/claude.exe'
+        native.parent.mkdir(parents=True)
+        self.assertGreaterEqual(len(str(native)), 260)
+        shutil.copyfile(utility, native)
+        (sdk / 'index.js').touch()
+        (adapter / 'package.json').write_text(json.dumps({
+            'name': '@agentclientprotocol/claude-agent-acp', 'bin': {'claude-agent-acp': 'index.cjs'}}))
+        entry = adapter / 'index.cjs'
+        entry.write_text("const req = require('node:module').createRequire(require.resolve('@anthropic-ai/claude-agent-sdk'));"
+                         "const binary = process.env.CLAUDE_CODE_EXECUTABLE || "
+                         "req.resolve('@anthropic-ai/claude-agent-sdk-win32-' + process.arch + '/claude.exe');"
+                         "const child = require('node:child_process').spawnSync(binary, ['/q', 'cmd.exe']);"
+                         "console.log(JSON.stringify({status: child.status, binary}));")
+        with patch.object(N, 'node_env', return_value={'ok': True, 'nodePath': node}):
+            command = acp_agents.executable_command('claude-acp', str(entry))
+        env = {k: v for k, v in os.environ.items() if k.upper() != 'CLAUDE_CODE_EXECUTABLE'}
+        output = subprocess.check_output(command, env=env, text=True, timeout=10)
+        self.assertEqual(json.loads(output), {'status': 0, 'binary': '\\\\?\\' + str(native)})
+        native.unlink()
+        output = subprocess.check_output(command, env={**env, 'CLAUDE_CODE_EXECUTABLE': utility},
+                                         text=True, timeout=10)
+        self.assertEqual(json.loads(output), {'status': 0, 'binary': utility})
 
     def test_windows_external_discovery_ignores_extensionless_shell_shim(self):
         entry = self.package(self.root / 'external/node_modules', '0.4.41')

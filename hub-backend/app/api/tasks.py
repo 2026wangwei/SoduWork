@@ -264,9 +264,9 @@ async def get_task(
     r = await svc.get_task(session, client.id, tid, include_related=True)
     if r is None:
         from ..services import requirement_review_access
-        if await requirement_review_access.pending_task_ids(session, client.user_ref, [tid]):
-            task = await session.get(Task, tid)
-            return {**requirement_review_access.review_summary(task), "requirementStage": "reviewing", "canReview": True}
+        cards = await requirement_review_access.private_review_cards(session, client, tid=tid)
+        if tid in cards:
+            return cards[tid]
         raise HTTPException(status_code=404, detail="需求不存在")
     if r.get("requirementStage") == "delivering" and r.get("status") == "doing":
         task = await session.get(Task, tid)
@@ -385,61 +385,6 @@ async def list_repos_for_box(
     return {"repos": repos}
 
 
-@router.get("/daily-report")
-async def get_daily_report(
-    date: str = "", client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)
-):
-    """Read the user's report for the requested date, defaulting to today; return report=None and
-    source counts when absent.
-    """
-    from ..services import daily_report as dr
-    u = await _actor_user(session, client)
-    if u is None:
-        raise HTTPException(status_code=400, detail="本 SoduWork 未绑定用户，请让管理员分配归属")
-    from datetime import date as _date
-    day = (date or "").strip() or dr.today_str()
-    try:
-        parsed_date = _date.fromisoformat(day)
-    except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="非法日期，请使用 YYYY-MM-DD 格式")
-    if parsed_date > _date.today():
-        raise HTTPException(status_code=400, detail="日报只能查询今天或之前的日期")
-    from sqlalchemy import select as _sel
-    from ..models import DailyReport
-    rep = (await session.execute(
-        _sel(DailyReport).where(DailyReport.user_id == u.id, DailyReport.date == day,
-                                DailyReport.period_type == "daily")
-    )).scalars().first()
-    mat = await dr.collect(session, u.id, day)
-    return {"date": day, "report": (dr.to_api(rep) if rep else None),
-            "hasMaterial": bool(mat["items"] or mat.get("open")), "activeCount": len(mat["items"]),
-            "progressCount": mat["progressCount"], "doneCount": len(mat["done"])}
-
-
-@router.post("/daily-report/generate")
-async def gen_daily_report(
-    body: dict = Body(default_factory=dict),
-    client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)
-):
-    """Generate or regenerate the user's report immediately for the requested day."""
-    from ..services import daily_report as dr
-    u = await _actor_user(session, client)
-    if u is None:
-        raise HTTPException(status_code=400, detail="本 SoduWork 未绑定用户，请让管理员分配归属")
-    from datetime import date as _date
-    day = (body.get("date") or "").strip() or dr.today_str()
-    try:
-        parsed_date = _date.fromisoformat(day)
-    except (ValueError, TypeError):
-        raise HTTPException(status_code=400, detail="非法日期，请使用 YYYY-MM-DD 格式")
-    if parsed_date > _date.today():
-        raise HTTPException(status_code=400, detail="不允许为未来日期生成日报")
-    rep = await dr.generate_for(session, u, day, notify=False)
-    if rep is None:
-        raise HTTPException(status_code=400, detail="今天还没有进展记录，先在需求里写一条再生成")
-    return {"ok": True, "report": dr.to_api(rep)}
-
-
 @router.get("/tasks/{tid}/events")
 async def task_events_timeline(
     tid: str, client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)
@@ -450,63 +395,6 @@ async def task_events_timeline(
     from ..services import task_access, task_events as ev
     await task_access.view_task(session, client, tid)
     return {"events": await ev.timeline(session, tid)}
-
-
-@router.get("/ai-desks")
-async def ai_desks(
-    client: Client = Depends(current_client),
-    session: AsyncSession = Depends(get_session),
-):
-    """Aggregate direct AI assignments and plugin workflows for the workbench; load live details on
-    demand.
-    """
-    import asyncio as _aio
-    from ..services import ai_exec, aidesk_view, live_view_cache
-
-    async def _build():
-        ctx = await ai_exec.load(session)
-        ctx = ai_exec.with_client_runner_scope(ctx, client.id)
-        roster = {"agents": [], "squads": []}
-        reason = ""
-        if ai_exec.available(ctx):
-            try:
-                roster = await _aio.to_thread(ai_exec.list_assignees_sync, ctx) or roster
-            except Exception:  # noqa: BLE001  Roster lookup failure must not prevent the workbench from loading.
-                reason = "智能体名单没拉到"
-        else:
-            reason = "AI 执行还没配好"
-        return await aidesk_view.build(session, client, ctx, roster, reason)
-
-    return await live_view_cache.get_or_build("ai-desks", client.id, "", _build, ttl=3.0, actor=client)
-
-
-@router.post("/ai-desks/cleanup-abnormal")
-async def cleanup_ai_desk_abnormal(
-    client: Client = Depends(current_client),
-    session: AsyncSession = Depends(get_session),
-):
-    """Clear failed AI-team cards without deleting their task evidence.
-
-    The view is rebuilt from the same durable execution tables used by GET
-    /ai-desks.  Only tasks projected as ``failed`` are eligible; active,
-    dispatching and human-review work is never cancelled by this bulk action.
-    """
-    from ..services import ai_exec, aidesk_cleanup, aidesk_view, live_view_cache
-
-    ctx = await ai_exec.load(session)
-    ctx = ai_exec.with_client_runner_scope(ctx, client.id)
-    view = await aidesk_view.build(
-        session,
-        client,
-        ctx,
-        {"agents": [], "squads": []},
-        "",
-    )
-    result = await aidesk_cleanup.cleanup_abnormal(session, client, view)
-    # Even an idempotent/no-op cleanup must not leave a stale failed snapshot
-    # in this client's short-lived workbench cache.
-    live_view_cache.invalidate(client.id)
-    return result
 
 
 @router.get("/ai-consoles")
@@ -673,9 +561,11 @@ async def conversation_task_turn(
 ):
     from sqlalchemy import select
     from ..services import conversation_turns, task_access
+    if "requirementBot" in body or (body.get("action") or "prepare") in ("prepare", "start"):
+        await task_access.reserve_task_write(session, tid, client.id)
     task = (await session.execute(select(Task).where(
         Task.id == tid, _task_access.owner_clause(client)
-    ).with_for_update())).scalar_one_or_none()
+    ).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
     if task is None:
         raise HTTPException(404, "需求不存在或不属于当前设备")
     if str(body.get("action") or "prepare") not in {"complete", "fail", "wait", "cancel"}:
@@ -1688,16 +1578,20 @@ async def ai_session_task(
     if not isinstance(limit, int):
         limit = 400
     t = await _view_task(session, client, tid)
-    from ..services import task_access
-
-    from ..services import cloud_acceptance
+    from ..services import cloud_acceptance, issue_execution_recovery, task_access
     acceptance = await cloud_acceptance.status(session, tid)
 
-    def with_conversation_access(page):
+    async def with_conversation_access(page):
         result = dict(page or {})
         if acceptance:
             result.update(mobileAcceptance=acceptance, canSend=False,
                           readOnlyReason="自动验收会话保留本轮报告；请回到原需求查看结果或重新发起验收")
+            return result
+        if issue_execution_recovery.linked(t, str(result.get("workflowRunId") or "")):
+            result.update(canSend=False, canStop=False)
+            result.update(await issue_execution_recovery.projection(session, t, client, result))
+            result["readOnlyReason"] = (result.get("workflowRecovery") or {}).get(
+                "reason") or "按需求流程查看执行、验收与交付"
             return result
         # Cloud execution is still pinned to its original Runner.  `canSend`
         # only means this account device may append a turn through Hub.
@@ -1737,13 +1631,13 @@ async def ai_session_task(
         await execution_sessions.ingest_live_snapshot(session, t, ref, live, d)
         await session.commit()
         cached = await execution_sessions.read_task(session, tid, ref, int(since or 0), limit=limit)
-        return with_conversation_access(cached or live)
+        return await with_conversation_access(cached or live)
     cached = await execution_sessions.read_task(session, tid, ref, int(since or 0), limit=limit)
     if cached is not None:
         cached["liveError"] = live.get("error") or "执行机当前不在线"
         cached["canStop"] = False
-        return with_conversation_access(cached)
-    return with_conversation_access(live)
+        return await with_conversation_access(cached)
+    return await with_conversation_access(live)
 
 
 @router.post("/tasks/{tid}/ai-say")
@@ -1774,6 +1668,10 @@ async def ai_say_task(
         t = await _view_task(session, client, tid)
     if not _task_access.can_continue_execution(t, client):
         raise HTTPException(403, "当前账号只能查看此执行会话")
+    from ..services import issue_execution_recovery
+    issue_run_id = str(((t.work_routing or {}).get("issueDelivery") or {}).get("runId") or "")
+    if issue_execution_recovery.linked(t, issue_run_id):
+        raise HTTPException(409, "这条需求由工作流管理，请在需求流程中重试失败阶段")
     ev_row = await ai_exec.last_dispatch_event(session, tid)
     if ev_row is None:
         raise HTTPException(status_code=400, detail="这条需求还没交给 AI")

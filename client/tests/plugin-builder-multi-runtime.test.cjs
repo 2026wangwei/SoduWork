@@ -51,6 +51,36 @@ test('previously installed Qwen Code aliases resolve to Qwen without rewriting t
   }
 });
 
+test('registered 32 to 40 character IDs survive the workflow chooser, install, export and local routing', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-workflow-route-id-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root };
+  const chooser = require('../components/panels/plugin-route-directory');
+  const ids = [32, 33, 40].map(size => 'a'.repeat(size));
+  const newAgent = id => ({ ...catalog.runtime('qwen'), id, displayName: 'ACP ' + id });
+  const registered = catalog.createRuntimeCatalog({
+    schemaVersion: 1, agents: [...catalog.runtimes(), ...ids.map(newAgent)],
+  });
+  t.mock.method(catalog, 'runtime', registered.runtime);
+  t.mock.method(catalog, 'runtimes', registered.runtimes);
+  for (const id of ids) {
+    const kind = 'local:' + id;
+    const directory = chooser.normalize({ agents: [{ id: 'runner:r:' + id, cli: id, online: true }] });
+    assert.equal(directory.kinds.find(item => item.key === kind).onlineSeats, 1);
+    const installed = personal.create(app, { ...draft('local:pi', kind), key: 'route-size-' + id.length }).plugin;
+    const exported = personal.exportDraft(app, installed.pluginId);
+    assert.equal(exported.workflow.nodes[1].config.agentKind, kind);
+    assert.equal(preflight.select(exported.workflow.nodes[1], { adapterId: 'pi' }, installed).agent, id);
+  }
+  for (const invalid of ['a'.repeat(41), 'a'.repeat(40) + '-']) {
+    assert.throws(() => catalog.createRuntimeCatalog({ schemaVersion: 1, agents: [newAgent(invalid)] }));
+    assert.equal(chooser.isPortableAgentKind('local:' + invalid), false);
+    assert.throws(() => personal.preflight(draft('local:pi', 'local:' + invalid)), /不支持的 Agent/);
+  }
+  assert.equal(personal.preflight(draft('local:pi', 'local:' + '9'.repeat(32))).ok, true);
+  assert.throws(() => personal.preflight(draft('local:pi', 'local:' + '9'.repeat(33))), /不支持的 Agent/);
+});
+
 test('unknown and machine-bound routes still fail closed; portable future kinds remain portable', () => {
   for (const route of ['qwen-cloud', 'runner:someone:qwen', 'https://example.invalid/qwen']) {
     assert.throws(() => personal.preflight(draft('local:pi', route)), /不支持的 Agent/);
@@ -74,11 +104,14 @@ test('misspelled route fields cannot silently execute the parent instead of the 
 });
 
 test('the installed builder supplies the actual runtime IDs and current collaboration entry', () => {
-  const instructions = personal.get({ getPath: () => os.tmpdir() }, personal.BUILDER_ID).localDraft.instructions;
+  const { instructions, resources } = personal.get({ getPath: () => os.tmpdir() }, personal.BUILDER_ID).localDraft;
+  const directory = resources.find(item => item.path === 'references/plugin-runtime-routes.json');
+  const routes = directory ? JSON.parse(Buffer.from(directory.content, 'base64').toString('utf8')) : instructions;
+  if (directory) assert.ok(instructions.includes(directory.path));
   for (const runtime of catalog.runtimes()) {
-    assert.ok(instructions.includes(runtime.displayName + '=local:' + runtime.id), runtime.displayName + ' route must come from the real catalog');
+    assert.ok(routes.includes(runtime.displayName + '=local:' + runtime.id), runtime.displayName + ' route must come from the real catalog');
   }
-  assert.match(instructions, /Qwen Code=local:qwen/);
+  assert.ok(routes.includes('Qwen Code=local:qwen'));
   assert.match(instructions, /template=workflow/);
   assert.match(instructions, /个人.*ai.*ai_review.*human_review.*publish/);
   assert.doesNotMatch(instructions, /普通 \/插件 仍只按工作方法执行/);
@@ -145,6 +178,54 @@ test('the complete builder contract survives schema validation and local install
   assert.equal(personal.preflight(body).manifest.instructions, body.instructions);
   const installed = personal.create(app, { ...body, key: 'builder-contract-fixture' }).plugin;
   assert.equal(personal.exportDraft(app, installed.pluginId).instructions, body.instructions);
+
+  const resolved = personal.resolve(app, [personal.BUILDER_ID], { cwd: root });
+  const [turn] = require('../main/pi-session/plugin-context').compact(resolved.items);
+  const connectionGuide = 'references/plugin-connections.md';
+  assert.ok(turn.context.includes(body.instructions), 'the conversation receives the complete authoring instructions');
+  assert.ok(body.instructions.includes(connectionGuide));
+  assert.equal(fs.readFileSync(path.join(resolved.readRoots[0], connectionGuide), 'utf8'),
+    require('../main/plugin-connection-authoring.cjs'));
+});
+
+test('a large runtime catalog reaches a normal authoring turn without truncating the inline examples', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-builder-large-catalog-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root };
+  const original = catalog.runtimes();
+  const extra = Array.from({ length: 125 }, (_, index) => ({
+    ...catalog.runtime('qwen'), id: 'fixture-' + index, displayName: 'Fixture Agent ' + index,
+  }));
+  const rows = [...original, ...extra];
+  const routeResource = 'references/plugin-runtime-routes.json';
+  let activeRows = [original[0]];
+  t.mock.method(catalog, 'runtimes', () => activeRows);
+  const builder = require('../main/plugin-builder-plugin.cjs');
+  const small = builder.body();
+  assert.ok(small.instructions.includes(original[0].displayName + '=local:' + original[0].id));
+  assert.ok(!small.resources.some(item => item.path === routeResource));
+  activeRows = rows;
+
+  const body = builder.body();
+  assert.ok(body.instructions.includes(routeResource));
+  assert.equal(personal.preflight(body).manifest.instructions, body.instructions);
+  const turn = personal.resolve(app, [personal.BUILDER_ID], { cwd: root });
+  const [context] = require('../main/pi-session/plugin-context').compact(turn.items);
+  assert.ok(context.context.includes(body.instructions));
+  const routeFile = path.join(turn.readRoots[0], routeResource);
+  assert.deepEqual(JSON.parse(fs.readFileSync(routeFile, 'utf8')), rows.map(row => row.displayName + '=local:' + row.id));
+  const parseExample = prefix => {
+    const line = body.instructions.split('\n').find(item => item.startsWith(prefix));
+    return JSON.parse(line.slice(line.indexOf('{')));
+  };
+  assert.equal(personal.preflight(parseExample('最小双底座流程示例')).ok, true);
+  assert.equal(parseExample('公开参数示例').key, 'run_mode');
+  assert.ok(context.context.includes('最终回复示例'));
+
+  const appDeveloper = require('../main/app-developer-plugin.cjs').body(app);
+  const packagedGuide = appDeveloper.resources.find(item => item.path === 'references/developer/plugin-development.md');
+  assert.equal(Buffer.from(packagedGuide.content, 'base64').toString('utf8'), body.instructions);
+  assert.equal(appDeveloper.resources.find(item => item.path === routeResource).content, fs.readFileSync(routeFile, 'utf8'));
 });
 
 test('the shipped builder separates select labels from values and checks the final on-disk revision', () => {

@@ -119,7 +119,7 @@ function legacyFacts(root, source) {
   return facts;
 }
 
-function project(body, root, journals) {
+function project(body, root, journals, readJournal = readRows) {
   if (!body || body.imported || !journals?.length) return body;
   const { messages, tools } = body.snapshot;
   const sources = body.coverage?.sources || [], versions = new Map(journals.map(({ ref, version }) => [ref, version]));
@@ -162,7 +162,7 @@ function project(body, root, journals) {
     }
     const version = versions.get(source.id);
     if (!version) continue;
-    const rows = readRows(root, source.id, version);
+    const rows = readJournal(root, source.id, version);
     if (!rows.length) continue;
     const end = native.length ? native.at(-1).i + 1 : ends.get(source.id);
     const start = native[0]?.i ?? end;

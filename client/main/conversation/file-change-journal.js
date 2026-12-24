@@ -10,6 +10,7 @@
  * it is not used to decide whether a turn succeeded.
  */
 const crypto = require('node:crypto');
+const { expandMacSystemAlias } = require('./directory-identity.cjs');
 const { mtimeMs } = require('../file-stat-time.cjs');
 const fs = require('node:fs');
 const fsp = fs.promises;
@@ -17,6 +18,9 @@ const { publishedDirectory } = require('./delivery-workspace.cjs');
 const path = require('node:path');
 
 const SCHEMA_VERSION = 1;
+// Limit speculative reads to four small files (normally at most 1 MiB).
+const PREFETCH_FILES = 4;
+const PREFETCH_BYTES = 256 * 1024;
 const DEFAULTS = Object.freeze({
   maxFiles: 2000,
   maxDepth: 6,
@@ -75,7 +79,28 @@ async function mediaDigest(root, file, relative, size, guard) {
   return sha;
 }
 
-async function readFileRecord(root, full, relative, stat, opts, budget) {
+async function readBytes(full, signal) {
+  try { return await fsp.readFile(full, signal ? { signal } : undefined); }
+  catch (_) { throwIfAborted(signal); return null; }
+}
+
+// Prefetch only small files. Large files and media remain serial, as do
+// text retention and media budget decisions in directory order.
+async function prefetch({ full, relative }, opts) {
+  throwIfAborted(opts.signal);
+  let stat;
+  try { stat = await fsp.stat(full); }
+  catch (_) { throwIfAborted(opts.signal); return null; }
+  throwIfAborted(opts.signal);
+  let bytes;
+  if (stat.size <= PREFETCH_BYTES && stat.size <= opts.maxHashBytes) {
+    bytes = await readBytes(full, opts.signal);
+    if (!bytes) return null;
+  }
+  return { full, relative, stat, bytes };
+}
+
+async function readFileRecord(root, full, relative, stat, opts, budget, prefetched) {
   throwIfAborted(opts.signal);
   const base = {
     path: relative,
@@ -102,9 +127,8 @@ async function readFileRecord(root, full, relative, stat, opts, budget) {
     base.textTruncated = true;
     return base;
   }
-  let bytes;
-  try { bytes = await fsp.readFile(full, opts.signal ? { signal: opts.signal } : undefined); }
-  catch (_) { throwIfAborted(opts.signal); return null; }
+  const bytes = prefetched || await readBytes(full, opts.signal);
+  if (!bytes) return null;
   base.hash = hash(bytes);
   base.isBinary = isBinary(bytes);
   if (!base.isBinary && base.size <= opts.maxTextBytes && budget.used + bytes.length <= opts.maxTotalTextBytes) {
@@ -129,6 +153,17 @@ async function walk(root, opts) {
     let entries;
     try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
     catch (_) { throwIfAborted(opts.signal); return; }
+    const batch = [];
+    async function flush() {
+      const ready = await Promise.all(batch.map(item => prefetch(item, opts)));
+      batch.length = 0;
+      for (const item of ready) {
+        if (!item) continue;
+        const { full, relative, stat, bytes } = item;
+        const record = await readFileRecord(root, full, relative, stat, opts, budget, bytes);
+        if (record) files.set(relative, record);
+      }
+    }
     // Process files before descending into folders.  A cache directory must
     // not consume the complete cap before a report beside it is indexed.
     for (const ent of entries) {
@@ -138,12 +173,10 @@ async function walk(root, opts) {
       const full = path.join(dir, ent.name);
       const relative = safeRelative(root, full);
       if (!relative) continue;
-      let stat;
-      try { stat = await fsp.stat(full); }
-      catch (_) { throwIfAborted(opts.signal); continue; }
-      const record = await readFileRecord(root, full, relative, stat, opts, budget);
-      if (record) files.set(relative, record);
+      batch.push({ full, relative });
+      if (batch.length >= PREFETCH_FILES || files.size + batch.length >= opts.maxFiles) await flush();
     }
+    if (batch.length) await flush();
     if (files.size >= opts.maxFiles) { truncated = true; return; }
     for (const ent of entries) {
       throwIfAborted(opts.signal);
@@ -215,6 +248,8 @@ function compare(before, after, metadata = {}) {
   for (const relative of [...names].sort((a, b) => a.localeCompare(b))) {
     const oldFile = left[relative] || null;
     const newFile = right[relative] || null;
+    // An omitted path in a bounded scan is unknown, not evidence of absence.
+    if ((!oldFile && before?.truncated) || (!newFile && after?.truncated)) continue;
     if (oldFile && newFile && oldFile.hash === newFile.hash) continue;
     const action = !oldFile ? 'created' : !newFile ? 'deleted' : 'modified';
     const row = { path: relative, action, before: publicRecord(oldFile), after: publicRecord(newFile) };
@@ -231,6 +266,9 @@ function compare(before, after, metadata = {}) {
     const index = created.findIndex(newRow => oldRow.before?.hash &&
       oldRow.before.hash === newRow.after?.hash);
     if (index < 0) continue;
+    const digest = oldRow.before.hash;
+    if (deleted.filter(row => row.before?.hash === digest).length !== 1 ||
+        created.filter(row => row.after?.hash === digest).length !== 1) continue;
     const newRow = created[index];
     renamed.push({
       path: newRow.path,
@@ -281,7 +319,7 @@ function matchesRoot(root, cwd) {
     const { assertNoLinks } = require('../plugin-resources');
     const realpath = fs.realpathSync.native || fs.realpathSync;
     const canonical = value => {
-      const supplied = path.resolve(value), volume = path.parse(supplied).root;
+      const supplied = expandMacSystemAlias(path.resolve(value)), volume = path.parse(supplied).root;
       if (supplied !== volume) assertNoLinks(volume, supplied);
       return realpath(supplied);
     };

@@ -307,6 +307,9 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
             executions = list((await session.scalars(select(am.ExecutionSession))).all())
             self.assertEqual([row.runner_id for row in executions], ["cloud"])
             self.assertEqual((await session.get(models.Task, "r3")).status, "doing")
+        detail = await self.http.get("/api/v1/tasks/r3")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["ai"]["engine"], "pi")
 
     async def test_default_device_scope_is_unchanged_without_remote_choice(self):
         response = await self.post({"assigneeId": "local:pi", "assigneeType": "agent"})
@@ -650,6 +653,28 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
         async with self.sessions() as session:
             self.assertNotIn("executionContext", (await session.get(models.Task, "r3")).work_routing)
 
+    async def test_confirmed_connector_text_excludes_generated_task_and_review_instructions(self):
+        await self.bind_desktop_runner(task_on_desktop=True)
+        body = self.body(clientId="desktop")
+        body["executionContext"]["location"]["mode"] = "local"
+        body["executionContext"]["runner"]["mode"] = "local"
+        scope = {"conversationId": "fixture-chat", "turnId": "fixture-turn"}
+        async with self.sessions() as session:
+            task = await session.get(models.Task, "r3")
+            task.work_routing = {**task.work_routing, "conversationTurn": {
+                **scope, "executor": "dispatch", "state": "running"}}
+            await session.commit()
+        body.update(conversationTurn=scope, brief="需求：#other\n补充说明\nMySQL #finance",
+                    connectorUserText="MySQL #wrong")
+        rejected = await self.post(body)
+        self.assertEqual(rejected.status_code, 422, rejected.text)
+        self.assertFalse(self.calls)
+        body["connectorUserText"] = "MySQL #finance"
+        response = await self.post(body)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(task_dispatch._attach_skills.await_args.kwargs["connector_user_text"], "MySQL #finance")
+        self.assertNotIn("connectorUserText", self.calls[0][2])
+
     async def test_same_desktop_can_select_and_dispatch_its_embedded_runner(self):
         await self.bind_desktop_runner(task_on_desktop=True)
         directory = await self.catalog(taskId="r3")
@@ -684,6 +709,26 @@ class RequirementRemoteDispatchTests(unittest.IsolatedAsyncioTestCase):
                 response = await self.post(body)
                 self.assertEqual(response.status_code, 409, response.text)
         self.assertFalse(self.calls)
+
+    async def test_direct_dispatch_passes_a_fresh_repository_plan_even_without_dev_flow(self):
+        async with self.sessions() as session:
+            session.add_all([
+                models.Project(id="project", name="Project"),
+                models.Repo(id="repo", project_id="project", name="Repo",
+                            git_url="https://example.invalid/team/repo.git",
+                            default_branch="main", local_dir="project-source"),
+            ])
+            await session.commit()
+        response = await self.post({**self.body(), "repo": {"id": "repo", "branch": "release", "flow": False}})
+        self.assertEqual(response.status_code, 200, response.text)
+        cfg, picked, extra = self.calls[0]
+        self.assertEqual(extra["workspacePolicy"], {
+            "isolated": True, "isolationKey": extra["dispatchId"], "requireFresh": True,
+        })
+        repo = ai_remote._ctx_for_runner(extra, self.runner)["workspace"]["repo"]
+        self.assertEqual(repo["gitUrl"], "https://example.invalid/team/repo.git")
+        self.assertEqual(repo["branch"], "release")
+        self.assertFalse(repo["flow"])
 
     async def test_confirmed_attachment_identity_survives_same_name_and_bytes(self):
         digest = hashlib.sha256(b"good").hexdigest()

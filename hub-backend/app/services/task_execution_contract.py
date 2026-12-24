@@ -137,35 +137,6 @@ def run_progress(run_view: dict) -> dict:
     return {"done": min(done, total), "total": total}
 
 
-def workflow_office_phase(run_state: Any, node_state: Any = "") -> str:
-    """Compact phase used by employee-facing summaries; details keep the canonical state."""
-    run_value, node_value = state(run_state), state(node_state)
-    if is_failure(run_value) or is_failure(node_value) or node_value == "rework":
-        return "failed"
-    if run_value == "waiting_human" or node_value == "waiting_human":
-        return "waiting"
-    if is_success(run_value) or run_value in _HALTED:
-        return "done"
-    return "running"
-
-
-def direct_office_phase(task_status: Any, sessions: list[dict], *, delivered: bool = False,
-                        reviewed: bool = False) -> str:
-    """Compact phase for a direct AI task, derived from the same effective session as trace()."""
-    if str(task_status or "") in {"done", "cancel"} or reviewed:
-        return "done"
-    if sessions:
-        current = session_state(sessions, "running")
-        if is_active(current):
-            return "running"
-        if is_failure(current) or current in _HALTED:
-            return "failed"
-        if is_success(current):
-            return "waiting"
-        return "failed"
-    return "waiting" if delivered else "running"
-
-
 def _source(item: dict | None = None, node: dict | None = None) -> dict:
     item, node = item or {}, node or {}
     return {
@@ -196,7 +167,7 @@ def attachment_evidence(item: dict, *, role: str = "") -> dict:
     # explicit false from attachment_to_api; use the central raster allowlist
     # only for older payloads that predate the isImage field.
     is_image = (bool(item.get("isImage")) if "isImage" in item
-                else resource_access.is_inline_image(mime))
+                else resource_access.is_inline_image(mime, item.get("filename")))
     evidence_role = str(role or item.get("role") or "input")
     # Correct legacy AI-output roles from uploader provenance when migration assigned the input default.
     if evidence_role == "input" and (item.get("byAgent") or

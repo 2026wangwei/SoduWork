@@ -79,7 +79,7 @@ test('pending sidebar readers share one bootstrap, stop all business HTTP, and r
   assert.equal(bootstraps, 1); assert.equal(f.requests.length, 0); assert.equal(intervals.size, 0);
   const before = f.api.online;
   await assert.rejects(f.api.im.create({}), { code: 'CLIENT_AUTH_REQUIRED' });
-  await assert.rejects(f.api.setTeamTaskStatus('task-1', 'done'), { code: 'CLIENT_AUTH_REQUIRED' });
+  await assert.rejects(f.api.assignInboxTask('task-1', 'member-1'), { code: 'CLIENT_AUTH_REQUIRED' });
   assert.equal(f.api.online, before, 'local admission failure is not a Hub outage');
   await f.api.clientAuthPolicy(); assert.equal(f.requests.length, 1, 'public login policy remains accessible');
   await f.api.clientLogin({ account: 'fixture-bob' }); await flush();

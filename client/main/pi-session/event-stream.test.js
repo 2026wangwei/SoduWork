@@ -397,6 +397,33 @@ check('an archived user prompt alone is not a failed execution receipt', () => {
   assert.equal(acc.status(), 'idle');
 });
 
+check('reopening an exhausted reasoning continuation preserves its terminal outcome', () => {
+  const seed = require('./history-seed').seed;
+  const thinking = { type: 'thinking', thinking: 'Synthetic reasoning at the output limit' };
+  const assistant = { role: 'assistant', stopReason: 'length', content: [thinking] };
+  const messages = [{ role: 'user', content: 'Build a small model' }, assistant,
+    { role: 'user', content: outputContinuation.continuationPrompt(1, 'reasoning-limit') }, assistant];
+  const replay = messages => {
+    const acc = stream.create();
+    seed(acc, { state: { messages } });
+    return acc.snapshot();
+  };
+  const failed = replay(messages);
+  assert.equal(failed.status, 'incomplete');
+  assert.equal(failed.completion.incompleteReason, 'reasoning-limit');
+  assert.equal(failed.messages.filter(message => message.role === 'user').length, 1);
+
+  const partial = replay([...messages.slice(0, -1),
+    { ...assistant, content: [thinking, { type: 'text', text: 'A partial answer' }] }]);
+  assert.equal(partial.completion.incompleteReason, 'length');
+  const unanswered = replay([...messages.slice(0, -1), { ...assistant, stopReason: 'stop' }]);
+  assert.equal(unanswered.completion.incompleteReason, 'missing-answer');
+  const complete = replay([...messages,
+    { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'A complete answer' }] }]);
+  assert.equal(complete.completion.incompleteReason, '');
+  assert.equal(complete.status, 'idle');
+});
+
 check('叫停之后再发一轮，不该还挂着 aborted', () => {
   const acc = feed(INTERLEAVED);
   acc.abort();

@@ -4,37 +4,47 @@
 const access = require('./history-access');
 const segments = require('./runtime-segments');
 const grants = new WeakMap(), handles = new WeakMap();
-const PRIVATE = '这条本机共享聊天不能关联账号私有资料，请新建私人会话后使用需求、记忆或项目';
+const PRIVATE = '这条本机共享会话不能关联账号私有资料，请从当前账号的需求、记忆或项目入口操作';
 function assertSelections(options = {}) {
   if (access.requestsAccountContext(options)) throw Error(PRIVATE);
 }
+// Once a different account has continued the transcript, the active native
+// segment is independent of the creator's saved requirement and memory bindings.
+function sharedContext(app, row, captured) {
+  const local = access.classifyLocal(app, row.id, row);
+  const result = access.assertDeviceReadable(app, row.id, captured, row, local);
+  const record = segments.read(app, row.id, true);
+  if (!result?.sharedOnDevice && !record?.deviceShared) return null;
+  if (!access.isDeviceChat(row, local)) throw Error(PRIVATE);
+  // A verified legacy transcript can predate account attribution. Keep a
+  // stable non-account owner instead of assigning it to the first reader.
+  const original = result?.originalOwner || record?.owner ||
+    require('node:crypto').createHash('sha256').update('local-history:' + row.id).digest('hex').slice(0, 32);
+  return { original, record };
+}
 function grant(app, row, identity, options = {}) {
   const captured = access.actor(app, identity);
-  const result = access.assertDeviceReadable(app, row.id, captured, row);
-  const record = segments.read(app, row.id);
-  if (!result?.sharedOnDevice && !record?.deviceShared) return null;
-  const local = access.classifyLocal(app, row.id, row);
-  if (local.kind !== 'ordinary' || local.invalid) throw Error(PRIVATE);
+  const shared = sharedContext(app, row, captured);
+  if (!shared) return null;
   assertSelections(options);
-  const original = result?.originalOwner || record?.owner || row.workOwner ||
-    local.ownership(row.id).records.find(value => value.owner)?.owner;
-  if (!original) throw Error('本机会话原始归属不完整，请重新打开历史');
+  const { original, record } = shared;
   const token = Object.freeze({});
-  grants.set(token, { app, row, captured, original, executionOwner: segments.scope(identity),
-    fresh: !record?.deviceShared || record.executionOwner !== segments.scope(identity) });
+  const executionOwner = segments.scope(identity), executionHub = new URL(identity.hub).origin;
+  grants.set(token, { app, row, captured, original, executionOwner, executionHub,
+    fresh: !segments.matchesExecution(record, executionOwner, executionHub) });
   return token;
 }
-function assert(token, app, identity, id) {
+function assert(token, app, identity, id, observed) {
   const value = grants.get(token);
-  if (!value || value.app !== app || value.row.id !== id || segments.scope(identity) !== value.executionOwner)
+  if (!value || value.app !== app || value.row.id !== id || segments.scope(identity) !== value.executionOwner ||
+      new URL(identity.hub).origin !== value.executionHub)
     throw Error('本机续聊授权已失效，请重新打开会话');
   access.assertCurrent(app, value.captured);
-  access.assertDeviceReadable(app, id, value.captured, value.row);
-  const record = segments.read(app, id);
-  if (record?.deviceShared && !value.fresh && record.executionOwner !== value.executionOwner)
+  const row = observed ? require('./history-evidence.cjs').mergeNativeEvidence(value.row, observed) : value.row;
+  const shared = sharedContext(app, row, value.captured);
+  if (!shared || shared.original !== value.original) throw Error('本机会话归属已变化，请重新打开会话');
+  if (!value.fresh && !segments.matchesExecution(shared.record, value.executionOwner, value.executionHub))
     throw Error('执行账号已变化，请重新打开会话');
-  const local = access.classifyLocal(app, id, value.row);
-  if (local.kind !== 'ordinary' || local.invalid) throw Error(PRIVATE);
   return value;
 }
 function bind(handle, token) {
@@ -51,7 +61,7 @@ function guard(handle, identity, options = {}) {
 }
 // A portable transcript carries content only. Restore permissions exclusively from
 // this account's original native runtime, for the same adapter and workspace.
-async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd) {
+async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd, { preview = false } = {}) {
   if (!cwd || !access.usesDeviceChatContext(app, { chatId: row.id }, row) ||
       access.assertDeviceReadable(app, row.id, actor, row)?.sharedOnDevice) return null;
   const record = segments.read(app, row.id);
@@ -60,6 +70,7 @@ async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd) {
   const workspaces = require('./workspace-binding.cjs');
   const stored = workspaces.read(app, row.id);
   const binding = stored && workspaces.at(stored, cwd) ? stored : null;
+  if (stored && !binding) return null;
   const live = session.findBySessionId(row.id);
   if (live && !live.localReplica) {
     const owner = live.usageIdentity;
@@ -68,9 +79,34 @@ async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd) {
     const snap = live.snapshot();
     return rules.normalize(workspaces.rebasePolicy(snap.nextAccessPolicy || snap.accessPolicy, binding), cwd);
   }
+  // A new fork has a local archive before its selected Runner's first dispatch.
+  if (!record && (row.adapterId || 'pi') === 'pi' && adapterId !== 'pi') {
+    const archive = require('../pi-session/session');
+    const choice = await archive.archivedModelSelection(app, row.id, { preview: true });
+    if (choice?.adapterId !== adapterId) return null;
+    return archive.archivedAccessPolicy(app, row.id, cwd, binding);
+  }
   if ((record?.active.adapterId || row.adapterId || 'pi') !== adapterId) return null;
   if (adapterId === 'pi') return require('../pi-session/session').archivedAccessPolicy(app, record?.active.sessionId || row.id, cwd, binding);
-  return rules.normalize(workspaces.rebasePolicy(record?.accessPolicy, binding), cwd);
+  if (record?.accessPolicy) return rules.normalize(workspaces.rebasePolicy(record.accessPolicy, binding), cwd);
+  // Older Runner chats have no switch manifest. Use their original local
+  // archive for display. The Runner revalidates the policy before execution.
+  const ref = record?.active.sessionId || row.id;
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(ref)) return null;
+  const path = require('node:path'), root = app.getPath('userData');
+  let metadata;
+  try { metadata = require('./metadata-snapshot.cjs').read(root, path.join(root, 'runner', 'data', 'local-runs', ref, 'meta.json')); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  const native = JSON.parse(metadata.bytes);
+  if (metadata.stat.nlink !== 1n || native.ref !== ref || native.cli !== adapterId || native.eventDestination !== 'local' ||
+      !native.taskId?.startsWith('chat-') || !path.isAbsolute(native.ws || '') || !workspaces.samePath(native.ws, cwd) ||
+      !['done', 'failed', 'stopped', 'interrupted'].includes(native.state) || native.detached) return null;
+  const restore = policy => policy?.schema ? workspaces.rebasePolicy(policy, binding) : null;
+  const state = rules.restoreState(restore(native.accessPolicy), restore(native.nextAccessPolicy), cwd);
+  const policy = state.nextAccessPolicy || state.accessPolicy;
+  if (preview || !policy) return policy;
+  const confirmed = await workspaces.runnerPolicy(app, { id: row.id, path: ref, adapterId, cwd }, binding || workspaces.capture(cwd));
+  return confirmed?.mode === policy.mode && confirmed.revision === policy.revision ? confirmed : null;
 }
 function matchesLiveSelection(handle, options, identity, owner) {
   const actor = handle.usageIdentity;
@@ -111,4 +147,4 @@ async function prepare(token, history, identity, session) {
   return { ...recovery, historyRecovery: { ...recovery.historyRecovery,
     mode: 'device-account-continuation', nativeArchiveMissing } };
 }
-module.exports = { grant, assert, bind, tokenOf, guard, prepare, assertSelections, nativeAccessPolicy, matchesLiveSelection };
+module.exports = { sharedContext, grant, assert, bind, tokenOf, guard, prepare, assertSelections, nativeAccessPolicy, matchesLiveSelection };

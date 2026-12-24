@@ -281,10 +281,12 @@ async def _new_artifact(session: AsyncSession, task: models.Task, *, kind: str,
 async def ensure_code_candidate(session: AsyncSession, task: models.Task, state: dict,
                                 who: str = "SoduWork") -> tuple[am.ArtifactVersion, bool]:
     commits = state.get("commits") or []
-    commit = str((commits[0] or {}).get("sha") if commits else "")
+    first = str((commits[0] or {}).get("sha") if commits else "")
+    commit = str(state.get("head") or first)
     payload = {
         "commits": commits[:20], "files": (state.get("files") or [])[:200],
         "branch": state.get("branch") or "", "target": state.get("target") or "",
+        **({"head": commit} if commit != first else {}),
         # Retain Gerrit change identity with the artifact for merge tracking and audit.
         **({"gerrit": state["gerrit"]} if state.get("gerrit") else {}),
     }
@@ -869,16 +871,18 @@ async def revoke_approval(session: AsyncSession, task: models.Task, actor,
             "request": request_api(req, await _decisions(session, req.id))}
 
 
-async def merge_authorization(session: AsyncSession, task_id: str) -> tuple[am.ArtifactVersion | None, bool]:
+async def merge_authorization(session: AsyncSession, task_id: str, *, require_human: bool = False) -> tuple[am.ArtifactVersion | None, bool]:
     artifact = await latest_artifact(session, task_id)
     if artifact is None or artifact.kind != "code":
         return artifact, False
     req = (await session.execute(select(am.ApprovalRequest).where(
-        am.ApprovalRequest.artifact_version_id == artifact.id,
+        am.ApprovalRequest.task_id == task_id, am.ApprovalRequest.artifact_version_id == artifact.id,
         am.ApprovalRequest.action == "merge",
         am.ApprovalRequest.status == "approved").limit(1))).scalar_one_or_none()
     if req is not None:
         return artifact, True
+    if require_human:
+        return artifact, False
     review = dict((artifact.manifest or {}).get("aiReview") or {})
     valid_ai_review = (
         review.get("verdict") == "pass"

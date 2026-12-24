@@ -3,11 +3,29 @@
   "description": "审核过的原始许可快照；许可文件需随各自交付物分发，不能用此清单代替全文。",
   "notices": [
     {
+      "id": "soduwork-legacy-mit",
+      "name": "SoduWork material previously distributed under MIT",
+      "version": "9725624f276512ce6898a9cb8e1a6b4bdef91f83",
+      "license": "MIT",
+      "source": "https://github.com/mdiri-ai/SoduWork/blob/9725624f276512ce6898a9cb8e1a6b4bdef91f83/LICENSE",
+      "path": "third-party/licenses/soduwork-legacy-MIT.txt",
+      "sha256": "7641cd9112d103778b5232bb049cd2cec4285b9c8ba0b1b220cf40b579b6ce8d"
+    },
+    {
+      "id": "cordis-core",
+      "name": "@cordisjs/core",
+      "version": "3.18.1",
+      "license": "MIT",
+      "source": "https://raw.githubusercontent.com/cordiverse/cordis/4658414e9414464ff1d08d076882fb66c1a3bb1c/LICENSE",
+      "path": "third-party/licenses/cordis-core-LICENSE.txt",
+      "sha256": "034fb52b1d57360ecbae6cb1632a88f86fd7c3d3f5631a5f082710203dda0be7"
+    },
+    {
       "id": "pi",
       "name": "@earendil-works/pi-*",
-      "version": "1.7.0",
+      "version": "1.10.0",
       "license": "MIT",
-      "source": "https://raw.githubusercontent.com/earendil-works/pi/fb0fe823539f6d04850f6e34748c01f01f212e1f/LICENSE",
+      "source": "https://raw.githubusercontent.com/earendil-works/pi/23b38e60d3506a7fefc2b31db65e680f4d7a8350/LICENSE",
       "path": "third-party/licenses/pi-LICENSE.txt",
       "sha256": "4780a6e9d4b2213784027092b8f305d49059728495fab1ddb93f3c6fb8b283c7"
     },
@@ -115,9 +133,9 @@
     {
       "id": "dnspython",
       "name": "dnspython",
-      "version": "2.9.0",
+      "version": "2.9.2",
       "license": "ISC",
-      "source": "https://raw.githubusercontent.com/rthalley/dnspython/e790c8f20a67ad439c7aafef2321e161c6028eee/LICENSE",
+      "source": "https://raw.githubusercontent.com/rthalley/dnspython/854bedd6d641cb42785d26ca674ed2c0f20131e0/LICENSE",
       "path": "third-party/licenses/dnspython-LICENSE.txt",
       "sha256": "c3ea3ff5654b329c19d3bc5f7481af623c3dded4a6145585499f843ad3d741cd"
     },
@@ -176,7 +194,7 @@
       "sha256": "23cc68e17992e0b512ae2e80afc5787d7d8e0fbfbdb4fff54ec0245508fa400e"
     }
   ],
-  "piVersion": "1.7.0",
+  "piVersion": "1.10.0",
   "vendored": [
     {
       "name": "diff2html",
@@ -1281,7 +1299,7 @@
       "version": "b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "source": "https://github.com/obra/superpowers/tree/b36e0829c6d0140e93cfef2ca599b1b07d4a7797",
       "path": "skills/writing-skills/UPSTREAM.md",
-      "sha256": "0d614c1675c00f12edb204dbca60b7e3bc6d06ac4dc56cae44160a181546bfc5"
+      "sha256": "b85a31f58b8f7025cda2d8c3b874eeb89c49e144c3eef744813457955aa1505c"
     },
     {
       "name": "Superpowers development skill: writing-skills",
@@ -1422,8 +1440,13 @@
   ],
   "runtimeNoticeOverrides": [
     {
+      "name": "@cordisjs/core",
+      "version": "3.18.1",
+      "notice": "cordis-core"
+    },
+    {
       "name": "@earendil-works/pi-*",
-      "version": "1.7.0",
+      "version": "1.10.0",
       "notice": "pi"
     },
     {
@@ -1495,7 +1518,7 @@
   "pythonNoticeOverrides": [
     {
       "name": "dnspython",
-      "version": "2.9.0",
+      "version": "2.9.2",
       "notice": "dnspython"
     }
   ],
@@ -1503,17 +1526,17 @@
     {
       "lock": "hub-frontend/package-lock.json",
       "package": "node_modules/dompurify",
-      "version": "3.4.17",
+      "version": "3.5.1",
       "declaredLicense": "(MPL-2.0 OR Apache-2.0)",
-      "resolved": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.17.tgz",
-      "integrity": "sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==",
+      "resolved": "https://registry.npmjs.org/dompurify/-/dompurify-3.5.1.tgz",
+      "integrity": "sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==",
       "licenses": [
         "Apache-2.0"
       ],
       "reviewBasis": "The exact npm package declares (MPL-2.0 OR Apache-2.0). Its Apache LICENSE matches the retained original DOMPurify license; this record uses that option only for this locked package.",
       "metadata": {
-        "path": "third-party/licenses/dompurify-3.4.17-package.json",
-        "sha256": "e6235e2a233d3f5550e2be3bf826a39f4ff5180a710779c1e16dcdf4b9eb20b9"
+        "path": "third-party/licenses/dompurify-3.5.1-package.json",
+        "sha256": "051ee9a2986829d371b35baaf0a17aee647dfb43cc126ead0f8a67f6247028c0"
       },
       "notices": [
         {

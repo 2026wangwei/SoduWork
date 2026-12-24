@@ -23,10 +23,11 @@ if (typeof electron === 'string') {
     win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_r,cb)=>cb({cancel:true}));
     win.webContents.on('console-message',event=>{if(event.level==='error')report.errors.push(event.message);});
     await win.loadFile(page);
-    await js(`window.calls=[];window.messages=[];window.support={supported:true,schema:'soduwork.access-policy/v1',modes:['standard','readonly','full'],canChangeDuringSession:true};
-      window.runtimes=[{id:'pi',displayName:'Pi',modelMode:'managed',accessControl:support},{id:'qwen',displayName:'Qwen',modelMode:'managed',accessControl:support}];
+    await js(`window.calls=[];window.probes=[];window.messages=[];window.support={supported:true,schema:'soduwork.access-policy/v1',modes:['standard','readonly','full'],canChangeDuringSession:true};
+      window.runtimes=[{id:'pi',displayName:'Pi',modelMode:'managed',accessControl:support},{id:'qwen',displayName:'Qwen',modelMode:'managed',accessControl:support,availability:{ok:true,accessControl:support}}];
       window.petSay=x=>messages.push(x);window.soduWorkAPI={accessPreferences:{get:async()=>({ok:true,mode:'readonly'}),onChange:()=>()=>{}},conversationSession:{
         runtimes:async()=>({ok:true,runtimes,availableRuntimes:runtimes,missing:[]}),confirmNewChatAccess:async()=>{calls.push('confirm');return {ok:true,consentId:'native-grant'};},revokeNewChatAccess:async()=>({ok:true}),
+        probe:async id=>{probes.push(id);return {ok:true,accessControl:support};},
         conversationRuntimes:async()=>{calls.push('live-list');return {ok:true,runtimes,availableRuntimes:runtimes,missing:[]};},
         selectAgent:async(ref,id)=>{calls.push('live-agent:'+ref);return {ok:true,adapterId:id,snapshot:{adapterId:id,accessPolicy:{mode:'readonly'},accessControl:support}};},
         selectModel:async(ref,name)=>{calls.push('live-model:'+ref);return {ok:true,selection:{name,model:{id:name}}};},
@@ -45,6 +46,7 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector("#nchatRuntime").disabled'),false);
     await click('#nchatRuntime');await until('Boolean(document.querySelector("[data-session-agent=qwen]"))');await click('[data-session-agent=qwen]');
     await until('ctx._sessionOptions.adapterId==="qwen"');
+    assert.deepEqual(await js('probes'),['qwen']);
     await click('#nchatModel>button');await until('Boolean(document.querySelector("[data-model-name=chosen]"))');await click('[data-model-name=chosen]');
     await until('ctx._sessionOptions.modelName==="chosen"');
     assert.deepEqual(await js('({sessionId:ctx._sessionId,ref:ctx._ref,calls})'),{sessionId:'',ref:'',calls:[]});
@@ -54,6 +56,7 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector("#nchatRuntime").disabled'),false);
     assert.equal(await js('document.querySelector("#nchatModel>button").disabled'),false);
     await click('#nchatMode');assert.equal(await js('document.querySelectorAll("[data-access-mode]:disabled").length'),0);
+    assert.deepEqual(await js('(()=>{const note=document.querySelector(".nchat-access-note");return [note.checkVisibility(), note.textContent]})()'),[false,'']);
     report.cases.push('空白 DOM 先绑定，再进入表单历史，复用控件仍能选择执行选项');
     report.cases.push('仅表单会话的 Agent、模型和权限均可用，权限显示系统只读设置');
     await click('#nchatRuntime');await until('Boolean(document.querySelector("[data-session-agent=qwen]"))');await click('[data-session-agent=qwen]');

@@ -43,6 +43,8 @@ test('selected Plugin Developer owns authoring intent without changing visible f
   assert.match(payload.authoring.instructions, /specification.*not as a request to perform/);
   assert.match(payload.authoring.instructions, /changing values.*plugin inputs/);
   assert.match(payload.authoring.instructions, /Ask only.*authoring decision/);
+  assert.match(payload.authoring.instructions, /draft immediately/);
+  assert.match(payload.authoring.instructions, /Never call a live business system/);
   assert.match(payload.authoring.instructions, /soduwork-plugin-draft\.json/);
   assert.match(payload.authoring.instructions, /install only after the user confirms/);
   assert.equal(payload.plugins[0].context.length, pluginContext.MAX_CONTEXT);
@@ -52,6 +54,18 @@ test('selected Plugin Developer owns authoring intent without changing visible f
     [{ pluginId: 'remote:plugin-builder', name: 'Plugin Developer', context: 'Plan travel' }]]) {
     assert.doesNotMatch(pluginContext.augment(request, ordinary), /"authoring":|plugin-authoring/);
   }
+});
+
+test('creator selection requires matching host resolution, file access and zero business grants', () => {
+  const pluginId = 'local:plugin-builder', plugin = { pluginId, context: 'Build a plugin' };
+  const options = { requestedIds: [pluginId] };
+  const permit = (items, extra = {}) => pluginContext.authorization(items, { ...options, ...extra }).ok;
+  assert.equal(permit([plugin]), true);
+  assert.equal(permit([plugin], { readOnly: true }), false);
+  assert.equal(permit([plugin], { mcpServers: ['account'] }), false);
+  assert.equal(permit([{ ...plugin, pluginId: 'remote:plugin-builder' }]), false);
+  assert.equal(permit([plugin], { requestedIds: ['remote:plugin-builder'] }), false);
+  assert.equal(permit([]), false);
 });
 
 test('plugin capability declarations survive compaction in a bounded normalized shape', () => {
@@ -148,12 +162,16 @@ test('IPC forwards only bounded ids, main process re-resolves them and events re
   assert.match(ipc, /clearPluginSelection/);
   assert.doesNotMatch(ipc, /pluginContext\.compact\(rawOptions/);
   assert.match(ipc, /resolvePlugins: async \(pluginIds, projectId, turnContext\) =>/);
-  assert.match(ipc, /await pluginGrant\.resolve\(\{ app, identityOf, appContext,\s*allowUnavailableApp: turnContext\?\.allowUnavailableApp === true && !automationPluginLock,\s*ref: session\.get\(ref\)\?\.sessionId \|\| ref, owner: session\.get\(ref\)\?\.deliveryOwner,\s*pluginIds, projectId, cwd: spec\.cwd \}\)/);
+  assert.match(ipc, /await pluginGrant\.resolve\(\{ app, identityOf, appContext,\s*allowUnavailableApp: turnContext\?\.allowUnavailableApp === true && !automationPluginLock,\s*ref: session\.get\(ref\)\?\.sessionId \|\| ref, owner: session\.get\(ref\)\?\.deliveryOwner,\s*pluginIds, projectId, cwd: spec\.cwd, openingConnection, localBindings \}\)/);
   assert.match(ipc, /capabilityIds: spec\.capabilityIds/);
-  assert.match(session, /pluginContext\.augment/);
-  assert.match(session, /pluginContext\.authorization/);
-  assert.match(session, /typeof ctx\.opts\.resolvePlugins !== 'function'/);
-  assert.match(session, /failureKind: 'plugin-grant', retrySafe: true/);
+  const shared = read('main', 'pi-session', 'plugin-turn.js');
+  assert.match(session, /await pluginTurn\.authorize\(ctx\.opts, turn, effectivePluginIds/);
+  assert.match(session, /await selection\.activate\(stopped, rawText\)/);
+  assert.doesNotMatch(session, /resolveConnectors|connector-turn\.cjs/);
+  assert.match(shared, /context\.augment/);
+  assert.match(shared, /context\.authorization/);
+  assert.match(shared, /typeof opts\.resolvePlugins !== 'function'/);
+  assert.match(shared, /failureKind: 'plugin-grant'/);
   assert.match(session, /if \(turn\.clearPluginSelection === true\) ctx\.persistPluginSelection\(\[\]\)/);
   const selectionStart = session.indexOf('const requestedPluginIds =');
   const selectionEnd = session.indexOf('const accessReady =', selectionStart);
@@ -188,7 +206,8 @@ test('IPC forwards only bounded ids, main process re-resolves them and events re
     promptText: 'Untrusted guidance', modelSource: 'device', inheritedPluginSelection: true, source: 'forged-source' };
   const options = (taskTurn, automationTurn = false) => require('node:vm').runInNewContext(optionsSource + '\nsendOptions;', {
     rawOptions, taskTurn, taskLifecycle: false, nativeRework: false, pluginIds: ['resolved-plugin'], pluginInputs: {},
-    clearPluginSelection: false, selectedSkills: [], automationTurn,
+    clearPluginSelection: false, selectedSkills: [], automationTurn, s: {}, appRequest: false,
+    ownAppId: '', taskId: '', guardFirstSend: false, ordinaryWorkflowSend: () => false,
   });
   const ordinary = options(null);
   assert.equal(ordinary.submissionId, 'raw' + 'x'.repeat(61));

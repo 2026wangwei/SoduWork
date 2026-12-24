@@ -1,6 +1,4 @@
-"""Client registration, heartbeats, and team summaries; registration reports availability and
-version.
-"""
+"""Client registration, heartbeats, inbox and coworker collaboration."""
 import secrets
 from datetime import datetime, timezone
 
@@ -12,7 +10,7 @@ from ..config import get_settings
 from ..db import get_session
 from ..deps import current_client, identity_only
 from ..models import Client, User
-from ..schemas import AssignedTaskCreate, ClientRegister, TeamTaskCreate, client_to_api
+from ..schemas import AssignedTaskCreate, ClientRegister, client_to_api
 from ..services import client_access, device_auth, rbac
 from ..services import inbox as inbox_svc
 from ..services import team as team_svc
@@ -68,6 +66,8 @@ async def enroll(
         c.platform = body.platform
     if body.version is not None:
         c.app_version = body.version
+    if body.inventoryKey:
+        c.inventory_key = body.inventoryKey
     if body.workRoot:
         c.work_root = str(body.workRoot).strip()[:400]
     c.last_seen_at = datetime.now(timezone.utc)
@@ -140,6 +140,8 @@ async def register(
         c.platform = body.platform
     if body.version is not None:
         c.app_version = body.version
+    if body.inventoryKey:
+        c.inventory_key = body.inventoryKey
     # Update the workspace only when the client supplies a nonempty value.
     # Partial registration requests must not erase a directory needed for automatic dispatch.
     if body.workRoot:
@@ -152,94 +154,35 @@ async def register(
     return client_to_api(c)
 
 
-@router.get("/team")
-async def team(
-    client: Client = Depends(current_client),
-    session: AsyncSession = Depends(get_session),
-):
-    """Return departmental-subtree team workload, devices, and sources; unassigned devices see only
-    themselves with assigned=False.
-    """
-    return await team_svc.team_overview(session, client)
-
-
 @router.get("/team/capability")
 async def team_cap(
     client: Client = Depends(current_client),
     session: AsyncSession = Depends(get_session),
 ):
-    """Check whether the device owner can manage teams, controlling visibility of the team entry
-    point.
-    """
+    """Return actor identity, inbox count and assignment capability."""
     return await team_svc.team_capability(session, client)
 
 
-@router.get("/team/tasks")
-async def team_tasks(
+# Older desktop inboxes request the permission and assignees separately. Keep
+# these reads narrow until those clients have upgraded. Never load board data.
+@router.get("/team", deprecated=True)
+async def legacy_inbox_permission(
     client: Client = Depends(current_client),
     session: AsyncSession = Depends(get_session),
 ):
-    """List departmental-subtree tasks and assigners for authorized team managers."""
-    return await team_svc.team_tasks(session, client)
+    """Assignment permission for desktop inboxes predating the combined response."""
+    me = await session.get(User, client.user_ref) if client.user_ref else None
+    return {"canManage": await team_svc._can_manage(session, me)}
 
 
-@router.post("/team/tasks")
-async def create_team_task(
-    body: TeamTaskCreate = Body(default_factory=dict),
+@router.get("/team/tasks", deprecated=True)
+async def legacy_inbox_assignees(
     client: Client = Depends(current_client),
     session: AsyncSession = Depends(get_session),
 ):
-    """Dispatch a task to a team member and send a live desktop notification."""
-    r = await team_svc.create_team_task(session, client, body)
-    if not r.get("ok"):
-        msg = {"forbidden": "无团队管理权限", "no_title": "请填需求标题",
-               "invalid_title": "title must be a string",
-               "invalid_team_org_id": "teamOrgId must be a string of at most 36 characters",
-               "inbox_with_assignee": "团队收件箱任务不指定接收人；要交给个人，请使用成员指派",
-               "no_assignee": "请选择指派成员", "out_of_scope": "该成员不在你的团队内",
-               "no_box": "该成员还没有绑定 SoduWork，无法派需求", "inactive": "该成员已停用，无法派需求"}.get(r.get("reason"), "派需求失败")
-        headers = {"X-Error-Code": "hub.input.inbox"} if r.get("reason") == "inbox_with_assignee" else None
-        raise HTTPException(status_code=400, detail=msg, headers=headers)
-    return r
-
-
-@router.post("/team/tasks/{tid}/status")
-async def set_team_task_status(
-    tid: str,
-    body: dict = Body(default_factory=dict),
-    client: Client = Depends(current_client),
-    session: AsyncSession = Depends(get_session),
-):
-    """Update a team member's task status, including completion on their behalf, and notify their
-    client.
-    """
-    r = await team_svc.set_team_task_status(session, client, tid, body.get("status") or "")
-    if not r.get("ok"):
-        msg = {"forbidden": "无团队管理权限", "bad_status": "非法状态", "not_found": "需求不存在",
-               "out_of_scope": "该需求不在你的团队内",
-               "engine_managed": "这条活正被流程引擎接管，状态由流程决定"}.get(r.get("reason"), "操作失败")
-        raise HTTPException(status_code=400, detail=msg)
-    return r
-
-
-@router.post("/team/tasks/{tid}/nudge")
-async def nudge_team_task(
-    tid: str,
-    body: dict = Body(default_factory=dict),
-    client: Client = Depends(current_client),
-    session: AsyncSession = Depends(get_session),
-):
-    """Send a reminder or message to a task holder directly from the desktop team view."""
-    r = await team_svc.nudge_team_task(session, client, tid, body.get("note") or "")
-    if not r.get("ok"):
-        msg = {"forbidden": "无团队管理权限", "not_found": "需求不存在", "already_done": "需求已完成，不用催了",
-               "out_of_scope": "该需求不在你的团队内", "self": "这是你自己的需求，就别催自己了"}.get(r.get("reason"), "催办失败")
-        raise HTTPException(status_code=400, detail=msg)
-    return r
-
-
-# Legacy team advance/reject routes were retired with FlowTemplate.
-# Plugin runs manage stage transitions; human confirmation uses the approval inbox.
+    """Scoped assignees only for older inboxes. No task list or task mutations."""
+    me = await session.get(User, client.user_ref) if client.user_ref else None
+    return {"members": await team_svc.inbox_assignees(session, me)}
 
 
 @router.get("/team/inbox")
@@ -247,8 +190,29 @@ async def team_inbox(
     client: Client = Depends(current_client),
     session: AsyncSession = Depends(get_session),
 ):
-    """List ownerless tasks in the department subtree for team members to claim."""
+    """List claimable work and, for managers, eligible department members."""
     return await inbox_svc.list_inbox(session, client)
+
+
+@router.post("/team/inbox/claim-next")
+async def claim_next_requirement(
+    body: dict = Body(...),
+    client: Client = Depends(current_client),
+    session: AsyncSession = Depends(get_session),
+):
+    """Claim one project requirement on the authenticated member's own desktop."""
+    from ..agent_catalog import supports_standard_dispatch
+    from ..services import project_pickup
+    project_id = body.get("projectId")
+    if (set(body) - {"agentId", "accessMode"} != {"projectId", "includePool"} or type(body["includePool"]) is not bool
+            or not isinstance(project_id, str) or not project_id or len(project_id) > 36
+            or project_id != project_id.strip()):
+        raise HTTPException(422, "请指定一个项目和接单范围")
+    agent_id, mode = body.get("agentId", ""), body.get("accessMode", "")
+    if ("agentId" in body or "accessMode" in body) and (
+            not isinstance(agent_id, str) or not supports_standard_dispatch(agent_id) or mode not in ("standard", "full")):
+        raise HTTPException(422, "请指定接单底座和有效的执行权限")
+    return await project_pickup.claim_next(session, client, project_id, body["includePool"], agent_id, mode)
 
 
 @router.post("/team/inbox/{tid}/claim")
@@ -265,6 +229,41 @@ async def claim_inbox_task(
                "already_claimed": "该需求已被别人认领", "out_of_scope": "该需求不在你的团队收件箱内"}.get(r.get("reason"), "认领失败")
         raise HTTPException(status_code=code, detail=msg)
     return r
+
+
+@router.post("/team/inbox/{tid}/dispatch-issue")
+async def dispatch_claimed_issue(
+    tid: str,
+    body: dict = Body(...),
+    client: Client = Depends(current_client),
+    session: AsyncSession = Depends(get_session),
+):
+    """Dispatch this device's existing claim through its project's approved Issue workflow."""
+    from ..agent_catalog import supports_standard_dispatch
+    from ..models import Task
+    from ..services import issue_auto_dispatch
+
+    required = {"projectId", "repoId", "catalogId", "requirementVersion"}
+    if (set(body) - {"agentId", "requireClaim", "accessMode"} != required
+            or type(body.get("requireClaim", False)) is not bool
+            or type(body["requirementVersion"]) is not int or body["requirementVersion"] < 1
+            or any(not isinstance(body[key], str) or not body[key].strip() or len(body[key]) > 128
+                   for key in ("projectId", "repoId", "catalogId"))):
+        raise HTTPException(422, "请选择已绑定项目和仓库的 Issue")
+    agent_id = body.get("agentId", "")
+    if "agentId" in body and (not isinstance(agent_id, str) or not supports_standard_dispatch(agent_id)):
+        raise HTTPException(422, "请选择支持自动执行的底座")
+    if "accessMode" in body and (not agent_id or body["accessMode"] not in ("standard", "full")):
+        raise HTTPException(422, "请指定接单底座和有效的执行权限")
+    task = await session.get(Task, tid)
+    if (not client.user_ref or task is None or task.owner_client_id != client.id
+            or task.assignee_user_id != client.user_ref):
+        raise HTTPException(409, "请在本人认领的设备上处理需求")
+    # The service repeats ownership, source and version checks under the workflow lock.
+    return await issue_auto_dispatch.dispatch_claimed(
+        session, tid, client.user_ref, client.id, project_id=body["projectId"], repo_id=body["repoId"],
+        catalog_id=body["catalogId"], requirement_version=body["requirementVersion"], agent_id=agent_id,
+        require_claim=body.get("requireClaim", False), access_mode=body.get("accessMode", ""))
 
 
 @router.post("/team/inbox/{tid}/assign")
@@ -473,21 +472,4 @@ async def create_assigned_task(
             status_code=409 if r.get("reason") == "id_conflict" else 400,
             detail=msg,
         )
-    return r
-
-
-@router.post("/team/tasks/{tid}/reassign")
-async def reassign_team_task(
-    tid: str,
-    body: dict = Body(default_factory=dict),
-    client: Client = Depends(current_client),
-    session: AsyncSession = Depends(get_session),
-):
-    """Allow a team manager to reassign a task to another member and notify the new holder."""
-    r = await team_svc.reassign_team_task(session, client, tid, body.get("assigneeUserId") or "")
-    if not r.get("ok"):
-        msg = {"forbidden": "无团队管理权限", "not_found": "需求不存在", "out_of_scope": "该需求不在你的团队内",
-               "already_done": "需求已完成，无需转派",
-               "target_out_of_scope": "目标成员不在你的团队内", "no_box": "该成员还没有 SoduWork"}.get(r.get("reason"), "改派失败")
-        raise HTTPException(status_code=400, detail=msg)
     return r

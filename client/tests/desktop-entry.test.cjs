@@ -10,13 +10,13 @@ const { create: createWorkspaceState } = require('../main/workspace-state.cjs');
 
 const read = (...parts) => fs.readFileSync(path.join(__dirname, '..', ...parts), 'utf8');
 
-test('team Escape preserves hosted and standalone pages while legacy overlays still close', () => {
-  const source = read('components', 'team', 'team.js');
+test('inbox Escape preserves hosted and standalone pages while legacy overlays still close', () => {
+  const source = read('components', 'team', 'inbox.js');
   const start = source.indexOf("document.addEventListener('keydown', (e) => {");
   const end = source.indexOf('\n    });', start) + '\n    });'.length;
   assert.ok(start >= 0 && end > start);
   for (const [page, hosted, prevented, expected] of [
-    ['workspace', true, false, 0], ['team', false, false, 0], ['inbox', false, false, 0],
+    ['workspace', true, false, 0], ['inbox', false, false, 0],
     ['', false, false, 1], ['', false, true, 0],
   ]) {
     let handler, closed = 0;
@@ -24,7 +24,7 @@ test('team Escape preserves hosted and standalone pages while legacy overlays st
     vm.runInNewContext(source.slice(start, end), {
       document: { documentElement: { dataset: { deskPanel: page } },
         getElementById: () => panel, addEventListener: (_name, callback) => { handler = callback; } },
-      closeTeamPanel: () => closed++,
+      closeInboxPanel: () => closed++,
     });
     handler({ key: 'Escape', defaultPrevented: prevented });
     assert.equal(closed, expected, `${page || 'pet'} hosted=${hosted} prevented=${prevented}`);
@@ -42,6 +42,53 @@ test('tray double click: settings take effect permanently, no transient reveal',
   assert.doesNotMatch(main, /_deskTransient/, '主进程不得残留临时唤回状态');
   assert.match(main, /openDeskWindow\(\{ panel: 'workspace' \}, null\)/,
     '双击仍要能找回主窗口');
+});
+
+function autostartFixture(isPackaged) {
+  const source = read('main.js');
+  const start = source.indexOf('const AUTOSTART_ARGS');
+  const end = source.indexOf('function rendererRoot(', start);
+  assert.ok(start >= 0 && end > start);
+  const calls = [], files = new Map();
+  const context = {
+    __dirname: path.resolve(__dirname, '..'), path,
+    _installLayout: { launchPath: () => 'launcher' },
+    app: {
+      isPackaged, getPath: () => 'profile',
+      setLoginItemSettings(options) { calls.push({ ...options, args: [...options.args] }); },
+      getLoginItemSettings: () => calls.at(-1) || {},
+    },
+    fs: { existsSync: name => files.has(name), writeFileSync: (name, value) => files.set(name, value) },
+    console: { error: (...args) => assert.fail(args.join(' ')) },
+  };
+  vm.runInNewContext(source.slice(start, end), context);
+  return { ...context, calls, files };
+}
+
+test('source profiles never register login startup by default but can opt in and out', () => {
+  const dev = autostartFixture(false);
+  dev.ensureAutostartDefault();
+  assert.deepEqual(dev.calls, []);
+  assert.equal(dev.files.size, 0);
+  dev.setAutostart(true);
+  dev.ensureAutostartDefault();
+  assert.equal(dev.isAutostartOn(), true);
+  dev.setAutostart(false);
+  assert.equal(dev.isAutostartOn(), false);
+  assert.deepEqual(dev.calls, [true, false].map(openAtLogin => ({
+    openAtLogin, path: 'launcher', args: [dev.__dirname],
+  })));
+});
+
+test('packaged startup registers once and respects a later opt-out', () => {
+  const installed = autostartFixture(true);
+  installed.ensureAutostartDefault();
+  assert.deepEqual(installed.calls, [{ openAtLogin: true, path: 'launcher', args: [] }]);
+  assert.equal(installed.files.get(path.join('profile', 'autostart-initialized')), '1');
+  installed.setAutostart(false);
+  installed.ensureAutostartDefault();
+  assert.equal(installed.isAutostartOn(), false);
+  assert.equal(installed.calls.length, 2);
 });
 
 function trayRecoveryFixture(overlayState) {
@@ -109,6 +156,15 @@ for (const action of ['click', 'double-click', 'show-menu']) {
   });
 }
 
+test('the tray and desktop settings use the same name for the companion switch', () => {
+  const { tray, preferences } = trayRecoveryFixture('empty');
+  const display = tray.menu.find(entry => entry.label === '桌面显示');
+  const companion = display.submenu.find(entry => entry.label === '桌面伙伴');
+  assert.equal(companion.type, 'checkbox');
+  assert.equal(companion.checked, preferences.pet);
+  assert.ok(read('desk.html').includes('id="petVisibleChk">' + companion.label + '</label>'));
+});
+
 test('tray hide delegates explicit hiding to the overlay controller', () => {
   const f = trayRecoveryFixture('empty');
   f.menu('隐藏 SoduWork');
@@ -123,7 +179,7 @@ test('renderer desk-flags receiver writes cfg directly, no transient channel', (
   const onFlags = bridge.slice(start, start + 900);
   assert.doesNotMatch(onFlags, /f\.transient|_deskTransient/,
     '临时唤回通道已退役，不得残留');
-  assert.match(onFlags, /if \('dock' in f\) Store\._cfg\.dockVisible = !!f\.dock;/,
+  assert.match(onFlags, /if \('dock' in f\) \{ Store\._cfg\.dockVisible = !!f\.dock;/,
     '托盘/设置页改动直接落 cfg 真值');
   assert.match(onFlags, /saveCfg\(\)/, '收到改动必须 saveCfg 持久化');
 });
@@ -184,7 +240,7 @@ test('settings keeps an explicit quick dock visibility control', () => {
   const html = read('desk.html');
   const settings = read('components', 'settings', 'settings.js');
   assert.match(html, /id="dockVisibleChk"/);
-  assert.match(html, /快捷竖条/);
+  assert.match(html, /id="dockVisibleChk">屏幕右侧快捷栏/);
   assert.match(settings, /cfg\.dockVisible = dv\.checked/);
   assert.match(settings, /applyDockVisible\(\)/);
   for (const id of ['dockVisibleChk', 'petVisibleChk']) {
@@ -271,6 +327,24 @@ test('workspace cold start opens the home page and remembers the last page for t
   assert.equal(boot(createWorkspaceState()).view, 'create');
 });
 
+test('workspace and settings accept the activating macOS click without opting in approval windows', () => {
+  const main = read('main.js');
+  const start = main.indexOf('function openDeskWindow(');
+  const end = main.indexOf('  _workWindows.set(windowKey, win);', start);
+  assert.ok(start >= 0 && end > start);
+  const context = {
+    __dirname, path, _appIcon() {}, rendererRoot: () => __dirname,
+    _desktopOverlay: { notifyBlur() {} }, _workspaceTitlebar: { windowOptions: () => ({}) },
+    _geom: { get() {}, restore: () => ({}), limits: () => ({}) },
+    _WORK_SPEC: require('../main/window-specs'), _workWindows: new Map(), _workspaceState: createWorkspaceState(),
+    BrowserWindow: function (options) { return options; },
+  };
+  vm.runInNewContext(main.slice(start, end) + 'return win; }', context);
+  for (const panel of ['workspace', 'preferences', 'settings', 'approvals']) {
+    assert.equal(context.openDeskWindow({ panel }, null).acceptFirstMouse, panel !== 'approvals', panel);
+  }
+});
+
 test('tray reveal without a target does not navigate an already open workspace', () => {
   const main = read('main.js');
   const start = main.indexOf('function openDeskWindow(');
@@ -292,24 +366,28 @@ test('tray reveal without a target does not navigate an already open workspace',
   assert.equal(sent[0][1].workspaceRestore, undefined);
 });
 
-test('AI office idle state stays centered with a clear first-work entry', () => {
-  const office = read('components', 'panels', 'panels-aidesk-office.js');
-  const css = read('components', 'panels', 'panels-aidesk-office.css');
-  const idle = office.slice(office.indexOf('function _dkOfficeFlowEmpty'),
-    office.indexOf('function _dkOfficeSceneHtml'));
-  assert.doesNotMatch(idle, /打开任务中心/);
-  assert.doesNotMatch(idle, /查看 Agent 状态/);
-  assert.match(office, /aio-work-list' \+ \(visible\.length \? '' : ' is-empty'\)/);
-  assert.match(css, /\.aio-work-list\.is-empty \{[^}]*grid-template-columns:minmax\(0,1fr\);[^}]*place-items:stretch;/);
-  assert.match(css, /\.aio-flow-empty \{[^}]*min-height:360px;[^}]*place-items:center;/);
-  assert.match(idle, /data-office-new-chat/);
+test('the task console opens its own native window with the selected issue', () => {
+  const specs = require('../main/window-specs.js');
+  assert.equal(specs.multi, undefined);
+  assert.equal(specs.console.title, '控制台');
+  const html = read('desk.html');
+  assert.doesNotMatch(html, /console-multi\.(?:js|css)|\bmulti:/);
+  assert.match(html, /components\/panels\/console\.js/);
+  assert.match(html, /components\/panels\/console\.css/);
+  const opened = [];
+  const context = {
+    __deskPanel: 'workspace', addEventListener() {},
+    soduWorkAPI: { openDeskWindow(payload) { opened.push({ ...payload }); } },
+    WorkspaceHost: { open() { assert.fail('task consoles require a native window'); } },
+  };
+  context.window = context;
+  vm.runInNewContext(read('core', 'win-bridge.js'), context);
+  vm.runInNewContext(read('components', 'panels', 'console.js'), context);
+  assert.equal(context.openMultiEntry, undefined);
+  context.openConsoleEntry('task-42');
+  assert.deepEqual(opened, [{panel: 'console', taskId: 'task-42'}]);
 });
 
-test('AI employee strip and work cards reserve legible identity and content space', () => {
-  const css = read('components', 'panels', 'panels-aidesk-office.css');
-  assert.match(css, /\.aio-agent \{[^}]*min-height:68px;/);
-  assert.match(css, /\.aio-work-item \{[^}]*min-height:156px;/);
-});
 test('task and AI execution details share the main workspace interaction model', () => {
   const bridge = read('core', 'win-bridge.js');
   const session = read('components', 'panels', 'task-execution-stream.js');

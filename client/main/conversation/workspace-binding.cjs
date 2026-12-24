@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { directoryIdentity, statIdentity } = require('./directory-identity.cjs');
 const { assertNoLinks } = require('../plugin-resources');
 const metadata = require('./metadata-snapshot.cjs');
+const deliveryWorkspaces = require('./delivery-workspace.cjs');
 
 const changed = reason => Object.assign(Error(reason), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
 const cancelled = reason => Object.assign(Error(reason), { code: 'WORKSPACE_RELOCATION_CANCELLED' });
@@ -49,6 +50,7 @@ function read(app, id, observed) {
     const value = JSON.parse(new TextDecoder(encoding, { fatal: true }).decode(bytes));
     if (value.version !== 1 || !path.isAbsolute(value.cwd) || typeof value.identity !== 'string' ||
         (value.scratchRef !== undefined && typeof value.scratchRef !== 'string') ||
+        (value.deliveryWorkspaceKey !== undefined && !deliveryWorkspaces.validKey(value.deliveryWorkspaceKey)) ||
         (value.replaced !== undefined && typeof value.replaced !== 'boolean') ||
         !Array.isArray(value.aliases) || !Array.isArray(value.unverifiedAliases) ||
         ![...value.aliases, ...value.unverifiedAliases].every(p => typeof p === 'string' && path.isAbsolute(p)))
@@ -72,12 +74,19 @@ function write(app, id, binding, previous) {
   const file = fileFor(app, id), dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   assertNoLinks(dir, file);
-  const temporary = file + '.' + crypto.randomUUID() + '.tmp';
+  // Keep the JSON extension so Windows can replace the binding atomically.
+  const temporary = path.join(dir, crypto.randomUUID() + '.tmp.json');
   try {
     fs.writeFileSync(temporary, JSON.stringify(binding), { flag: 'wx', mode: 0o600 });
     fs.renameSync(temporary, file);
   } finally { fs.rmSync(temporary, { force: true }); }
   return binding;
+}
+function bindDelivery(app, id, binding, workspace) {
+  deliveryWorkspaces.root(binding.cwd, workspace);
+  if (!workspace || binding.deliveryWorkspaceKey !== undefined && binding.deliveryWorkspaceKey !== workspace.key)
+    throw changed('已记录的会话成果目录与当前运行不一致');
+  return write(app, id, { ...binding, deliveryWorkspaceKey: workspace.key }, binding);
 }
 function forget(app, id) {
   require('../access-control/conversation-grants.cjs').forget(app, id);
@@ -160,14 +169,17 @@ async function resolve(app, id, archivedCwd, { workRoot, fallback, choose, confi
       check(next);
       if (JSON.stringify(read(app, id)) !== JSON.stringify(previous)) throw changed('工作目录已变化，请重新打开会话');
       require('../access-control/conversation-grants.cjs').forget(app, id);
-      return write(app, id, { version: 1, ...next, replaced: true, aliases: [next.cwd], unverifiedAliases: oldPaths }, previous);
+      return write(app, id, { version: 1, ...next, replaced: true,
+        ...(previous.deliveryWorkspaceKey ? { deliveryWorkspaceKey: previous.deliveryWorkspaceKey } : {}),
+        aliases: [next.cwd], unverifiedAliases: oldPaths }, previous);
     }
   }
   await validate?.();
   const aliases = [...new Set([...(previous?.aliases || []), next.cwd])];
   const unverifiedAliases = previous?.unverifiedAliases || [...new Set([
     path.resolve(source), require('../access-control/policy').canonical(source)])];
-  return write(app, id, {version: 1, ...next, ...(previous?.replaced ? {replaced: true} : {}), aliases, unverifiedAliases}, previous);
+  return write(app, id, {version: 1, ...next, ...(previous?.replaced ? {replaced: true} : {}),
+    ...(previous?.deliveryWorkspaceKey ? { deliveryWorkspaceKey: previous.deliveryWorkspaceKey } : {}), aliases, unverifiedAliases}, previous);
 }
 function matches(binding, old) {
   return Boolean(binding && path.isAbsolute(old || '') &&
@@ -193,6 +205,13 @@ function ownsScratch(binding, workRoot, cwd, root = binding?.cwd) {
   try {
     return require('./device-history-artifacts.cjs').isScratchDirectory(workRoot, cwd, binding.cwd, binding.scratchRef);
   } catch { return false; }
+}
+// Prebuilt work forms used UUID allocations before a runtime ref existed.
+// This verifies their original directory for capture only; it grants no policy.
+function ownsBoundScratch(binding, workRoot, cwd, root) {
+  if (!binding || binding.scratchRef || binding.deliveryWorkspaceKey || binding.replaced || binding.unverifiedAliases.length ||
+      !/^chat-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(path.basename(binding.cwd))) return false;
+  return ownsScratch({ ...binding, scratchRef: path.basename(binding.cwd) }, workRoot, cwd, root);
 }
 function recoverScratch(app, row, workRoot, receipt, originAdapter) {
   if (!workRoot || !receipt?.firstTurnAt || !originAdapter) return;
@@ -246,5 +265,5 @@ async function confirmReplacement(window, old, selected) {
   const answer = window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
   return answer.response === 1;
 }
-module.exports = { forget, capture, check, write, read, resolve, matches, rebasePolicy, pick, confirmReplacement,
-  samePath, at, ownsScratch, recoverScratch, runnerPolicy };
+module.exports = { forget, capture, check, write, read, bindDelivery, resolve, matches, rebasePolicy, pick, confirmReplacement,
+  samePath, at, ownsScratch, ownsBoundScratch, recoverScratch, runnerPolicy };

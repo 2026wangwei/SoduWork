@@ -149,6 +149,14 @@ def _kill_tree(ref: str, *, expected_pid=None, expected_proc=None, skip_host_cle
         if ((expected_pid is not None and pid != expected_pid)
                 or (expected_proc is not None and proc is not expected_proc)):
             return False
+        muse_turn = run.get("museappTurn") if run.get("cli") == "museapp" else None
+    if muse_turn:
+        from . import museapp_acp
+        try:
+            museapp_acp.stop_turn(os.path.join(_STORE, ref), muse_turn)
+        except (ValueError, RuntimeError, OSError) as exc:
+            log.warning("Muse remote worker stop could not be confirmed: %s", exc)
+            return False
     # Resolve identity once; slow platform termination must not hold the global
     # session lock or look up a replacement execution by ref after yielding.
     return _kill_pid_tree(pid, proc)
@@ -195,9 +203,19 @@ def stop_sync(cfg: dict, ref: str) -> dict:
         run["queue"] = []          # Clear queued follow-ups when stopping so execution does not immediately restart.
         launch_pending = run.get('_launchPending')
         owner = run.get('_workerIdentity')
+        muse_turn = run.get("museappTurn") if run.get("cli") == "museapp" else None
         pid, proc = int(run.get('pid') or 0), run.get('proc')
     from . import access_broker
     access_broker.close(ref)
+    if muse_turn:
+        from . import museapp_acp
+        try:
+            museapp_acp.stop_turn(os.path.join(_STORE, ref), muse_turn)
+        except (ValueError, RuntimeError, OSError) as exc:
+            with _LOCK:
+                if _RUNS.get(ref) is run and run.get('_workerIdentity') is owner:
+                    run["stopping"] = False
+            return {"ok": False, "error": str(exc), **goal_receipt}
     if launch_pending:
         # The worker must observe any process returned by an in-flight Popen and
         # confirm its exit. An accepted cancellation is not a stop receipt.
@@ -268,7 +286,16 @@ def _merge_runtime_cfg(current: dict | None, fresh: dict | None) -> dict:
     omitted stable fields while still replacing an explicitly refreshed ``llm``.
     """
     merged = dict(current or {})
-    merged.update(dict(fresh or {}))
+    fresh = dict(fresh or {})
+    if fresh.get("agentModelSource") == "vendor":
+        merged.pop("llm", None)
+    elif merged.get("agentModelSource") == "vendor" and fresh.get("agentModelSource") != "managed":
+        # A delayed credential refresh must not switch an account conversation.
+        fresh.pop("llm", None)
+    elif fresh.get("agentModelSource") == "managed" or fresh.get("llm"):
+        merged.pop("agentModelSource", None)
+        merged.pop("agentExecution", None)
+    merged.update(fresh)
     return merged
 
 
@@ -291,7 +318,7 @@ def authorization_required_sync(ref: str) -> bool:
         if not run or run.get("state") not in ("running", "recovering"):
             return False
         prof = _PROFILES.get(str(run.get("cli") or "")) or {}
-        return bool(prof.get("needs_llm") and not _has_managed_model(run.get("cfg")))
+        return bool(run.get("agentModelSource") != "vendor" and prof.get("needs_llm") and not _has_managed_model(run.get("cfg")))
 
 
 def authorize_sync(cfg: dict, ref: str) -> dict:
@@ -306,7 +333,7 @@ def authorize_sync(cfg: dict, ref: str) -> dict:
         if requested_cli != cli:
             return {"ok": False, "error": "模型授权与当前执行底座不匹配"}
         prof = _PROFILES.get(cli) or {}
-        if not prof.get("needs_llm"):
+        if run.get("agentModelSource") == "vendor" or not prof.get("needs_llm"):
             return {"ok": True, "accepted": False, "reason": "当前底座使用个人账号"}
         if run.get("state") not in ("running", "recovering"):
             return {"ok": True, "accepted": False, "reason": "当前会话无需恢复授权"}
@@ -581,8 +608,10 @@ def _items_from(m: dict, run=None) -> list[dict]:
     if str(m.get("type") or "") == "item.completed" and isinstance(m.get("item"), dict):
         it = m["item"]
         it_type = str(it.get("type") or "")
-        if it_type == "agent_message" and (it.get("text") or "").strip():
-            _t = str(it["text"]).strip()
+        if it_type == "agent_message":
+            _t = str(it.get("text") or "").strip()
+            if not _t:
+                return items
             row = {"kind": "say", "tool": "", "text": _t[:600]}
             if len(_t) > 600:
                 row["full"] = _t[:20000]     # Retain the full response for plan parsing.
@@ -744,7 +773,7 @@ def _llm_gate_check(prof: dict, cfg: dict) -> str:
     later requests handle authentication and endpoint errors. Block execution only on connection failure,
     and report an actionable message before the runtime starts.
     """
-    if not prof.get("needs_llm"):
+    if (cfg or {}).get("agentModelSource") == "vendor" or not prof.get("needs_llm"):
         return ""
     base = str(dict((cfg or {}).get("llm") or {}).get("base") or "").strip()
     if not base:
@@ -833,6 +862,10 @@ def _on_line(ref: str, raw: str, term: dict, stream: str = "out",
             if isinstance(m.get("error"), dict) and m["error"].get("name") == "AcpDeliveryMissing":
                 from .dialogue_delivery import MISSING
                 m["error"] = MISSING
+            elif run.get("cli") == "zeroclaw" and isinstance(m.get("error"), dict):
+                from . import runner_usage_receipts
+                if reason := runner_usage_receipts.zeroclaw_reason(m["error"]):
+                    m["error"] = reason
             local_turn_outcome.observe(str(run.get("cli") or ""), m, term)
             if (run is not None and local_turn_outcome.deadline_stop_event(str(run.get("cli") or ""), m)
                     and term.get("controlledStop") == local_turn_outcome.TOOL_CLEANUP_DEADLINE):

@@ -43,7 +43,11 @@ async function received({ app, session, row, owner, guard, runner }) {
       }
       if (!line.includes(submission)) continue;
       const item = JSON.parse(line);
-      if (item.type === 'message' && item.message?.role === 'user' && item.message.submissionId === submission) {
+      const message = item.message;
+      if (item.type !== 'message' || message?.role !== 'user') continue;
+      // Direct image turns persist the submission in their native image-user key.
+      if (message.submissionId === submission ||
+          (message.submissionId == null && message.taskOutputKey === 'image-user:' + submission)) {
         guard(); return true;
       }
     }

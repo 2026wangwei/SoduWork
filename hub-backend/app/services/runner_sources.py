@@ -14,6 +14,7 @@ import time
 
 
 _STAMP_CACHE: dict[tuple[Path, Path], tuple[float, float]] = {}
+PROJECT_NOTICES = ("LICENSE", "third-party/licenses/soduwork-legacy-MIT.txt")
 
 
 def skill_files(project: Path) -> list[Path]:
@@ -29,8 +30,8 @@ def skill_files(project: Path) -> list[Path]:
 
 def runtime_resources(backend: Path) -> list[Path]:
     """Non-Python contracts embedded by the standalone Runner recipe."""
-    names = ("app/agent_catalog.json", "app/services/dsh_session_storage.mjs",
-             "app/services/dsh_acp_settlement.mjs",
+    names = ("app/agent_catalog.json", "app/agent_toolchains.json", "app/services/dsh_session_storage.mjs",
+             "app/services/claude_windows_cli.cjs", "app/services/dsh_acp_settlement.mjs",
              "app/services/kimi_acp_outcome.mjs",
              "app/services/qwen_acp_outcome.mjs",
              "app/services/dsh_gateway_bundle/package.json",
@@ -118,9 +119,7 @@ def build_inputs(backend: Path, project: Path) -> list[Path]:
     spec = backend / "runner.spec"
     hidden, excluded = _recipe(spec)
     inputs = {spec}
-    own_license = project / "LICENSE"
-    if own_license.is_file():
-        inputs.add(own_license)
+    inputs.update(project / name for name in PROJECT_NOTICES if (project / name).is_file())
     inputs.update(runtime_resources(backend))
     pending = ["runner_main", *hidden]
     visited: set[str] = set()

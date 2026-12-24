@@ -1,14 +1,16 @@
 """Resolve configurable approval policies into explicit, auditable user-assignment snapshots."""
 from __future__ import annotations
 
-from sqlalchemy import and_, delete, inspect as sa_inspect, select
+from datetime import datetime, timezone
+
+from sqlalchemy import and_, delete, select
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import automation_models as am
 from .. import models
 from ..permissions import ALL_KEYS
 from . import rbac
-
 
 _DEFAULT_SELECTORS = {
     "baseline": [
@@ -221,6 +223,15 @@ async def can_designate_reviewer(session, task, user):
     return user.id not in _review_excluded(task, artifact) and await _in_review_scope(session, user, org)
 
 
+async def _agent_issue_owner(session, task, artifact):
+    from .requirement_review_access import agent_issue_owner
+    if not artifact or not task.owner_user_id or task.origin not in {"github_issue", "gitlab_issue"}:
+        return None
+    return await session.scalar(select(models.Task.owner_user_id).join(
+        am.ArtifactVersion, am.ArtifactVersion.task_id == models.Task.id
+    ).where(models.Task.id == task.id, am.ArtifactVersion.id == artifact.id, agent_issue_owner()))
+
+
 async def _review_candidates(session, task, rules, artifact):
     excluded = _review_excluded(task, artifact)
     designated = task.review_recipient_user_id
@@ -250,6 +261,18 @@ async def _review_candidates(session, task, rules, artifact):
             candidates.setdefault(uid, item)
         if len(candidates) >= required:
             break
+    # Imported Issues have no local creator. For the default single-reviewer
+    # policy, the project owner may accept an agent's pinned commit in the
+    # same way a local creator can. Never change a merge or deployment gate.
+    if (not candidates and not creator and not task.requester_user_id and required == 1
+            and effective_selectors("review", rules) == _DEFAULT_SELECTORS["review"]
+            and rules.get("mode", "any") == "any"):
+        owner = await _agent_issue_owner(session, task, artifact)
+        user = await session.get(models.User, owner) if owner else None
+        if user and user.is_active and await _in_review_scope(session, user, org):
+            candidates[owner] = {"user": user, "sources": [
+                {"type": "agent_issue_owner", "label": "项目负责人验收 Agent 交付"}]}
+            excluded.discard(owner)
     return candidates, excluded
 
 
@@ -373,7 +396,10 @@ async def _eligible_snapshot(session, task, artifact, existing):
             continue
         creator = row.user_id == task.created_by and any(
             source.get("type") == "task_creator" for source in row.sources or [])
-        if creator or row.user_id not in excluded:
+        if any(source.get("type") == "agent_issue_owner" for source in row.sources or []):
+            if row.user_id == await _agent_issue_owner(session, task, artifact):
+                eligible.append(row)
+        elif creator or row.user_id not in excluded:
             eligible.append(row)
     return eligible
 
@@ -449,6 +475,12 @@ async def _record_unassigned(session: AsyncSession, task: models.Task,
                              request: am.ApprovalRequest, excluded: set[str]) -> None:
     """Record an unassignable gate without turning routing failures into approvals."""
     from . import task_events
+    previous = await session.scalar(select(models.TaskEvent.detail).where(
+        models.TaskEvent.task_id == task.id, models.TaskEvent.kind == "approval.unassigned",
+        models.TaskEvent.detail["requestId"].as_string() == request.id,
+    ).order_by(models.TaskEvent.at.desc(), models.TaskEvent.id.desc()).limit(1))
+    if previous and previous.get("excluded") == sorted(excluded)[:8]:
+        return
     task_events.record(session, task.id, "approval.unassigned", {
         "requestId": request.id, "action": request.action,
         "excluded": sorted(excluded)[:8],
@@ -498,6 +530,18 @@ def assignment_api(row: am.ApprovalAssignment | None) -> dict | None:
     }
 
 
+async def _has_review_access(session, task, request, uid):
+    """An assignment alone only grants access while the exact review is actionable."""
+    from . import requirement_review_access, task_access
+    expires = request.expires_at
+    if expires is not None and expires.replace(tzinfo=expires.tzinfo or timezone.utc) <= datetime.now(timezone.utc):
+        return False
+    if uid in task_access.participant_user_ids(task):
+        return True
+    return bool(uid and await requirement_review_access.pending_review_assignments(
+        session, [task.id], uid, artifact_id=request.artifact_version_id, request_id=request.id))
+
+
 async def can_decide(session: AsyncSession, task: models.Task, request: am.ApprovalRequest,
                      actor) -> tuple[bool, str]:
     uid = actor_id(actor)
@@ -509,7 +553,7 @@ async def can_decide(session: AsyncSession, task: models.Task, request: am.Appro
             return False, "这项交付要求职责分离，需求执行负责人不能审阅或批准自己的产出"
     assignments = await ensure_assignments(session, task, request)
     assigned = next((x for x in assignments if x.user_id == uid), None)
-    if assigned is None:
+    if assigned is None or (request.action == "review" and not await _has_review_access(session, task, request, uid)):
         if request.action == "review":
             return False, "本次验收未分配给你，请由需求创建人或本次指定的验收人处理"
         return False, "这项审批没有分配给你；请由流程指定的负责人处理"
@@ -525,6 +569,8 @@ async def preview_can_decide(session: AsyncSession, task: models.Task,
     uid = actor_id(actor)
     rules = dict(request.policy_snapshot or {})
     if request.action == "review":
+        if not await _has_review_access(session, task, request, uid):
+            return False
         if rules.get("reviewRoutingVersion") == 2:
             rows = list(await session.scalars(select(am.ApprovalAssignment).where(
                 am.ApprovalAssignment.request_id == request.id)))

@@ -2,7 +2,7 @@
 
 // A proven missing archive may use independent local history. A permission,
 // corruption, connection, or ownership failure never authorizes replacement.
-async function resolve({ app, session, history, row }) {
+async function resolve({ app, session, history, row, actor }) {
   const recover = async (verifyRunner = false) => {
     try {
       const recovery = await history.prepareContinuation(row.id, { refresh: verifyRunner });
@@ -23,6 +23,19 @@ async function resolve({ app, session, history, row }) {
       return recover();
     }
     return { resume: record ? require('./runtime-segments').row(record) : { ...found.entry, adapterId: 'pi' } };
+  }
+  // A delegated-only thread has no native archive until its first ordinary turn.
+  // Resume its original Runner identity so the adapter can verify admission
+  // and restore the task journal as context before accepting the new message.
+  if (actor && !record && row.nativeSessionStarted === false) {
+    const controlled = require('./controlled-only-requirement-history.cjs').open({
+      app, row, record, captured: actor, currentActor: captured => {
+        require('./history-access').assertCurrent(app, captured);
+        return captured;
+      },
+    });
+    if (controlled) return { resume: { ...row, path: row.id },
+      dormantRunner: { nativeDispatchId: row.nativeDispatchId, nativeSessionStarted: false } };
   }
   const resume = await session.archivedConversation(app, row.id, { nativeOnly: true, strict: true });
   if (resume) return { resume };
