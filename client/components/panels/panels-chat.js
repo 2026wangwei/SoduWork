@@ -368,11 +368,11 @@
     let generation, checked;
     do {
       generation = pluginChanges;
-      checked = await global.ChatPluginDraftPlacement.withInstallState(files, global.soduWorkAPI?.personalPlugins);
+      checked = await global.ChatPluginDraftPlacement.withInstallState(files, global.soduWorkAPI?.personalPlugins, global.SoduWorkAPI);
     } while (generation !== pluginChanges && isCurrent());
     return checked;
   }
-  global.addEventListener?.('soduwork:plugins-changed', async event => {
+  async function refreshInstalled(event) {
     if (event.detail?.platformStatusOnly) return;
     pluginChanges++;
     if (!_ref || !_outs.some(file => global.ChatPluginDraftPlacement?.installChecksum(file))) return;
@@ -380,7 +380,9 @@
     const current = () => files === _outs && epoch === _viewEpoch && ref === _ref;
     const checked = await checkInstalled(files, current);
     if (current()) paintOutputs(checked, _replyFiles);
-  });
+  }
+  global.addEventListener?.('soduwork:plugins-changed', refreshInstalled);
+  global.addEventListener?.('soduwork:skills-changed', refreshInstalled);
   if (typeof global.addEventListener === 'function') global.addEventListener('soduwork-task-source', event => {
     if (event.detail?.state === 'ready' && _snap?.execution?.requirementPreview && _collabTasks.size) _renderQueue(_mount());
   });

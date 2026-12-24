@@ -214,13 +214,25 @@ test('a closed editor reverts to saved text and requires fresh authorization aft
 
 test('a saved receipt cannot open a live task until an explicit, authorized click', async () => {
   const h=localCardPage({phase:'succeeded'});
-  const opened=[];
+  const opened=[], notices=[];
+  h.g.SoduWorkNotifications={localToast:message=>notices.push(message)};
   h.g.RequirementsDetail={open:id=>opened.push(id)};
   h.makeHistory(); h.cards.paint();
+  assert.equal(h.get('details').open,true,'a missing receipt keeps the saved form readable');
   assert.equal(h.get('button').textContent,'查看需求');
   assert.deepEqual(opened,[]);
   h.api.editWorkCard=async()=>({ok:false,code:'WORK_CARD_FORBIDDEN'});
   await h.get('button').onclick();
+  const status=h.slot.children[0].children.find(node=>node.role==='status');
+  assert.equal(status.hidden,true);
+  assert.match(notices[0],/无权查看此需求/);
+  h.api.editWorkCard=async()=>{throw Object.assign(Error('Forbidden'),{status:403});};
+  await h.get('button').onclick();
+  assert.equal(notices[1],notices[0]);
+  h.api.editWorkCard=async()=>({ok:false,reason:'当前离线'});
+  await h.get('button').onclick();
+  assert.equal(status.hidden,false);
+  assert.equal(status.textContent,'当前离线');
   assert.deepEqual(opened,[]);
   h.api.editWorkCard=async()=>{
     const granted=h.ok();

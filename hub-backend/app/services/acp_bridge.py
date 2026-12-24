@@ -1376,9 +1376,10 @@ class AcpBridge:
                                                 if self.scratch_images and self.access.mode != "readonly" else ([], False))
                     links, issue = dialogue_delivery.assess(
                         self.cwd, self.delivery_workspace_key, self.expected_chat_file, delivery_before,
-                        answer, self.chat_file_writes, correcting_delivery, image_digests=self.chat_image_digests)
+                        answer, self.chat_file_writes, correcting_delivery, image_digests=self.chat_image_digests,
+                        published_image=published)
                     if published:
-                        links, issue = list(dict.fromkeys([*links, *scratch_links])), ""
+                        links = list(dict.fromkeys([*links, *scratch_links]))
                     if links:
                         _emit({"type": "text", "part": {"text": "\n".join(links)}})
                     if issue:

@@ -75,15 +75,10 @@ function view(files, name, offset = 0) {
   return result;
 }
 
-// Length-independent member hashes bind both file names and contents to the reviewed tree.
-function checksumOf(hashes) {
-  return sha(JSON.stringify([...hashes.keys()].sort().map(name => [name, hashes.get(name)])));
-}
-
 function describe(files) {
   if (!files.has('SKILL.md')) throw Error('技能包缺少 SKILL.md');
   const listing = [...files.keys()].sort().map(name => fileInfo(name, files.get(name)));
-  const checksum = checksumOf(new Map(listing.map(item => [item.path, item.sha256])));
+  const checksum = candidate.checksumOf(new Map(listing.map(item => [item.path, item.sha256])));
   listing.sort((a, b) => Number(b.path === 'SKILL.md') - Number(a.path === 'SKILL.md'));
   return { listing, checksum };
 }
@@ -256,7 +251,7 @@ function create({ app, identity, reservedNames = [] }) {
       }
     }
     walk(dir, '', 1);
-    return { files, checksum: checksumOf(hashes) };
+    return { files, checksum: candidate.checksumOf(hashes) };
   }
 
   function readTree(row, options) {

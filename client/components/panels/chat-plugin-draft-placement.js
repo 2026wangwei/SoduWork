@@ -54,23 +54,40 @@
     return owner ? messages.filter(node => belongs(node, owner) && node.dataset.deliveryFinal === 'true').at(-1) || null : null;
   }
   function installChecksum(file) {
-    if (file?.pluginDraft && !file.skillPackage && !file.pluginSuperseded && !file.versionId && !file.taskId &&
+    if (file?.pluginDraft && !file.pluginSuperseded && !file.versionId && !file.taskId &&
         file.pluginValidation?.state === 'ready' && file.pluginInstallable !== false) return file.pluginValidation.checksum;
   }
-  async function withInstallState(files, plugins) {
-    if (!plugins?.list) return files;
+  async function installedPlugins(plugins) {
     // The host checksum includes key, version and resources. A changed draft with the
     // same version must still reach the conflict check when the user reviews it.
     const installed = new Set();
     try {
       const catalog = await plugins.list({ includeDisabled: true, versionChecksumsOnly: true });
-      if (catalog?.ok === false || !Array.isArray(catalog?.items)) return files;
+      if (catalog?.ok === false || !Array.isArray(catalog?.items)) return;
       for (const row of catalog.items) if (row?.checksum && !row.builtIn) installed.add(row.checksum);
-    } catch { return files; } // A failed refresh is not evidence of removal.
-    return files.map(file => {
+      return installed;
+    } catch { return undefined; } // A failed refresh is not evidence of removal.
+  }
+  async function withInstallState(files, plugins, api) {
+    const catalog = plugins?.list && files.some(file => installChecksum(file) && !file.skillPackage)
+      ? installedPlugins(plugins) : undefined;
+    return Promise.all(files.map(async file => {
       const checksum = installChecksum(file);
-      return checksum ? { ...file, pluginInstalled: installed.has(checksum) } : file;
-    });
+      if (!checksum) return file;
+      if (!file.skillPackage) {
+        const installed = await catalog;
+        return installed ? { ...file, pluginInstalled: installed.has(checksum) } : file;
+      }
+      if (!api?.mySkills || !file.pluginName) return file;
+      try {
+        // Verify the actual local files, including resources, even for a disabled skill.
+        const { skills } = await api.mySkills({ deviceOnly: true, verifyName: file.pluginName });
+        if (!Array.isArray(skills)) return file;
+        const match = skills.find(row => row?.name === file.pluginName && row.scope === 'personal' &&
+          !row.builtIn && row.installed !== false && row.checksum === checksum);
+        return { ...file, pluginInstalled: !!match, skillEnabled: match?.enabled };
+      } catch { return file; }
+    }));
   }
   global.ChatPluginDraftPlacement = { target, ownerIndex, matchesOwner, installChecksum, withInstallState };
   if (typeof module !== 'undefined' && module.exports) module.exports = global.ChatPluginDraftPlacement;

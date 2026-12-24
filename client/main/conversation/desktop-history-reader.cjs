@@ -4,6 +4,7 @@
 // Its reference can only page this local transcript or release the view.
 const { randomUUID } = require('node:crypto');
 const titles = require('./titles');
+const { legacyAutomationTitle, repairPersistedTitle } = require('../pi-session/session-helpers');
 const origins = require('./app-origin.cjs');
 const { create: createView } = require('./local-history-view.cjs');
 const { automaticAccountCache } = require('./history-cache-policy.cjs');
@@ -226,6 +227,11 @@ function create({ app, session, store, trusted = require('../access-control/pref
     const current = await store.localHistoryWindow(row.id, { ifRevision: revision });
     check(event);
     if (!current?.unchanged) return { ok: false, notFound: true };
+    // A title-only record can recover its dispatch name from the selected archive.
+    if (!row.customTitle && row.title === legacyAutomationTitle) {
+      const initial = recovered?.[0] || (page.start === 0 && page.items[0]);
+      if (initial?.role === 'user') row.title = repairPersistedTitle(row.title, initial.text);
+    }
     const hasBody = !!(page.total || recovered?.length);
     const selection = labels.modelSelection;
     const model = selection && { name: selection.name, label: selection.model.label, providerId: selection.providerId };

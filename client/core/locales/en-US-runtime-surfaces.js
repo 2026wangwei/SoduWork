@@ -10,6 +10,8 @@
     "正在保存": "Saving",
     "正在整理计划…": "Preparing the plan…",
     "查看需求": "View issue",
+    "当前账号无权查看此需求，请切换账号后重试。": "This account can’t view this issue. Switch accounts and try again.",
+    "当前账号无权查看此自动化，请切换账号后重试。": "This account can’t view this automation. Switch accounts and try again.",
     "复制到新对话": "Copy to new chat",
     "上次提交尚未确认": "Previous submission unconfirmed",
     "新对话已有草稿，请先处理草稿再复制工作记录": "Save or clear the existing draft in the new chat before copying this record.",

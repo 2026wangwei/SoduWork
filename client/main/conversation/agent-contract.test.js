@@ -27,6 +27,7 @@ assert.match(normal[0], /用户指定的模板、格式或多个版本优先/);
 assert.match(normal[0], /最终答复必须以结果开头/);
 assert.match(normal[0], /最多 3 个关键成果/);
 assert.match(normal[0], /真实成果渲染成可打开的文件链接/);
+assert.match(normal[0], /HTML、网页或文档内的绘图.*只有另行要求时才额外导出图片/);
 assert.match(normal[0], /画图或生成图片.*实际生成并核验的图片文件.*相对路径/);
 assert.match(normal[0], /原图保存到本轮成果目录.*\.soduwork\/evidence\/ 只存放验证截图/);
 assert.match(normal[0], /查找参考图或展示已有远程媒体.*HTTP\(S\)/);

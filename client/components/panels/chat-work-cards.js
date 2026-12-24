@@ -468,8 +468,7 @@
         authEpoch === scopeEpoch && current(record);
       const result = await ctx._api().editWorkCard(record.sessionId, record.id, record.revision);
       if (!valid() || !cardHost(record)) return;
-      if (!result?.ok) throw Error(result?.code === 'WORK_CARD_FORBIDDEN' ? '无权操作' :
-        result?.reason || '当前无法操作，请稍后重试');
+      if (!result?.ok) throw Object.assign(Error(result?.reason || '当前无法操作，请稍后重试'), { code: result?.code });
       const value = result.card;
       if (result.sessionId !== record.sessionId || value?.id !== record.id || value.actionId !== record.actionId ||
           (value.revision || 0) !== record.revision) throw Error('工作卡片已变化，请重新打开会话');
@@ -748,9 +747,9 @@
       const values = { ...draft, ...proposal, ...receipt };
       const body = paintReceipt(record, row, values);
       if (!body) row.append(status, title);
-      const details = savedDetails(record, values, expanded ?? (!body && Boolean(localView.workOnly)));
+      const details = body ? null : savedDetails(record, values, expanded ?? Boolean(localView.workOnly));
       if (!isInline(record) || (phase === 'succeeded' && receipt?.gone)) {
-        if (details) (body || row).appendChild(details);
+        if (details) row.appendChild(details);
         return;
       }
       const button = body ? body.querySelector('[data-cp-history-open],[data-waz-open]') : document.createElement('button');
@@ -767,13 +766,19 @@
         try { await editSaved(record); }
         catch (error) {
           if (!current(record)) return;
-          feedback.textContent = error?.status === 403 ? '无权操作' : String(error?.message || '当前无法操作，请稍后重试');
+          const denied = error?.code === 'WORK_CARD_FORBIDDEN' || error?.status === 403;
+          if (denied && phase === 'succeeded' && global.SoduWorkNotifications?.localToast) {
+            const message = isRequirement(record) ? '当前账号无权查看此需求，请切换账号后重试。' : '当前账号无权查看此自动化，请切换账号后重试。';
+            global.SoduWorkNotifications.localToast(global.SoduWorkI18n?.t?.(message) || message, 4000);
+            return;
+          }
+          feedback.textContent = denied ? '无权操作' : String(error?.message || '当前无法操作，请稍后重试');
           feedback.hidden = false;
         } finally { button.disabled = false; }
       };
       if (body) button.parentElement.appendChild(feedback);
       else row.append(button, feedback);
-      if (details) (body || row).appendChild(details);
+      if (details) row.appendChild(details);
     }
     function paintRecord(record, destination) {
       // A requirement is prepared asynchronously. Keep its transcript slot empty
