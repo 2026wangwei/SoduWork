@@ -265,8 +265,7 @@
     const context = presentation.context ? { ...presentation.context } : _sessionContext();
     const request = { open: true, loading: true, tasks: [], context,
       onClose: presentation.onClose, onConfirm: presentation.onConfirm, canConfirm: presentation.canConfirm,
-      render: presentation.render, host: presentation.host,
-      scope: context.projectId || context.repoId ? 'related' : 'all' };
+      render: presentation.render, host: presentation.host };
     const current = _viewGuard();
     ctx._collabPicker = request; _paintPicker();
     try {
