@@ -401,13 +401,6 @@
   function renderPicker(picker, ui) {
     const tasks = Array.isArray(picker.tasks) ? picker.tasks : [];
     const policy = global.RequirementSessionContext, context = picker.context || {};
-    const projects = new Map();
-    for (const task of tasks) {
-      if (task.projectId && (!projects.has(task.projectId) || task.projectName))
-        projects.set(task.projectId, task.projectName || task.project?.name || task.projectId);
-    }
-    const canScope = Boolean(tasks.length && (context.projectId || context.repoId || projects.size));
-    if (!picker.loading && ui.scope !== 'related' && !projects.has(ui.scope)) ui.scope = 'all';
     if (!tasks.some(task => String(task.id) === ui.selection)) ui.selection = '';
     const selected = tasks.find(task => String(task.id) === ui.selection);
     const busy = Boolean(picker.submitting);
@@ -415,12 +408,11 @@
       const title = text(task.title || task.name, '未命名需求');
       const project = text(task.projectName || task.project?.name || task.requirementContext?.projectName || task.workRouting?.projectName, '');
       const repo = text(task.repoName || task.repo?.name, '');
-      const reason = policy?.compatibility(task, context) || '', relation = policy?.relation(task,context) || 'unbound';
+      const reason = policy?.compatibility(task, context) || '';
       const checked = String(task.id) === ui.selection;
       return '<button type="button" class="ncollab-picker-row" role="radio" aria-checked="' + checked +
         '" tabindex="' + (checked || !ui.selection && task === tasks[0] ? 0 : -1) +
         '" data-collab-task-select="' + esc(task.id) + '" data-task-title="' + esc([title, project, repo].filter(Boolean).join(' ')) +
-        '" data-project-id="' + esc(task.projectId || '') + '" data-related="' + (['project','repo'].includes(relation) ? 'true' : 'false') +
         '"' + (busy || reason ? ' disabled' : '') + '><span class="ncollab-picker-radio">' + icon('check') +
         '</span><span class="ncollab-picker-copy"><b data-user-content>' + esc(title) +
         '</b>' + (project || repo ? '<small class="ncollab-picker-project">' + (project ? '关联项目：' : '关联工程：') +
@@ -437,10 +429,6 @@
       '<label class="ncollab-picker-search">' + icon('search') +
       '<input type="search" data-collab-search aria-label="搜索待办需求" placeholder="搜索需求名称或项目名称"' +
       (busy ? ' disabled' : '') + '></label>' +
-      (canScope ? '<div class="ncollab-picker-context"><select data-collab-project-scope aria-label="按项目筛选需求"' + (busy ? ' disabled' : '') + '>' +
-      (context.projectId || context.repoId ? '<option value="related"' + (ui.scope === 'related' ? ' selected' : '') + '>本项目 / 本工程</option>' : '') +
-      '<option value="all"' + (ui.scope === 'all' ? ' selected' : '') + '>全部需求</option>' +
-      [...projects].map(([id,name]) => '<option data-user-content value="' + esc(id) + '"' + (ui.scope === id ? ' selected' : '') + '>' + esc(name) + '</option>').join('') + '</select></div>' : '') +
       (picker.error ? '<div class="ncollab-picker-error" role="alert"><span>' + esc(picker.error) +
         '</span><button type="button" data-collab-picker-retry' + (busy ? ' disabled' : '') + '>重试</button></div>' : '') +
       '<div class="ncollab-picker-list" role="radiogroup" aria-label="选择要加入的待办需求">' +
@@ -536,8 +524,6 @@
       if (!submit.disabled && ui.selection) fire && fire('select-task', Object.assign({}, ui.getState(), { taskId: ui.selection }));
     });
     const retry = host.querySelector('[data-collab-picker-retry]');
-    const projectScope = host.querySelector('[data-collab-project-scope]');
-    if (projectScope) projectScope.addEventListener('change', () => { ui.scope = projectScope.value; ui.selection = ''; ui.selectTask(); });
     if (retry) retry.addEventListener('click', () => fire && fire('picker-retry', ui.getState()));
     host.querySelectorAll('.ncollab-picker-row').forEach(button => button.addEventListener('keydown', event => {
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -578,9 +564,10 @@
     const doc = host && host.ownerDocument;
     let state = {}, pin = '', collapsed = false, destroyed = false, drawKey = '', visiblePanel = '', markup;
     let pressed = null, pendingPaint = false, paintTimer = null;
+    let selectionCleared = false;
     const scrolls = new Map();
     const ui = {
-      tab: 'task', search: '', selection: '', scope: 'all', composing: null,
+      tab: 'task', search: '', selection: '', composing: null,
       getState: () => state,
       endComposition(search) {
         if (ui.composing !== search) return;
@@ -589,7 +576,8 @@
         if (pendingPaint) draw();
       },
       setMarkup(html) {
-        if (markup === html) return false;
+        if (markup === html && !selectionCleared) return false;
+        selectionCleared = false;
         host.innerHTML = html; markup = html; return true;
       },
       selectTask() { draw(); const row = Array.from(host.querySelectorAll('.ncollab-picker-row')).find(n => n.getAttribute('data-collab-task-select') === ui.selection); if (row) { row.focus({ preventScroll: true }); row.scrollIntoView({ block: 'nearest' }); } },
@@ -597,8 +585,7 @@
         const needle = ui.search.trim().toLocaleLowerCase();
         let matches = 0;
         host.querySelectorAll('[data-task-title]').forEach(button => {
-          const inScope = ui.scope === 'all' || (ui.scope === 'related' ? button.getAttribute('data-related') === 'true' : button.getAttribute('data-project-id') === ui.scope);
-          button.hidden = !inScope || !button.getAttribute('data-task-title').toLocaleLowerCase().includes(needle);
+          button.hidden = !button.getAttribute('data-task-title').toLocaleLowerCase().includes(needle);
           if (!button.hidden) matches++;
         });
         const empty = host.querySelector('[data-collab-no-match]');
@@ -609,6 +596,8 @@
         // A search must not leave a hidden task armed for submission.
         if (ui.selection && !selected && !state.picker?.submitting) {
           ui.selection = '';
+          // Filtering updates the DOM in place, so reselecting the same row must repaint it.
+          selectionCleared = true;
           rows.forEach(row => row.setAttribute('aria-checked', 'false'));
           const submit = host.querySelector('[data-collab-picker-submit]');
           if (submit) submit.disabled = true;
@@ -658,7 +647,7 @@
       const pickerScroll = state.picker?.open && markup && host.querySelector('.ncollab-picker')?.scrollTop;
       const focus = doc && doc.activeElement;
       const focusInside = focus && host.contains && host.contains(focus);
-      const attributes = ['data-collab-tab', 'data-collab-task-select', 'data-collab-action', 'data-collab-search', 'data-collab-project-scope', 'data-collab-close', 'data-collab-add', 'data-collab-picker-close', 'data-collab-picker-submit', 'data-collab-picker-retry'];
+      const attributes = ['data-collab-tab', 'data-collab-task-select', 'data-collab-action', 'data-collab-search', 'data-collab-close', 'data-collab-add', 'data-collab-picker-close', 'data-collab-picker-submit', 'data-collab-picker-retry'];
       const focusKey = focusInside && attributes.find(key => focus.hasAttribute(key));
       const focusValue = focusKey ? focus.getAttribute(focusKey) : '';
       const selection = focusKey === 'data-collab-search' ? [focus.selectionStart, focus.selectionEnd] : null;
@@ -730,7 +719,7 @@
         if (previousId !== state.sessionId) markup = undefined;
         if (!state.picker?.open || previousId !== state.sessionId) ui.composing = null;
         if (state.picker?.open) pin = '';
-        if (!wasPicker || previousId !== state.sessionId) { ui.search = ''; ui.selection = ''; ui.scope = state.picker?.scope || 'all'; }
+        if (!wasPicker || previousId !== state.sessionId) { ui.search = ''; ui.selection = ''; }
         if (previousId && state.sessionId !== previousId) { pin = ''; ui.tab = 'task'; scrolls.clear(); }
         draw();
       },

@@ -35,7 +35,7 @@ test('task picker stays concise and keeps its own 12px readable floor',()=>{
  assert.doesNotMatch(pickerSource,/data-collab-selection-title/);
  assert.doesNotMatch(pickerSource,/data-collab-match-count/);
  assert.doesNotMatch(pickerSource,/ncollab-picker-caption/);
- assert.match(pickerSource,/data-collab-project-scope/);
+ assert.doesNotMatch(pickerSource,/data-collab-project-scope/);
  assert.match(pickerSource,/placeholder="搜索需求名称或项目名称"/);
  assert.match(pickerSource,/关联项目：/);
  assert.match(pickerSource,/ncollab-picker-submit-head/);

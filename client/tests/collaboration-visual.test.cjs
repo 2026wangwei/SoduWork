@@ -108,9 +108,8 @@ test('picker distinguishes escaped project names from repository-only labels',()
   {id:'a',title:'Task',projectName:'Design & Co',projectId:'p',repoName:'src'},
   {id:'b',title:'Other',repo:{name:'<web>'}},
  ];
- state.picker.scope='p';
  view.render(state);
- assert.match(host.innerHTML,/value="p" selected>Design &amp; Co/);
+ assert.doesNotMatch(host.innerHTML,/data-collab-project-scope/);
  assert.match(host.innerHTML,/data-task-title="Task Design &amp; Co src"/);
  assert.match(host.innerHTML,/关联项目：<span data-user-content>Design &amp; Co/);
  assert.match(host.innerHTML,/关联工程：<span data-user-content>&lt;web&gt;/);

@@ -53,7 +53,7 @@ test('picker shows requirements before resolving project names even when reposit
   const {ctx,controller}=harness([task],{getProjects:()=>new Promise(resolve=>{resolveProjects=resolve})});
   await controller._openTaskPicker();
   const picker=ctx._collabPicker;
-  assert.equal(picker.scope,'all');
+  assert.equal('scope' in picker,false);
   assert.equal(picker.loading,false);
   assert.equal(picker.tasks[0].repoName,'web');
   resolveProjects([{id:'p',name:'客户体验项目'}]);
@@ -252,7 +252,7 @@ test('two project requirements preserve native conversation, model, directory an
   ctx._workModel=()=> 'chosen';
   for(const row of rows){
     await controller._openTaskPicker();
-    assert.equal(ctx._collabPicker.scope,'related');
+    assert.equal('scope' in ctx._collabPicker,false);
     assert.equal(await controller._collabAction('select-task',{taskId:row.id}),true);
   }
   assert.deepEqual(sent.map(row=>row.options.taskId),['a','b']);
