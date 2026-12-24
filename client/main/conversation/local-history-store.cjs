@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { display, MAX_MESSAGE_BYTES } = require('./history-message.cjs');
 const { conversationTranscriptEntries, presentation, entriesDigest } = require('./conversation-transcript.cjs');
 const { protectedEvidence } = require('./history-evidence.cjs');
+const { legacyAutomationTitle, repairPersistedTitle } = require('../pi-session/session-helpers');
 const MAX_PAGE_BYTES = 256 * 1024;
 
 // Requirements, private cards and acceptance reviews do not change where the
@@ -229,6 +230,19 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
       db.prepare('DELETE FROM local_history_text WHERE replica=? AND position>=?').run(id, visible.length);
   }
 
+  // Only stale 40-character dispatch labels need a lookup before the native
+  // refresh. Read one indexed, checksum-verified message, never the archive.
+  function restoreAutomationTitle(row) {
+    if (row.title !== legacyAutomationTitle || row.customTitle) return;
+    for (const read of [transcriptPage, snapshotPage]) {
+      try {
+        const first = read(row.id, 1, 1, 1, false).items[0];
+        if (first?.role === 'user') row.title = repairPersistedTitle(row.title, first.text);
+        return;
+      } catch { /* Older records may have only one of the two text indexes. */ }
+    }
+  }
+
   function localHistoryPage(options = {}) {
     return transaction(() => {
       const localCatalog = readCatalog(options.refresh === true ? undefined : options.catalogRevision, false, undefined, true);
@@ -241,6 +255,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
         localCatalog.items = localCatalog.items.filter(item => !excluded.has(item.id));
       }
       const { items: chats, next } = listPage(options, true);
+      for (const row of chats) restoreAutomationTitle(row);
       return { ok: true, chats, next, localCatalog, accountRows };
     }, false);
   }
@@ -254,6 +269,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
       // copy cannot redirect an offline preview to another conversation.
       const row = project(exact(id));
       if (!isLocalHistoryRow(row)) return null;
+      if (!before) restoreAutomationTitle(row);
       const last = tip.get(row.id);
       const digest = historyVersion.get(row.id)?.digest;
       const header = digest && version.get(row.id);

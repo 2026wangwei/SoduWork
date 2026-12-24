@@ -252,6 +252,8 @@ async function run() {
     assert.doesNotMatch(JSON.stringify(read), /private-(task|file|schedule)/);
     const projected = read.workCards.cards.find(item => item.id === 'requirement');
     assert.equal(projected.state.draft.note, '正文两百字');
+    assert.deepEqual(projected.state.draft.check, ['围绕冬天展开']);
+    assert.deepEqual(projected.state.draft.tags, ['作文', '写作']);
     assert.deepEqual(projected.files, [{ name: '参考.txt' }]);
     const result = 'document.querySelector("[data-work-card-slot=requirement]")';
     const card = result + '.querySelector(".wes-layer.is-complete.is-inline .cp-card.cp-ok")';
@@ -261,26 +263,30 @@ async function run() {
     assert.equal(await js(card + '.querySelector(".cp-done-title").textContent'), '作文《冬天》');
     assert.match(await js(card + '.querySelector(".cp-receipt-meta").textContent'), /其它.*小陈.*高.*创建时间/);
     assert.equal(await js(card + '.querySelector(".cp-receipt-time").dateTime'), new Date(created).toISOString());
-    const details = result + '.querySelector(".nchat-work-saved")';
-    assert.equal(await js(details + '.open'), false);
-    await js(details + '.querySelector("summary").click()');
-    await js(details + '.scrollIntoView({block:"center"})');
-    await until(details + '?.checkVisibility({visibilityProperty:true,contentVisibilityAuto:true})');
-    const text = await js(details + '.innerText');
-    assert.match(text, /正文两百字.*围绕冬天展开.*参考\.txt/s);
-    assert.match(text, /标签.*作文.*写作/s);
+    assert.equal(await js(result + '.querySelectorAll(".nchat-work-saved").length'), 0);
     const schedule = 'document.querySelector("[data-work-card-slot=automation]")';
     assert.match(await js(schedule + '.querySelector(".pui-turn-prompt-bubble").textContent'), /每天提醒/);
     assert.match(await js(schedule + '.querySelector(".waz-saved").textContent'), /晨间提醒.*09:15/);
+    assert.equal(await js(schedule + '.querySelectorAll(".nchat-work-saved").length'), 0);
     assert.equal(await js('document.querySelectorAll("#cpCreate,#wazForm,[data-waz-edit],[data-waz-pause]").length'), 0);
     assert.equal(authorizations, beforeRead);
     assert.equal(actions.length, previousActions);
-    for (const button of [card + '.querySelector(".cp-acts button")', schedule + '.querySelector(".waz-saved button")']) {
+    for (const [button, kind] of [[card + '.querySelector(".cp-acts button")', '需求'],
+      [schedule + '.querySelector(".waz-saved button")', '自动化']]) {
       const beforeClick = authorizations, count = actions.length;
+      const layout = () => js(`(() => {
+        const button = ${button}, rect = button.getBoundingClientRect();
+        const card = button.closest('.nchat-work-record').getBoundingClientRect();
+        return [card.width, card.height, rect.x - card.x, rect.y - card.y, rect.width, rect.height];
+      })()`);
+      const before = await layout();
       await js(button + '.click()');
       await until(() => actions.length > count);
       assert.equal(actions.at(-1).code, 'WORK_CARD_FORBIDDEN');
       assert.ok(authorizations > beforeClick);
+      await until(`document.querySelector('#deskToast.show[role=status]')?.textContent.includes('无权查看此${kind}')`);
+      assert.equal(await js(button + '.disabled'), false);
+      assert.deepEqual(await layout(), before, 'denied access leaves the receipt and its button in place');
     }
   }
   assert.deepEqual(unexpectedCalls(), []);
