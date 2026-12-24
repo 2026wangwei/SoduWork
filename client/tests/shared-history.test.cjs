@@ -302,7 +302,7 @@ test('deleted protected receipts remain private across account, Hub and signout 
 });
 for (const operation of ['archive', 'restore', 'delete']) {
   test(`a late protected ${operation} commit cannot publish or return its payload to the next account`, async t => {
-    const f = setup(t), owner = identity(), deliveries = [];
+    const f = setup(t), owner = f.identityOf(), deliveries = [];
     await f.history.capture({ historyRow: () => ({ id: 'private-mutation', cloud: true, title: 'Private lifecycle title' }),
       snapshot: () => ({ messages: [{ role: 'assistant', text: 'Private lifecycle body' }] }) }, owner);
     const copy = (await f.history.list()).items[0];
