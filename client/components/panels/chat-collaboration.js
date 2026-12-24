@@ -654,6 +654,8 @@
       pendingPaint = false;
       const scroll = host.querySelector('.ncollab-dossier-scroll,.ncollab-picker-list');
       if (scroll) scrolls.set(drawKey, scroll.scrollTop);
+      // A short starter scrolls the whole picker. Keep the chosen row visible across the deferred click repaint.
+      const pickerScroll = state.picker?.open && markup && host.querySelector('.ncollab-picker')?.scrollTop;
       const focus = doc && doc.activeElement;
       const focusInside = focus && host.contains && host.contains(focus);
       const attributes = ['data-collab-tab', 'data-collab-task-select', 'data-collab-action', 'data-collab-search', 'data-collab-project-scope', 'data-collab-close', 'data-collab-add', 'data-collab-picker-close', 'data-collab-picker-submit', 'data-collab-picker-retry'];
@@ -674,6 +676,7 @@
       const next = host.querySelector('.ncollab-dossier-scroll,.ncollab-picker-list');
       if (next) next.scrollTop = openedPicker ? 0 : scrolls.get(drawKey) || 0;
       ui.filter();
+      if (pickerScroll && panel) panel.scrollTop = pickerScroll;
       if (focusKey) {
         const target = Array.from(host.querySelectorAll('[' + focusKey + ']')).find(node => node.getAttribute(focusKey) === focusValue);
         if (target && target.focus) {

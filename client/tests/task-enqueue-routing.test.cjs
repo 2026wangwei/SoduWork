@@ -650,6 +650,158 @@ for (const adapterId of require('../main/agent-runtime/runtime-catalog').runtime
   }
 }
 
+function plusPicker({hint = 'creation', open, task = {}} = {}) {
+  const row = {id:'todo', title:'冬至短文', note:'写一篇短文', projectId:'winter', status:'todo', ...task};
+  const f = nativeOpeningFixture(row, {
+    mapped: hint === 'creation' ? 'creation-chat' : undefined,
+    open: open || (options => options.chatId && options.requireTaskBinding
+      ? {ok:false, code:'TASK_BINDING_MISMATCH', reason:'这条会话不是该需求的协作会话'}
+      : {...openedNative(options), sessionId:options.chatId || 'starter-chat'}),
+  });
+  if (hint === 'project') f.window.ChatCollaborationStore.findByProject = () => ({conversationId:'project-chat'});
+  f.window.SoduWorkAPI.getTasksSnapshot = async () => ({online:true, items:[row]});
+  f.ctx._sessionOptions = {adapterId:'pi', modelName:'chosen', accessMode:'readonly', cwd:'/work/winter'};
+  const add = async () => {
+    await f.api._openTaskPicker();
+    return f.api._collabAction('select-task', {taskId:row.id});
+  };
+  return {...f, add};
+}
+
+for (const hint of ['creation', 'project']) {
+  test('starter plus ignores a local ' + hint + ' hint and sends once with the chosen settings', async () => {
+    const f = plusPicker({hint});
+    assert.equal(await f.add(), true, f.ctx._taskOpenError);
+    assert.equal(f.nativeOpens.length, 1);
+    const [opened] = f.nativeOpens;
+    assert.equal(opened.chatId, undefined);
+    assert.equal(opened.taskRef, 'todo');
+    assert.equal(opened.modelName, 'chosen');
+    assert.equal(opened.accessMode, 'readonly');
+    assert.equal(opened.cwd, '/work/winter');
+    assert.equal(f.ctx._sessionId, 'starter-chat');
+    assert.equal(f.ctx._collabPicker.open, false);
+    assert.deepEqual(f.sent.map(row => row.options.taskId), ['todo']);
+    assert.deepEqual(f.removed, []);
+  });
+
+  test('plus keeps the current work draft despite a different ' + hint + ' hint', async () => {
+    const f = plusPicker({hint});
+    Object.assign(f.ctx, {_sessionId:'current-form', _snap:{workOnly:true, status:'idle', messages:[]},
+      _workCards:{hasCreatedTask:()=>false, ensureDraftSelectionSaved:async()=>true, flush:async()=>({ok:true})}});
+    assert.equal(await f.add(), true, f.ctx._taskOpenError);
+    assert.deepEqual(f.nativeOpens.map(open => open.chatId), ['current-form']);
+    assert.equal(f.nativeOpens[0].requireTaskBinding, false);
+    assert.equal(f.bound[0][1], 'todo');
+    assert.equal(f.ctx._sessionId, 'current-form');
+    assert.equal(f.sent.length, 1);
+  });
+}
+
+test('plus validates the visible device history instead of switching to a local creation hint', async () => {
+  const preview = {status:'idle', messages:[], localReplica:true, execution:{readOnly:true, canContinueOnDevice:true}};
+  for (const locked of [false, true]) {
+    const f = plusPicker({open: options => ({...openedNative(options), sessionId:'visible',
+      ...(options.historyIntent === 'view' ? {ref:'checked', localReplica:true,
+        snapshot:{...preview, execution:{readOnly:true, canContinueOnDevice:!locked}}} : {})})});
+    Object.assign(f.ctx, {_sessionId:'visible', _ref:'reader', _snap:{...preview, devicePage:true}});
+    assert.equal(await f.add(), !locked, f.ctx._taskOpenError);
+    assert.deepEqual(f.nativeOpens.map(row => [row.chatId, row.historyIntent]),
+      locked ? [['visible','view']] : [['visible','view'], ['visible','continue']]);
+    assert.equal(f.sent.length, locked ? 0 : 1);
+    assert.equal(f.ctx._collabPicker.open, false);
+    if (locked) assert.equal(f.bound.length, 0);
+    else assert.ok(f.bound.length && f.bound.every(([ref, id]) => ref === 'fresh-native-ref' && id === 'todo'));
+  }
+});
+
+test('plus reattaches the selected dormant chat before binding the new task and honors a refusal', async () => {
+  for (const allowed of [true, false]) {
+    const f = plusPicker({hint:'none'});
+    Object.assign(f.ctx, {_sessionId:'dormant', _snap:{status:'idle', messages:[]}});
+    const api = f.ctx._api();
+    f.ctx._api = () => ({...api, bindTask:async (...args) => {
+      f.bound.push(args); return {ok:allowed, reason:'Binding declined'};
+    }});
+    assert.equal(await f.add(), allowed, f.ctx._taskOpenError);
+    assert.equal(f.nativeOpens[0].chatId, 'dormant');
+    assert.equal(f.nativeOpens[0].historyIntent, 'view');
+    assert.equal(f.nativeOpens[0].taskRef || '', '');
+    assert.equal(f.bound[0][1], 'todo');
+    assert.equal(f.sent.length, allowed ? 1 : 0);
+    if (!allowed) assert.equal(f.ctx._collabPicker.submitting, false);
+  }
+});
+
+test('plus releases the confirmation on a failed first bind even if a session ID was assigned', async () => {
+  const f = plusPicker({hint:'none', open:options=>({...openedNative(options), taskBindings:[]})});
+  const api = f.ctx._api();
+  f.ctx._api = () => ({...api, bindTask:async()=>({ok:false, reason:'Binding declined'})});
+  assert.equal(await f.add(), false);
+  assert.equal(f.ctx._collabPicker.submitting, false);
+  assert.match(f.ctx._collabPicker.error, /Binding declined/);
+  assert.equal(f.sent.length, 0);
+  f.ctx._api = () => api;
+  assert.equal(await f.api._collabAction('select-task', {taskId:'todo'}), true, f.ctx._taskOpenError);
+  assert.equal(f.sent.length, 1);
+});
+
+for (const starter of [true, false]) {
+  test('plus can retry a rejected pre-send binding in a ' + (starter ? 'new' : 'live') + ' chat', async () => {
+    const f = plusPicker();
+    if (!starter) Object.assign(f.ctx, {_ref:'live', _sessionId:'visible', _snap:{status:'idle'}});
+    const api = f.ctx._api();
+    let checks = 0;
+    const rejectAt = starter ? 1 : 2;
+    f.ctx._api = () => ({...api, bindTask:async () => ({
+      ok: ++checks !== rejectAt, reason:'Rejected before send',
+    })});
+    assert.equal(await f.add(), false);
+    assert.equal(f.sent.length, 0);
+    assert.equal(f.ctx._collabTasks.get('todo').pendingSend, false);
+    assert.equal(f.ctx._collabPicker.submitting, false);
+    assert.match(f.ctx._collabPicker.error, /Rejected before send/);
+    const session = f.ctx._sessionId;
+    const confirm = () => f.api._collabAction('select-task', {taskId:'todo'});
+    const retry = confirm();
+    assert.equal(await confirm(), false, 'the retry cannot be submitted twice');
+    assert.equal(await retry, true);
+    assert.ok(checks > rejectAt, 'retry revalidates the binding');
+    assert.equal(f.ctx._sessionId, session);
+    assert.equal(f.nativeOpens.length, starter ? 1 : 0);
+    assert.deepEqual(f.sent.map(row => row.options.taskId), ['todo']);
+    assert.equal(f.ctx._collabPicker.open, false);
+    assert.deepEqual(f.removed, []);
+  });
+}
+
+test('a late binding refusal cannot mark a replacement task as failed', async () => {
+  const f = plusPicker();
+  const started = Promise.withResolvers(), binding = Promise.withResolvers();
+  const api = f.ctx._api();
+  f.ctx._api = () => ({...api, bindTask:() => { started.resolve(); return binding.promise; }});
+  const attempt = f.add();
+  await started.promise;
+  const replacement = {taskId:'todo', queueState:'todo', pendingSend:true};
+  f.ctx._collabTasks.set('todo', replacement);
+  binding.resolve({ok:false, reason:'Late rejection'});
+  assert.equal(await attempt, false);
+  assert.equal(f.ctx._collabTasks.get('todo'), replacement);
+  assert.equal(replacement.queueState, 'todo');
+  assert.equal(replacement.pendingSend, true);
+  assert.equal(f.sent.length, 0);
+});
+
+test('plus respects a current execution receipt and never redirects a rejected archive', async () => {
+  const f = plusPicker({task:{workRouting:{conversationTurn:{conversationId:'original', state:'failed'}}}});
+  assert.equal(await f.add(), false);
+  assert.deepEqual(f.nativeOpens.map(open => open.chatId), ['original']);
+  assert.equal(f.nativeOpens[0].requireTaskBinding, true);
+  assert.equal(f.ctx._collabPicker.submitting, false);
+  assert.equal(f.bound.length, 0);
+  assert.equal(f.sent.length, 0);
+});
+
 test('adding an existing task opens the work-only archive normally then validates its binding', async () => {
   for (const bindOk of [true, false]) {
     const task = {id: 'existing', title: 'Existing task', status: 'todo', triageStage: 'ready'};

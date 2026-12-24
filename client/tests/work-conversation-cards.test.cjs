@@ -189,6 +189,49 @@ test('the desktop reader reopens a real, saved automation form after logout with
   assert.equal(unexpected.mock.callCount(),0);
 });
 
+test('only a form owner recovers the draft model and requested permission, with no reusable grant', async t => {
+  const f = await fixture(t);
+  const shared = require('../main/conversation/shared-history.cjs').create({
+    app:f.app, session:f.dependencies.session, identityOf:f.current,
+  });
+  f.beforeCleanup(() => shared.close());
+  const api = f.module.create({...f.dependencies, sharedHistory:shared});
+  t.mock.method(require('../main/conversation/requirement-context'), 'cachedIdentity', f.current);
+  const reader = require('../main/conversation/desktop-history-reader.cjs').create({
+    app:f.app, session:f.dependencies.session, store:shared.store, trusted:()=>true,
+  });
+  const owner = f.current();
+  for (const actionId of ['work.automation.create', 'work.requirement.create']) {
+    const selection = draftSelection({adapterId:'pi', modelProviderId:'private-provider', requestedAccessMode:'full'});
+    const made = await api.reserve({title:'Work form', draftSelection:selection});
+    assert.ok(made.ok, made.reason);
+    const saved = await api.save(made.sessionId, card({actionId}));
+    assert.ok(saved.ok, saved.reason);
+    const read = () => reader.request({sender:{}}, made.sessionId);
+    const opened = await read();
+    assert.ok(opened.ok, opened.reason);
+    assert.equal(opened.ref, '');
+    assert.deepEqual(opened.workCards.draftSelection, selection);
+    assert.equal(opened.workCards.draftSelectionRevision, 1);
+    assert.doesNotMatch(JSON.stringify(opened), /accessPolicy|accessConsentId|accessDraftId|ownerScope/);
+    const row = (await sessions.historyEntry(f.app, made.sessionId)).entry;
+    const opening = require('../main/conversation/work-conversation-opening');
+    const options = { chatId:made.sessionId, adapterId:'pi', accessMode:opened.workCards.draftSelection.requestedAccessMode };
+    const work = opening.prepare(f.app, options, row, owner, true, sessions);
+    const confirm = t.mock.fn(async () => false);
+    const result = await opening.applyPolicy({ app:f.app, event:{sender:{}}, options, resume:row, work, cwd:row.cwd,
+      BrowserWindow:{fromWebContents:()=>null}, confirmFullAccess:confirm });
+    assert.equal(confirm.mock.callCount(), 1);
+    assert.equal(result.ok, false);
+    assert.equal(options.accessPolicy, undefined);
+    f.changeIdentity(identity('other'));
+    const other = await read();
+    assert.equal(other.workCards.cards.length, 1);
+    assert.doesNotMatch(JSON.stringify(other), /chosen-model|private-provider|draftSelection|requestedAccessMode/);
+    f.changeIdentity(owner);
+  }
+});
+
 test('a conversation reopens without replaying retired cards and preserves their archive when other cards change', async t => {
   const f = await fixture(t);
   const made = await f.store.reserve({title:'Earlier Pi conversation', draftSelection:{adapterId:'pi'}});
@@ -839,9 +882,10 @@ test('草稿选择与卡片使用同一会话串行写入，旧 revision 不能�
   assert.equal(loaded.draftSelectionRevision, 2);
 });
 
-test('草稿选择只允许五个有界选项，不存权限、插件、令牌或无版本写入', async t => {
+test('draft selection only accepts versioned model and access requests without grants or plugins', async t => {
   const f = await fixture(t), made = await f.store.reserve({ title: '选项白名单' });
   for (const selection of [null, [], { ...draftSelection(), accessMode: 'full' }, { ...draftSelection(), accessConsentId: 'consent' },
+    { ...draftSelection(), requestedAccessMode: 'admin' }, { ...draftSelection(), requestedAccessMode: 1 },
     { ...draftSelection(), plugins: ['plugin'] }, { ...draftSelection(), token: 'secret' }, { adapterId: {} },
     { modelName: 'm'.repeat(301) }, { modelLabel: 'l'.repeat(301) }, { reasoningEffort: 'x'.repeat(41) }, { thinkingLevel: 2 }]) {
     assert.equal((await f.store.saveDraftSelection(made.sessionId, { selection, revision: 0 })).ok, false);

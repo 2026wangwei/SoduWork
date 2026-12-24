@@ -618,29 +618,23 @@ if (typeof electron === 'string') {
     assert.equal(multiple.title, '成果包.zip');
     assert.ok(multiple.actions.includes('打开压缩包'));
     assert.equal(multiple.list, true);
-    assert.deepEqual(multiple.exports.sort(), ['version:frozen', 'version:notes']);
+    assert.deepEqual(multiple.exports, []);
     for (const width of [560, 260]) {
       await run(`list.style.width = '${width}px'`);
       const rows = await run(`[...list.querySelectorAll('.ndelivery-files li')].map(row => {
         const file = row.querySelector('[data-open-app]');
-        const save = row.querySelector('[data-delivery-export-version]');
-        const name = file.querySelector('[data-user-content]').textContent;
-        const f = file.getBoundingClientRect(), s = save.getBoundingClientRect();
-        return {
-          inline: s.left >= f.right && s.top < f.bottom && f.top < s.bottom,
-          fits: s.right <= row.getBoundingClientRect().right + 1,
-          named: save.getAttribute('aria-label') === '导出 · ' + name && save.title === save.getAttribute('aria-label'),
-        };
+        return [file.dataset.openApp, file.checkVisibility(), row.querySelectorAll('button').length,
+          file.getBoundingClientRect().right <= row.getBoundingClientRect().right + 1];
       })`);
-      assert.equal(rows.length, 2);
-      for (const row of rows) assert.deepEqual(row, { inline: true, fits: true, named: true }, 'file export at width ' + width);
+      assert.deepEqual(rows, [['version:frozen', true, 1, true], ['version:notes', true, 1, true]],
+        'package members have only the preview action at width ' + width);
     }
     await run("list.style.width = '560px'");
     await clickDelivery('.ndelivery-actions [data-delivery-archive]');
     await until('deliveryFixture.calls.some(item => item[0] === "archive")');
-    for (const [i, id] of multiple.exports.entries()) {
-      await clickDelivery('[data-delivery-export-version="' + id + '"]');
-      await until('deliveryFixture.calls.filter(item => item[0] === "export").length === ' + (i + 1));
+    for (const id of ['version:frozen', 'version:notes']) {
+      await clickDelivery('.ndelivery-files [data-open-app="' + id + '"]');
+      await until('deliveryFixture.calls.at(-1)[1] === ' + JSON.stringify(id));
     }
     assert.deepEqual(await run('deliveryFixture.calls'), [
       ['preview', 'version:frozen', 'message:1'], ['preview', 'version:frozen', 'message:1'],
@@ -649,7 +643,7 @@ if (typeof electron === 'string') {
       ['prepare', 'pi-history-card', ['version:frozen']], ['save', 'frozen-rev'],
       ['inspect', 'pi-history-card', ['version:frozen', 'version:notes']],
       ['archive', 'pi-history-card', ['version:frozen', 'version:notes'], { bundle: true, revision: 'bundle-rev' }],
-      ['export', 'pi-history-card', ['version:frozen']], ['export', 'pi-history-card', ['version:notes']],
+      ['preview', 'version:frozen', 'message:1'], ['preview', 'version:notes', 'message:1'],
     ]);
     for (const [view, owner, id] of [
       ['inferred', 'message:1', 'version:prior'], ['unassigned', 'session', 'version:prior'], ['unversioned', 'session', 'loose'],
@@ -668,7 +662,7 @@ if (typeof electron === 'string') {
     await clickDelivery('[data-delivery-export-version="version:other"]');
     await until('deliveryFixture.calls.length > ' + beforeExport);
     assert.deepEqual(await run('deliveryFixture.calls.at(-1)'), ['export','pi-history-card',['version:other']]);
-    report.cases.push({ switchedChatDelivery: 'single-file cards stay compact when live, reopened, and continued; title, folder and library buttons work; multi-file versions export individually' });
+    report.cases.push({ switchedChatDelivery: 'single files retain independent actions, while package members open their own archived previews without export buttons' });
     await run(`window.keyboardBundle = suffix => {
       const ref = 'pi-history-card', turn = 'keyboard-' + suffix;
       const files = ['draft/readme.md', 'summary.txt', 'notes.txt', 'final/readme.md'].map((relative, i) => ({
@@ -686,42 +680,40 @@ if (typeof electron === 'string') {
       hydrateBundle();
       return files.at(-1).artifactId;
     }; void 0;`);
-    const exact = await run('keyboardBundle("export")');
+    const exact = await run('keyboardBundle("preview")');
     await until('typeof finishInspection === "function"');
     async function enter() {
       const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
       await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyDown', text: '\r' });
       await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
     }
-    await run('list.querySelector(".ndelivery-more summary").focus()');
-    await enter();
-    await until('list.querySelector(".ndelivery-more").open');
-    await run(`list.querySelector('[data-delivery-export-version="' + ${JSON.stringify(exact)} + '"]').focus(); finishInspection(); void 0;`);
+    assert.equal(await run('list.querySelectorAll(".ndelivery-package summary").length'), 1);
+    await run(`list.querySelector('.ndelivery-files [data-open-app="' + ${JSON.stringify(exact)} + '"]').focus(); finishInspection(); void 0;`);
     await until('list.querySelectorAll(".ndelivery-files li").length === 5');
-    assert.equal(await run('document.activeElement.dataset.deliveryExportVersion'), exact, 'updated manifest preserves the focused version');
+    assert.equal(await run('document.activeElement.dataset.openApp'), exact, 'updated manifest preserves the focused version');
+    assert.equal(await run('list.querySelectorAll(".ndelivery-files [data-delivery-export-version],.ndelivery-files details").length'), 0);
     assert.equal(await run('(() => { const button = document.activeElement; hydrateBundle(); return button === document.activeElement; })()'),
       true, 'an identical manifest preserves the actual button');
     await enter();
-    await until('deliveryFixture.calls.at(-1)[0] === "export" && deliveryFixture.calls.at(-1)[2][0] === ' + JSON.stringify(exact));
-    await run(`keyboardBundle('closed'); list.querySelector('[data-open-app="version:keyboard-closed2"]').focus(); void 0;`);
+    await until('deliveryFixture.calls.at(-1)[0] === "preview" && deliveryFixture.calls.at(-1)[1] === ' + JSON.stringify(exact));
+    await run(`keyboardBundle('closed'); list.querySelector('[data-delivery-count]').focus(); void 0;`);
     await until('typeof finishInspection === "function"');
+    await enter();
+    await until('!list.querySelector(".ndelivery-files").open');
     await run('finishInspection(); void 0;');
     await until('list.querySelectorAll(".ndelivery-files li").length === 5');
-    assert.equal(await run('!list.querySelector(".ndelivery-more").open && document.activeElement === document.body'),
-      true, 'a file moved under a collapsed disclosure must not take focus or expand it');
-    await run(`keyboardBundle('summary'); list.querySelector('.ndelivery-more summary').focus(); void 0;`);
-    await until('typeof finishInspection === "function"');
-    await run('finishInspection(); void 0;');
-    await until('list.querySelectorAll(".ndelivery-files li").length === 5');
-    assert.equal(await run('document.activeElement === list.querySelector(".ndelivery-more summary")'), true);
+    assert.equal(await run('!list.querySelector(".ndelivery-files").open && document.activeElement === list.querySelector("[data-delivery-count]")'),
+      true, 'inspection must not reopen a collapsed package or steal focus');
+    await enter();
+    await until('[...list.querySelectorAll(".ndelivery-files li")].every(row => row.checkVisibility())');
     await run('keyboardBundle("switch"); void 0;');
     await until('typeof finishInspection === "function"');
-    await run(`list.querySelector('.ndelivery-more summary').focus();
+    await run(`list.querySelector('[data-delivery-count]').focus();
       deliveryFixture.render('away'); list.tabIndex = -1; list.focus(); finishInspection(); void 0;`);
     await run('new Promise(resolve => requestAnimationFrame(resolve))');
     assert.equal(await run('document.activeElement === list && !list.querySelector(".ndelivery")'), true, 'late history cannot take focus');
     debuggerClient.detach();
-    report.cases.push({ packageKeyboard: 'keyboard expansion, focus and exact nested file export survive inspection; leaving the conversation cancels restoration' });
+    report.cases.push({ packageKeyboard: 'keyboard expansion, focus and exact member preview survive inspection; leaving the conversation cancels restoration' });
     const recovered = await run(`(() => {
       const ordinary = { artifactId: 'current-index', name: 'index.html', relative: 'index.html', size: 99,
         kind: 'website', title: 'New website', primary: true };

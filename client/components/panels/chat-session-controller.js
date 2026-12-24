@@ -182,8 +182,9 @@
       // A metadata-only page can request the original archive for viewing.
       // This does not grant permission to continue or send a message.
       const detailsOnly = ctx._snap?.devicePage && ctx._snap.historyRecovery?.bodyMissing;
+      const relocating = ctx._sessionOptions?.relocateWorkspace && ctx._snap?.historyRecovery?.reasonCode === 'WORKSPACE_RELOCATION_REQUIRED';
       if (previewRef !== ctx._ref || chatId !== ctx._sessionId ||
-          (!detailsOnly && ctx._snap?.execution?.canContinueOnDevice !== true)) return false;
+          (!detailsOnly && !relocating && ctx._snap?.execution?.canContinueOnDevice !== true)) return false;
     } else if (ctx._ref) {
       if (chatId && String(chatId) !== String(ctx._sessionId)) return false;
       return true;
@@ -337,7 +338,9 @@
       const passiveOpen = chatId && !previewRef && selected.passiveHistory && !ctx._snap?.workOnly &&
         !selected.taskRef && !selected.attachTask && !selected.requireTaskBinding && !selected.relocateWorkspace;
       const readingDevice = previewSnapshot?.devicePage === true;
-      const openOptions = readingDevice
+      const openOptions = previewRef && selected.relocateWorkspace
+        ? { chatId, relocateWorkspace: true }
+        : readingDevice
         ? { chatId, historyIntent: 'view', ...(previewOnly ? { previewOnly: true } :
           selected.restoreRef ? { restoreRef: selected.restoreRef } : {}) }
         : requirementActivation
@@ -355,6 +358,12 @@
           requireTaskBinding: !resumeAsOrdinary && Boolean(selected.taskRef) }
         : { ...ctx._sessionOptions };
       delete openOptions.passiveHistory;
+      // A task attached after the form was opened has its own confirmation
+      // scope. A new-chat receipt is valid only for an ordinary first send.
+      if (ctx._snap?.workOnly && (openOptions.taskRef || openOptions.taskSession || openOptions.automationId)) {
+        delete openOptions.accessDraftId;
+        delete openOptions.accessConsentId;
+      }
       let got;
       if (chatId && !firstIntentId) {
         got = await _openHistory(api, openOptions, ownerScope, current, previewRef);
@@ -810,7 +819,9 @@
     const chatId = String(ctx._sessionId || '').trim();
     if (!chatId || (ctx._ref && !global.ChatStatus?.canReopenHistory?.(ctx._snap))) return Boolean(ctx._ref);
     if (ctx._openingTask) return Boolean(await ctx._openingTask);
-    if (ctx._ref) retirePendingHistory(ctx._ref, ctx._api(), ctx._snap.historyRecovery.reason, 'HISTORY_INCOMPLETE');
+    // Keep a verified transcript attached when the user cancels folder selection.
+    const relocationPreview = ctx._ref && ctx._snap.historyRecovery.reasonCode === 'WORKSPACE_RELOCATION_REQUIRED';
+    if (ctx._ref && !relocationPreview) retirePendingHistory(ctx._ref, ctx._api(), ctx._snap.historyRecovery.reason, 'HISTORY_INCOMPLETE');
     const previous = ctx._sessionOptions || {};
     // An unreadable archive may still be a work-only draft. Restore its cards
     // and saved selection before deciding whether an Agent needs to open.
@@ -819,12 +830,15 @@
     }
     if (ctx._snap?.sessionOpenCode === 'WORKSPACE_RECORD_UNAVAILABLE')
       return Boolean(await _ensure(chatId));
-    if (ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED') {
+    if (relocationPreview || ctx._snap?.sessionOpenCode === 'WORKSPACE_RELOCATION_REQUIRED') {
       // Keep the original task binding and unsent draft while opening the
       // authenticated native session through its workspace resolver.
+      const epoch = ctx._viewEpoch;
       ctx._sessionOptions = { ...previous, relocateWorkspace: true };
-      try { return Boolean(await _ensure(chatId)); }
-      finally { delete ctx._sessionOptions.relocateWorkspace; }
+      try { return Boolean(await _ensure(chatId, ctx._ref)); }
+      finally {
+        if (ctx._viewEpoch === epoch && ctx._sessionId === chatId) delete ctx._sessionOptions.relocateWorkspace;
+      }
     }
     const options = ['HISTORY_INCOMPLETE', 'HISTORY_CONCURRENT_UPDATE'].includes(ctx._snap?.sessionOpenCode)
       ? { passiveHistory: true, resumeAsOrdinary: true, ...(previous.accessMode === 'readonly' ? { accessMode: 'readonly' } : {}) }

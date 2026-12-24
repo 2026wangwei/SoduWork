@@ -140,7 +140,7 @@ test('plugin-looking body text never becomes selected binding metadata', async (
 test('blank compose passes the actual chosen adapter and independent engineering identities to its route', async () => {
   let received;
   const c = { _workspace: { repoId: 'repo-compose', projectId: 'project-compose', sidebarProjectId: 'local-group' },
-    _accessExplicit: false, _accessConsent: null,
+    _setupRevision: 0, _accessExplicit: false, _accessConsent: null,
     _composeViewSeq: 1, _menuSelectionSeq: 0, _pickedModel: 'model', _mode: 'standard', _skillPicker: null, _attachments: null,
     _pluginMention: {}, document: { getElementById: () => ({ value: 'create automation' }) },
     ComposeExecution: { value: () => 'local' }, ComposeRuntime: { value: () => 'codex-harness', accessSupported: () => false },

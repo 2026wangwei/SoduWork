@@ -47,6 +47,55 @@ test('a failed background detail read keeps text and the draft available for a m
   assert.equal(f.input.value, 'Retained review draft');
 });
 
+test('a task bound after draft creation confirms its own requested access on first execution', async () => {
+  const f = fixture(() => opened('form'));
+  f.ctx._sessionId = 'form';
+  f.ctx._snap = {workOnly:true, messages:[], tools:[]};
+  f.ctx._sessionOptions = {taskRef:'requirement', accessMode:'full', accessDraftId:'new-chat', accessConsentId:'once'};
+  await f.controller._ensure('form');
+  assert.deepEqual(f.opens, [{chatId:'form', taskRef:'requirement', requireTaskBinding:true, accessMode:'full'}]);
+});
+
+test('an explicit relocation retry keeps the old preview and draft on cancel and never sends', async () => {
+  const f = fixture((options, n) => n === 1 ? { ok: false, code: 'WORKSPACE_RELOCATION_CANCELLED' } : opened('original'));
+  const status = f.window.ChatStatus = require('../components/panels/panels-chat-status.js');
+  const preview = { localReplica: true, status: 'idle', historyRecovery: {
+    reasonCode: 'WORKSPACE_RELOCATION_REQUIRED', reason: 'Folder moved' },
+    execution: { readOnly: true, canContinueOnDevice: false }, messages: [{ role: 'user', text: 'Saved' }] };
+  Object.assign(f.ctx, { _ref: 'preview', _sessionId: 'original', _snap: preview,
+    _sessionOptions: { passiveHistory: true, taskSession: true, projectId: 'sidebar-project' } });
+  const view = status.createThinking(() => ({ ref: f.ctx._ref, sessionId: f.ctx._sessionId, snap: f.ctx._snap }));
+  assert.match(view.statusHtml(false), /Folder moved.*data-session-retry>重新定位工作目录/);
+  assert.equal(status.canSendHistoryDraft(preview), false);
+  assert.equal(await f.controller._ensure('original', 'preview'), false);
+  assert.deepEqual(f.opens, []);
+  assert.equal(await f.controller._retryOpenChat(), false);
+  assert.deepEqual(f.opens, [{ chatId: 'original', relocateWorkspace: true }]);
+  assert.equal(f.ctx._snap, preview);
+  assert.equal(f.ctx._sessionOptions.relocateWorkspace, undefined);
+  assert.deepEqual(f.released, []);
+  assert.equal(await f.controller._retryOpenChat(), true);
+  assert.equal(f.ctx._ref, 'ref-original');
+  assert.deepEqual(f.released, ['preview']);
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.deepEqual(f.sends, []);
+});
+
+test('a late folder selection cannot replace another archive or clear its pending retry', async () => {
+  const pending = deferred(), f = fixture(() => pending.promise);
+  f.window.ChatStatus = require('../components/panels/panels-chat-status.js');
+  Object.assign(f.ctx, { _ref: 'preview', _sessionId: 'original', _snap: { localReplica: true,
+    historyRecovery: { reasonCode: 'WORKSPACE_RELOCATION_REQUIRED' }, execution: { readOnly: true, canContinueOnDevice: false } } });
+  const retry = f.controller._retryOpenChat();
+  await tick();
+  Object.assign(f.ctx, { _viewEpoch: 2, _sessionId: 'other', _ref: 'next', _sessionOptions: { relocateWorkspace: true } });
+  pending.resolve(opened('original'));
+  assert.equal(await retry, false);
+  assert.equal(f.ctx._ref, 'next');
+  assert.equal(f.ctx._sessionOptions.relocateWorkspace, true);
+  assert.deepEqual(f.released, ['ref-original']);
+});
+
 test('metadata-only local history can explicitly request original details without a continuation grant', async () => {
   const {ctx,controller,opens,sends}=fixture(() => opened('archive'));
   ctx._sessionId='archive';

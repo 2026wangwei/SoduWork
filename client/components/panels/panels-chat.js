@@ -539,13 +539,6 @@
     const remote = _snap?.cloudHandoff?.phase === 'committed';
     const workspace = remote ? { ..._wd,
       name: _snap.cloudHandoff.target?.runnerKind === 'work-computer' ? '电脑成果' : '云端成果' } : _wd;
-    const wd = document.getElementById('nchatWdName');
-    if (wd) wd.textContent = workspace.name || '选个文件夹';
-    const el = document.getElementById('nchatWd');
-    if (el) {
-      el.title = _wd.dir || (remote ? workspace.name : '还没选文件夹');
-      el.setAttribute('aria-label', workspace.name || '工作位置');
-    }
     const md = document.getElementById('nchatModeName');
     if (md && !_composerControls) md.textContent = _snap?.accessPolicy?.mode ? WorkComposer.permissionLabel(_snap.accessPolicy.mode)
       : global.WorkComposer?.permissionInfo?.(_snap?.accessControl, remote ? 'cloud' : '')?.label || '权限未确认';
@@ -931,7 +924,8 @@
     _draftKey = nextDraftKey;
     // Navigation must preserve both a live handle and a work-only archive's
     // pending execution choices. Another archive has been reset above.
-    const retainedWorkDraft = chatId && String(chatId) === _sessionId && _snap?.workOnly === true;
+    const retainedWorkDraft = chatId && String(chatId) === _sessionId && _snap?.workOnly === true &&
+      (!deviceRoute || _workCards?.draftActive?.() !== false);
     // Bind the history target before mounting controls or waiting for its work cards.
     if (chatId) _sessionId = String(chatId);
     if (!_ref && !retainedWorkDraft) {
@@ -991,6 +985,7 @@
     if (deviceRoute && !_ref && !retainedWorkDraft) {
       const api = _api();
       const began = performance.now();
+      const readScope = _draftScopeEpoch, readOwner = _draftOwnerScope();
       localRead = await api.readLocalHistory(String(chatId)).catch(() => null);
       // A login can change the draft owner while a device page is being read.
       // Only a newer navigation may replace this reading target.
@@ -1008,13 +1003,23 @@
           archivedModelName: _snap.modelSelection?.name || '',
           ...(launchOptions.restoreRef ? { restoreRef: launchOptions.restoreRef } : {}),
           modelName: _snap.modelSelection?.name || '', modelProviderId: _snap.modelSelection?.providerId || '' };
-        _workCards?.showLocalHistory?.(localRead.workCards);
+        const cards = localRead.workCards;
+        const sameOwner = readScope === _draftScopeEpoch && readOwner === _draftOwnerScope();
+        if (cards?.draftSelection && !sameOwner) {
+          delete cards.draftSelection;
+          delete cards.draftSelectionRevision;
+        }
+        _workCards?.showLocalHistory?.(cards);
         global.ChatChrome?.resume?.(localRead.title || launchOptions.chatTitle);
         global.ChatChrome?.identify?.(_sessionId);
+        const target = _ref;
+        if (localRead.labelsPending && target) {
+          const cachedMode = showCached && sameOwner && cachedSnapshot.adapterId === _snap.adapterId
+            ? cachedSnapshot.previewAccessMode : undefined;
+          void global.ChatComposerBindings.refreshDeviceLabels(context, cachedMode);
+        }
         _paintBar();
         _render();
-        const target = _ref;
-        if (localRead.labelsPending && target) void global.ChatComposerBindings.refreshDeviceLabels(context);
         const painted = () => {
           if (_ref !== target || _entryRequest !== entryRequest) return;
           const timing = localRead.timing;
@@ -1264,13 +1269,17 @@
     return true;
   }
   function prepare(options) {
-    // Work forms reserve an archive without opening an Agent. Transfer the
-    // selected model here so their composer and first normal send agree.
+    // A work form gets its own archive. Only carry the requested mode into
+    // it. The first execution confirms access in the context of that archive.
     if (options && !_ref && !_sessionId && !_busy) {
       _sessionOptions = { ..._sessionOptions, adapterId: options.adapterId || 'pi',
         modelName: options.modelName || '', modelLabel: options.modelLabel || options.modelName || '',
         reasoningEffort: options.reasoningEffort || '', thinkingLevel: options.thinkingLevel || '',
         modelProviderId: options.modelProviderId || '' };
+      delete _sessionOptions.accessDraftId;
+      delete _sessionOptions.accessConsentId;
+      if (['standard', 'readonly', 'full'].includes(options.accessMode)) _sessionOptions.accessMode = options.accessMode;
+      else delete _sessionOptions.accessMode;
       _model = _sessionOptions.modelName ? { id: _sessionOptions.modelName, label: _sessionOptions.modelLabel } : null;
     }
     _mount();

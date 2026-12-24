@@ -882,8 +882,8 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       return open(await resolve(row.id, captured));
     }
   }
-  async function open(id, { historyPreview = false, allowContinuation = false, previewReason = '' } = {}, followReceipts = true) {
-    const captured = scoped.actor(), options = { historyPreview, allowContinuation, previewReason };
+  async function open(id, { historyPreview = false, allowContinuation = false, previewReason = '', workspaceRelocationRequired = false } = {}, followReceipts = true) {
+    const captured = scoped.actor(), options = { historyPreview, allowContinuation, previewReason, workspaceRelocationRequired };
     try { return await prepareOpen(id, options, followReceipts, captured); }
     catch (error) {
       if (error.code !== 'HISTORY_PREVIEW_VERSION_CHANGED') throw error;
@@ -893,7 +893,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       return prepareOpen(id, options, followReceipts, captured);
     }
   }
-  async function prepareOpen(id, { historyPreview, allowContinuation, previewReason }, followReceipts, captured) {
+  async function prepareOpen(id, { historyPreview, allowContinuation, previewReason, workspaceRelocationRequired }, followReceipts, captured) {
     const row = await resolve(id, captured);
     if (!row || row.deleted) return null;
     if (replayTaskCopy && captured.authenticated && isCachedTaskHistory(row, captured.identity) &&
@@ -1085,7 +1085,11 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       !previewReason && !busyReason && !shared && !content?.imported && !content?.historyProtection &&
       ordinaryDeviceChat(row) && (!nativeUnavailable || ['TRANSCRIPT_CHECKSUM_MISMATCH', 'NATIVE_HISTORY_DIVERGED'].includes(nativeCode));
     let previewReasonCode, reason = previewReason;
-    if (oversizedReplica) {
+    if (workspaceRelocationRequired && historyPreview && !allowContinuation && !shared &&
+        !nativeUnavailable && previewRow.historyContentState === 'available') {
+      previewReasonCode = 'WORKSPACE_RELOCATION_REQUIRED';
+      reason = '原工作目录已变化，请重新定位工作目录';
+    } else if (oversizedReplica) {
       previewReasonCode = nativeCode;
       reason = '这条会话的历史超过完整保存上限，当前显示已核验的记录。请新建会话继续工作。';
     } else if (unresolvedPiDraft) {
@@ -1111,7 +1115,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null,
       retiredTools: Boolean(retired) && require('./tool-terminal-receipts.cjs').hasUnresolvedToolsInLatestTurn(content.snapshot),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
-      canForkOnDevice: access.isDeviceChat(row, local),
+      canForkOnDevice: previewReasonCode !== 'WORKSPACE_RELOCATION_REQUIRED' && access.isDeviceChat(row, local),
       previewReasonCode, previewReason: reason,
       row: previewRow, readWindow,
       read: bodyMissing ? async () => ({ items: [], nextCursor: null }) :

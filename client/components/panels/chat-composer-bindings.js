@@ -26,22 +26,27 @@
     if (previous.historyRecovery && !next.historyRecovery) merged.historyRecovery = previous.historyRecovery;
     return merged;
   }
-  async function refreshDeviceLabels(ctx) {
+  const pendingLabels = new WeakMap();
+  async function refreshDeviceLabels(ctx, cachedMode) {
     const ref = ctx._ref, epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch;
-    const owner = ctx._draftOwnerScope?.(), initial = ctx._snap?.modelSelection;
+    const owner = ctx._draftOwnerScope?.() || '', initial = ctx._snap?.modelSelection;
+    const read = { ref, epoch, scope, owner, cachedMode };
+    pendingLabels.set(ctx, read);
     let response;
     try { response = await ctx._api().snapshot(ref, { readLabels: true }); }
-    catch { return; } // The transcript remains usable without optional labels.
+    catch { /* Keep the transcript usable and finish the loading state. */ }
     // A late badge is not a new user selection. Do not invalidate a pending
     // archive read by changing its model in the middle of the request.
     if (ctx._openingTask?.previewRef === ref && ref) await ctx._openingTask.catch(() => {});
     const draft = ctx._sessionOptions;
-    if (!response?.ok || !response.labels || ref !== ctx._ref || epoch !== ctx._viewEpoch ||
-        scope !== ctx._draftScopeEpoch || owner !== ctx._draftOwnerScope?.() ||
+    if (pendingLabels.get(ctx) !== read) return;
+    pendingLabels.delete(ctx);
+    if (ref !== ctx._ref || epoch !== ctx._viewEpoch ||
+        scope !== ctx._draftScopeEpoch || owner !== (ctx._draftOwnerScope?.() || '') ||
         !ctx._snap?.devicePage || draft.deviceRuntimeSelected) return;
     // Copy presentation fields only. A late badge cannot grant access or
     // replace a choice made while this page was reading the archive.
-    const { modelSelection, previewAccessMode } = response.labels;
+    const { modelSelection, previewAccessMode } = response?.ok && response.labels || {};
     const patch = {};
     if (previewAccessMode && !draft.accessMode) patch.previewAccessMode = previewAccessMode;
     if (modelSelection?.name && !draft.deviceModelSelected && ctx._snap.modelSelection === initial) {
@@ -49,15 +54,16 @@
       draft.archivedModelName = draft.modelName = modelSelection.name;
       draft.modelProviderId = modelSelection.providerId || '';
     }
-    if (!Object.keys(patch).length) return;
-    ctx._snap = { ...ctx._snap, ...patch };
-    ctx._rememberConversationSnapshot?.(ctx._sessionId, ctx._snap);
+    if (Object.keys(patch).length) {
+      ctx._snap = { ...ctx._snap, ...patch };
+      ctx._rememberConversationSnapshot?.(ctx._sessionId, ctx._snap);
+    }
     ctx._paintBar();
   }
   const nextMessageWindowSize = current => Math.min(2000, Math.max(80, Number(current) || 80) + 80);
   // Empty and form-only conversations use new-session options; selecting an option does not initialize an Agent.
   function createDraftControls(ctx) {
-    let checkedAt, retryable;
+    let checkedAt, retryable, catalogOnly = false, declarations = [];
     let destroyed = false, loaded = false, loading = null, loadGeneration = 0, catalog = [], missing = [], defaultMode = 'standard', error = '';
     let choiceScope = null, preferenceVersion = 0, preferenceRead = null;
     const devicePreview = () => Boolean(ctx._ref && ctx._snap?.execution?.canContinueOnDevice);
@@ -106,6 +112,8 @@
         if (generation !== loadGeneration || !matches(requested)) return;
         if (!runtimes?.ok) throw Error(runtimes?.reason || 'Agent 列表暂不可用，请重新打开选择器');
         const declared = Array.isArray(runtimes.runtimes) ? runtimes.runtimes : [];
+        declarations = declared;
+        catalogOnly = residentOnly;
         // New bridges expose an explicit availableRuntimes list. Older
         // declaration-only responses cannot prove that a Runner is installed,
         // so keep only the resident Pi fallback in the conversation picker.
@@ -124,23 +132,29 @@
       return job;
     }
     const offRuntimes = api()?.onRuntimesChanged?.(() => {
-      if (ctx._snap?.devicePage && !loaded && !loading) return;
+      if (ctx._snap?.devicePage && (loading ? loading.residentOnly : !loaded || catalogOnly)) return;
       void load(true);
     });
     function runtimeAccess(runtime) {
       if (!loaded || error || !runtime) return null;
       // Resident Pi runs in the desktop and is also available during Runner discovery.
-      const access = runtime.id === 'pi' && !runtime.availability && runtime.accessControl?.supported === true
-        ? runtime.accessControl : runtime.availability?.ok ? runtime.availability.accessControl : null;
+      const health = runtime.availability;
+      if (health && !health.ok) return null;
+      const access = health?.accessControl ||
+        (runtime.id === 'pi' && runtime.accessControl?.supported === true ? runtime.accessControl : null);
       return access?.schema === 'soduwork.access-policy/v1' ? access : null;
     }
     function state() {
       discardStaleChoice();
       if (!active()) return {};
       const previewAdapter = devicePreview() && ctx._snap.adapterId;
-      // Pi is built in. Its permission contract is in the catalog, independent
-      // of Runner health. Opening the Agent picker still requires discovery.
-      if (!ctx._snap?.devicePage && !loaded && (!loading || !matches(loading.scope))) void load(false, previewAdapter === 'pi');
+      const form = ctx._snap?.workOnly === true && !ctx._ref;
+      // Read declarations only. A Runner may preview a supported default,
+      // but changing it still requires explicit discovery through the picker.
+      const catalogForm = form && ctx._snap.devicePage &&
+        ((ctx._sessionOptions.adapterId || 'pi') === 'pi' || !ctx._sessionOptions.accessMode);
+      if ((!ctx._snap?.devicePage || catalogForm) && !loaded && (!loading || !matches(loading.scope)))
+        void load(false, previewAdapter === 'pi' || catalogForm);
       // Discovery can temporarily return only Pi while the Runner starts.
       // A history snapshot or an explicit switch already identifies the selected runtime.
       if (devicePreview() && !previewAdapter && loaded && !error && catalog.some(item => item.id === 'pi') &&
@@ -159,18 +173,32 @@
       const saved = continuationAccess();
       const accessControl = devicePreview() && !saved && Array.isArray(access?.modes)
         ? { ...access, modes: access.modes.filter(value => value === 'readonly' || value === 'standard') } : access;
+      const read = pendingLabels.get(ctx);
+      const pending = read && read.ref === ctx._ref && read.epoch === ctx._viewEpoch && read.scope === ctx._draftScopeEpoch &&
+        read.owner === owner() && !ctx._sessionOptions.deviceRuntimeSelected;
       let previewAccessMode;
-      if (ctx._snap?.devicePage) {
-        if (!explicitAccessMode) previewAccessMode = ctx._snap.previewAccessMode || saved?.mode;
+      if (ctx._snap?.devicePage && !form) {
+        if (!explicitAccessMode) previewAccessMode = ctx._snap.previewAccessMode || saved?.mode || (pending ? read.cachedMode : undefined);
+      } else if (form && explicitAccessMode && !accessControl) {
+        // Offline Runner drafts still have a requested mode. A display label
+        // alone never enables a picker or grants the selected permissions.
+        previewAccessMode = explicitAccessMode;
+      } else if (catalogForm && loaded && !error && !accessControl && !runtime?.availability) {
+        const contract = declarations.find(item => item?.id === adapterId)?.accessControl;
+        if (contract?.schema === 'soduwork.access-policy/v1' && contract.supported === true &&
+            contract.modes?.includes(mode)) previewAccessMode = mode;
+      } else if (!loaded && !devicePreview()) {
+        const pref = global.AccessPreferences?.snapshot?.();
+        previewAccessMode = explicitAccessMode || (adapterId === 'pi' && pref?.loaded ? pref.mode : undefined);
       } else if (!loaded && saved?.mode === mode) previewAccessMode = mode;
       return {draftOnly:true, devicePreview:devicePreview(), archivedModelName:ctx._sessionOptions.archivedModelName,
         draftId:ctx._sessionId || 'new:' + ctx._viewEpoch, adapterId,
         displayName:runtime?.displayName || (previewAdapter && ctx._snap.displayName) || ctx._sessionOptions.displayName,
         accessPolicy:accessControl?.supported === true && accessControl.modes?.includes(mode) &&
-          (!ctx._snap?.devicePage || Boolean(explicitAccessMode)) ? {mode} : null,
+          (form || !ctx._snap?.devicePage || Boolean(explicitAccessMode)) ? {mode} : null,
         // Show the current archive's verified choice while discovery is pending.
         // Only the live capability response can enable changes.
-        previewAccessMode,
+        previewAccessMode, accessPending: Boolean(pending || !loaded && loading),
         nextAccessPolicy:null, accessControl:accessControl || null,
         draftAccessHint:ctx._workCards?.draftSelectionError?.() || error || (!loaded ? '正在读取执行选项…' : ''),
         selection:(selection && (!devicePreview() || selection.name || selection.model?.unavailable) ? selection : null) || {name:ctx._sessionOptions.modelName || '',
@@ -181,7 +209,8 @@
             ? ctx._sessionOptions.reasoningEffort : ctx._sessionOptions.thinkingLevel) || ''}} : {})};
     }
     return {active, state, prepareAccess() {
-        if (active() && ctx._snap?.devicePage && !loaded) void load(false, ctx._snap.adapterId === 'pi');
+        if (active() && ctx._snap?.devicePage && (!loaded || catalogOnly && ctx._snap.adapterId !== 'pi'))
+          void load(false, ctx._snap.adapterId === 'pi');
       },
       async runtimes(force = false) {
         const requested = scope();
@@ -250,7 +279,9 @@
         if (!accepted || !matches(requested)) return false;
         if (oldDraft) void api()?.revokeNewChatAccess?.({draftId:oldDraft});
         delete ctx._sessionOptions.accessDraftId; delete ctx._sessionOptions.accessConsentId;
-        Object.assign(ctx._sessionOptions, consent.options()); paint(); return true;
+        Object.assign(ctx._sessionOptions, consent.options());
+        if (ctx._snap?.workOnly) void ctx._workCards?.saveDraftSelection?.();
+        paint(); return true;
       },
       async ready() {
         discardStaleChoice();
@@ -344,9 +375,6 @@ function _mount({ sendingStarter = false } = {}) {
             '<div class="nbar">' +
               '<div class="nbar-left">' +
                 '<button type="button" class="nmeta" id="nchatMeta" title="查看上下文用量" aria-label="查看上下文用量"></button>' +
-                '<span class="nwd" id="nchatWd" title="工作位置">' +
-                  '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8' +
-                    'a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>…</span></span>' +
                 '<button class="nmode" id="nchatMode" title="只读＝只让它看，不许写文件、不许跑命令">' +
                   '<span></span></button>' +
               '</div>' +

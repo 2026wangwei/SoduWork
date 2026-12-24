@@ -442,7 +442,6 @@ html[data-flow-visible] #cpTask .cp-box:focus-within::after{opacity:1}
   font-size:max(var(--font-min-readable,12px),var(--ui-font-14,14px));color:var(--ink-2)}
 .wc-chat-more-pop>.ntask:hover{background:var(--bg-2);color:var(--ink)}
 .nbox.work-composer .wc-tools{flex:0 0 auto}.nbox.work-composer .wc-context{border-left:0;margin-left:0;padding-left:2px}
-.nbox.work-composer .wc-context>#nchatWd{flex:0 1 auto;max-width:160px}
 /* Shared grid for new and existing conversations. The popover itself can be
    narrower than the window, so the list responds to its container. */
 .cp-runtime-pop,.nchat-access-pop.cp-runtime-pop{

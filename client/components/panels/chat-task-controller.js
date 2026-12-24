@@ -363,16 +363,17 @@
       const ok = await _openTask(key, task.title || task.name || '', {
         task, reuseCurrent: true, source: 'task-add',
       });
+      // A first open may allocate an ID even when binding fails. Keep the
+      // picker retryable in that same view, without following a navigation.
+      if (!sessionId && sameView() && ctx._collabPicker === request) sessionId = ctx._sessionId;
       if (!ok) {
         if (current()) request.error = ctx._taskOpenError || '未能加入当前会话，请稍后重试。';
         return false;
       }
-      // The first request can establish an empty conversation. An existing
-      // conversation must still match exactly; a view change cancels either.
-      if (!sessionId && epoch === ctx._viewEpoch) sessionId = ctx._sessionId;
       // Closing or switching while awaiting connection cancels the send.
       if (!current()) return false;
-      const accepted = await _startTask(task, { retry: requeue, taskExecution: { reuseConversation: true } });
+      const accepted = await _startTask(task, { retry: requeue, taskExecution: { reuseConversation: true },
+        pickerEntry: previous ? undefined : ctx._collabTasks.get(key) });
       if (current()) {
         if (accepted) ctx._collabPicker = { open: false, loading: false, tasks: [] };
         else request.error = ctx._taskOpenError || '需求未发送，检查原因后可重试';
@@ -982,9 +983,16 @@
       taskSnapshot && taskSnapshot.project && taskSnapshot.project.id || '').trim();
     const taskRepoId = String(opts.repoId || taskSnapshot && taskSnapshot.repoId || taskSnapshot && taskSnapshot.repo && taskSnapshot.repo.id || '').trim();
     const queueMode = _collabQueueMode({ queueMode: opts.queueMode }, taskSnapshot || {});
-    const mapped = global.ChatCollaborationStore && typeof ChatCollaborationStore.findByTask === 'function'
+    // The plus picker names its destination: this composer, including a
+    // blank starter. A local creation or project link is not a native binding.
+    const reuseCurrent = Boolean(opts.reuseCurrent || opts.source === 'task-add');
+    const adding = reuseCurrent && !opts.navigation && !opts.forceNew &&
+      !opts.acceptanceSession && !opts.acceptanceExecutionSession && !opts.reworkSession && isPickableTask(taskSnapshot);
+    const executionChatId = taskSnapshot?.workRouting?.conversationTurn?.conversationId;
+    const addHere = adding && opts.source === 'task-add' && !opts.chatId && !executionChatId;
+    const mapped = !addHere && global.ChatCollaborationStore && typeof ChatCollaborationStore.findByTask === 'function'
       ? ChatCollaborationStore.findByTask(id) : null;
-    const projectMapped = taskProjectId && global.ChatCollaborationStore &&
+    const projectMapped = !addHere && taskProjectId && global.ChatCollaborationStore &&
       typeof ChatCollaborationStore.findByProject === 'function'
       ? ChatCollaborationStore.findByProject(taskProjectId) : null;
     const label = String(title || (taskSnapshot && taskSnapshot.title) ||
@@ -996,7 +1004,7 @@
     ctx._taskOpenPending = true;
     ctx._taskOpenError = '';
     ctx._render();
-    const exactChatId = opts.forceNew ? '' : String(opts.chatId || taskSnapshot?.workRouting?.conversationTurn?.conversationId ||
+    const exactChatId = opts.forceNew ? '' : String(opts.chatId || executionChatId ||
       (mapped && mapped.conversationId) || '');
     const draftConflict = () => {
       if (!opts.acceptanceExecutionSession) return false;
@@ -1016,16 +1024,20 @@
       return true;
     };
     if (draftConflict()) return false;
-    const reuseCurrent = Boolean(opts.reuseCurrent || opts.source === 'task-add');
     const sameProject = Boolean(!opts.navigation && !exactChatId && ctx._ref && ctx._snap && !_taskSnapshotIsStale() && taskProjectId &&
       currentProjectId && taskProjectId === currentProjectId && (ctx._collabTasks.size || reuseCurrent));
     const usesCurrent = !opts.forceNew && (!exactChatId || exactChatId === ctx._sessionId) &&
       (reuseCurrent || sameProject || exactChatId === ctx._sessionId || ctx._collaborationTaskId === id);
     async function activatePreview() {
+      const picker = ctx._collabPicker;
       current = _viewGuard(true);
       const ready = await _activateTaskPreview(guard => { current = guard; });
       if (seq !== ctx._taskOpenSeq || !current()) return false;
       if (!ready) {
+        // The verified preview can be read-only on a replacement handle.
+        // Only this activation may dismiss its now unusable picker.
+        if (opts.source === 'task-add' && picker?.submitting && ctx._collabPicker === picker && ctx._snap?.localReplica)
+          ctx._collabPicker = { open: false, loading: false, tasks: [] };
         ctx._taskOpenError = ctx._snap?.historyRecovery?.reason || ctx._snap?.statusText || '当前会话还没有准备好';
         ctx._taskOpenPending = false;
         ctx._render();
@@ -1099,15 +1111,14 @@
     // as adding it to an ordinary chat: open that archive, then use bindTask.
     // A task created here must retain the saved-receipt/native validation path.
     const draftId = String(ctx._sessionId || '');
-    // A verified creation archive may contain ordinary messages without a task
-    // binding. Open it normally, then use the existing authoritative bindTask
-    // operation; do not replace that conversation on a binding mismatch.
-    let bindAfterDraftOpen = Boolean(mappedChatId && !taskSnapshot?.workRouting?.conversationTurn?.conversationId &&
-      (opts.preferredConversation === true || opts.acceptanceExecutionSession === true));
-    if ((opts.source === 'task-add' || opts.reuseCurrent === true) && !opts.navigation && !opts.forceNew &&
-        !opts.acceptanceSession && !opts.acceptanceExecutionSession && !opts.reworkSession &&
-        !ctx._ref && ctx._snap?.workOnly === true && draftId && (!mappedChatId || mappedChatId === draftId) &&
-        isPickableTask(taskSnapshot) && typeof ctx._workCards?.hasCreatedTask === 'function' &&
+    // A released chat and a verified creation archive may both contain
+    // ordinary messages without an execution binding. Reopen before binding.
+    const releasedChat = addHere && draftId && !ctx._ref && !ctx._snap?.workOnly;
+    const creationChat = mappedChatId && !executionChatId &&
+      (opts.preferredConversation === true || opts.acceptanceExecutionSession === true);
+    let bindAfterOpen = Boolean(releasedChat || creationChat);
+    if (adding && !ctx._ref && ctx._snap?.workOnly === true && draftId && (!mappedChatId || mappedChatId === draftId) &&
+        typeof ctx._workCards?.hasCreatedTask === 'function' &&
         !ctx._workCards.hasCreatedTask(id, draftId)) {
       let saved;
       try { saved = await ctx._workCards.flush?.({sessionId:draftId}); }
@@ -1120,10 +1131,10 @@
       }
       // Creation can finish while the draft save is pending. Never downgrade
       // that newly available receipt to the ordinary task-attachment path.
-      bindAfterDraftOpen = !ctx._workCards.hasCreatedTask(id, draftId);
+      bindAfterOpen = !ctx._workCards.hasCreatedTask(id, draftId);
     }
     ctx._sessionOptions = { ...ctx._sessionOptions, ...openingOptions,
-      ...(bindAfterDraftOpen ? {taskRef:'', taskTitle:'', taskSession:false, attachTask:false} : {}) };
+      ...(bindAfterOpen ? {taskRef:'', taskTitle:'', taskSession:false, attachTask:false} : {}) };
     let opened;
     try {
       opened = await ctx._ensure(mappedChatId);
@@ -1214,21 +1225,16 @@
       ctx._render();
       return false;
     }
-    if (bindAfterDraftOpen) {
-      // The ordinary history open can return a passive preview even on the
-      // first dispatch from the requirement pool.
-      if (ctx._snap?.execution?.canContinueOnDevice && !await activatePreview()) return false;
+    // A rejected bind must not add an unconfirmed task to the queue or
+    // collaboration index. The picker needs to be able to retry it.
+    if (bindAfterOpen && ctx._snap?.execution?.canContinueOnDevice && !await activatePreview()) return false;
+    if (bindAfterOpen || !ctx._boundFromServer || opts.acceptanceExecutionSession === true) {
       const bound = await _persistTaskBinding(id, label);
       if (seq !== ctx._taskOpenSeq || !current()) return false;
       if (!bound) { ctx._taskOpenPending = false; ctx._render(); return false; }
     }
     _bindCollaborationTask(id, label, { persist: false, activate: opts.reworkSession, taskMeta: taskSnapshot || {},
       projectId: taskProjectId, repoId: taskRepoId, queueMode });
-    if (!bindAfterDraftOpen && (!ctx._boundFromServer || opts.acceptanceExecutionSession === true)) {
-      const bound = await _persistTaskBinding(id, label);
-      if (seq !== ctx._taskOpenSeq || !current()) return false;
-      if (!bound) { ctx._taskOpenPending = false; ctx._render(); return false; }
-    }
     ctx._taskOpenPending = false;
     ctx._render();
     if (opts.acceptanceSession || opts.acceptanceExecutionSession) {

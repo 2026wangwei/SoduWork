@@ -707,8 +707,6 @@
     const context = `<div class='wc-context' id='nchatContext'>` +
       contextButton({ id: 'nchatMode', valueId: 'nchatModeName', icon: 'shield',
         label: '权限', value: '检查权限中', title: '本次会话权限', popup: true, chevron: false }) +
-      contextButton({ id: 'nchatWd', valueId: 'nchatWdName', icon: 'folder',
-        label: '工作位置', value: '准备工作区', title: '工作位置', readOnly: true }) +
       contextButton({ id: 'nchatAbility', valueId: 'nchatAbilityName', icon: 'ability',
         label: '能力', value: '基础对话', title: '能力在会话开始时确定', muted: true }) + '</div>';
     const next = replace(node, {

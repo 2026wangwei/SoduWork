@@ -47,6 +47,23 @@ async function run() {
   } });
   await win.loadFile(path.join(__dirname, 'fixtures/sidebar-projects.html'));
   await until('document.querySelectorAll(".ws-chat-row").length===50');
+  const edges = await js(`(() => {
+    const scroll = document.querySelector('#wsSideScroll');
+    const rect = selector => document.querySelector(selector).getBoundingClientRect();
+    const {right} = rect('.ws-side'), y = rect('#wsSideScroll').top + 20;
+    const header = rect('.ws-new-chat'), gutter = scroll.offsetWidth - scroll.clientWidth;
+    return {
+      overflowing: scroll.scrollHeight > scroll.clientHeight,
+      gap: right - rect('#wsSideScroll').right,
+      aligned: ['.ws-projects-heading', '#wsChatsBox'].every(selector => {
+        const row = rect(selector);
+        return row.left === header.left && row.right + gutter === header.right;
+      }),
+      targets: [-3, 3].map(dx => document.elementFromPoint(right + dx, y)?.id)
+    };
+  })()`);
+  assert.deepEqual(edges, { overflowing:true, gap:0, aligned:true, targets:['wsSideScroll','wsResizer'] });
+  report.cases.push('The scrollbar touches the divider, preserves row insets and remains draggable separately from the resize handle.');
   assert.equal(await js('!!document.querySelector("#wsAccountChatsBox,#wsAccountChats")'), false,
     'All eligible history uses the existing project, pinned and recent organization');
   await js(`window.marqueeRow=row('chat-0');window.marqueeTitle=marqueeRow.querySelector('.ws-chat-title-text');window.originalTitle=marqueeTitle.textContent;

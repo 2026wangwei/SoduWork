@@ -239,7 +239,7 @@ app.whenReady().then(async () => {
     await waitLabel('GLM 本地', 'Reopening Codex restores the saved model');
     assert.equal(await js('document.querySelector("#nchatRuntimeName").textContent'), id === 'runner-codex' ? 'Codex' : 'Codex Harness');
     assert.ok((await js('document.querySelector("#nchatList").textContent')).includes('Reply from ' + id));
-    const controls = ['#nchatMore', '[data-execution-menu]', '#nchatMode', '#nchatWd', '.nmodel-button', '#nchatRuntime', '#nchatSend'];
+    const controls = ['#nchatMore', '[data-execution-menu]', '#nchatMode', '.nmodel-button', '#nchatRuntime', '#nchatSend'];
     assert.deepEqual(await js(`${JSON.stringify(controls)}.filter(key => !document.querySelector(key)?.checkVisibility())`), []);
   }
   models.save({ models: [] });

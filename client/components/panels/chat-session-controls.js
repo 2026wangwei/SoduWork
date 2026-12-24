@@ -106,10 +106,15 @@
       const mode = state.accessPolicy?.mode || state.previewAccessMode;
       const selectedMode = state.nextAccessPolicy?.mode || mode;
       const canSelect = supported(state);
+      // Reserve the label's space until this conversation has a verdict.
+      // Never show a previous conversation's mode or a transient failure.
+      const pending = !mode && !state.cloudHandoff && Boolean(state.restoringHistory || state.accessPending);
       const info = !mode && global.WorkComposer.permissionInfo?.(state.accessControl,
-        !state.ref && !state.draftOnly ? 'checking' : '');
+        pending || !state.ref && !state.draftOnly ? 'checking' : '');
       const titleText = info?.label || global.WorkComposer.permissionLabel(mode);
-      if (label.textContent !== titleText) label.textContent = titleText;
+      const visibleText = pending ? '' : titleText;
+      button.classList.toggle('is-loading-access', pending);
+      if (label.textContent !== visibleText) label.textContent = visibleText;
       button.title = '本次会话权限：' + titleText;
       button.setAttribute('aria-label', '本次会话权限：' + titleText);
       global.WorkComposer.permissionAppearance(button, { selectedMode, currentMode: mode, pending: !!state.nextAccessPolicy });
@@ -126,7 +131,7 @@
         button.title += ' · ' + notice + '：' + global.WorkComposer.permissionLabel(selectedMode);
         button.setAttribute('aria-label', button.title);
       }
-      button.setAttribute('aria-busy', String(Boolean(saving || state.restoringHistory)));
+      button.setAttribute('aria-busy', String(Boolean(saving || state.restoringHistory || pending)));
       button.disabled = Boolean(state.cloudHandoff || state.restoringHistory);
       if (state.restoringHistory && !pop.hidden) close();
       if (state.cloudHandoff) {

@@ -28,7 +28,6 @@ window.soduWorkAPI={conversationSession:{runtimes:async()=>({ok:true,runtimes,av
   selectAgent:async(ref,agentId)=>{calls.push({ref,agentId});if(switchGate)await switchGate;return fail?{ok:false,reason:'此 Agent 暂不可用'}:{ok:true,adapterId:agentId,displayName:runtimes.find(r=>r.id===agentId).displayName}},
   selectModel:async(ref,name)=>{calls.push({ref,name});return{ok:true,selection:{name,model:{id:name,label:'模型 '+name.toUpperCase()}}}}}};
 WorkComposer.upgradeChat(document.querySelector('#old'));
-document.querySelector('#nchatWdName').textContent='项目工作区';
 window.controls=ChatComposerControls.create(document.querySelector('main'),{state:()=>({...state,
   ...(window.boundTask ? {taskRuntime:RequirementSessionContext.executionRuntime(boundTask,'same-conversation',window.taskExecutions||[])} : {})}),say:text=>notices.push(text),
   runtimeSelected:r=>{state.adapterId=r.adapterId;state.displayName=r.displayName;controls.render()},
