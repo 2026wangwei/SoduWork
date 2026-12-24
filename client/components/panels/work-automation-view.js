@@ -119,5 +119,74 @@
     };
   }
 
-  global.WorkAutomationView = {agentOptionHtml, methodFieldsHtml, optionRows, mountDialog, rememberView};
+  const tx = text => global.SoduWorkI18n?.translateText?.(text) || text;
+  const missing = '关联的自动化已移除或当前账号无权访问';
+  function detailHtml(row) {
+    const fired = row.every === 'once' && row.onceFired;
+    let status = row.enabled ? '已启用' : '已停用';
+    if (fired) status = '本次预约已触发';
+    const when = value => value && global.ScheduleTiming.localMinute(value, row.timeZone).replace('T', ' ');
+    const field = (label, value) => value ? '<dt>' + esc(tx(label)) + '</dt><dd data-user-content>' + esc(value) + '</dd>' : '';
+    const agent = row.assigneeName || (row.assigneeId && global._schCardAssignee(row.assigneeId));
+    const model = row.localModelUnavailable ? tx('当前不可用') : row.modelName;
+    // Match the schedules page. Application routing data is not part of the instructions.
+    const note = String(row.note || '').split('\n\n即用任务上下文（数据）：\n')[0];
+    return '<div class="waz-detail-title"><h3 data-user-content>' + esc(row.title) + '</h3>' +
+      '<span class="' + (row.enabled && !fired ? 'is-enabled' : '') + '">' + esc(tx(status)) + '</span></div>' +
+      '<dl>' + field('执行时间', row.every && global._schRhythm(row)) +
+      field('自定义规则', row.every === 'custom' && row.customRule) +
+      field('时区', row.timeZone) + field('开始日期', row.startDate) + field('结束日期', row.endDate) +
+      field('下次执行', row.enabled && (row.nextRunLocal || when(row.nextRunAt))) +
+      field('上次执行', when(row.lastRunAt)) +
+      field('执行底座', [agent, row.isOriginDevice === false && tx('在其他设备执行')].filter(Boolean).join(' · ')) +
+      field('模型', model) + field('来源需求', row.sourceRequirement?.title) +
+      '</dl>' + (note ? '<h4>' + esc(tx('执行内容')) + '</h4><p data-user-content>' + esc(note) + '</p>' : '');
+  }
+
+  let detail;
+  function closeDetail() { detail?.close(); }
+  global.addEventListener?.('soduwork-data-scope-changed', closeDetail);
+  // A receipt identifies the schedule but never authorizes an operation. Read the
+  // current account's schedule afresh, without opening an editor or running preflight.
+  async function loadDetail(dialog, id, source) {
+    const api = global.SoduWorkAPI, owner = api.taskStorageKey?.('ops');
+    const body = dialog.querySelector('.sch-editor-scroll');
+    try {
+      const rows = await api.listSchedules();
+      if (!dialog.open || dialog !== detail) return;
+      if (owner !== api.taskStorageKey?.('ops') || !source.isConnected) return dialog.close();
+      const row = rows.find(item => String(item.id) === id);
+      if (row) body.innerHTML = detailHtml(row);
+      else body.textContent = tx(missing);
+    } catch (error) {
+      if (dialog.open) body.textContent = tx([401, 403, 404].includes(error?.status) ? missing : '自动化详情暂时无法加载，请稍后重试');
+    }
+  }
+  function openDetail(snapshot, source) {
+    if (detail?.open || !source?.isConnected) return;
+    const id = String(snapshot.receipt?.id || snapshot.createdId || '').trim();
+    const dialog = detail = document.createElement('dialog');
+    dialog.className = 'waz-detail';
+    dialog.setAttribute('aria-labelledby', 'wazDetailHeading');
+    dialog.innerHTML = '<div class="sch-editor-drawer"><header class="sch-editor-head">' +
+      '<span class="sch-editor-mark">' + global._schVisualIcon('clock') + '</span>' +
+      '<div class="sch-editor-title"><h2 id="wazDetailHeading">' + esc(tx('自动化详情')) + '</h2></div>' +
+      '<button type="button" class="sch-editor-close" aria-label="' + esc(tx('关闭')) + '" autofocus>' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>' +
+      '<div class="sch-editor-scroll" aria-live="polite">' + esc(tx('正在加载…')) + '</div></div>';
+    dialog.querySelector('button').onclick = () => dialog.close();
+    dialog.onclick = event => { if (event.target === dialog) dialog.close(); };
+    dialog.onclose = () => {
+      dialog.remove();
+      if (detail !== dialog) return;
+      detail = null;
+      if (source.isConnected && document.activeElement === document.body) source.focus({ preventScroll: true });
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+    if (!id || snapshot.receipt?.gone || snapshot.createdId && String(snapshot.createdId) !== id)
+      dialog.querySelector('.sch-editor-scroll').textContent = tx(missing);
+    else void loadDetail(dialog, id, source);
+  }
+  global.WorkAutomationView = {agentOptionHtml, methodFieldsHtml, optionRows, mountDialog, rememberView, openDetail, closeDetail};
 })(window);

@@ -894,7 +894,13 @@
     if (reload) { void refreshAgents(reload); return; }
     if (event.target.closest('[data-waz-close]')) { close(); return; }
     if (event.target.closest('[data-waz-save]')) { save(); return; }
-    if (event.target.closest('[data-waz-open]')) {
+    const view = event.target.closest('[data-waz-open]');
+    if (view) {
+      if (state.saved && (state.surface.inline || state.seed.cardId)) {
+        global.WorkAutomationView.openDetail(state.card.snapshot, view);
+        return;
+      }
+      // Standalone forms and unconfirmed submissions still use the management page.
       const options = {scheduleId: state.createdId};
       close(true);
       if (typeof global.openSchedulesEntry === 'function') global.openSchedulesEntry(options);

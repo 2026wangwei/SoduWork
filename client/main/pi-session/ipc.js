@@ -673,7 +673,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         if (require('../conversation/shared-history.cjs').isLocalIdentity(indexed, opts.chatId))
           return { ok: false, reason: '无法确认这条会话属于当前账号或服务，请切回原连接' };
       }
-      const openLocalHistory = async (historyPreview = false, allowContinuation = false, previewReason = '', existingProjection) => {
+      const openLocalHistory = async (historyPreview = false, allowContinuation = false, { projection: existingProjection, ...details } = {}) => {
         const captured = requestActor;
         const checkViewIdentity = !captured.readScope && desktopContinuation && deviceHistory
           ? () => historyAccess.assertLocalCurrent(app, captured, local) : () => historyAccess.assertCurrent(app, captured);
@@ -684,7 +684,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           const old = !historyPreview && session.findBySessionId(local.id);
           if (old?.inFlight?.()) return { ok: false, reason: '这条会话还在执行，完成或停止后再操作' };
           if (old && await old.close() === false) return { ok: false, reason: '会话仍在关闭，请稍后重试' };
-          const projection = existingProjection || await _sharedHistory.open(local.id, { historyPreview, allowContinuation, previewReason });
+          const projection = existingProjection || await _sharedHistory.open(local.id, { historyPreview, allowContinuation, ...details });
           if (projection) {
             let handle;
             try {
@@ -737,7 +737,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           // Reconnect through its native path when no in-memory handle survived.
           if (!['starting', 'running', 'streaming', 'queued', 'waiting', 'waiting-user', 'compacting'].includes(local.state)) {
             const projection = await _sharedHistory.openRequirementPreview?.(local);
-            if (projection) return await openLocalHistory(true, false, '', projection);
+            if (projection) return await openLocalHistory(true, false, { projection });
           }
         }
         if (sharedImport) return await openLocalHistory(true);
@@ -755,7 +755,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             if (live.workspaceBinding) {
               try { require('./resume-cwd').check(live.workspaceBinding, live.cwd); }
               catch (error) {
-                if (error.code === 'WORKSPACE_RELOCATION_REQUIRED') return await openLocalHistory(true, true, error.message);
+                if (error.code === 'WORKSPACE_RELOCATION_REQUIRED') return await openLocalHistory(true, true, { previewReason: error.message });
                 throw error;
               }
             }
@@ -1169,11 +1169,14 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const workspaces = require('./resume-cwd');
       if (fork) await fork.allocate();
       const requestedCwd = resume?.cwd || (!resume || startSavedCopy ? _newSessionCwd(app, ref, opts) : null);
+      // A sidebar visit can reach native resume for an older account-bound
+      // automation. Only a user-initiated continuation or retry may pick a folder.
+      const viewingHistory = opts.historyIntent === 'view';
       const workspaceBinding = resume && !startSavedCopy
         ? await workspaces.resolve(app, opts.chatId, resume.cwd, {
           workRoot: workDir(app, { create: false }),
           fallback: opts.nativeRelay ? null : () => _defaultCwd(app),
-          choose: desktopContinuation ? (old, known) => workspaces.pick(
+          choose: desktopContinuation && !viewingHistory ? (old, known) => workspaces.pick(
             BrowserWindow.fromWebContents(event.sender), old, known) : null,
           confirmReplacement: desktopContinuation && !continuationGrant &&
             historyAccess.usesDeviceChatContext(app, opts, local, resume)
@@ -1188,8 +1191,17 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
               throw Error('会话归属已变化，请重新打开会话');
             assertContinuationOwner(latest);
           },
+        }).catch(error => {
+          if (error.code === 'WORKSPACE_RELOCATION_REQUIRED' && desktopContinuation && viewingHistory &&
+              local && !work.first && !historyAccess.requestsAccountContext(opts)) return null;
+          throw error;
         })
         : workspaces.capture(requestedCwd);
+      if (!workspaceBinding) {
+        await assertHistoryCurrent();
+        historyAccess.assertOwner(app, local.id, historyActor, local);
+        return await openLocalHistory(true, false, { workspaceRelocationRequired: true });
+      }
       const cwd = requestedCwd && workspaces.at(workspaceBinding, requestedCwd) ? path.resolve(requestedCwd) : workspaceBinding.cwd;
       let relocatedPolicy;
       if (resume) {
@@ -1451,7 +1463,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             !historyAccess.requestsAccountContext(opts) && unavailable.includes(opened.runtimeError || opened.code)) {
           await assertHistoryCurrent();
           historyAccess.assertOwner(app, local.id, historyActor, local);
-          return await openLocalHistory(true, false, '原执行底座或模型不可用，可查看此账号已保存的历史');
+          return await openLocalHistory(true, false, { previewReason: '原执行底座或模型不可用，可查看此账号已保存的历史' });
         }
         return opened;
       }

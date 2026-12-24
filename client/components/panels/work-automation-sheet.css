@@ -266,3 +266,30 @@ html[data-window-titlebar="overlay"] .pui-layer.waz-plugin-surface{
   .waz-month-grid{grid-template-columns:repeat(7,minmax(0,1fr))}
 }
 @media(prefers-reduced-motion:reduce){.waz-choice-grid label{transition:none}}
+
+/* Reuse the schedule drawer above the conversation, leaving the title bar accessible. */
+.waz-detail[open]{
+  --waz-top:max(var(--window-menu-height,0px),env(titlebar-area-height,0px));
+  position:fixed;inset:var(--waz-top) 0 0;width:100%;height:calc(100% - var(--waz-top));
+  max-width:none;max-height:none;margin:0;padding:0;overflow:hidden;border:0;background:transparent;
+  color:var(--ink);font:400 max(var(--font-min-readable,14.5px),var(--ui-font-14,14px))/1.6 var(--font-ui)
+}
+.waz-detail::backdrop{background:color-mix(in srgb,var(--ink) 24%,transparent)}
+.waz-detail .sch-editor-drawer{transform:none;opacity:1;box-sizing:border-box}
+.waz-detail .sch-editor-close:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.waz-detail .sch-editor-scroll{padding:22px;overflow-wrap:anywhere;user-select:text}
+.waz-detail-title{display:flex;align-items:baseline;gap:12px;justify-content:space-between}
+.waz-detail-title h3{min-width:0;margin:0;font-size:var(--ui-font-20,20px);line-height:1.45}
+.waz-detail-title span{flex:none;padding:3px 10px;border-radius:999px;color:var(--ink-2);background:var(--bg-2)}
+.waz-detail-title .is-enabled{color:var(--accent);background:var(--accent-soft)}
+.waz-detail dl{
+  display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:10px 22px;margin:20px 0;padding:16px;
+  border:1px solid var(--line-2);border-radius:var(--r-md,10px);background:var(--bg-1)
+}
+.waz-detail dt{color:var(--ink-3)}
+.waz-detail dd,.waz-detail p{margin:0;white-space:pre-wrap;font-variant-numeric:tabular-nums}
+.waz-detail h4{font-size:1em;margin:0 0 8px}
+@media(prefers-reduced-motion:no-preference){
+  .waz-detail[open] .sch-editor-drawer{animation:waz-detail-enter .18s var(--ease)}
+  @keyframes waz-detail-enter{from{transform:translateX(24px);opacity:0}}
+}

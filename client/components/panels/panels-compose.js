@@ -819,7 +819,7 @@
       if (accepted) { _clearComposeDraft(); if (input) { input.value = ''; input.style.height = ''; } }
       return;
     }
-    const submitViewSeq = _composeViewSeq;
+    const submitViewSeq = _composeViewSeq, submitSetup = _setupRevision;
     const submitOwner = global.SoduWorkAPI?.taskStorageKey?.('ops') || '';
     const submitAdapter = global.ComposeRuntime?.value?.() || 'pi';
     if (submitAdapter === 'freehand' && ['task', 'schedule', 'goal'].includes(_intent?.current(text)?.mode)) {
@@ -837,7 +837,19 @@
       await global.ComposeRuntime?.ready?.();
       if (!currentWorkEntry() || !allowDraftAccess(submitAdapter)) return;
     }
-    const submittedBridge = draftBridge(global.ComposeRuntime?.accessSupported?.() ? draftAccessMode() : undefined);
+    const submittedAccess = global.ComposeRuntime?.accessSupported?.() ? draftAccessMode() : undefined;
+    const submittedBridge = draftBridge(submittedAccess);
+    // An unselected permission follows the device preference. An explicit
+    // choice is a request, never a grant for a future task.
+    const workAccess = _accessExplicit && submittedAccess ? { accessMode: submittedAccess } : {};
+    const workSelection = () => {
+      const selection = global.ComposeModelPicker?.value?.() || { modelName: _pickedModel };
+      return { adapterId: submitAdapter, ...workAccess, modelName: selection.modelName || '',
+        modelLabel: global.ComposeModelPicker?.label?.() || selection.modelName || '',
+        reasoningEffort: selection.reasoningEffort || '', thinkingLevel: selection.thinkingLevel || '',
+        // Identical model names across providers are distinct picker rows.
+        modelProviderId: selection.providerId || '' };
+    };
     global.ComposeModelPicker?.retryUnavailableNativeCatalog?.();
     const routed = await ComposeWorkActions.route({
       text, hasAttachments, attachments: _attachments, pluginMention: _pluginMention,
@@ -848,16 +860,9 @@
         await global.ComposeRuntime?.ready?.();
         if (!currentWorkEntry()) return false;
         const ready = await global.ComposeModelPicker?.ready?.();
-        if (!currentWorkEntry() || !allowDraftAccess(submitAdapter)) return false;
+        if (submitSetup !== _setupRevision || !currentWorkEntry() || !allowDraftAccess(submitAdapter)) return false;
         if (ready === false) { global.petSay?.(global.ComposeModelPicker?.unavailableReason?.() || '默认模型暂不可用，请选择其他模型'); return false; }
-        const selection = global.ComposeModelPicker?.value?.() || { modelName: _pickedModel };
-        return { adapterId: submitAdapter, modelName: selection.modelName || '',
-          modelLabel: global.ComposeModelPicker?.label?.() || selection.modelName || '',
-          reasoningEffort: selection.reasoningEffort || '', thinkingLevel: selection.thinkingLevel || '',
-          // Identical model names across providers are distinct picker rows; carry
-          // the picked provider so the session opens the checked row, not a
-          // name-only match that can land on another provider's model.
-          modelProviderId: selection.providerId || '' };
+        return workSelection();
       },
       isCurrent: currentWorkEntry,
     });
@@ -894,7 +899,7 @@
       if (!allowDraftAccess(submitAdapter)) return;
       const p = _panel();
       global.ComposeSurface.setStage(p, 'chat');
-      if (global.NativeChat && typeof NativeChat.prepare === 'function') NativeChat.prepare();
+      global.NativeChat?.prepare?.(workSelection());
       if (global.ComposeDraft) {
         ComposeDraft.open(text, Object.assign(submittedBridge, { workIntent: intent, attachmentContext }));
       }

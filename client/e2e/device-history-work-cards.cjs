@@ -82,13 +82,14 @@ async function run() {
   ], { expectedRevision: ordinary.replicaRevision, expectedCatalogRevision: ordinary.revision, expectedTransferId: '' })).ok);
   const calls = [], actions = [], reads = [], previews = [], outputs = new Map();
   const unexpectedCalls = () => calls.filter(name => /^pi-session-(open|send|work-cards|save-work|reserve-work)/.test(name));
-  let releaseEdit, authorizations = 0;
+  let releaseEdit, pendingBadge, authorizations = 0;
   const handlers = new Map();
   const ipc = { handle(name, fn) { handlers.set(name, fn); } };
   const session = { archivedConversation: (_app, key) => store.get(key), history: async () => ({ ok: true, chats: [] }) };
   const dependencies = { app, BrowserWindow, ipcMain: ipc, session, sharedHistory: { store },
     identityOf: async () => { authorizations++; return current; } };
   const service = workCards.install(dependencies);
+  require('../main/conversation/requirement-context').cachedIdentity = () => current;
   for (const key of [id, chat]) {
     const saved = await service.save(key, {
       id: 'saved-' + key, actionId: key === id ? 'work.automation.create' : 'work.requirement.create',
@@ -98,6 +99,9 @@ async function run() {
     });
     assert.equal(saved.ok, true, saved.reason);
   }
+  const selection = await service.saveDraftSelection(id, { revision: 0, selection: { adapterId: 'pi',
+    modelName: 'form-model', modelLabel: 'Form model', modelProviderId: 'second', requestedAccessMode: 'readonly' } });
+  assert.ok(selection.ok, selection.reason);
   // Share the large-attachment archive so both receipts also exercise its display prefix.
   const created = 1792700000000;
   const requirement = await service.save(chat, {
@@ -131,6 +135,8 @@ async function run() {
   for (const name of new Set(Array.from(channels, match => match[1]))) {
     ipcMain.handle(name, async (event, ...args) => {
       calls.push(name);
+      if (name === 'pi-session-runtimes') return { ok:true, runtimes:[require('../main/agent-runtime/runtime-catalog').runtime('pi')] };
+      if (name === 'access-preferences-get') return { ok:true, mode:'standard', revision:1 };
       if (name === 'pi-session-open' && archives.has(args[0]?.chatId)) {
         previews.push(args[0]);
         const sessionId = args[0].chatId, ref = 'preview-' + sessionId;
@@ -142,7 +148,13 @@ async function run() {
       if (name === 'pi-session-outputs' && outputs.has(args[0])) return { ok: true, artifacts: outputs.get(args[0]) };
       if (!use.has(name)) return name.startsWith('pi-first-send-') ? [] : { ok: false };
       if (name === 'pi-session-history' && args[0]?.source === 'account') return { ok: true, chats: [] };
+      if (name === 'pi-session-read-local' && args[1]?.readLabels && args[0] === pendingBadge?.ref)
+        return pendingBadge.promise;
       const reply = await handlers.get(name)(event, ...args);
+      if (name === 'pi-session-read-local' && args[0] === ordinary.id && pendingBadge) {
+        pendingBadge.ref = reply.ref;
+        reply.labelsPending = true;
+      }
       if (name === 'pi-session-edit-work-card') {
         actions.push(reply);
         if (reply.ok) await new Promise(resolve => { releaseEdit = resolve; });
@@ -188,7 +200,7 @@ async function run() {
     assert.equal(read.sessionId, key);
     assert.equal(read.snapshot.devicePage, true);
     assert.equal(!!read.snapshot.workOnly, key === id);
-    assert.doesNotMatch(JSON.stringify(read), /creator-only|ownerScope|"data":|submission/);
+    assert.doesNotMatch(JSON.stringify(read), /creator-only|ownerScope|"data":|submission|form-model|requestedAccessMode/);
     assert.deepEqual(read.workCards.cards[0].files, [{ name: 'spec.txt' }]);
     if (key === chat) assert.ok(await js('document.querySelector("#nchatList").innerText.includes("Original reply")'));
     const details = record + '.querySelector("details")';
@@ -211,6 +223,10 @@ async function run() {
   await signIn('one');
   await js(`document.querySelector('[data-chat-id="${id}"]').click()`);
   await until('!!document.querySelector(".nchat-work-saved[open]")');
+  const model = 'document.querySelector("#nchatModel button span")?.textContent';
+  const permission = 'document.querySelector("#nchatModeName")?.textContent';
+  await until(model + ' === "Form model" && ' + permission + ' === "只读"');
+  assert.equal(reads.at(-1).workCards.draftSelection.modelProviderId, 'second');
   assert.deepEqual(await receipt(), original);
   // Hold a successful owner response until another user has taken over
   // the window. The obsolete editor must not replace the saved record.
@@ -221,6 +237,7 @@ async function run() {
   assert.equal(actions.at(-1).card.id, 'saved-' + id);
   await signIn('two');
   releaseEdit();
+  await until(model + ' !== "Form model" && ' + permission + ' !== "只读"');
   await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   await until(form + '?.disabled === false');
   await js(form + '.click()');
@@ -238,8 +255,14 @@ async function run() {
       await signIn('two');
     }
     const beforeRead = authorizations, previousActions = actions.length;
+    pendingBadge = Promise.withResolvers();
     await js(`document.querySelector('[data-chat-id="${ordinary.id}"]').click()`);
     await until('document.querySelector("#nchatList")?.innerText.includes("Checking files")');
+    assert.equal(await js(permission), '', 'Do not flash an unconfirmed permission while the badge is loading');
+    assert.equal(await js('document.querySelector("#nchatMode").getAttribute("aria-busy")'), 'true');
+    pendingBadge.resolve({ ok:true, labels:{ previewAccessMode:'readonly' } });
+    await until(permission + ' === "只读"');
+    pendingBadge = null;
     assert.deepEqual(await durations(), ['用时 23s']);
     assert.deepEqual(await js('Array.from(document.querySelectorAll("#nchatList .nmsg.ai[data-delivery-final]"), node => node.dataset.deliveryFinal)'),
       ['true', 'false']);
@@ -291,6 +314,15 @@ async function run() {
   }
   assert.deepEqual(unexpectedCalls(), []);
   assert.deepEqual(await receipt(), original);
+  // This renderer has already seen the ordinary conversation. Only that
+  // conversation's own label may be displayed during a slow second read.
+  pendingBadge = Promise.withResolvers();
+  await js(`document.querySelector('[data-chat-id="${ordinary.id}"]').click()`);
+  await until('document.querySelector("#nchatList")?.innerText.includes("Checking files")');
+  assert.equal(await js(permission), '只读');
+  pendingBadge.resolve({ ok:true, labels:{ previewAccessMode:'standard' } });
+  await until(permission + ' === "默认权限"');
+  pendingBadge = null;
   // Selecting the chat is the only user gesture. Completed tool details stay folded by default.
   for (const [key, selector] of [
     ['tool-history', '.ntool'],
@@ -304,6 +336,54 @@ async function run() {
     assert.equal(await js('document.querySelector("#nchatList").innerText.includes("Check completed")'), true);
   }
   assert.deepEqual(previews, Array.from(archives.keys(), chatId => ({ chatId, historyIntent: 'view', previewOnly: true })));
+  assert.deepEqual(unexpectedCalls(), Array(archives.size).fill('pi-session-open'));
+  // Follow an authorized receipt to its live details without changing the chat
+  // or converting the saved timeline row into a creation or management form.
+  await signIn('one');
+  await js(`window.scheduleReads=0; window.scheduleWrites=0;
+    Object.assign(SoduWorkAPI, {
+      listSchedules:async()=>{scheduleReads++;return [{id:'private-schedule',title:'当前晨间提醒',note:'<em>阅读日报</em>',
+        assigneeId:'local:pi',timeZone:'Asia/Shanghai',every:'daily',atHour:9,atMinute:45,enabled:true,isOriginDevice:false}]},
+      createSchedule:()=>{scheduleWrites++},updateSchedule:()=>{scheduleWrites++},preflightSchedule:()=>{scheduleWrites++}
+    });
+    document.querySelector('[data-chat-id="${chat}"]').click()`);
+  const trigger = 'document.querySelector("[data-work-card-slot=automation] [data-waz-open]")';
+  await until(trigger + '?.isConnected');
+  async function viewReceipt() {
+    releaseEdit = null;
+    await js(trigger + '.click()');
+    await until(() => !!releaseEdit);
+    assert.equal(actions.at(-1).card.id, 'automation');
+    releaseEdit();
+    await until('!!document.querySelector(".waz-detail:modal")');
+  }
+  assert.equal(await js('scheduleReads'), 0);
+  await viewReceipt();
+  await until('document.querySelector(".waz-detail h3")?.textContent === "当前晨间提醒"');
+  assert.match(await js('document.querySelector(".waz-detail").textContent'), /09:45.*在其他设备执行.*<em>阅读日报<\/em>/s);
+  assert.equal(await js('!!document.querySelector(".waz-detail em,#wazForm,#schPanel.show,[data-waz-edit]")'), false);
+  assert.equal(await js('WorkspaceHost.view'), 'create');
+  assert.equal(await js('document.querySelector(".ws-chat.is-active")?.dataset.chatId'), chat);
+  await js('document.querySelector(".waz-detail .sch-editor-close").click()');
+  await until('!document.querySelector(".waz-detail")');
+  await js('SoduWorkAPI.listSchedules=async()=>[];void 0');
+  await viewReceipt();
+  await until('document.querySelector(".waz-detail")?.textContent.includes("已移除或当前账号无权访问")');
+  await js('document.querySelector(".waz-detail").click()');
+  await until('!document.querySelector(".waz-detail")');
+  await js('SoduWorkAPI.listSchedules=()=>new Promise(resolve=>{window.finishSchedules=resolve});void 0');
+  await viewReceipt();
+  await js('window.firstResponse=finishSchedules;document.querySelector(".waz-detail").close()');
+  await until('!document.querySelector(".waz-detail")');
+  assert.equal(await js(trigger + '.disabled'), false);
+  await viewReceipt();
+  await js('firstResponse([{id:"private-schedule",title:"stale"}])');
+  assert.equal(await js('!!document.querySelector(".waz-detail h3")'), false);
+  await signIn('two');
+  await js('finishSchedules([{id:"private-schedule",title:"stale"}])');
+  await until('!document.querySelector(".waz-detail")');
+  assert.equal(await js('scheduleWrites'), 0);
+  assert.equal(await js(trigger + '?.isConnected'), true);
   assert.deepEqual(unexpectedCalls(), Array(archives.size).fill('pi-session-open'));
   assert.deepEqual(await receipt(), original);
   console.log('PASS passive local history, automatic tool, file and skill previews, receipt layout and denied edits without mutations');

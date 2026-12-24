@@ -179,6 +179,99 @@ test('switching away from Pi during its permission read preserves the newly sele
   assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
   f.controls.destroy();
 });
+test('a reopened form keeps its selected mode through discovery and saves later changes without consent IDs', async () => {
+  const f = fixture(), selections = [];
+  f.ctx._snap.devicePage = true;
+  f.ctx._sessionOptions = { adapterId: 'pi', accessMode: 'standard', modelName: 'account-model', modelProviderId: 'provider' };
+  f.ctx._workCards = { saveDraftSelection: () => selections.push(f.ctx._sessionOptions.accessMode) };
+  const original = f.api.runtimes;
+  const reads = [];
+  f.api.runtimes = async query => { reads.push(query); return original(); };
+  assert.equal(f.controls.state().previewAccessMode, 'standard');
+  assert.equal(f.controls.state().accessPolicy, null);
+  await tick();
+  assert.equal(f.controls.state().accessPolicy.mode, 'standard');
+  assert.equal(f.controls.state().selection.providerId, 'provider');
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].catalogOnly, true);
+  assert.equal(await f.controls.chooseAccess('readonly', 'pi', {}), true);
+  assert.deepEqual(selections, ['readonly']);
+  assert.equal(f.controls.state().accessPolicy.mode, 'readonly');
+  f.controls.destroy();
+});
+
+test('opening a saved Runner form keeps its request visible without probing or granting access', async () => {
+  const f = fixture();
+  f.ctx._snap = {adapterId:'qwen', workOnly:true, devicePage:true};
+  f.ctx._sessionOptions = {adapterId:'qwen', accessMode:'readonly'};
+  let discoveries = 0;
+  f.api.runtimes = async () => { discoveries++; return {ok:true, availableRuntimes:[]}; };
+  assert.equal(f.controls.state().previewAccessMode, 'readonly');
+  assert.equal(discoveries, 0);
+  f.controls.prepareAccess();
+  await tick();
+  assert.equal(discoveries, 1);
+  assert.equal(f.controls.state().accessPolicy, null);
+  assert.equal(f.controls.state().accessControl, null);
+  assert.equal(f.controls.state().previewAccessMode, 'readonly');
+  f.controls.destroy();
+});
+
+test('a saved Runner draft previews supported device defaults without probing or enabling access changes', async () => {
+  const f = fixture(), reads = [];
+  f.ctx._snap = {adapterId:'qwen', workOnly:true, devicePage:true};
+  f.ctx._sessionOptions = {adapterId:'qwen'};
+  const original = f.api.runtimes;
+  f.api.runtimes = async query => { reads.push(query); return original(); };
+  f.controls.state();
+  await tick();
+  assert.equal(f.controls.state().previewAccessMode, 'readonly');
+  assert.equal(f.controls.state().accessPolicy, null);
+  assert.equal(f.controls.state().accessControl, null);
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].catalogOnly, true);
+  f.change({mode:'standard'});
+  assert.equal(f.controls.state().previewAccessMode, 'standard');
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  f.controls.prepareAccess();
+  await tick();
+  assert.equal(reads.length, 2);
+  assert.equal(reads[1]?.catalogOnly, undefined);
+  f.controls.destroy();
+});
+
+test('unsupported Runners do not inherit a misleading access label from the catalog', async () => {
+  const f = fixture();
+  f.ctx._snap = {adapterId:'custom', workOnly:true, devicePage:true};
+  f.ctx._sessionOptions = {adapterId:'custom'};
+  f.api.runtimes = async () => ({ok:true, runtimes:[{id:'custom', accessControl:{...f.support, modes:['full']}}]});
+  f.controls.state();
+  await tick();
+  assert.equal(f.controls.state().previewAccessMode, undefined);
+  assert.equal(f.controls.state().accessPolicy, null);
+  f.controls.destroy();
+});
+
+test('a local Pi form still has its built-in permission contract while the optional probe warms up', async () => {
+  const f = fixture();
+  f.api.runtimes = async () => ({ok:true, availableRuntimes:[{id:'pi', availability:{ok:true}, accessControl:f.support}]});
+  f.controls.state(); await tick();
+  assert.equal(f.controls.state().accessPolicy.mode, 'readonly');
+  f.controls.destroy();
+});
+
+test('legacy device forms without a saved permission follow the current device preference', async () => {
+  const f = fixture();
+  f.ctx._snap.devicePage = true;
+  f.ctx._sessionOptions = { adapterId: 'pi' };
+  f.controls.state(); await tick();
+  assert.equal(f.controls.state().accessPolicy.mode, 'readonly');
+  f.change({ mode: 'standard' });
+  assert.equal(f.controls.state().accessPolicy.mode, 'standard');
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  f.controls.destroy();
+});
+
 test('仅表单会话的控件继承系统权限，无需打开执行底座', async()=>{
   const f=fixture();assert.equal(f.controls.state().draftOnly,true);await tick();
   assert.equal(f.controls.state().accessPolicy.mode,'readonly');

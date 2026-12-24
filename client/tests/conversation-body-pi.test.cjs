@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const { archivedPiChat } = require('./fixture/archived-pi-chat.cjs');
 const { withTranscript } = require('../main/conversation/conversation-body.cjs');
 const { conversationTranscriptEntries, conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
@@ -25,6 +26,46 @@ test('automatic archive details can only open an authorized local view, never a 
   assert.equal(f.engine.open.mock.callCount(), 0);
   assert.deepEqual(admissions, []);
   assert.deepEqual(f.turns, []);
+});
+
+test('viewing an old automation whose folder moved keeps the transcript open until explicit relocation', async t => {
+  const { f, id, row, file, archiveBytes, openView, close } = await archivedPiChat(t);
+  const workspaces = require('../main/pi-session/resume-cwd');
+  const original = workspaces.write(f.app, id, workspaces.capture(row.cwd), null);
+  // Older automations with private memory bindings still take the account-owned native resume path.
+  await f.installed.deviceHistory.register([{ ...row, title: '自动化 · 汇总样例 · 2026-11-24 14:37' }]);
+  require('../main/conversation/session-memory').bind(f.app, id, await f.identity(), ['private-memory']);
+  const moved = path.join(f.root, 'another-parent', 'project');
+  fs.mkdirSync(path.dirname(moved));
+  fs.renameSync(row.cwd, moved);
+  let selection = false;
+  const picker = t.mock.method(workspaces, 'pick', async () => selection);
+  const view = await openView();
+  assert.equal(picker.mock.callCount(), 0);
+  assert.equal(view.ok, true, view.reason);
+  assert.equal(view.sessionId, id);
+  assert.equal(view.snapshot.execution.readOnly, true);
+  assert.equal(view.snapshot.execution.canContinueOnDevice, false);
+  assert.equal(view.snapshot.historyRecovery.reasonCode, 'WORKSPACE_RELOCATION_REQUIRED');
+  assert.match(JSON.stringify(view.snapshot.messages), /The delivery is ready/);
+  assert.equal(f.engine.open.mock.callCount(), 0);
+  assert.deepEqual(workspaces.read(f.app, id), original);
+
+  const locate = () => f.openInstalled({ chatId: id, relocateWorkspace: true });
+  assert.equal((await locate()).code, 'WORKSPACE_RELOCATION_CANCELLED');
+  assert.equal(picker.mock.callCount(), 1);
+  assert.deepEqual(f.bridge.get(view.ref).snapshot().messages, view.snapshot.messages);
+  assert.deepEqual(workspaces.read(f.app, id), original);
+  selection = moved;
+  const resumed = await locate();
+  assert.equal(resumed.ok, true, resumed.reason);
+  assert.equal(picker.mock.callCount(), 2);
+  assert.equal(resumed.sessionId, id);
+  assert.equal(resumed.cwd, fs.realpathSync.native(moved));
+  assert.deepEqual(f.turns, []);
+  assert.deepEqual(fs.readFileSync(file), archiveBytes);
+  await close(view.ref);
+  await close(resumed.ref);
 });
 
 test('IPC reports incomplete history without starting a turn or changing the saved delivery', async t => {

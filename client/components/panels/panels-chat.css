@@ -467,9 +467,17 @@ html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shad
 .nqueue-stack.is-empty .nqueue-toolbar{justify-content:center}
 .nqueue-stack.is-empty .nqueue-add-dock{right:auto;left:50%;margin-left:-44px}
 .compose-panel[data-stage='compose'] .cp-requirement-dock{z-index:1;flex:none;margin-bottom:-17px}
-.cp-requirement-picker{position:fixed;z-index:120;pointer-events:none}
+.cp-requirement-picker{position:fixed;z-index:120;pointer-events:none;container:starter-picker / size}
 .cp-requirement-picker .ncollab-picker{bottom:0;height:auto;min-height:250px;max-height:min(520px,calc(100% - 8px));overflow:hidden}
 .cp-requirement-picker .ncollab-picker-list{flex:1 1 auto;min-height:0;max-height:none;overflow-y:auto}
+/* A tall draft can leave less than 250px plus the top gutter above the add button. */
+@container starter-picker (height < 258px){
+  .cp-requirement-picker .ncollab-picker{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+  .cp-requirement-picker .ncollab-picker-head{position:sticky;top:0;z-index:1;background:var(--task-paper);padding-block:5px}
+  .cp-requirement-picker .ncollab-picker-search{margin-top:8px}
+  .cp-requirement-picker :is(.ncollab-picker-row,.ncollab-picker-search input){scroll-margin-top:44px}
+  .cp-requirement-picker .ncollab-picker-list{flex:none;overflow:visible;padding-block:4px 2px}
+}
 @media(pointer:coarse){.nqueue-stack.is-empty .nqueue-add-dock{margin-left:-54px}}
 .nqueue-items{margin:0 14px;padding-top:2px;border:1px solid var(--line);border-bottom:0;border-radius:16px 16px 0 0;background:var(--bg-0);max-height:min(156px,22vh);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .nqueue-items:empty{display:none}
@@ -789,16 +797,12 @@ html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shad
 .ntool-body .d2h-diff-table{width:100%;font-size:max(var(--font-min-readable, 14.5px), 11.5px)}
 
 /*
- * Keep workspace and permission controls beside the composer.
+ * Keep the permission control beside the composer.
  */
-.nwd,.nmode{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line,rgba(0,0,0,.1));
+.nmode{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line,rgba(0,0,0,.1));
   background:transparent;border-radius:7px;padding:3px 9px;font-size:max(var(--font-min-readable, 14.5px), 11.5px);
   color:var(--ink-3,#8a8f98);cursor:pointer;max-width:190px}
-.nwd svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.8;flex:0 0 auto}
-.nwd span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.nwd{cursor:default}
 .nmode:hover{background:var(--surface-2,rgba(0,0,0,.04));color:var(--ink-2,#4a5058)}
-.nwd.ghost{padding:3px 8px}
 .nmode.ro{background:var(--warn-soft,#fff4e5);border-color:transparent;color:var(--warn,#b25e09);font-weight:600}
 
 /*

@@ -144,7 +144,8 @@ test('a history preview shows its own saved mode during discovery without granti
   show('opencode', 'readonly');
   assert.equal(label(), '只读');
   show('pi', 'full', 'opencode');
-  assert.equal(label(), '权限未确认');
+  assert.equal(label(), '', 'A pending read cannot display the previous choice or a transient error');
+  assert.equal(f.root.querySelector('#nchatMode').getAttribute('aria-busy'), 'true');
   show('pi', 'standard');
   assert.equal(label(), '默认权限');
   const latest = pending.pop();
@@ -153,6 +154,31 @@ test('a history preview shows its own saved mode during discovery without granti
   assert.equal(label(), '默认权限');
   latest({ ok: true, availableRuntimes: [] });
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(label(), '权限未确认');
+  assert.equal(f.root.querySelector('#nchatMode').getAttribute('aria-busy'), 'false');
+});
+
+test('slow device labels keep only this view’s cached badge and settle even after a failed read', async t => {
+  const f = fixture(t, 'done', { adapterId: 'pi', devicePage: true, localReplica: true,
+    execution: { readOnly: true, canContinueOnDevice: true } });
+  const label = () => f.root.querySelector('#nchatModeName').textContent;
+  const slow = Promise.withResolvers();
+  f.ctx._api = () => ({ snapshot: () => slow.promise });
+  const reading = f.window.ChatComposerBindings.refreshDeviceLabels(f.ctx, 'readonly');
+  f.ctx._paintBar();
+  assert.equal(label(), '只读');
+  assert.equal(f.state().accessPolicy, null);
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  slow.resolve({ ok: true, labels: { previewAccessMode: 'standard' } });
+  await reading;
+  assert.equal(label(), '默认权限');
+  f.ctx._ref = 'new-ref';
+  delete f.ctx._snap.previewAccessMode;
+  f.ctx._api = () => ({ snapshot: async () => { throw Error('unavailable'); } });
+  const failed = f.window.ChatComposerBindings.refreshDeviceLabels(f.ctx);
+  f.ctx._paintBar();
+  assert.equal(label(), '');
+  await failed;
   assert.equal(label(), '权限未确认');
 });
 

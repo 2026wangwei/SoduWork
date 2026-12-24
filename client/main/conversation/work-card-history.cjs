@@ -80,7 +80,7 @@ function encode(header, cards, maxBytes) {
 
 // The caller resolves aliases and excludes deleted/remote records from the
 // device index first. No account, token, runtime, or save queue is involved.
-async function read(app, row, file, maxBytes) {
+async function read(app, row, file, maxBytes, onDraft) {
   const workOnly = row.workOnly === true && !row.nativeSessionStarted && !(row.count > 0) && !(row.localHistoryMessageCount > 0);
   const result = { sessionId: row.id, cards: [], workOnly, revision: '' };
   if (!isLocalHistoryRow(row)) return result;
@@ -103,6 +103,12 @@ async function read(app, row, file, maxBytes) {
     // The display copy is just as untrusted as a legacy record.
     result.cards = displayCards(cards);
     result.revision = snapshot.revision;
+    // Keep this private header out of the shared projection. The desktop
+    // reader checks ownership after its last asynchronous read.
+    if (workOnly && saved.draftSelection) {
+      const { owner, draftSelection, draftSelectionRevision } = saved;
+      onDraft?.({ owner, draftSelection, draftSelectionRevision });
+    }
   } catch (error) {
     if (error.code !== 'ENOENT' || workOnly) result.warning = '工作卡片暂时无法读取，请重新打开会话';
   }

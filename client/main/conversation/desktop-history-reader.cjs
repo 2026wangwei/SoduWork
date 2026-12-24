@@ -206,9 +206,9 @@ function create({ app, session, store, trusted = require('../access-control/pref
     const { row } = page;
     if (!visibleDeviceBranch(app, row.id)) return { ok: false, notFound: true };
     if (origins.hasBindings(app) && origins.exists(app, row.id)) return { ok: false, fallback: true };
-    let pendingLabels;
+    let pendingLabels, draftHeader;
     const [workCards, labels] = await Promise.all([
-      cards(app, { ...row, localHistoryMessageCount: page.total }),
+      cards(app, { ...row, localHistoryMessageCount: page.total }, header => { draftHeader = header; }),
       readLabels(app, row, page, pending => { pendingLabels = pending; }).catch(() => ({})),
     ]);
     check(event);
@@ -285,7 +285,14 @@ function create({ app, session, store, trusted = require('../access-control/pref
       };
       views.set(ref, view);
     }
-    else await view.close();
+    else {
+      await view.close();
+      check(event);
+      if (draftHeader && !live && !session.findBySessionId?.(row.id)) {
+        const draft = require('./work-conversation-cards').ownedDraftSelection(app, row, draftHeader);
+        if (draft) Object.assign(workCards, draft);
+      }
+    }
     return { ok: true, ref, sessionId: row.id, title: titles.decorate(app, row).title, snapshot, workCards,
       ...(view.pendingLabels ? { labelsPending: true } : {}),
       live,

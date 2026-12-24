@@ -447,10 +447,19 @@ html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .workspa
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side{
   --ws-row-hover:color-mix(in srgb,var(--accent) 5%,var(--bg-0));
   --ws-active:color-mix(in srgb,var(--accent) 8%,var(--bg-0));
-  padding:16px 12px 12px;
+  --ws-side-inset:12px;
+  padding:16px var(--ws-side-inset) 12px;
   margin-block:var(--ws-frame-top) var(--ws-frame-bottom);
   border-radius:var(--ws-frame-radius);
 }
+/* Extend only the scrollport to the divider, keeping the rows aligned with the header. */
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side-scroll{
+  margin-right:calc(-1 * var(--ws-side-inset));
+  padding-right:var(--ws-side-inset)
+}
+/* Keep the resize hit area on the chat side so the scrollbar accepts drags. */
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-resizer{margin-left:0;width:6px}
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-resizer::before{left:0}
 /* Paint the tint once across the joined frame. In particular, the box gradient
    must not start over at the sidebar divider, title or composer. */
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .workspace-shell{
