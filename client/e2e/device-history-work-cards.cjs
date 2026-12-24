@@ -343,6 +343,7 @@ async function run() {
   await js(`window.scheduleReads=0; window.scheduleWrites=0;
     Object.assign(SoduWorkAPI, {
       listSchedules:async()=>{scheduleReads++;return [{id:'private-schedule',title:'当前晨间提醒',note:'<em>阅读日报</em>',
+        sourceRequirement:{title:'<b>日报</b>'},
         assigneeId:'local:pi',timeZone:'Asia/Shanghai',every:'daily',atHour:9,atMinute:45,enabled:true,isOriginDevice:false}]},
       createSchedule:()=>{scheduleWrites++},updateSchedule:()=>{scheduleWrites++},preflightSchedule:()=>{scheduleWrites++}
     });
@@ -362,6 +363,8 @@ async function run() {
   await until('document.querySelector(".waz-detail h3")?.textContent === "当前晨间提醒"');
   assert.match(await js('document.querySelector(".waz-detail").textContent'), /09:45.*在其他设备执行.*<em>阅读日报<\/em>/s);
   assert.equal(await js('!!document.querySelector(".waz-detail em,#wazForm,#schPanel.show,[data-waz-edit]")'), false);
+  assert.equal(await js('document.querySelector(".waz-detail dd:last-child").textContent'), '<b>日报</b>');
+  assert.equal(await js('document.querySelector(".waz-detail dd:last-child").childElementCount'), 0);
   assert.equal(await js('WorkspaceHost.view'), 'create');
   assert.equal(await js('document.querySelector(".ws-chat.is-active")?.dataset.chatId'), chat);
   await js('document.querySelector(".waz-detail .sch-editor-close").click()');
