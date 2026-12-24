@@ -96,7 +96,9 @@ function _send(win, handle, touched, snapshot, includeSnapshot, presenceSnapshot
       ...(safePluginAuthorization ? { pluginAuthorization: safePluginAuthorization } : {}),
       snapshot: includeSnapshot ? _contextSnapshot(handle, snapshot) : null,
       presence: conversationTitles.decorate(_app, presenceRow
-        ? { ...presenceRow, ...(handle.requirementContext ? { requirementContext: handle.requirementContext } : {}) } : null),
+        ? { ...presenceRow, ...(presenceRow.live && presenceRow.ref && !presenceRow.cloud && !presenceRow.accountConversation
+          ? { historyRunTag: eventPublication.historyRunTag(presenceRow.ref) } : {}),
+          ...(handle.requirementContext ? { requirementContext: handle.requirementContext } : {}) } : null),
       ...(draftTitle?.customTitle ? { draftTitle } : {}),
       ...(handle.requirementContext ? { requirementContext: handle.requirementContext } : {}),
       taskId: String(touched && touched.taskId || snapshot && snapshot.execution && snapshot.execution.turnQueue && snapshot.execution.turnQueue.activeTaskId || ''),

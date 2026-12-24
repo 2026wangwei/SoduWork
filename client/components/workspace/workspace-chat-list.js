@@ -92,13 +92,15 @@
       // A page requested after completion can still read the preceding SQLite
       // snapshot. Compare activity from the same native run, not the page time.
       const terminal = presenceVersions.get(id);
-      const sameRun = row.localReplica && terminal?.settledAt > 0 && terminal.ref === row.ref;
+      const matchesRun = item => item.ref ? item.ref === terminal.ref
+        : item.historyRunTag && item.historyRunTag === terminal.historyRunTag;
+      const sameRun = row.localReplica && terminal?.settledAt > 0 && matchesRun(row);
       const staleActive = sameRun &&
         Number(row.at) <= terminal.settledAt && ['running', 'starting', 'waiting'].includes(ctx.chatState(row)) &&
         ['completed', 'failed', 'stopped'].includes(ctx.chatState(current));
       // An internal retry keeps the original submission time. A shorter
       // transcript can still describe the failure before the recovered answer.
-      const staleFailure = sameRun && current.ref === row.ref && ctx.chatState(current) === 'completed' &&
+      const staleFailure = sameRun && matchesRun(current) && ctx.chatState(current) === 'completed' &&
         ctx.chatState(row) === 'failed' && Number(row.at) > 0 &&
         (Number(row.at) < terminal.settledAt || (Number(row.at) === terminal.settledAt &&
           Number.isInteger(row.count) && row.count < terminal.count));
@@ -734,7 +736,7 @@ function updateChatState(event) {
         ['completed', 'failed', 'stopped'].includes(ctx.chatState(row));
       presenceVersions.delete(canonical);
       presenceVersions.set(canonical, { sequence: ++presenceSequence, ref: row.ref,
-        settledAt: settled ? Number(row.at) : 0, count: row.count });
+        historyRunTag: row.historyRunTag, settledAt: settled ? Number(row.at) : 0, count: row.count });
       if (presenceVersions.size > 1024) {
         const oldest = presenceVersions.keys().next().value;
         presenceFloor = Math.max(presenceFloor, presenceVersions.get(oldest).sequence);

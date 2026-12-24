@@ -662,6 +662,9 @@ test('a confirmed Runner answer supersedes an earlier timeout without another us
     [{ kind: 'text', streamId: 'answer', done: true, text: 'Plugin created.' }],
     [{ kind: 'say', streamId: 'answer', delta: true, text: 'Plugin created.' },
       { kind: 'say', streamId: 'answer', delta: true, done: true, text: '' }],
+    [{ kind: 'text', streamId: 'answer', done: false, text: 'Plugin created.' },
+      { kind: 'usage', usageScope: 'turn', usage: { input: 30, output: 4 } },
+      { kind: 'text', streamId: 'answer', done: true, text: '' }],
   ]) {
     const { result, snapshot } = await runScriptedHarnessTurn('', { items: [
       { seq: 1, kind: 'say', text: 'request timed out' },
@@ -677,11 +680,15 @@ test('a confirmed Runner answer supersedes an earlier timeout without another us
 test('Runner diagnostics stay failures without a subsequent answer or when the Runner reports failure', async () => {
   const timeout = { kind: 'say', text: 'request timed out' };
   const answer = { kind: 'say', text: 'Plugin created.' };
+  const retry = { kind: 'say', streamId: 'last', done: false, text: 'Retrying' };
+  const usage = { kind: 'usage', usageScope: 'turn', usage: { input: 30, output: 0 } };
   for (const [items, terminal] of [
     [[answer, timeout], {}],
     [[timeout, { kind: 'thinking', text: 'Trying again', done: true }], {}],
     [[timeout, answer, { kind: 'text', streamId: 'last', done: true, text: timeout.text }], {}],
-    [[timeout, answer, { kind: 'say', streamId: 'last', done: false, text: 'Retrying' }], {}],
+    [[timeout, answer, retry], {}],
+    [[timeout, retry, usage], {}],
+    [[timeout, answer, retry, usage], {}],
     [[timeout, answer], { status: 'failed' }],
     [[timeout, answer], { status: 'done', failureKind: 'execution_incomplete' }],
     [[timeout, answer], { status: 'done', error: 'Plugin validation failed' }],

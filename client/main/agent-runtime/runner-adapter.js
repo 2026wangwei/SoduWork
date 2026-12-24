@@ -152,13 +152,13 @@ function _fatalHarnessText(value) {
 
 // A harness can emit a request error as assistant text and then retry. A
 // successful terminal alone (or progress before another error) is insufficient.
-function answeredAfterDiagnostic(messages, from) {
+function answeredAfterDiagnostic(messages, from, stream) {
   for (let i = messages.length - 1; i >= from; i--) {
     const message = messages[i];
     if (message.role === 'user') break;
     if (message.role !== 'assistant' || message.taskId || message.taskOutputKey) continue;
     const answer = message.blocks?.findLast(block => block.kind === 'text' && block.text?.trim());
-    if (answer) return message.done === true && !_fatalHarnessText(answer.text);
+    if (answer) return stream.finished(message) && !_fatalHarnessText(answer.text);
   }
   return false;
 }
@@ -1479,7 +1479,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       const stopped = state.status === 'aborted' && (!data.failureKind || toolCleanupStopped);
       const goalPaused = state.goalPaused && observedGoal && (!data.error || data.failureKind === 'task_goal');
       if (harnessDiagnostic && ['done', 'completed'].includes(data.status) && !data.error && !data.failureKind &&
-          answeredAfterDiagnostic(state.messages, harnessDiagnostic.from)) {
+          answeredAfterDiagnostic(state.messages, harnessDiagnostic.from, messageStream)) {
         if (state.statusText === harnessDiagnostic.reason) state.statusText = '';
         harnessDiagnostic = null;
       }
