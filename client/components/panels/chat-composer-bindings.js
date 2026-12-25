@@ -869,6 +869,22 @@ function _bind(el) {
           cloudHandoff: current?.cloudHandoff, busy: ctx._runtimeBusy(), runtimeSwitching: snapshot?.runtimeSwitching,
           recoveryRequired: execution?.recoveryRequired, recoveryReason: snapshot?.statusText, ...draftControls.state(),
         };
+        const pending = ownerHistory && ctx._sessionOptions.ownerPendingChoice;
+        if (pending) {
+          // A replacement for a removed model must come from the original
+          // runtime's catalog, even if the text page had a pending switch.
+          if (!state.ownerModelRecovery && pending.deviceRuntimeSelected) {
+            state.adapterId = pending.adapterId;
+            state.displayName = pending.displayName;
+            state.previewAccessMode = undefined;
+          }
+          if (!state.ownerModelRecovery && (pending.deviceRuntimeSelected || pending.deviceModelSelected)) {
+            state.selection = pending.selection;
+            state.deviceModelSelected = true;
+            state.thinking = undefined;
+          }
+          if (pending.accessMode && state.previewAccessMode !== 'readonly') state.previewAccessMode = pending.accessMode;
+        }
         ctx._choices?.display(state);
         return state;
       },
@@ -1042,20 +1058,15 @@ function _bind(el) {
     });
     function handleMessageContent(e, historyPage) {
       if (ctx._snap?.devicePage && !historyPage) {
-        const button = e.target.closest('[data-device-expand],[data-device-details]');
+        const button = e.target.closest('[data-device-expand]');
         if (button) {
           const ref = ctx._ref;
           button.disabled = true;
           const expand = async () => {
-            if (button.hasAttribute('data-device-details')) {
-              if (!document.documentElement.classList.contains('soduwork-auth-pending'))
-                await ctx._ensure(ctx._sessionId, ref);
-              return;
-            }
             const result = await ctx._api().snapshot(ref, { expandMessage: Number(button.dataset.deviceExpand) });
             if (ctx._ref !== ref || !button.isConnected) return;
             if (!result?.ok || result.message?.historyDisplayTruncated)
-              throw Error('消息暂时无法完整展开，请加载原始记录');
+              throw Error(global.SoduWorkI18n?.translateText?.('消息暂时无法完整展开') || '消息暂时无法完整展开');
             const text = document.createElement('pre');
             text.className = 'nchat-device-text';
             text.dataset.userContent = '';

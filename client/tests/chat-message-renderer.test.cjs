@@ -529,7 +529,7 @@ test('a task completed elsewhere hides the stale source acceptance card before t
   assert.doesNotMatch(list.innerHTML, /data-acceptance-marker/);
 });
 
-test('device detail reads are deferred, scoped to the visible session and retryable only after failure', async () => {
+test('device detail reads stay scoped to the visible session and stop silently on refusal', async () => {
   const { ctx, renderer, list, sandbox } = setupRender();
   const frames = [], reads = [];
   sandbox.document.documentElement = { classList: { contains: () => false } };
@@ -559,7 +559,7 @@ test('device detail reads are deferred, scoped to the visible session and retrya
   assert.deepEqual(reads, [], 'do not block the first text paint');
   await paint();
   assert.deepEqual(reads, [['active', 'second-page']]);
-  assert.match(list.innerHTML, /data-device-details>加载工具记录和附件/);
+  assert.doesNotMatch(list.innerHTML, /data-device-details|加载工具记录和附件/);
   renderer._render();
   await paint();
   assert.equal(reads.length, 1, 'failed reads must not cause an automatic retry loop');
@@ -1363,22 +1363,22 @@ for (const withUser of [true, false]) test('ordinary Agent attribution precedes 
   assert.doesNotMatch(list.innerHTML,/data-output-agent="qwen"/);
 });
 
-test('device details load once after text paints, with manual retry only on failure', async () => {
-  const { renderer, ctx, list, sandbox } = setupRender();
-  const frames = [], calls = [];
-  sandbox.document.documentElement = { classList: { contains: () => false } };
-  sandbox.requestAnimationFrame = callback => frames.push(callback);
-  ctx._pending = ''; ctx._sessionOptions = {}; ctx._sessionId = 'saved';
-  ctx._snap = { localReplica: true, devicePage: true, status: 'idle', tools: [],
-    messages: [{ role: 'user', text: 'Create a skill' }], execution: { canContinueOnDevice: true } };
-  ctx._ensure = async (...args) => { calls.push(args); throw Error('Unavailable'); };
+test('a title-only page requests the original in the background even without continuation access', async () => {
+  const { renderer, ctx, list, frames, timers, finished } = deviceDetailFixture();
+  const calls = [];
+  ctx._ensure = async (...args) => { calls.push(args); return false; };
+  ctx._snap.hasDeviceDetails = false;
   renderer._render();
   assert.equal(frames.length, 0, 'plain text has no details to load');
-  ctx._snap.hasDeviceDetails = true;
+  ctx._ref = 'missing-page';
+  ctx._snap.historyRecovery = { bodyMissing: true };
+  ctx._snap.deviceLive = true;
+  ctx._snap.messages = [];
+  ctx._snap.execution.canContinueOnDevice = false;
   renderer._render();
   renderer._render();
-  assert.match(list.innerHTML, /Create a skill/);
-  assert.doesNotMatch(list.innerHTML, /data-device-details/);
+  assert.doesNotMatch(list.innerHTML, /data-device-details|加载原始记录/);
+  assert.match(list.innerHTML, /data-chat-node="history-loading"/);
   assert.equal(calls.length, 0);
   assert.equal(frames.length, 1);
   await frames.shift()();
@@ -1386,29 +1386,26 @@ test('device details load once after text paints, with manual retry only on fail
   assert.equal(calls[0][0], 'saved');
   assert.equal(calls[0][1], ctx._ref);
   assert.equal(calls[0].at(-1).previewOnly, true);
-  assert.match(list.innerHTML, /data-device-details>加载工具记录和附件/);
-  assert.equal(frames.length, 0, 'failure must not schedule a retry loop');
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /data-device-details|加载原始记录|data-chat-node="history-loading"/);
+  assert.equal(frames.length + timers.size, 0);
+  assert.deepEqual(finished, ['render-test', 'missing-page']);
   ctx._ref = 'another-page';
   renderer._render();
   ctx._viewEpoch = 2;
   await frames.shift()();
   assert.equal(calls.length, 1, 'navigation cancels a queued preview');
-  ctx._ref = 'missing-page';
-  ctx._snap.historyRecovery = { bodyMissing: true };
-  renderer._render();
-  assert.match(list.innerHTML, /data-device-details>加载原始记录/);
-  assert.equal(frames.length, 0);
 });
 
 function deviceDetailFixture() {
   const f = setupRender(), { ctx, sandbox } = f;
-  const frames = [], timers = new Set(), finished = [];
+  const frames = [], timers = new Set(), delays = [], finished = [];
   const el = ctx._mount(), query = el.querySelector.bind(el);
   const scroll = { __soduworkScrollFollow: { follow: true } };
   el.querySelector = selector => selector === '#nchatScroll' ? scroll : query(selector);
   sandbox.document.documentElement = { classList: { contains: () => false } };
   sandbox.requestAnimationFrame = callback => frames.push(callback);
-  sandbox.setTimeout = callback => { timers.add(callback); return callback; };
+  sandbox.setTimeout = (callback, delay) => { timers.add(callback); delays.push(delay); return callback; };
   sandbox.clearTimeout = callback => timers.delete(callback);
   sandbox.ChatComposerBindings = { finishDeviceAccess: (_, ref) => finished.push(ref) };
   ctx._pending = ''; ctx._sessionOptions = {}; ctx._sessionId = 'saved';
@@ -1419,11 +1416,11 @@ function deviceDetailFixture() {
     assert.equal(timers.delete(callback), true);
     await callback();
   };
-  return { ...f, frames, timers, finished, expire, scroll };
+  return { ...f, frames, timers, delays, finished, expire, scroll };
 }
 
-test('a temporary detail failure retries once and releases the permission label only on a final result', async () => {
-  const { renderer, ctx, list, frames, timers, finished, expire } = deviceDetailFixture();
+test('transient failures back off automatically without replacing the readable transcript with a button', async () => {
+  const { renderer, ctx, list, frames, timers, delays, finished, expire } = deviceDetailFixture();
   let attempts = 0;
   ctx._ensure = async (_id, _ref, _intent, _attempt, options) => {
     attempts++;
@@ -1437,17 +1434,46 @@ test('a temporary detail failure retries once and releases the permission label 
   assert.equal(timers.size, 1);
   assert.deepEqual(finished, []);
   assert.doesNotMatch(list.innerHTML, /data-device-details/);
-  await expire();
-  renderer._render();
+  for (let retry = 0; retry < 3; retry++) {
+    assert.equal(timers.size, 1);
+    assert.deepEqual(finished, []);
+    await expire();
+    renderer._render();
+    assert.match(list.innerHTML, /Saved/);
+    assert.doesNotMatch(list.innerHTML, /data-device-details|加载工具记录和附件|加载原始记录/);
+  }
   assert.deepEqual(finished, [ctx._ref]);
-  assert.match(list.innerHTML, /data-device-details/);
-  assert.equal(attempts, 2);
+  assert.deepEqual(delays, [250, 1000, 3000]);
+  assert.equal(attempts, 4);
   assert.equal(frames.length + timers.size, 0);
   ctx._ref = 'another-ref';
   renderer._render();
   await frames.shift()();
   renderer.reset();
   assert.equal(timers.size, 0, 'navigation cancels the pending retry');
+});
+
+test('an interrupted preview recovers automatically and abandons stale retries after account changes', async () => {
+  for (const changeOwner of [true, false]) {
+    const { ctx, renderer, list, frames, timers, expire } = deviceDetailFixture();
+    let attempts = 0;
+    ctx._ensure = async (...args) => {
+      assert.equal(args.at(-1).previewOnly, true);
+      if (!attempts++) throw Error('IPC interrupted');
+      ctx._ref = 'restored';
+      ctx._snap.devicePage = false;
+      return true;
+    };
+    renderer._render();
+    await frames.shift()();
+    if (changeOwner) ctx._draftScopeEpoch = 3;
+    await expire();
+    renderer._render();
+    assert.equal(attempts, changeOwner ? 1 : 2);
+    assert.equal(ctx._ref, changeOwner ? 'render-test' : 'restored');
+    assert.equal(timers.size + frames.length, 0);
+    assert.doesNotMatch(list.innerHTML, /data-device-details|加载工具记录和附件/);
+  }
 });
 
 test('a deferred detail read resumes after an editor closes and the reader returns to the latest turn', async () => {
@@ -1490,9 +1516,11 @@ test('a deferred detail read resumes after an editor closes and the reader retur
   assert.deepEqual(finished, [], 'a new handle owns its own permission state');
 });
 
-test('no details and a superseded preview both finish the initial permission check without a retry button', async () => {
-  const { renderer, ctx, list, frames, timers, finished } = deviceDetailFixture();
+test('a picker change during the initial read restarts the preview with the new draft', async () => {
+  const { renderer, ctx, list, frames, timers, finished, expire } = deviceDetailFixture();
+  let reads = 0;
   ctx._ensure = async (_id, _ref, _intent, _attempt, options) => {
+    if (++reads > 1) return true;
     ctx._sessionOptions.deviceModelSelected = true;
     options.onPreviewDeferred();
     return false;
@@ -1505,6 +1533,8 @@ test('no details and a superseded preview both finish the initial permission che
   renderer._render();
   await frames.shift()();
   renderer._render();
+  await expire();
+  assert.equal(reads, 2);
   assert.deepEqual(finished, ['render-test', 'selection']);
   assert.doesNotMatch(list.innerHTML, /data-device-details/);
   assert.equal(frames.length + timers.size, 0);

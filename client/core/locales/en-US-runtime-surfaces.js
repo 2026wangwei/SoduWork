@@ -19,6 +19,8 @@
     "提交回答失败，请重试": "Couldn’t submit your answer. Try again.",
     "可先编辑草稿，重新定位工作目录后再发送…": "You can draft a message now. Locate the workspace folder before sending…",
     "请先重新定位工作目录": "Locate the workspace folder before sending",
+    "暂时无法读取历史正文。": "The transcript is temporarily unavailable.",
+    "消息暂时无法完整展开": "The full message is temporarily unavailable.",
     "暂时无法读取历史正文。发送后将在新对话中继续，仅使用当前输入。": "The transcript is unavailable. Sending will start a new chat with only your current message.",
     "原记录已保留。发送后将在新对话中继续，不会自动重试之前的操作。": "Your history is saved. Sending will start a new chat without automatically retrying previous actions.",
     "【需求】：": "Issue · ",

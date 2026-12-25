@@ -256,6 +256,25 @@ test('an owner archive never turns a display label or a default into an executio
   assert.equal(f.ctx._sessionOptions.accessMode, undefined);
 });
 
+test('owner details keep the pending picker labels without granting access or changing the archive', t => {
+  const f = fixture(t, 'done', { adapterId: 'pi', localReplica: true, modelSelection: { name: 'saved' },
+    execution: { canContinueOnDevice: true, ownerHistoryPreview: true, continuationAccess: { adapterId: 'pi', mode: 'full' } } });
+  f.ctx._sessionOptions.ownerPendingChoice = {
+    accessMode: 'readonly', deviceModelSelected: true, selection: { name: 'chosen' } };
+  f.ctx._paintBar();
+  assert.equal(f.root.querySelector('#nchatModeName').textContent, '只读');
+  assert.equal(f.state().selection.name, 'chosen');
+  assert.equal(f.state().accessPolicy, undefined);
+  assert.equal(f.ctx._snap.modelSelection.name, 'saved');
+  assert.equal(f.ctx._snap.execution.continuationAccess.mode, 'full');
+  Object.assign(f.ctx._sessionOptions.ownerPendingChoice, { deviceRuntimeSelected: true, adapterId: 'codex' });
+  assert.equal(f.state().adapterId, 'codex');
+  f.ctx._snap.modelSelection.model = { missing: true };
+  assert.equal(f.state().ownerModelRecovery, true);
+  assert.equal(f.state().adapterId, 'pi');
+  assert.equal(f.state().selection.name, 'saved');
+});
+
 test('owner history opens pickers only on its own verified native handle', async t => {
   for (const selector of ['#nchatMode', '#nchatRuntime', '#nchatModel .nmodel-button']) {
     const f = fixture(t, 'done', { adapterId: 'pi', localReplica: true,

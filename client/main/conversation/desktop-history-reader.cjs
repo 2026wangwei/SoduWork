@@ -290,7 +290,7 @@ function create({ app, session, store, trusted = require('../access-control/pref
           ...(live ? { deviceLive: true } : hasBody && (page.hasDetails || recovered?.length) ? { hasDeviceDetails: true } : {}) };
     const views = readers(event.sender);
     if (!hasBody && !workCards.workOnly) snapshot.historyRecovery = { incomplete: true, mode: 'metadata-only',
-      bodyMissing: true, reason: '暂无可预览的本机正文，可尝试加载原始记录' };
+      bodyMissing: true, reason: '暂时无法读取历史正文。' };
     if (page.partial) snapshot.historyRecovery = { incomplete: true, mode: 'device-history',
       reason: '当前显示本机已保存的部分记录' };
     const ref = workCards.workOnly ? '' : 'device-page-' + randomUUID();

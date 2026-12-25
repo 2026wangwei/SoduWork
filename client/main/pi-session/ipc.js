@@ -645,7 +645,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         !automationContext && !expectedIdentity && !appPluginId);
       // Automatic details must never navigate to an app, resume a live runtime
       // or fall through to a native/account open when no local view exists.
-      if (opts.previewOnly && (!desktopContinuation || !local || local.cached || local.deleted || local.workOnly ||
+      if (opts.previewOnly && (!desktopContinuation || !local || local.cached || local.deleted ||
           require('../conversation/app-origin.cjs').exists(app, local.id))) return { ok: false };
       const fork = opts.localForkId || opts.chatId
         ? _sharedHistory?.localForks?.prepare(requestActor, event, opts, firstIntent, desktopContinuation) : null;
@@ -665,6 +665,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         deviceContinuation.sharedContext(app, local, requestActor));
       const ownerRequirementView = desktopContinuation && !sharedOnDevice && opts.historyIntent === 'view' &&
         !historyAccess.requestsAccountContext(opts) && require('../conversation/requirement-history-preview.cjs').eligible(local);
+      if (opts.previewOnly && local.workOnly && !ownerRequirementView) return { ok: false };
       const ordinaryDeviceHistory = desktopContinuation && local && !local.cached && !ownerRequirementView &&
         historyAccess.usesDeviceChatContext(app, { chatId: local.id }, local);
       const deviceHistory = sharedOnDevice || ordinaryDeviceHistory;
@@ -773,6 +774,13 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           // A Runner can still own a turn after the desktop process restarted.
           // Reconnect through its native path when no in-memory handle survived.
           if (!['starting', 'running', 'streaming', 'queued', 'waiting', 'waiting-user', 'compacting'].includes(local.state)) {
+            // As in the device reader, saved messages can prove an old form
+            // has a transcript even when its original marker was never cleared.
+            if (opts.previewOnly && local.workOnly && !local.nativeSessionStarted && !(local.count > 0)) {
+              const page = await _sharedHistory.store?.localHistoryWindow?.(local.id, { limit: 1 });
+              historyAccess.assertCurrent(app, requestActor);
+              if (!(page?.total > 0)) return { ok: false };
+            }
             const projection = await _sharedHistory.openRequirementPreview?.(local);
             if (projection) return await openLocalHistory(true, false, { projection });
           }
@@ -1597,6 +1605,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         throw error;
       }
     } catch (e) {
+      // Background previews can retry transient archive and storage failures.
+      // Never retry a denied read or fall through to an execution request.
+      if (raw?.previewOnly && !e?.historyAccessFailure &&
+          ['HISTORY_PREVIEW_VERSION_CHANGED', 'REQUIREMENT_PREVIEW_CHANGED', 'RUNNER_HISTORY_BUSY',
+            'EBUSY', 'EAGAIN', 'ETIMEDOUT', 'SQLITE_BUSY'].includes(e?.code))
+        return { ok: false, code: e.code, retryable: true };
       if (e?.code === 'HISTORY_CONCURRENT_UPDATE') return { ok: false, code: e.code, reason: '会话已变化，请重新打开' };
       if (['NATIVE_HISTORY_UNAVAILABLE', 'NATIVE_HISTORY_CHANGED', 'NATIVE_HISTORY_DIVERGED', 'HISTORY_UNRESOLVED_TOOLS',
         'HISTORY_INCOMPLETE', 'HISTORY_PENDING_USER_TAIL_CHANGED', 'WORKSPACE_RELOCATION_REQUIRED',

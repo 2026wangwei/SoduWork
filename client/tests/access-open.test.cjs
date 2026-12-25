@@ -72,7 +72,7 @@ function fixture(options = {}) {
         const actual = require(path.join(__dirname, '../main/pi-session', name));
         return { ...actual, bind(...args) { rendererGrants++; return actual.bind(...args); } };
       }
-      if (['../work-preview', '../conversation/app-surfaces.cjs', '../agent-runtime/retired-runtimes.cjs'].includes(name)) {
+      if (['../work-preview', '../conversation/app-surfaces.cjs', '../conversation/app-origin.cjs', '../agent-runtime/retired-runtimes.cjs'].includes(name)) {
         return require(path.join(__dirname, '../main/pi-session', name));
       }
       if (name === '../conversation/history-access') {
@@ -282,6 +282,19 @@ test('opening a saved Codex task on the desktop uses the ordinary composer and a
   assert.equal(opened.deviceHistoryRecovery.row.id, id);
   assert.deepEqual(opened.deviceHistoryRecovery.savedCopy, source);
   assert.ok(!opened.taskRef && !opened.requireTaskBinding && !opened.resumePath && !opened.runtimeConversationId);
+});
+
+test('background history reads preserve retryable storage failures without retrying denied reads', async () => {
+  for (const [code, denied] of [['SQLITE_BUSY', false], ['RUNNER_HISTORY_BUSY', false],
+    ['HISTORY_PREVIEW_VERSION_CHANGED', false], ['EAGAIN', true], ['EACCES', false]]) {
+    const f = fixture({ sharedHistory: { resolve: async () => {
+      throw Object.assign(Error('Archive unavailable'), { code, historyAccessFailure: denied });
+    } } });
+    const result = await f.open({ chatId: 'saved', historyIntent: 'view', previewOnly: true });
+    assert.equal(result.ok, false);
+    assert.equal(result.retryable === true, !denied && code !== 'EACCES', code);
+    assert.equal(f.calls.length, 0);
+  }
 });
 
 test('history navigation reads the authorized transcript before credentials and an explicit continuation honors a new runtime', async t => {
@@ -1850,8 +1863,12 @@ test('owner sidebar opens the saved requirement page without Hub or Runner and r
     session, sharedHistory: history, attachView: projection => { previews++; return projection; },
     openReply: handle => ({ ok: true, handle, ...(handle.requirementPreview || {}), snapshot: handle.uiSnapshot() }) });
   require('../main/conversation/requirement-delivery-index.cjs').save(app, owner.hub, row.workOwner, id, privateTask, [], true);
+  const draft = { ...row, id: 'unstarted-form', taskId: 'separate-task', activeTaskId: 'separate-task' };
+  await history.register([draft]);
+  assert.equal((await f.open({ chatId: draft.id, historyIntent: 'view', previewOnly: true })).ok, false);
+  assert.equal(previews, 0, 'a form without native execution or messages stays a draft');
   const start = performance.now();
-  const cold = await f.open({ chatId: id, historyIntent: 'view' });
+  const cold = await f.open({ chatId: id, historyIntent: 'view', previewOnly: true });
   const coldMs = performance.now() - start;
   assert.equal(cold.ok, true, cold.reason);
   assert.equal(cold.snapshot.execution.requirementPreview, true);
@@ -1879,6 +1896,7 @@ test('owner sidebar opens the saved requirement page without Hub or Runner and r
   assert.equal(previews, 2);
   live = { sessionId: id, adapterId: 'qwen', snapshot: () => ({ status: 'streaming' }),
     uiSnapshot: () => ({ status: 'streaming', messages: [{ text: 'Current turn' }] }) };
+  assert.equal((await f.open({ chatId: id, historyIntent: 'view', previewOnly: true })).ok, false);
   const running = await f.open({ chatId: id, historyIntent: 'view' });
   assert.equal(running.ok, true, running.reason);
   assert.equal(running.handle, live);

@@ -115,6 +115,7 @@
   }
   // A device page contains public text. Only a verified archive view can
   // supply tools, attachment references and the local media index.
+  const detailRetryDelays = [250, 1000, 3000];
   let detailRequest;
   function hasDeviceImage(list) {
     if (list.querySelector('.nmsg.ai .noutput-gallery [data-media-diagnostic="pending"]')) return true;
@@ -143,23 +144,23 @@
   }
   function requestDeviceDetails(list, scroll, historyIndexLoading) {
     const ref = ctx._ref, chatId = ctx._sessionId;
-    if (!ref || ctx._snap.deviceLive || detailRequest?.ref === ref) return;
+    // A legacy live marker without text cannot use the live reattach path.
+    const missingBody = ctx._snap.historyRecovery?.bodyMissing === true;
+    if (!ref || (ctx._snap.deviceLive && !missingBody) || detailRequest?.ref === ref) return;
     clearDetailRequest();
     const finish = () => global.ChatComposerBindings?.finishDeviceAccess?.(ctx, ref);
-    if (!chatId || ctx._snap.historyRecovery?.bodyMissing || !ctx._snap.execution?.canContinueOnDevice ||
-        !ctx._ensure || !(ctx._snap.hasDeviceDetails || historyIndexLoading && hasDeviceImage(list))) return finish();
-    const request = detailRequest = { ref };
+    if (!chatId || !ctx._ensure || ctx._snap.workOnly) return finish();
+    if (!missingBody && (!ctx._snap.execution?.canContinueOnDevice ||
+        !(ctx._snap.hasDeviceDetails || historyIndexLoading && hasDeviceImage(list)))) return finish();
+    const request = detailRequest = { ref, retries: 0 };
     const owner = ctx._draftOwnerScope?.(), epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch;
     const samePage = () => detailRequest === request && ctx._ref === ref && ctx._sessionId === chatId && ctx._snap?.devicePage;
     const current = () => samePage() && ctx._viewEpoch === epoch &&
       ctx._draftScopeEpoch === scope && ctx._draftOwnerScope?.() === owner;
-    function stop(failed) {
-      // A superseded read also ends pending media placeholders. Only an
-      // actual read failure should offer manual recovery.
+    function stop() {
       request.done = true;
-      request.failed = failed;
       finish();
-      if (samePage() && (failed || historyIndexLoading)) _render();
+      if (samePage() && (missingBody || historyIndexLoading)) _render();
     }
     // Preserve older pages and in-progress edits. Resume after the user
     // returns to the latest turn and closes any active work card.
@@ -195,7 +196,7 @@
         request.observer.observe(root, { attributes: true, attributeFilter: ['class'] });
         return;
       }
-      if (!current()) return finish();
+      if (!current()) return stop();
       if (waitForReader()) return;
       let outcome;
       try {
@@ -205,22 +206,17 @@
           if (samePage()) finish();
           return;
         }
-      } catch { /* The page remains readable. Offer an explicit retry. */ }
+      } catch { outcome = 'retry'; }
       if (!samePage()) return;
-      if (!current()) return finish();
-      if (outcome === 'deferred') {
-        const selected = ctx._sessionOptions;
-        if (selected.deviceModelSelected || selected.deviceRuntimeSelected || selected.accessMode) return stop(false);
-        if (waitForReader()) return;
-      }
-      // Allow one fresh attempt after a temporary failure or a superseded
-      // preview. A refusal must never fall through to a native open.
-      if (outcome && !request.retried) {
-        request.retried = true;
-        request.timer = global.setTimeout(load, 250);
+      if (!current()) return stop();
+      if (outcome === 'deferred' && waitForReader()) return;
+      // Retry only transient reads. A refusal leaves the text intact and
+      // must never turn a background read into a native session open.
+      if (outcome && request.retries < detailRetryDelays.length) {
+        request.timer = global.setTimeout(load, detailRetryDelays[request.retries++]);
         return;
       }
-      stop(outcome !== 'deferred');
+      stop();
     }
     global.requestAnimationFrame(load);
   }
@@ -1002,12 +998,6 @@
     if (messageStart > 0 || history.truncated) {
       parts.push('<span hidden data-chat-node="history-older" data-load-older></span>');
     }
-    if (ctx._snap.devicePage && ctx._ref && (ctx._snap.historyRecovery?.bodyMissing ||
-        (detailRequest?.ref === ctx._ref && detailRequest.failed && ctx._snap.execution?.canContinueOnDevice))) {
-      const label = ctx._snap.historyRecovery?.bodyMissing ? '加载原始记录' : '加载工具记录和附件';
-      parts.push('<button type="button" class="sw-btn nchat-history-gap" data-chat-node="device-details" data-device-details>' +
-        ctx.esc(uiText(label)) + '</button>');
-    }
     if (history.toolPageBefore && global.ChatToolDetails) parts.push(global.ChatToolDetails.earlierButton(ctx._snap));
     const goalMode = ctx._sessionOptions.intent === 'goal' || ctx._sessionOptions.mode === 'goal';
     const snapshotTools = (ctx._snap && ctx._snap.tools) || [];
@@ -1323,7 +1313,13 @@
       onResume: () => ctx._goalAction('continue'),
       onClear: ctx._removeGoal,
     });
-    parts.push(ctx._thinkingStatusHtml(busy || Boolean(historyMessage && preflight.firstStage)));
+    // A title-only index is not proof that the original transcript is gone.
+    const readingBody = ctx._snap.devicePage && ctx._snap.historyRecovery?.bodyMissing && !ctx._snap.workOnly &&
+      ctx._ref && ctx._sessionId && ctx._ensure && !(detailRequest?.ref === ctx._ref && detailRequest.done);
+    if (readingBody) {
+      parts.push('<div data-chat-node="history-loading" class="nchat-opening-status" role="status">' +
+        ctx.esc(global.SoduWorkI18n?.t?.('workspace.history.loading', '正在加载…') || '正在加载…') + '</div>');
+    } else parts.push(ctx._thinkingStatusHtml(busy || Boolean(historyMessage && preflight.firstStage)));
     /*
      * Display both unreachable errors and runs producing no output, including invalid or
      * unauthorized models rejected upstream without retries.
