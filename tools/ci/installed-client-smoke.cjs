@@ -5,7 +5,7 @@ const path = require('node:path');
 const net = require('node:net');
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
-const { waitForRenderer } = require('./installed-client-inspection.cjs');
+const { hasStartupPages, waitForRenderer } = require('./installed-client-inspection.cjs');
 const { acceptanceTiming } = require('./installed-client-timing.cjs');
 const { connect } = require('./installed-client-cdp.cjs');
 const { secureStorageProbe } = require('./installed-client-secure-storage.cjs');
@@ -78,11 +78,11 @@ async function main() {
       try {
         const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) });
         pages = (await response.json()).filter(row => row.type === 'page' && row.url.startsWith('file:'));
-        if (pages.length) break;
+        if (hasStartupPages(pages)) break;
       } catch (_) { /* Wait for the actual application to open its window. */ }
       await delay(500);
     }
-    assert.ok(pages.length, 'Installed application never opened a renderer');
+    assert.ok(hasStartupPages(pages), 'Installed application did not open both the workspace and desktop overlay');
     phase('main-inspector-discovery');
     const response = await fetch(`http://127.0.0.1:${inspectorPort}/json/list`, { signal: AbortSignal.timeout(timing.commandMs) });
     const targets = await response.json();
@@ -115,8 +115,6 @@ async function main() {
       const call = socket.call;
       phase('renderer-ready-' + report.pages.length);
       const dom = await waitForRenderer(call, { timeoutMs: timing.rendererMs });
-      assert.equal(dom.ready, 'complete');
-      assert.ok(dom.scripts > 0 && dom.body.length > 0, 'Renderer is empty');
       const key = 'soduwork-install-acceptance-marker';
       phase('renderer-data-' + report.pages.length);
       if (markerMode === 'write') await call('Runtime.evaluate', { expression: `localStorage.setItem('${key}','preserved')` });
@@ -145,6 +143,7 @@ async function main() {
       }
       socket.close();
     }
+    assert.ok(hasStartupPages(report.pages), 'Expected both startup renderers to pass inspection');
     report.ok = true;
     phase('complete');
   } catch (error) { report.error = error.stack; throw error; }

@@ -2,21 +2,42 @@
 const assert = require('node:assert/strict');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// A new profile starts two windows. The transparent desktop overlay can open first.
+function hasStartupPages(pages) {
+  const urls = pages.map(page => new URL(page.url)).filter(url => url.protocol === 'file:');
+  return urls.some(url => url.pathname.endsWith('/index.html')) &&
+    urls.some(url => url.pathname.endsWith('/desk.html') && url.searchParams.get('panel') === 'workspace');
+}
+
+// The pet and dock are hidden by default. Verify their renderer's first paint
+// and generated controls independently of any transient speech bubble.
+const inspectPage = `({
+  title: document.title, url: location.href, ready: document.readyState,
+  body: document.body?.innerText.slice(0, 800), scripts: document.scripts.length,
+  bridge: typeof window.soduWorkAPI,
+  overlayReady: location.protocol === 'file:' && location.pathname.endsWith('/index.html') &&
+    typeof _initialPaintDone !== 'undefined' && _initialPaintDone === true &&
+    typeof window.soduWorkAPI?.notifyReady === 'function' &&
+    !!document.querySelector('.stage > #pet') &&
+    ['workspace', 'schedules', 'requirements', 'notices'].every(action =>
+      !!document.querySelector('#edgeDock button.ed-view[data-act="' + action + '"] svg'))
+})`;
+
 async function waitForRenderer(call, { timeoutMs = 30000, pollMs = 250 } = {}) {
   const deadline = Date.now() + timeoutMs;
   let lastState;
   do {
-    const value = await call('Runtime.evaluate', { returnByValue: true, expression:
-      '({title:document.title,url:location.href,ready:document.readyState,body:document.body?.innerText.slice(0,800),scripts:document.scripts.length,bridge:typeof window.soduWorkAPI})' });
+    const value = await call('Runtime.evaluate', { returnByValue: true, expression: inspectPage });
     assert.equal(value.exceptionDetails, undefined);
     const dom = value.result.value;
-    lastState = JSON.stringify({ ready: dom.ready, scripts: dom.scripts, bodyChars: dom.body?.length || 0, url: dom.url });
-    // DOM navigation and application readiness are separate, particularly under CPU translation.
-    // Wait for the full existing readiness condition; a persistently blank page is not success.
-    if (dom.ready === 'complete' && dom.scripts > 0 && dom.body?.length > 0) return dom;
+    lastState = JSON.stringify({ ready: dom.ready, scripts: dom.scripts, bodyChars: dom.body?.length || 0,
+      overlayReady: dom.overlayReady, url: dom.url });
+    const overlay = dom.url?.startsWith('file:') && new URL(dom.url).pathname.endsWith('/index.html');
+    const rendered = overlay ? dom.overlayReady === true : dom.body?.trim().length > 0;
+    if (dom.ready === 'complete' && dom.scripts > 0 && rendered) return dom;
     await delay(pollMs);
   } while (Date.now() < deadline);
   throw Error('Installed renderer did not finish loading within ' + timeoutMs + 'ms; last state: ' + lastState);
 }
 
-module.exports = { waitForRenderer };
+module.exports = { hasStartupPages, waitForRenderer };
