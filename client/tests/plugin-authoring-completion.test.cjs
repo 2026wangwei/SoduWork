@@ -127,6 +127,68 @@ for (const scenario of ['stale manifest', 'truncated inventory']) {
     assert.ok(gate.records(f.handle).some(row => row.state === 'ready' && row.authoring === 'app'));
   });
 }
+test('App Developer compares overflow pages even when the file clock lags the turn', async t => {
+  const f = fixture(t);
+  for (let i = 0; i < 65; i++) fs.writeFileSync(path.join(f.cwd, 'a' + i + '.txt'), 'Previous output');
+  const old = path.join(f.cwd, 'previous.html');
+  fs.writeFileSync(old, 'Previous page');
+  const stamp = new Date(Date.now() - 500);
+  fs.utimesSync(old, stamp, stamp);
+  const repair = t.mock.fn(async () => { packagePage(f); return { ok: true }; });
+  const turn = await f.begin({ ...appSelection, repair });
+  f.report('inferred');
+  fs.utimesSync(path.join(f.cwd, 'report.html'), stamp, stamp);
+  const snapshot = f.handle.outputSnapshot();
+  assert.ok(snapshot.truncated);
+  assert.ok(!snapshot.files.some(file => file.name.endsWith('.html')));
+  const result = await turn.finish({ ok: true });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(repair.mock.callCount(), 1);
+  assert.ok(gate.records(f.handle).some(row => row.state === 'ready' && row.authoring === 'app'));
+  const unchanged = await f.begin({ ...appSelection, repair });
+  assert.equal((await unchanged.finish({ ok: true })).ok, true);
+  assert.equal(repair.mock.callCount(), 1, 'unchanged pages must not trigger another repair');
+});
+test('a first-turn page can predate the fresh session clock without overflowing the index', async t => {
+  const f = fixture(t);
+  const since = Date.now() - 250;
+  f.handle.outputSnapshot = () => outputs.scan(f.cwd, since, since);
+  const repair = t.mock.fn(async () => { packagePage(f); return { ok: true }; });
+  const turn = await f.begin({ ...appSelection, repair });
+  f.report('inferred');
+  const stamp = new Date(since - 250);
+  fs.utimesSync(path.join(f.cwd, 'report.html'), stamp, stamp);
+  assert.equal(f.handle.outputSnapshot().files.length, 0);
+  const result = await turn.finish({ ok: true });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(repair.mock.callCount(), 1);
+});
+test('crossing the display limit must not claim a page from before this session', async t => {
+  const f = fixture(t);
+  const since = Date.now() - 100;
+  f.report('inferred');
+  const stamp = new Date(since - 500);
+  fs.utimesSync(path.join(f.cwd, 'report.html'), stamp, stamp);
+  f.handle.outputSnapshot = () => outputs.scan(f.cwd, since, since);
+  assert.equal(f.handle.outputSnapshot().files.length, 0);
+  const repair = t.mock.fn(async () => ({ ok: true }));
+  const turn = await f.begin({ ...appSelection, repair });
+  for (let i = 0; i < 65; i++) fs.writeFileSync(path.join(f.cwd, 'a' + i + '.txt'), 'Notes');
+  assert.ok(f.handle.outputSnapshot().truncated);
+  assert.equal((await turn.finish({ ok: true })).ok, true);
+  assert.equal(repair.mock.callCount(), 0);
+});
+test('an overflow scan cannot promote a page rejected by the turn receipt', async t => {
+  const f = fixture(t);
+  const repair = t.mock.fn(async () => ({ ok: true }));
+  const turn = await f.begin({ ...appSelection, repair });
+  f.report('inferred');
+  const snapshot = f.handle.outputSnapshot();
+  f.handle.outputSnapshot = () => ({ ...snapshot, truncated: true,
+    files: snapshot.files.map(file => ({ ...file, unverifiedTurnReceipt: true })) });
+  assert.equal((await turn.finish({ ok: true })).ok, true);
+  assert.equal(repair.mock.callCount(), 0);
+});
 test('an unrelated version bump cannot deliver a changed HTML preview, but a rename can stand alone', async t => {
   const f = fixture(t);
   f.report('inferred');

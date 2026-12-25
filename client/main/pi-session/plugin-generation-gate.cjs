@@ -7,6 +7,9 @@ const outputRoot = handle => deliveryWorkspaces.root(handle.cwd, handle.delivery
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const SETTLE_DELAYS_MS = [50, 150, 450];
+// A filesystem can round a just-written page down to a two-second boundary.
+// Compare the same window before and after the turn, never infer a write from age alone.
+const PAGE_CLOCK_SLOP_MS = 2000;
 const PERMISSION_CHANGE_MESSAGE = '会话权限已变更，插件自动修复已停止。要继续，请在原对话发送「修复现有插件草稿」。';
 const candidates = require('./plugin-draft-candidates');
 const { isAuthored, pendingChecks } = require('../conversation/runtime-artifacts.cjs');
@@ -210,14 +213,19 @@ function finalDeliveryRevision(snapshot) {
 // page is written. Observe additions and edits in the bounded inventory too.
 async function appOutputs(snapshot, cwd, since) {
   const outputs = new Map();
+  const rejected = new Set();
+  const relative = file => file.relative || (file.path && path.relative(cwd, file.path).split(path.sep).join('/')) || file.name;
   const add = (source, file) => {
-    const name = file.relative || (file.path && path.relative(cwd, file.path).split(path.sep).join('/')) || file.name;
-    if (name && !file.unverifiedTurnReceipt) outputs.set(source + name, JSON.stringify([file.size, file.at]));
+    const name = relative(file);
+    if (name && !file.unverifiedTurnReceipt && !rejected.has(name)) outputs.set(source + name, JSON.stringify([file.size, file.at]));
   };
   for (const file of snapshot?.files || []) {
+    if (file.unverifiedTurnReceipt) rejected.add(relative(file));
     if (/\.html?$/i.test(file.relative || file.name || '')) add('page:', file);
   }
-  if (snapshot?.truncated) {
+  // Fresh sessions can also exclude recent pages before the index fills.
+  // Use the same cutoff on both scans so unchanged pages stay out of the turn.
+  if (snapshot?.truncated || snapshot?.since > since) {
     for (const file of await require('./outputs').appPagesSince(cwd, since)) add('page:', file);
   }
   const delivery = snapshot?.delivery;
@@ -240,7 +248,7 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
   };
   let logical=logicalTurns.get(logicalToken);
   if(!logical){
-    const startedAt = Date.now();
+    const pageSince = Date.now() - PAGE_CLOCK_SLOP_MS;
     const initial = await scan();
     // The composer consumes the creator chip after submission. A plain
     // follow-up can revise that package without selecting the creator again.
@@ -253,7 +261,7 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
       pluginPaths: new Map(revisions.map(file => [file.path, inherited(file)])),
       pluginKeys: new Map(revisions.filter(file => file.pluginKey).map(file => [file.pluginKey, inherited(file)])),
       initiallyMissingDraft: !initial.files.some(file => !file.skillPackage),
-      startedAt, deliveryRevision: finalDeliveryRevision(initial.snapshot), requiresDraft: false};
+      pageSince, deliveryRevision: finalDeliveryRevision(initial.snapshot), requiresDraft: false};
     // The first authorized selection, baseline and budget travel together
     // across native pauses. An internal continuation cannot replace the creator.
     logical.authoring = require('./creation-turn.cjs').packageAuthor(selectedPluginIds);
@@ -273,7 +281,7 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
         }
       }
       logical.resumedObligation = logical.requiresDraft;
-      logical.appOutputs = await appOutputs(initial.snapshot, cwd, startedAt);
+      logical.appOutputs = await appOutputs(initial.snapshot, cwd, pageSince);
       logical.appContent = new Map(initial.files.filter(file => file.appContentRevision)
         .map(file => [file.pluginKey || file.path, file.appContentRevision]));
       logical.changedPages = new Set();
@@ -291,7 +299,7 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
     const latest = snapshot || await scan();
     const appDelivery = logical.authoring === 'app';
     if (appDelivery) {
-      for (const [name, version] of await appOutputs(latest.snapshot, cwd, logical.startedAt)) {
+      for (const [name, version] of await appOutputs(latest.snapshot, cwd, logical.pageSince)) {
         if (logical.appOutputs.get(name) === version) continue;
         logical.requiresDraft = true;
         if (name.startsWith('page:')) logical.changedPages.add(name.slice('page:'.length));
