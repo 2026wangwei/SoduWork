@@ -24,6 +24,20 @@ function select(row, request, action = request.action) {
   }
   return { row: contribution, definition: row.definition, revision: row.revision };
 }
+function checkDraft(request, draft) {
+  if (!draft.ok) return draft;
+  try {
+    if (request.authoring === 'plugin') require('./plugin-builder-plugin.cjs').assertPluginDraft(draft.body);
+    if (request.readOnly) return draft;
+    const checked = draft.kind === 'skill' ? draft : require('./personal-plugins').preflight(draft.body);
+    const failures = (checked.checks || []).filter(row => row.ok === false);
+    return checked.ok && !failures.length ? { ok: true, ...(checked.checksum ? { checksum: checked.checksum } : {}) } :
+      { ok: false, reason: failures.map(row => row.label || row.key).join('; ') };
+  } catch (error) {
+    return { ok: false, reason: error.message, ...(error.code === 'PLUGIN_AUTHORING_CONTRACT'
+      ? { code: error.code, diagnostic: error.diagnostic } : {}) };
+  }
+}
 function run(request) {
   if (request.action === 'history-package-cards' || request.action === 'read-history-package') {
     const plugins = require('./conversation/device-history-plugins.cjs'), receipts = new Map(request.receipts);
@@ -68,7 +82,7 @@ function run(request) {
     if (!/^[a-f0-9]{64}$/.test(file.pluginManifestDigest || ''))
       return { ok: false, code: 'EAGAIN', retryable: true, reason: '插件包已更新，请重新检查' };
     return require('./personal-media-archive.cjs').read(file.path, read ? request.profile : undefined, file.pluginManifestDigest)
-      .then(({ body }) => read || request.readOnly ? { ok:true, body } : require('./personal-plugins').preflight(body))
+      .then(({ body }) => read ? { ok:true, body } : checkDraft(request, { ok:true, body }))
       .catch(error => ({ ok:false, code:error.code, retryable:error.code === 'EAGAIN', reason:error.message }));
   }
   if (request.action === 'draft-check') {
@@ -76,13 +90,7 @@ function run(request) {
     const app = profile || skillRuntimeEntry
       ? { ...(profile ? { getPath: () => profile } : {}), skillRuntimeEntry } : undefined;
     const draft = require('./pi-session/plugin-draft').readCandidate({ handle: { cwd }, file }, app, { staticValidation: true });
-    if (!draft.ok || request.readOnly) return draft;
-    try {
-      const checked = draft.kind === 'skill' ? draft : require('./personal-plugins').preflight(draft.body);
-      const failures = (checked.checks || []).filter(row => row.ok === false);
-      return checked.ok && !failures.length ? { ok: true, ...(checked.checksum ? { checksum: checked.checksum } : {}) } :
-        { ok: false, reason: failures.map(row => row.label || row.key).join('; ') };
-    } catch (error) { return { ok: false, reason: error.message }; }
+    return checkDraft(request, draft);
   }
   if (request.action === 'import-file') return require('./plugin-package-picker-worker.cjs').read(request.file, request.profile);
   if (request.action === 'preflight') return require('./personal-plugins').preflight(request.body);

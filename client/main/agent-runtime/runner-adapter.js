@@ -848,7 +848,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
   await restoreTaskOutput(0);
 
   let generationGateActive = 0;
-  let pausedPreparation = null;
+  let pausedPreparation = null, builderGoal = null;
   const resumedUser = Symbol('already displayed goal request');
   function emit(kind, detail) {
     if (generationGateActive && kind === 'settled') kind = 'changed';
@@ -1909,7 +1909,13 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const account = require('../device-auth-request').accountScopeKey(identity);
     const stopped = () => Boolean(state.disposed || state.cancelRequested || state.goalPaused || stopRequested() || cancellation !== observationCancellation);
     const samePolicy = () => (state.nextAccessPolicy || state.accessPolicy)?.revision === revision;
-    const repairAllowed = () => samePolicy() && !state.accessChangePending;
+    // Internal goal continuation has no plugin selection of its own. Retain
+    // the original builder's validation scope, never its execution grants.
+    const selectedPluginIds = pluginTurn.requestedIds(options);
+    let logicalOwner = null;
+    if (!turn && options.taskGoalControl === 'continue') logicalOwner = builderGoal;
+    else if (state.goalVisible && selectedPluginIds.includes(creation.BUILDER_ID)) logicalOwner = { revision };
+    const repairAllowed = () => samePolicy() && !state.accessChangePending && (!logicalOwner || logicalOwner.revision === revision);
     const checkFailure = (error, beforeAdmission = false) => {
       // A late worker rejection belongs to its original turn, never a newer
       // stop, access revision or account/owner. Preserve their control state.
@@ -1943,7 +1949,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
       // A live change may release a pending tool in this very turn. Keep
       // the native result, but never start an implicit repair under a new policy.
       gate = await pluginGeneration.begin({ handle, app, identity, cancelled: stopped, repairAllowed,
-        selectedPluginIds: pluginTurn.requestedIds(options),
+        selectedPluginIds, logicalOwner,
+        pauseConfirmed: () => Boolean(logicalOwner && state.goalPaused && !state.disposed && !stopRequested() && repairAllowed()),
         // The gate compares content revisions against its pre-dispatch baseline.
         // Filesystem clocks can lag the conversation clock, so time filtering
         // here could let a newly generated invalid draft bypass validation.
@@ -2000,6 +2007,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
       if (state.manualStopRequested) releaseManualStop();
       return { ...result, snapshot: _snapshot(state) };
     }
+    builderGoal = logicalOwner;
     generationGateActive++; state.pluginGenerationActive = generationGateActive;
     let native;
     try { native = send(text, attachments, options); }
@@ -2543,7 +2551,14 @@ async function createRunnerHandle(request, defaults, initialSession) {
         requestId: value.requestId, policyRevision: value.policyRevision, decision: value.decision,
         ...(question && value.decision === 'answer' ? { optionId: value.optionId } : {}) });
       const result = reply?.data || reply;
-      if (reply?.ok === false || result?.ok === false) return { ok: false, reason: result?.error || reply?.error || '权限确认失败，请重试' };
+      if (reply?.ok === false || result?.ok === false) {
+        const code = result?.code || reply?.code;
+        if (question && code === 'PERMISSION_REQUEST_EXPIRED')
+          return { ok: false, reason: '这条问题已失效，请使用当前会话中的问题。' };
+        if (question && code === 'PERMISSION_POLICY_CHANGED')
+          return { ok: false, reason: '权限状态已变化，请重新选择' };
+        return { ok: false, reason: result?.error || reply?.error || (question ? '提交回答失败，请重试' : '权限确认失败，请重试') };
+      }
       let savedLocally = false;
       if (key && result?.ok === true && !revoking.has(key)) {
         // The Runner already accepted this choice. An unavailable local index leaves the

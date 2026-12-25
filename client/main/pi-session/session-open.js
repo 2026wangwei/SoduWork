@@ -74,6 +74,7 @@ async function open(opts) {
     get piSession() { return piSession; },
     get pluginOutputSince() { return pluginOutputSince; },
     get prep() { return prep; },
+    get questions() { return questions; },
     get qualityPhase() { return qualityPhase; }, set qualityPhase(value) { qualityPhase = value; },
     get qualityReason() { return qualityReason; }, set qualityReason(value) { qualityReason = value; },
     get qualityRounds() { return qualityRounds; }, set qualityRounds(value) { qualityRounds = value; },
@@ -213,6 +214,7 @@ async function open(opts) {
   if (prep.model.localOnly) modelName = prep.model.modality === 'image'
     ? prep.model.imageChoice || modelName : require('./local-model-runtime-privacy.cjs').reference(prep.model);
   else if (!modelName) modelName = prep.model.id;
+  const questions = require('./ask-user-question.cjs').create(state);
   const imageTools = resources => require('./image-generation-tool.cjs').definitions(state, resources);
   const MODEL_TICKET_REFRESH_SKEW_MS = 2 * 60 * 1000;
   const MODEL_TICKET_FALLBACK_MS = 10 * 60 * 1000;
@@ -314,7 +316,7 @@ async function open(opts) {
      * Enforce read-only access through the SDK tool allowlist, excluding writes and command
      * execution.
      */
-    if (opts.readOnly) args.tools = ['read', 'list', 'glob', 'grep'];
+    if (opts.readOnly) args.tools = ['read', 'list', 'glob', 'grep', questions.definition.name];
     const savedLevel = !resetSavedModel && savedModel?.data?.name === modelName && savedProviderId === prepProviderId
       ? savedModel.data.thinkingLevel : undefined;
     const initialThinkingLevel = opts.thinkingLevel || savedLevel || (goal.intent === 'goal' || opts.resumePath ? '' : 'off');
@@ -332,7 +334,7 @@ async function open(opts) {
      * Wrap the SDK Bash tool with a default timeout while retaining its native cancellation
      * and process-tree termination behavior.
      */
-    args.customTools = [prepared[1], ...imageTools(resources), ...setupTools(accessPolicy),
+    args.customTools = [prepared[1], ...imageTools(resources), ...setupTools(accessPolicy), questions.definition,
       require('./vision-read-tool').create(sdk, args.cwd, identity, () => prep.model)];
     created = await require('./background-process').run(() => sdk.createAgentSession(args));
     require('../access-control/pi-tool-selection').restore(created.session, sdk,
@@ -470,8 +472,8 @@ async function open(opts) {
         modelRuntime: runtime, cwd: effectiveCwd, agentDir: prep.agentDir,
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.sessionManager,
-        ...(policy.mode === 'readonly' ? { tools: ['read', 'list', 'glob', 'grep'] } : {}),
-        customTools: [bash, ...imageTools(nextResources), ...setupTools(policy),
+        ...(policy.mode === 'readonly' ? { tools: ['read', 'list', 'glob', 'grep', questions.definition.name] } : {}),
+        customTools: [bash, ...imageTools(nextResources), ...setupTools(policy), questions.definition,
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {
@@ -484,6 +486,7 @@ async function open(opts) {
     commit(next) {
       unsub();
       piSession = next.session; access = next.access; accessPolicy = next.policy;
+      questions.rebind();
       resources = next.resources; opts.readOnly = accessPolicy.mode === 'readonly';
       opts.accessPolicy = accessPolicy;
       unsub = require('./model-request-phase.cjs').subscribe(piSession, onPiEvent, failureTarget, opts.forkReference, recallMessages);
@@ -749,7 +752,7 @@ async function open(opts) {
         modelRuntime: runtime, cwd: effectiveCwd, agentDir: prep.agentDir,
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.session.sessionManager,
-        customTools: [bash, ...imageTools(nextResources), ...setupTools(previous.policy),
+        customTools: [bash, ...imageTools(nextResources), ...setupTools(previous.policy), questions.definition,
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {
@@ -899,6 +902,7 @@ async function open(opts) {
   let activeTurnJournal = null;
 
   let handle = require('./session-handle').create(state);
+  if (opts.resumePath) require('./plugin-generation-gate.cjs').restoreRejections(handle, sessionEntries);
 
   // Archives from the deferred-policy version may still carry a choice.
   // Apply it before exposing the restored conversation as ready.

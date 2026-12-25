@@ -1077,6 +1077,8 @@
   }
 
   async function _send(textOverride, sendOptions) {
+    if (textOverride == null && !sendOptions?.taskId && !sendOptions?.taskExecution &&
+        ctx._pluginMention?.focusPendingQuestions?.()) return false;
     if ((textOverride === null || textOverride === undefined) && !sendOptions?.taskId && ctx._sendPreflight?.followUp)
       return ctx._sendPreflight.followUp.reserve();
     if ((textOverride === null || textOverride === undefined) && global.ChatStatus?.canSendHistoryDraft?.(ctx._snap)) {

@@ -42,6 +42,8 @@ test('selected Plugin Developer owns authoring intent without changing visible f
   assert.equal(payload.authoring.intent, 'plugin-authoring');
   assert.match(payload.authoring.instructions, /specification.*not as a request to perform/);
   assert.match(payload.authoring.instructions, /changing values.*plugin inputs/);
+  assert.match(payload.authoring.instructions, /client uses AskUserQuestion across all runtimes.*missing values one at a time/);
+  assert.match(payload.authoring.instructions, /without repeating answered questions.*Do not require a native question tool/);
   assert.match(payload.authoring.instructions, /Ask only.*authoring decision/);
   assert.match(payload.authoring.instructions, /draft immediately/);
   assert.match(payload.authoring.instructions, /Never call a live business system/);
@@ -196,7 +198,7 @@ test('IPC forwards only bounded ids, main process re-resolves them and events re
   assert.deepEqual(cleared.effectivePluginIds, []);
   assert.deepEqual(cleared.active, []);
   assert.deepEqual(cleared.commits, [[]]);
-  const start = ipc.indexOf('const sendOptions = {');
+  const start = ipc.indexOf('const interactiveChat =');
   const end = ipc.indexOf('\n    };', start);
   assert.ok(start >= 0 && end > start, 'production send options must be inspectable');
   const optionsSource = ipc.slice(start, end + '\n    };'.length);
@@ -204,10 +206,10 @@ test('IPC forwards only bounded ids, main process re-resolves them and events re
   const rawOptions = { submissionId: 'raw:\n' + 'x'.repeat(90), acceptanceOnly: true,
     metadata: { taskRef: 'forged' }, beforeTurn: () => 'forged', afterTurn: () => 'forged',
     promptText: 'Untrusted guidance', modelSource: 'device', inheritedPluginSelection: true, source: 'forged-source' };
-  const options = (taskTurn, automationTurn = false) => require('node:vm').runInNewContext(optionsSource + '\nsendOptions;', {
+  const options = (taskTurn, automationTurn = false, trusted = false) => require('node:vm').runInNewContext(optionsSource + '\nsendOptions;', {
     rawOptions, taskTurn, taskLifecycle: false, nativeRework: false, pluginIds: ['resolved-plugin'], pluginInputs: {},
     clearPluginSelection: false, selectedSkills: [], automationTurn, s: {}, appRequest: false,
-    ownAppId: '', taskId: '', guardFirstSend: false, ordinaryWorkflowSend: () => false,
+    ownAppId: '', taskId: '', guardFirstSend: false, ordinaryWorkflowSend: input => trusted && !input.plugins?.length,
   });
   const ordinary = options(null);
   assert.equal(ordinary.submissionId, 'raw' + 'x'.repeat(61));
@@ -215,7 +217,12 @@ test('IPC forwards only bounded ids, main process re-resolves them and events re
     'sentAt', 'skills', 'submissionId'].sort(), 'renderer metadata must not become runtime options');
   assert.equal(Object.hasOwn(ordinary, 'inheritedPluginSelection'), false,
     'renderer input must not disguise an explicit plugin as an inherited selection');
-  const automated = options(null, true);
+  rawOptions.plugins = [{ pluginId: 'resolved-plugin' }];
+  const selected = options(null, false, true);
+  assert.equal(selected.interactiveQuestions, true);
+  assert.equal(selected.interactiveConnectors, undefined, 'questions do not grant connector access');
+  const automated = options(null, true, true);
+  assert.equal(automated.interactiveQuestions, undefined);
   assert.equal(automated.source, 'automation');
   assert.equal(Object.hasOwn(automated, 'inheritedPluginSelection'), false);
   const beforeTurn = () => 'trusted', afterTurn = () => 'trusted';

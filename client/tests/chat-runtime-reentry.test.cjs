@@ -20,7 +20,7 @@ function fixture(runtime = 'opencode') {
   const ctx = {
     global: {}, document: { getElementById: () => null }, setTimeout: () => 1, clearTimeout() {},
     _ref: '', _sessionId: '', _draftKey: 'new', _busy: false, _viewEpoch: 1, _entryRequest: 0, _readingPosition: null,
-    _openingTask: null, _openingEpoch: -1, _sessionOptions: {}, _snap: null,
+    _openingTask: null, _openingEpoch: -1, _sessionOptions: {}, _snap: null, _pluginMention: null,
     _wd: {}, _mode: 'full', _sessionCaps: [], _sessionInputs: [], _activeCollabTaskId: '', _workModel: () => 'selected-model',
     _collabEntries: () => [], _mount() {}, _render() {}, _paintOpening() {},
     _pending: '', _pendingPlugins: [], _pendingAttachmentNames: [], _restoreFailedDraft() {},
@@ -50,6 +50,15 @@ function fixture(runtime = 'opencode') {
     section('  function sessionInfo()', '  function hasSession()'), ctx);
   return { ctx, opened, reset, api, applicationChecks };
 }
+
+test('moving from an unsent chat to history dismisses the pending plugin questions before the next mount', async () => {
+  const { ctx } = fixture();
+  let dismissals = 0;
+  ctx._pluginMention = { dismissQuestions: () => { dismissals++; } };
+  ctx._mount = () => assert.equal(dismissals, 1);
+  assert.equal(await ctx.enter('', 'history'), true);
+  assert.equal(dismissals, 1);
+});
 
 test('returning to a sent chat mounts its cached Agent and model before work cards finish restoring', async () => {
   const { ctx } = fixture();

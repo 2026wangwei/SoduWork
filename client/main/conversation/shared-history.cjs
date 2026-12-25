@@ -1470,7 +1470,10 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
           assertCurrent: evidence => scoped.captureActor(openingActor, () => ordinaryDeviceChat(evidence)) });
         return;
       }
-      try { await deviceHistory.refresh(row.id, { journal: workspace ? undefined : handle.fileChanges || snapshot.fileChanges }); }
+      // A failed generation check does not publish a completed-turn journal.
+      // Keep only the rejected revisions when the normal refresh sees them.
+      try { await deviceHistory.refresh(row.id, { journal: workspace ? undefined : handle.fileChanges || snapshot.fileChanges,
+        rejectedPlugins: require('./runtime-artifacts.cjs').pluginRejections(handle) }); }
       catch (error) {
         // A failed native read keeps the previous complete copy. The runtime
         // snapshot is still useful as explicitly partial crash-recovery data.

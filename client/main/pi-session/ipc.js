@@ -195,7 +195,11 @@ function _wire(BrowserWindow, handle) {
   if (timing.enabled) handle.measureDispatch = (attempt, requestedAt) => timing.observeDispatch(handle, attempt, requestedAt);
   const dispose = handle.on((touched, snapshot) => {
     _push(BrowserWindow, handle, touched, snapshot);
-    if (handle.detached) _scheduleRelease(handle);
+    if (handle.detached) {
+      // The worker can report a new question after the view has already left.
+      if (touched?.kind === 'ui') _cancelPiQuestion(handle, snapshot?.pendingUi);
+      _scheduleRelease(handle);
+    }
   });
   _wired.set(handle, dispose);
 }
@@ -230,11 +234,26 @@ function _bindUsage(handle, identity, adapterId, automationContext) {
 }
 
 function _unwatchOwner(handle, nextWindow) {
-  if (handle?.attachedWindow && handle.attachedWindow !== nextWindow) require('../attachment-files').closeLocalPreview(handle);
+  if (handle?.attachedWindow && handle.attachedWindow !== nextWindow) {
+    require('../attachment-files').closeLocalPreview(handle);
+    if (handle.adapterId === 'pi' && handle.status?.() === 'waiting-user')
+      _cancelPiQuestion(handle, handle.snapshot().pendingUi);
+  }
   if (handle && handle.attachedWindow && handle.ownerClosed) {
     try { handle.attachedWindow.removeListener('closed', handle.ownerClosed); } catch (e) { /* The destination is already closed. */ }
   }
   if (handle) handle.ownerClosed = null;
+}
+
+// Losing the answering window invalidates only its live Pi dialog. Multiple
+// events can carry the same snapshot before the worker confirms cancellation.
+const _cancelledQuestions = new WeakMap();
+async function _cancelPiQuestion(handle, request) {
+  if (handle.adapterId !== 'pi' || request?.method !== 'askUserQuestion' ||
+      !request.requestId?.startsWith('ask-user:') || _cancelledQuestions.get(handle) === request.requestId) return;
+  _cancelledQuestions.set(handle, request.requestId);
+  try { await handle.answerUi({ method: request.method, requestId: request.requestId, cancelled: true }); }
+  catch { /* The runtime may have already closed. */ }
 }
 
 function _detach(handle) {
@@ -1866,11 +1885,17 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       return String(item || '').trim();
     }).filter(Boolean))].slice(0, 3);
     const clearPluginSelection = clearing || (taskLifecycle && assignmentPluginId === '' && !pluginIds.length);
+    const interactiveChat = !automationTurn && !appRequest && !taskTurn && !taskId && !s.taskRef && !s.taskIds?.length &&
+      !s.requirementBotStart && !ownAppId && !rawOptions?.nativeRelayGuard;
+    const interactiveConnectors = interactiveChat && (guardFirstSend || ordinaryWorkflowSend({ ...rawOptions, skills: [] }));
+    // A user-selected plugin can ask follow-up questions. It still needs its
+    // own connector grants, independent of the ordinary chat resolver.
+    const interactiveQuestions = interactiveConnectors || (interactiveChat && pluginIds.length &&
+      ordinaryWorkflowSend({ ...rawOptions, skills: [], plugins: [], pluginIds: [] }));
     const sendOptions = {
       ...(automationTurn ? { source: 'automation' } : {}),
-      ...(!automationTurn && !appRequest && !taskTurn && !taskId && !s.taskRef && !s.taskIds?.length &&
-        !s.requirementBotStart && !ownAppId && !rawOptions?.nativeRelayGuard &&
-        (guardFirstSend || ordinaryWorkflowSend({ ...rawOptions, skills: [] })) ? { interactiveConnectors: true } : {}),
+      ...(interactiveConnectors ? { interactiveConnectors: true } : {}),
+      ...(interactiveQuestions ? { interactiveQuestions: true } : {}),
       ...(taskTurn?.acceptanceOnly ? { beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn,
         promptText: taskTurn.text, ...(taskTurn.reportPath ? { acceptanceReportPath: taskTurn.reportPath } : {}) } : {}),
       ...(nativeRework ? { promptText: staged.promptText } : {}),

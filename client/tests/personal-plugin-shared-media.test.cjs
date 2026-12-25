@@ -55,6 +55,13 @@ test('authored app streams offline after a portable archive install on another d
     outputSnapshot:() => ({ files:[{ path:target }], since:0 }) };
   const candidate = require('../main/pi-session/plugin-draft-candidates').describe(dir, { path:target });
   assert.equal(candidate.pluginMediaArchive, true);
+  for (const readOnly of [false, true]) {
+    const checked = await require('../main/app-resource-cache.cjs').request({
+      action:'draft-check', cwd:dir, file:candidate, authoring:'plugin', readOnly,
+    });
+    assert.equal(checked.code, 'PLUGIN_AUTHORING_CONTRACT');
+    assert.equal(checked.diagnostic.field, 'template');
+  }
   await assert.rejects(require('../main/personal-media-archive.cjs').read(target, undefined, '0'.repeat(64)),
     {code:'EAGAIN'});
   const gate = require('../main/pi-session/plugin-generation-gate.cjs');

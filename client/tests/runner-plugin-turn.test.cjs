@@ -120,6 +120,25 @@ test('Runner plugin preprocessing preserves the full original request for dispat
   assert.ok(comment.promptText.includes('【用户原话】\n' + raw + '继续'));
 });
 
+for (const spec of catalog.runnerRuntimes()) test(spec.id + ' receives structured plugin answers only on the selected turn', async t => {
+  const h = harness(t, { spec, open: { resolvePlugins: async ids => ({
+    items: ids.map(id => plugin(id)), grant: { servers: [] },
+  }) } });
+  const session = await h.open(), handle = getRunnerSessionDetails(session).handle;
+  const pluginInputs = [{ pluginId: 'local:report', inputValues: { room: 'meeting-qa-private', format: 'table', zero: 0, enabled: false } }];
+  const first = await session.send({ text: '整理会议', options: { pluginIds: ['local:report'], pluginInputs } }).completion;
+  assert.equal(first.ok, true, first.reason);
+  await until(() => !handle.inFlight());
+  const { task, ctx } = h.calls.find(row => row.op === 'job.dispatch').payload;
+  const payload = task.note.split('<soduwork-conversation-plugins>\n')[1].split('\n</soduwork-conversation-plugins>')[0];
+  assert.deepEqual(JSON.parse(payload).inputs, pluginInputs);
+  assert.equal(ctx.conversationUserText, '整理会议');
+  assert.equal((await session.send({ text: '再整理一次' }).completion).ok, true);
+  await until(() => !handle.inFlight());
+  assert.doesNotMatch(h.calls.find(row => row.op === 'job.comment').payload.promptText, /meeting-qa-private/);
+  assert.doesNotMatch(JSON.stringify(session.snapshot().messages), /meeting-qa-private/);
+});
+
 for (const spec of catalog.runnerRuntimes()) test(spec.id + ' separates selected plugin authoring from future business inputs', async t => {
   let grants = 0;
   const h = harness(t, { spec, open: { resolveConnectors: async () => { grants++; return null; },
@@ -137,6 +156,7 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ' separates selected
     const prompt = row.op === 'job.dispatch' ? row.payload.task.note : row.payload.promptText;
     assert.match(prompt, /"authoring":\{"intent":"plugin-authoring"/);
     assert.match(prompt, /changing values.*plugin inputs/);
+    assert.match(prompt, /client uses AskUserQuestion across all runtimes.*one at a time.*without repeating answered questions/);
     assert.match(prompt, /soduwork-plugin-draft\.json/);
   }
   assert.equal(turns[0].payload.ctx.conversationUserText, original);

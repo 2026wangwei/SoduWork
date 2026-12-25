@@ -826,17 +826,12 @@ class AcpBridge:
                        for item in raw_options)
                 or len({item["optionId"] for item in raw_options}) != len(raw_options)):
             return cancelled
-        kimi_approval = {"approve_once": "allow_once", "approve_always": "allow_always",
-                         "reject": "reject_once"}
-        # Kimi can also request permission to *run* AskUserQuestion. Its
-        # canonical approval options must remain on the ordinary grant path.
-        canonical_approval = (isinstance(raw_options, list) and len(raw_options) == len(kimi_approval)
-                              and all(isinstance(item, dict) and isinstance(item.get("optionId"), str)
-                                      and kimi_approval.get(item["optionId"]) == item.get("kind")
-                                      and item["optionId"] in kimi_approval for item in raw_options)
-                              and len({item["optionId"] for item in raw_options}) == len(kimi_approval))
-        if self.agent_name == "kimi" and call.get("title") == "AskUserQuestion" and not canonical_approval:
-            # This reviewed Kimi fallback asks for an answer, not permission.
+        if self.access.has_question_choices(params):
+            # An incomplete answer request must not fall through to automatic
+            # one-time approval under full access. Kimi supports a lone choice.
+            if self.agent_name != "kimi" and (len(raw_options) < 2 or not self.session_id
+                                               or params.get("sessionId") != self.session_id):
+                return cancelled
             # Full access and legacy workspace mode must never choose for users.
             choice = None
             if not self.transition.permission_blocked(params):
@@ -849,7 +844,7 @@ class AcpBridge:
             # The human answer is a fresh input in this native prompt. Only
             # its own terminal acknowledgement may follow without counting
             # as a new action. A cancelled question never resets evidence.
-            if self.prompt_active and call.get("toolCallId"):
+            if self.agent_name == "kimi" and self.prompt_active and call.get("toolCallId"):
                 self.answered_question = str(call["toolCallId"])
                 self.prompt_thought = self.prompt_activity = False
             return {"outcome": {"outcome": "selected", "optionId": choice}}

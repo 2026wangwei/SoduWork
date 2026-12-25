@@ -192,7 +192,7 @@ async function journalFiles(root, journal, maxFileBytes, named, allowMedia) {
   return files;
 }
 
-async function capture({ row, workRoot, workspace, previous, retained, journal, verifiedTransfer = false, verifiedTurn = false, nativePiEvidence = false, snapshot, executionCwd }) {
+async function capture({ row, workRoot, workspace, previous, retained, journal, rejectedPlugins, verifiedTransfer = false, verifiedTurn = false, nativePiEvidence = false, snapshot, executionCwd }) {
   if (!row.cwd || !path.isAbsolute(row.cwd)) return null;
   let root;
   try { root = realpath(row.cwd); } catch (_) { return previous || null; }
@@ -317,6 +317,7 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
       }
       const recorded = records.get(relative);
       if (recorded && versions.same(recorded.stamp, entry.stamp)) {
+        if (recorded.metadata.rejectedPluginRevision) entry.metadata.rejectedPluginRevision = recorded.metadata.rejectedPluginRevision;
         const { piTurnReceipt } = require('./artifact-versions.cjs');
         const replay = piTurnReceipt(entry.source), saved = piTurnReceipt(recorded.source);
         if (!entry.source?.turnId || replay?.replay && saved && !saved.replay &&
@@ -338,6 +339,10 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
     }
   }
   if (!records.size && !window) return null;
+  for (const [relative, revision] of rejectedPlugins || []) {
+    const row = records.get(relative);
+    if (row) records.set(relative, { ...row, metadata: { ...row.metadata, rejectedPluginRevision: revision } });
+  }
   const all = [...records.values()];
   return { version: 1, packageRecordedUntil: Math.max(window?.end || 0, packageUntil),
     packageTurnId: (completeJournal && journal.turnId) || prior?.packageTurnId || '', root, items: all.filter(entry => deliverable(entry.metadata.relative) || namedOutput(entry.metadata)),
@@ -426,7 +431,9 @@ function view(cwd, history, guard, authorize = guard, archivedMedia = []) {
     const candidates = items.filter(item => cards.get(item.relative)).map(item => {
       const card = cards.get(item.relative);
       Object.assign(item, card, { pluginRevisionAt: card.pluginRevisionAt || item.at, pluginSuperseded: false });
-      if (card.pluginValidation.state === 'ready' && !matchesPlugin(item))
+      const rejected = versions.rejectedPlugin(item);
+      if (rejected) item.pluginValidation = rejected;
+      else if (card.pluginValidation.state === 'ready' && !matchesPlugin(item))
         item.pluginValidation = { ...card.pluginValidation, state: 'invalid', diagnostic: { message: '随包文件已改变，请重新生成' } };
       return item;
     });

@@ -17,6 +17,40 @@ function recordedEvidence(file) {
 const stamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String);
 const same = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => value === b[index]);
 
+// Static validation accepts apps from other creators. Only an exact package
+// revision rejected by this handle's Plugin Developer has the narrower rule.
+function pluginChecks(handle) {
+  // A worker can still report "pending" after the parent checked the same
+  // bytes. Keep both observations so a completed check can settle that hold.
+  const checks = require('../pi-session/plugin-generation-gate.cjs').records(handle);
+  for (const [relative, revision] of handle.pendingPluginRevisions || [])
+    checks.push({ relative, revision, authoring: 'plugin', state: 'pending' });
+  return checks.concat(handle.pluginValidationRecords?.() || []);
+}
+function isPluginRejection(row) {
+  return row?.authoring === 'plugin' && row.state === 'invalid' && !row.interrupted && /^[a-f0-9]{64}$/.test(row.revision);
+}
+function isPendingPlugin(row) {
+  return row?.authoring === 'plugin' && (row.state === 'pending' || row.interrupted === true) &&
+    /^[a-f0-9]{64}$/.test(row.revision);
+}
+function pluginRejections(handle, snapshotChecks = []) {
+  const rejected = new Map(handle.rejectedPluginRevisions);
+  // Recent-draft lookup can run before the first post-switch card render.
+  for (const { metadata } of handle.artifactHistory?.items || []) {
+    if (metadata?.rejectedPluginRevision) rejected.set(metadata.relative, metadata.rejectedPluginRevision);
+  }
+  for (const row of pluginChecks(handle)) if (isPluginRejection(row)) rejected.set(row.relative, row.revision);
+  for (const row of snapshotChecks) if (isPluginRejection(row)) rejected.set(row.relative, row.revision);
+  return rejected;
+}
+function rejectedPlugin(file, rejected) {
+  const revision = file.pluginRevision;
+  if (!revision || revision !== file.rejectedPluginRevision && revision !== rejected?.get(file.relative)) return;
+  return { relative: file.relative, revision, authoring: 'plugin', state: 'invalid', attempt: 0,
+    diagnostic: { message: '插件开发助手未通过此版本的插件校验，请在原会话修复后重试' } };
+}
+
 function target(root, relative) {
   if (typeof relative !== 'string' || !relative || relative.includes('\\') || relative.includes('\0') ||
       path.isAbsolute(relative) || relative.split('/').some(part => !part || part === '.' || part === '..')) return '';
@@ -48,6 +82,9 @@ function capture(cwd, snapshot, source, recordedPackages) {
       // Accept the old conversion only when the entire historical version matched above.
       if (at !== Number(file.at) && !(file.historical && Math.round(Number(stat.mtimeNs) / 1e6) === Number(file.at))) continue;
       const metadata = Object.fromEntries(metadataKeys.filter(key => Object.hasOwn(file, key)).map(key => [key, file[key]]));
+      if (isPluginRejection(file.pluginValidation) && file.pluginRevision === file.pluginValidation.revision)
+        metadata.rejectedPluginRevision = file.pluginRevision;
+      else if (file.rejectedPluginRevision) metadata.rejectedPluginRevision = file.rejectedPluginRevision;
       metadata.at = at;
       metadata.relative = relative;
       if (file.historical) metadata.primary = file.historicalPrimary;
@@ -159,7 +196,7 @@ function continuedPlugins(handle) {
       const update = pending.then(async () => {
         guard();
         const receipt = await history.capture({ row: { id, adapterId: handle.adapterId, cwd },
-          previous: state.receipt, journal: { ...journal, files } });
+          previous: state.receipt, journal: { ...journal, files }, rejectedPlugins: pluginRejections(handle) });
         guard();
         if (receipt) {
           state.receipt = receipt;
@@ -173,4 +210,5 @@ function continuedPlugins(handle) {
   return state;
 }
 
-module.exports = { capture, restore, forContinuation, continuedPlugins, recordedEvidence, stamp, same };
+module.exports = { capture, restore, forContinuation, continuedPlugins, recordedEvidence, stamp, same,
+  pluginChecks, isPluginRejection, isPendingPlugin, pluginRejections, rejectedPlugin };

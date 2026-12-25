@@ -20,6 +20,44 @@ function records(handle) {
   if (receiptScopes.has(handle) && !receiptScopes.get(handle)()) return [];
   return [...(receipts.get(handle)?.values() || [])].map(row => structuredClone(row));
 }
+// A resumed native session can be queried before its device artifact index
+// is attached. Save exact denials and unfinished checks, never an approval.
+const rejectionEntry = 'soduwork.plugin.rejected-revisions';
+const savedRejections = new WeakMap();
+function archivedRevisions(rows) {
+  const { isPluginRejection, isPendingPlugin } = require('../conversation/runtime-artifacts.cjs');
+  return rows.flatMap(row => isPluginRejection(row) ? [[row.relative, row.revision]]
+    : isPendingPlugin(row) ? [[row.relative, row.revision, 'pending']] : []).slice(-64);
+}
+function restoreRejections(handle, entries) {
+  const entry = entries.findLast(row => row?.type === 'custom' && row.customType === rejectionEntry);
+  if (entry?.data?.schemaVersion !== 1 || !Array.isArray(entry.data.revisions)) return;
+  const restored = new Map();
+  for (const pair of entry.data.revisions.slice(-64)) {
+    if (!Array.isArray(pair)) continue;
+    const [relative, revision, state] = pair;
+    if (typeof relative !== 'string' || !relative || relative.length > 4096 ||
+        typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) continue;
+    const row = { relative, revision, authoring: 'plugin', attempt: 0 };
+    // Original two-element entries are terminal denials. A pending revision
+    // must pass a fresh plugin-only check, including on a read-only preview.
+    restored.set(relative, state === 'pending' ? { ...row, state } : { ...row, state: 'invalid',
+      diagnostic: { message: '插件开发助手未通过此版本的插件校验，请在原会话修复后重试' } });
+  }
+  const cwd = outputRoot(handle), id = handle.sessionId;
+  receipts.set(handle, restored);
+  receiptScopes.set(handle, () => outputRoot(handle) === cwd && handle.sessionId === id);
+  savedRejections.set(handle, JSON.stringify(archivedRevisions([...restored.values()])));
+}
+function persistRejections(handle, manager) {
+  const revisions = archivedRevisions(records(handle));
+  const serialized = JSON.stringify(revisions);
+  if (serialized === (savedRejections.get(handle) || '[]')) return;
+  try {
+    manager.appendCustomEntry(rejectionEntry, { schemaVersion: 1, revisions });
+    savedRejections.set(handle, serialized);
+  } catch { /* Retain the live receipts and the independent device history index. */ }
+}
 function diagnostic(file, error) {
   const provided = error?.diagnostic;
   const field = String(provided?.field || '').replace(/[^\w.[\]-]/g, '').slice(0, 100);
@@ -31,13 +69,19 @@ function diagnostic(file, error) {
   return {file: String(file.relative || path.basename(file.path || '')).slice(0, 240),
     ...(field ? {field} : {}), ...(provided?.line ? {line:provided.line,column:provided.column || 1} : {}), message:text};
 }
-function repairPrompt(failed, attempt) {
+function repairPrompt(failed, attempt, authoring) {
+  let guidance = '';
+  if (authoring === 'plugin') {
+    const { pluginOnly } = require('../plugin-builder-plugin.cjs');
+    if (!failed.some(row => row.diagnostic.message === pluginOnly)) guidance = pluginOnly + '\n';
+  } else if (failed.some(row => row.diagnostic.message.includes('ui.contributions'))) {
+    guidance = 'Keep ui as an object. Repair the named entry in ui.contributions, preserving its intended slot, source and capabilities. Packaged app example: ' +
+      require('../plugin-builder-plugin.cjs').packagedUiExample + '\n';
+  }
   return '<soduwork-internal-plugin-repair>\n' +
     'The host static installation check rejected the final on-disk plugin draft. Repair attempt ' + attempt + '/2 in this same logical turn.\n' +
     failed.map(row => JSON.stringify(row.diagnostic)).join('\n') + '\n' +
-    (failed.some(row => row.diagnostic.message.includes('ui.contributions'))
-      ? 'Keep ui as an object. Repair the named entry in ui.contributions, preserving its intended slot, source and capabilities. Packaged app example: ' +
-        require('../plugin-builder-plugin.cjs').packagedUiExample + '\n' : '') +
+    guidance +
     (failed.some(row => row.file?.requiredAuthoringDraft)
       ? 'The selected Plugin Developer attempted to complete authoring without producing a plugin package. Create soduwork-plugin-draft.json and its resources for the requested reusable method; a one-off business report is not the plugin. Preserve existing HTML previews and include reusable templates as package resources where appropriate. '
       : 'Read the named draft and referenced resources, then correct only these generation defects. ') +
@@ -61,13 +105,13 @@ function missingDrafts(previous, latest) {
     return false;
   });
 }
-async function validateFile(handle, file, app, preflight) {
+async function validateFile(handle, file, app, preflight, authoring) {
   if (file.requiredAuthoringDraft) throw Error('Final authoring delivery has no installable plugin draft');
   let draft;
   try {
     const skillRuntimeEntry = require('../conversation/skill-frontmatter').runtimeEntry(app, true);
     draft = await require('../app-resource-cache.cjs').request({ action: 'draft-check', cwd: outputRoot(handle),
-      file, profile: app?.getPath?.('userData'), skillRuntimeEntry, readOnly: Boolean(preflight) });
+      file, authoring, profile: app?.getPath?.('userData'), skillRuntimeEntry, readOnly: Boolean(preflight) });
   } catch (error) { throw Object.assign(error, { retryable: true }); }
   if (!draft.ok) throw draft;
   let checksum = draft.checksum;
@@ -88,13 +132,16 @@ async function validateFile(handle, file, app, preflight) {
 // validate bytes for review, but never owns a model callback or launches repair.
 async function inspect({handle, snapshot, files: indexedFiles, app, preflight} = {}) {
   if(!handle?.cwd)return [];
-  const remote=Array.isArray(snapshot?.pluginValidation)?snapshot.pluginValidation:[];
+  const remote=Array.isArray(snapshot?.pluginValidation)?snapshot.pluginValidation.slice():[];
+  for (const [relative, revision] of handle.pendingPluginRevisions || [])
+    remote.push({ relative, revision, authoring: 'plugin', state: 'pending' });
   if(activeGates.has(handle))return records(handle);
   if(handle.inFlight?.())return remote;
   const cwd=outputRoot(handle),sessionId=handle.sessionId,owner=JSON.stringify(handle.deliveryOwner);
   const current=()=>outputRoot(handle)===cwd && handle.sessionId===sessionId && JSON.stringify(handle.deliveryOwner)===owner;
   const files = indexedFiles || await candidates.collectAsync(cwd, snapshot || {});
-  const signature=JSON.stringify([cwd,sessionId,owner,files.map(file=>[file.relative,file.pluginRevision])]);
+  const signature=JSON.stringify([cwd,sessionId,owner,files.map(file=>[file.relative,file.pluginRevision]),
+    remote.filter(row => row?.authoring === 'plugin').map(row => [row.relative, row.revision, row.state])]);
   const pending=inspections.get(handle);
   if(pending?.signature===signature)return pending.promise;
   const promise=(async()=>{
@@ -102,21 +149,27 @@ async function inspect({handle, snapshot, files: indexedFiles, app, preflight} =
     const rows=[];
     for(const file of files.filter(file=>!file.pluginSuperseded)) {
       // Earlier hosts marked packages ready without the normalized install checksum.
-      const known=[...remote,stored.get(file.relative)].find(row=>row?.relative===file.relative &&
-        row.revision===file.pluginRevision && completedReceipt(row) &&
-        (row.state !== 'ready' || row.checksum || preflight));
-      if(known){rows.push(known);continue;}
+      const matching = [...remote,stored.get(file.relative)].filter(row =>
+        row?.relative === file.relative && row.revision === file.pluginRevision);
+      const authoring = matching.find(row => row.authoring === 'plugin')?.authoring;
+      const finished = matching.filter(row => row.authoring === authoring && completedReceipt(row));
+      const known = (authoring && finished.find(row => row.state === 'invalid')) ||
+        finished.find(row => row.state !== 'ready' || row.checksum || preflight);
+      if(known){
+        if (authoring) stored.set(file.relative, known);
+        rows.push(known);continue;
+      }
       if(!current() || activeGates.has(handle) || handle.inFlight?.())return remote;
       let issue, retryable, checksum;
-      try { checksum = await validateFile(handle, file, app, preflight); }
+      try { checksum = await validateFile(handle, file, app, preflight, authoring); }
       catch (error) { issue = diagnostic(file,error); retryable = error.retryable; }
       if(!current() || activeGates.has(handle) || handle.inFlight?.())return remote;
       const row={relative:file.relative,revision:file.pluginRevision,state:retryable?'pending':issue?'invalid':'ready',attempt:0,
-        ...(checksum ? { checksum } : {}), ...(issue?{diagnostic:issue}:{})};
+        ...(authoring ? { authoring } : {}), ...(checksum ? { checksum } : {}), ...(issue?{diagnostic:issue}:{})};
       stored.set(file.relative,row);rows.push(row);
-      while(stored.size>64)stored.delete(stored.keys().next().value);
     }
     if(current() && !activeGates.has(handle)){
+      while(stored.size>64)stored.delete(stored.keys().next().value);
       receipts.set(handle,stored);receiptScopes.set(handle,current);
     }
     return rows;
@@ -150,12 +203,25 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
   let logical=logicalTurns.get(logicalToken);
   if(!logical){
     const initial = await scan();
+    // The composer consumes the creator chip after submission. A plain
+    // follow-up can revise that package without selecting the creator again.
+    const prior = new Map(records(handle).filter(row => row.authoring === 'plugin')
+      .map(row => [row.relative, row.revision]));
+    const revisions = selectedPluginIds.length || !prior.size ? [] :
+      initial.files.filter(file => prior.get(file.relative) === file.pluginRevision);
     logical={handle,scope:scope(),baseline:new Map(initial.files
       .map(file=>[file.path,file.pluginRevision])),touched:new Set(),repairs:0,
-      authoring: selectedPluginIds.includes('local:plugin-builder') && !initial.files.some(file => !file.skillPackage),
+      pluginPaths: new Set(revisions.map(file => file.path)),
+      pluginKeys: new Set(revisions.map(file => file.pluginKey).filter(Boolean)),
+      initiallyMissingDraft: !initial.files.some(file => !file.skillPackage),
       deliveryRevision: finalDeliveryRevision(initial.snapshot), requiresDraft: false};
     logicalTurns.set(logicalToken,logical);
   }
+  // Keep the trusted creator across native pauses and repairs. The first-draft
+  // obligation is separate: revisions of existing files need the same type check.
+  if (selectedPluginIds.includes(require('../../core/creator-registry').plugin)) logical.authoring = 'plugin';
+  const authorOf = file => logical.authoring || (logical.pluginPaths.has(file.path) ||
+    logical.pluginKeys.has(file.pluginKey) ? 'plugin' : undefined);
   const originalScope = logical.scope;
   let disposed=false;
   const owned=()=>!disposed && logical.handle===handle && outputRoot(handle) === cwd && handle.sessionId === sessionId && handle.deliveryOwner === owner && scope() === originalScope;
@@ -167,7 +233,7 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
     const files=latest.files.filter(file=>!file.pluginSuperseded &&
       (baseline.get(file.path)!==file.pluginRevision || touched.has(file.path)));
     const deliveryRevision = finalDeliveryRevision(latest.snapshot);
-    if (logical.authoring && deliveryRevision && deliveryRevision !== logical.deliveryRevision) logical.requiresDraft = true;
+    if (logical.authoring && logical.initiallyMissingDraft && deliveryRevision && deliveryRevision !== logical.deliveryRevision) logical.requiresDraft = true;
     // Latch this obligation: deleting the manifest or HTML during repair cannot
     // turn a failed authoring completion into success. Existing drafts keep their
     // stricter identity/resource checks in missingDrafts.
@@ -186,6 +252,7 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
   const checkedDrafts = new Map();
   const put=(file,state,attempt,issue,checksum)=>{
     store.set(file.relative,{relative:file.relative,revision:file.pluginRevision,state,attempt,
+      ...(authorOf(file) ? { authoring: 'plugin' } : {}),
       ...(checksum ? { checksum } : {}), ...(issue ? {diagnostic:issue} : {})});
     if (file.pluginIdentity) {
       // Anonymous candidates use a local path as their identity. Publish only their exact revision.
@@ -241,7 +308,7 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
           if(!current())return stopped();
           put(file,'checking',attempt);checks++;
           try {
-            const checksum = await validateFile(handle,file,app,preflight);
+            const checksum = await validateFile(handle,file,app,preflight,authorOf(file));
             if(!current())return stopped();
             put(file,'ready',attempt,undefined,checksum);
           } catch(error) {
@@ -295,7 +362,8 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
       logical.repairs=attempt+1;
       for(const row of failed)put(row.file,'repairing',logical.repairs,row.diagnostic);
       let repaired;
-      try {repaired=await repair(repairPrompt(failed,attempt+1),{attempt:attempt+1,recordUser:false});}
+      const authoring = failed.some(row => authorOf(row.file)) ? 'plugin' : undefined;
+      try {repaired=await repair(repairPrompt(failed,attempt+1,authoring),{attempt:attempt+1,recordUser:false});}
       catch(error) {
         // Exceptions can contain provider payloads. Only the model classifier's
         // safe public diagnostic may enter the turn receipt or queue banner.
@@ -336,7 +404,21 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
       }
       targets = latest;
     }
-    })().catch(error => {
+    })().then(async outcome => {
+      // A pause may leave new bytes on disk before the first check or during
+      // repair. A read-only preview must use the same contract while waiting.
+      if ((!logical.authoring && !logical.pluginPaths.size) || !outcome?.ok || outcome.cancelled ||
+          !(outcome.paused || outcome.recovering)) return outcome;
+      const canRecord = () => owned() && validationAllowed() && (!cancelled() || pauseConfirmed());
+      if (!canRecord()) return outcome;
+      const latest = await scan().catch(() => null);
+      for (const file of latest?.files || []) {
+        if (!canRecord()) break;
+        if (!file.pluginSuperseded && authorOf(file) && baseline.get(file.path) !== file.pluginRevision &&
+            store.get(file.relative)?.revision !== file.pluginRevision) put(file, 'pending', logical.repairs);
+      }
+      return outcome;
+    }).catch(error => {
       // A final scan can fail after preflight has already identified the draft.
       // Leave stale controls and failures before discovery to the runtime.
       if (!checkedDrafts.size || !current() || !repairAllowed()) throw error;
@@ -347,4 +429,4 @@ async function begin({handle, app, identity, logicalOwner, outputSnapshot, selec
     }).finally(dispose);return finished;
   }};
 }
-module.exports={begin,records,inspect,diagnostic,repairPrompt};
+module.exports={begin,records,inspect,diagnostic,repairPrompt,restoreRejections,persistRejections};

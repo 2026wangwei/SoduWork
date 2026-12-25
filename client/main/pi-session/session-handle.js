@@ -44,7 +44,12 @@ resumeLocation() { return ctx.piSession.sessionManager.getSessionFile(); },
 deliveryCaptureAtTurnBoundary: true,
 adapterId: 'pi',
 displayName: 'Pi',
-setAccessPolicy(policy, expectedRevision) { return ctx.liveAccess.change(policy, expectedRevision); },
+setAccessPolicy(policy, expectedRevision) {
+        const previous = ctx.accessPolicy;
+        const result = ctx.liveAccess.change(policy, expectedRevision);
+        if (ctx.liveAccess.changing() || previous !== ctx.accessPolicy) ctx.questions?.cancel();
+        return result;
+      },
 sessionId: ctx.piSession.sessionId || ctx.piSession.sessionManager.getSessionId(),
 get title() { return ctx.displayTitle || ctx.taskTitle || ''; },
 taskRef: ctx.taskRef,
@@ -367,6 +372,7 @@ cancel(options = {}) {
         }
         ctx.resourceActivation.cancel();
         ctx.immediate.cancel();
+        ctx.questions?.cancel();
         ctx.liveAccess.cancel();
         ctx.access?.broker.cancel();
         if (ctx.directModelController) ctx.directModelController.abort();
@@ -467,6 +473,7 @@ manageGrants(revision, key) {
         return ctx.access.broker.manageGrants(revision, key);
       },
 answerUi(res) {
+        if (ctx.questions?.handles(res)) return ctx.questions.answer(res);
         if (res && res.requestId) return ctx.access ? ctx.access.broker.answer(res) : { ok: false, reason: '权限请求已失效' };
         ctx.acc.answerUi();
         try {
@@ -477,6 +484,7 @@ answerUi(res) {
 close() {
         ctx.resourceActivation.cancel();
         ctx.immediate.cancel();
+        ctx.questions?.end();
         ctx.liveAccess.close();
         ctx.accessChanges.close();
         ctx.access?.broker.close();

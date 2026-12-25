@@ -602,7 +602,7 @@ function apply(state, ev, toolsById) {
 
     case 'extension_ui_request':
       // Only dialog requests suspend for user input; notifications and status updates do not.
-      if (['select', 'confirm', 'input', 'editor'].indexOf(ev.method) >= 0) {
+      if (['select', 'confirm', 'input', 'editor', 'askUserQuestion'].indexOf(ev.method) >= 0) {
         state.pendingUi = ev;
         return { kind: 'ui', request: ev };
       }
