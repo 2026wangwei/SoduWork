@@ -176,6 +176,35 @@ test('explicit device pairing copies only to the clipboard for the current deskt
   assert.equal(requests.length, beforeRetry);
 });
 
+test('a rejected login still allows pairing and explicit retry unless the user signed out', async t => {
+  const f = accountTransitionFixture(t, { copyText() {} });
+  const frame = {}, event = { senderFrame: frame, sender: { mainFrame: frame, isDestroyed: () => false,
+    getURL: () => require('node:url').pathToFileURL(path.resolve(__dirname, '../desk.html')).href } };
+  let paired = false;
+  t.mock.method(global, 'fetch', async url => {
+    if (url.endsWith('/login/password')) return { ok: false, status: 401, text: async () => '{}' };
+    if (url.endsWith('/logout')) return f.response({ ok: true });
+    if (url.endsWith('?pairing=true')) return f.response({ pairingToken: 'fixture-pairing-code' });
+    return paired ? f.session('paired') : f.enrolled();
+  });
+  const { clientId } = await f.invoke('bootstrap');
+  const tryPairing = async () => {
+    paired = false;
+    const result = await f.handlers.get('device-account-action')({}, {
+      hub: f.hub, action: 'password', email: 'fixture@example.test', password: 'incorrect',
+    });
+    assert.equal(result.status, 401);
+    const copy = f.handlers.get('device-auth-copy-pairing');
+    assert.deepEqual(await copy(event, { hub: f.hub, clientId, userId: '' }), { ok: true });
+    paired = true;
+    assert.equal((await f.invoke('bootstrap')).activationRequired, true);
+    return f.invoke('bootstrap', { recheckAuth: true });
+  };
+  assert.equal((await tryPairing()).session, 'paired');
+  assert.equal((await f.invoke('logout')).ok, true);
+  assert.equal((await tryPairing()).activationRequired, true);
+});
+
 test('auto sign-in is scoped to a Hub and manual sign-in lasts for this desktop process', async t => {
   const f = accountTransitionFixture(t);
   const otherHub = 'https://auto-login.fixture.invalid';
@@ -296,7 +325,9 @@ test('a preference write failure after Hub login cannot enable automatic sign-in
   const failed = await f.login({ autoLogin: false });
   assert.equal(failed.ok, false);
   assert.equal(f.deviceAuth.session(f.app), '');
-  assert.equal(Object.values(JSON.parse(fs.readFileSync(accountFile)).profiles)[0].signedOut, true);
+  const profile = Object.values(JSON.parse(fs.readFileSync(accountFile)).profiles)[0];
+  assert.equal(profile.autoLoginAccountId, '', 'an interrupted login must remain manual-only');
+  assert.equal(f.deviceAuth.identity(f.app), null);
   const modulePath = require.resolve('../main/device-auth');
   delete require.cache[modulePath];
   const fresh = require(modulePath);
