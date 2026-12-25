@@ -14,7 +14,7 @@
     let nativeModels = [], nativeView = 'effort', effortEpoch = 0, pendingEffort = null, effortPreview = null, effortRequest = null, modelRequest = null;
     let nativeReason = '', nativeRetryable = false, nativeDefaultAvailable = false;
     const effortView = () => global.ComposeModelPicker?.nativeEffort;
-    let modelRuntime;
+    let modelRuntime, modelRuntimeScope = '';
     const vendorRef = name => global.SoduWorkModelChoice?.parseVendorModelRef?.(name);
     const sharedMode = state => modelRuntime?.id === state.adapterId && !state.cloudHandoff &&
       (modelRuntime.vendorModels === true || (Array.isArray(modelRuntime.managedReasoning) && modelRuntime.managedReasoning.length > 0) ||
@@ -98,6 +98,18 @@
     const reusableModel = state => verifiedModel && !catalogLoads && verifiedModel.scope === modelScope() &&
       verifiedModel.name === chosenName(state) && verifiedModel.provider === chosenProvider(state) && !(state.selection?.model || state.model)?.unavailable &&
       Date.now() < verifiedModel.expiresAt;
+    // A confirmed live conversation already has the model identity needed for
+    // dispatch. A catalog timeout is a discovery failure, not proof that this
+    // model was deleted. Keep history previews, pending selections, vendor
+    // account models and unknown runtimes fail-closed; an authoritative catalog
+    // response still gets to mark a removed model unavailable.
+    const canUseConfirmedSelectionAfterCatalogTimeout = state => {
+      const selection = state.selection, model = selection?.model || state.model, name = selection?.name || '';
+      return Boolean(selection && name && modelRuntimeScope === modelScope() && modelRuntime?.id === state.adapterId &&
+        modelRuntime?.modelMode !== 'account' && !state.cloudHandoff && !state.readOnlyHistory &&
+        !savedChoice(state) && !selection.pending && !model?.unavailable && !vendorRef(name) &&
+        model?.modelSource !== 'vendor');
+    };
     const meta = el.querySelector('#nchatMeta');
     let contextPinned = false;
     const sessionControls = global.ChatSessionControls?.create(el, options);
@@ -410,6 +422,7 @@
             const runtime = catalog?.ok && catalog.runtimes?.find(item => item.id === adapter);
             if (!runtime) throw new Error('Agent catalog unavailable');
             modelRuntime = runtime;
+            modelRuntimeScope = scope;
             native = runtime.modelMode === 'account' && !(runtime.vendorModels === true && !current.cloudHandoff);
             // An account-mode Agent answers with its own default model even when
             // the client cannot enumerate its list (custom ACP agents have no
@@ -864,15 +877,24 @@
       const catalogDeadline = vendorRef(chosenName(state)) ? Math.max(deadline, Date.now() + 35000) : deadline;
       let promise = loadModels(), flight = catalogFlight;
       while (!lifecycle.signal.aborted && scope === modelScope()) {
-        const result = await bounded(Promise.race([promise, flight.superseded]), catalogDeadline, () => {
-          if (modelRequest || flight.stage === 'selection') return selectionTimeout();
-          return modelError('MODEL_CATALOG_TIMEOUT', '读取模型列表超时，请检查连接后重试；输入已保留。');
-        });
+        let result;
+        try {
+          result = await bounded(Promise.race([promise, flight.superseded]), catalogDeadline, () => {
+            if (modelRequest || flight.stage === 'selection') return selectionTimeout();
+            return modelError('MODEL_CATALOG_TIMEOUT', '读取模型列表超时，请检查连接后重试；输入已保留。');
+          });
+        } catch (error) {
+          if (error?.code === 'MODEL_CATALOG_TIMEOUT' && canUseConfirmedSelectionAfterCatalogTimeout(options.state())) return true;
+          throw error;
+        }
         if (scope !== modelScope() || lifecycle.signal.aborted) return false;
         if (flight !== catalogFlight) {
           flight = catalogFlight; promise = flight.promise; continue;
         }
-        if (flight.error) throw flight.error;
+        if (flight.error) {
+          if (flight.error.code === 'MODEL_CATALOG_TIMEOUT' && canUseConfirmedSelectionAfterCatalogTimeout(options.state())) return true;
+          throw flight.error;
+        }
         if (result && !flight.invalidated) {
           if (nativeMode(options.state()) && !nativeSelection(options.state()).modelName && !nativeDefaultAvailable)
             throw modelError('MODEL_UNAVAILABLE', nativeReason || '请选择可用的 Codex 模型后再发送。');

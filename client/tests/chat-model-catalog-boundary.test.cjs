@@ -573,6 +573,17 @@ test('timed-out model discovery cannot apply a late replacement and a later send
   assert.equal(await retry, true);
 });
 
+test('a confirmed managed selection can send when catalog discovery times out', async () => {
+  const time = clock(), f = fixture({ clock: time });
+  f.state.selection = { name: 'selected', model: { id: 'selected', label: 'Selected' } };
+  const pending = f.controls.waitForAccess(); await tick();
+  time.expire();
+  assert.equal(await pending, true);
+  assert.equal(f.state.selection.name, 'selected');
+  assert.deepEqual(f.selections, []);
+  f.controls.destroy();
+});
+
 test('selection timeout retains the in-flight mutation and requires its acknowledgement before retry admission', async () => {
   const time = clock(), selection = deferred(), f = fixture({ clock: time, selectModel: () => selection.promise });
   const pending = f.controls.waitForAccess();
