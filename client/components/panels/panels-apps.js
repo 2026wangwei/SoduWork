@@ -101,7 +101,7 @@ function openAppsPanel() {
     window.addEventListener('soduwork-plugin-policy', function () {
       ++_appsRenderSeq; _appsCache = null;
       if (p.classList.contains('show')) renderAppsCatalog(true);
-      else p.querySelector('#appsBody').textContent = '';
+      else { disposeAppsRail?.(); p.querySelector('#appsBody').textContent = ''; }
     });
     window.addEventListener('soduwork-locale-change', function () {
       _appsCache = null;
@@ -213,6 +213,7 @@ async function renderAppsCatalog(force) {
     return;
   }
   const ticket = ++_appsRenderSeq;
+  if (!_appsCache) disposeAppsRail?.();
   if (!_appsCache) body.innerHTML = '<div class="appsx-loading">正在载入即用…</div>';
   let apps;
   try { apps = await loadAppsCatalog(); }
@@ -302,6 +303,7 @@ function appsEmptyHtml(query, section, allInFavorites) {
 }
 
 function renderAppsError(body, error) {
+  disposeAppsRail?.();
   body.innerHTML = '<div class="appsx-empty" role="status"><b>即用目录暂时无法加载</b><span>' +
     escapeAppsHtml(String(error && error.message || error)) + '</span><button class="appsx-pill small" data-apps-retry>重试</button></div>';
   body.querySelector('[data-apps-retry]').addEventListener('click', () => renderAppsCatalog(true));
@@ -334,7 +336,17 @@ function appsCardHtml(app, index, recommended, conversation) {
     favorite + (conversation ? '<button type="button" class="appsx-card-open" data-chat-open-app="' + escapeAppsHtml(key) + '">打开即用</button>' : '') + '</span></div>';
 }
 
+// Keep the existing card nodes, handlers and catalog order across viewport changes.
+let disposeAppsRail;
+function mountAppsRail(body) {
+  const section = body.querySelector('[data-apps-section="recommended"]');
+  const grid = section?.querySelector('.appsx-grid');
+  if (!grid || grid.children.length <= 3) return;
+  disposeAppsRail = window.SoduRecommendationRail?.mount(grid);
+}
+
 function renderAppsInto(body, all) {
+  disposeAppsRail?.();
   const list = [], visible = appsMatchingQuery(all);
   let html = '';
   if (all.remoteError) {
@@ -349,6 +361,7 @@ function renderAppsInto(body, all) {
           visible.some(app => app.item.personal || app.item.installed)))) + '</section>';
   }).join('');
   body.innerHTML = html;
+  mountAppsRail(body);
   body.querySelector('[data-apps-retry]')?.addEventListener('click', () => renderAppsCatalog(true));
   body.querySelectorAll('.appsx-cover img').forEach(img => img.addEventListener('error', () => { img.hidden = true; img.parentElement.classList.add('is-fallback'); }));
 

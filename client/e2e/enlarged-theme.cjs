@@ -206,6 +206,14 @@ app.whenReady().then(async () => {
   win.setContentSize(1280, 900);
   await appearance();
   await select('bear-vivid');
+  assert.ok(await js(`(() => {
+    const hero = document.querySelector('.skin-hero[data-id="bear-vivid"]');
+    const image = hero.querySelector('.skin-scene');
+    const outer = hero.getBoundingClientRect(), inner = image.getBoundingClientRect();
+    return !getComputedStyle(hero).backgroundImage.includes('url(') &&
+      getComputedStyle(image).objectFit === 'cover' &&
+      ['left','right','top','bottom'].every(edge => Math.abs(outer[edge]-inner[edge]) < 1);
+  })()`), 'The glass hero uses one edge-to-edge image');
   const animated = "document.querySelector('.window-menu').getAnimations({subtree:true}).some(a=>a.animationName?.startsWith('wm-'))";
   assert.equal(await js(motion + '.checked'), true);
   await js(motion + '.click()');

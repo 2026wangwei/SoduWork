@@ -280,15 +280,16 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 /* Keep the centered welcome and its existing add dock together. The transcript
    and its follow-up editor retain their own sizing and toolbar styles. */
 #cpTask{
+  --starter-width:720px;
   --starter-shadow:0 4px 20px color-mix(in srgb,var(--ink-3) 6%,transparent)
 }
 /* Equal flex space keeps the editor centered while status and suggestions load.
-   Long recommendation lists scroll below it, including on short windows. */
+   Allocate remaining height to the recommendation container after notices. */
 #cpTask .cp-mid::before{content:""}
 #cpTask .cp-mid::before,#cpTask .cp-starter-extras{flex:1 0 0px}
-#cpTask .cp-starter-extras{width:min(100%,800px);overflow-y:auto}
+#cpTask .cp-starter-extras{width:min(100%,var(--starter-width));display:flex;flex-direction:column}
 #cpTask .cp-starter-extras:has(> :not([hidden]):not(:empty)){min-height:min(96px,12vh)}
-#cpTask .cp-first-chat-notice{max-width:720px;box-sizing:border-box;margin-inline:auto;padding-inline:20px}
+#cpTask .cp-first-chat-notice{flex:none;width:100%;max-width:720px;box-sizing:border-box;margin-inline:auto;padding-inline:20px}
 #cpTask .cp-recs:empty{display:none}
 #cpTask .cp-hero{
   text-align:center;color:var(--ink);line-height:1.3;letter-spacing:-.03em;
@@ -298,7 +299,7 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
   margin:1px 0 6px;text-align:center;line-height:1.55;color:color-mix(in srgb,var(--ink-3) 86%,var(--bg-0))
 }
 #cpTask .work-composer.cp-box{
-  width:100%;max-width:720px;min-width:0;border-radius:20px;
+  width:100%;max-width:var(--starter-width);min-width:0;border-radius:20px;
   box-shadow:var(--starter-shadow)
 }
 #cpTask .cp-requirement-dock{width:100%;max-width:720px}
@@ -310,6 +311,7 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 #cpTask .cp-box>.wc-placeholder-rail .wc-placeholder-title{font-size:var(--ui-font-15,15px)}
 #cpTask .cp-box>.wc-toolbar{border-top:0;border-radius:0 0 20px 20px;padding-block:6px 12px}
 html[data-flow-visible] #cpTask{
+  --starter-width:720px;
   --starter-shadow:0 3px 17px color-mix(in srgb,var(--accent) 8%,transparent)
 }
 html[data-flow-visible] #cpTask .cp-box:focus-within::after{opacity:1}
@@ -553,12 +555,15 @@ html[data-desk-panel="workspace"] .cp-runtime-pop .cp-runtime-search input:focus
    block 0px"). The vertical bar is gone; hierarchy is now carried by size/weight/color. */
 .compose-panel .cp-recs-head{display:flex;align-items:center;gap:6px;margin:0;padding:0 14px 8px}
 .compose-panel .cp-recs-head b{display:inline-flex;align-items:center;font-size:var(--ui-font-13, 13px);font-weight:600;color:var(--ink-3);letter-spacing:.02em}
-.compose-panel .cp-recs-list{display:flex;flex-direction:column;gap:2px}
+.compose-panel .cp-recs-list{
+  overflow:clip;
+}
+.compose-panel .cp-recs-list .appsx-card{box-sizing:border-box}
 /* Row cards: the recommendation area no longer has its own skin — zero overrides beyond
    layout (padding/radius), fully inheriting the apps page row-card shape; the neutral
    light-gray layer (--bg-1) stays visible at rest and deepens to --bg-2 on hover, so the
    hovered look never depends on the pointer staying over the row. */
-.compose-panel .cp-recs .appsx-card{padding:12px 14px;border-radius:14px;background:var(--bg-1)}
+.compose-panel .cp-recs .appsx-card{padding:6px 14px;border-radius:14px;background:var(--bg-1)}
 .compose-panel .cp-recs .appsx-card:hover{background:var(--bg-2)}
 /* Black pill "open app" action: always visible at the row's right edge; bubbles to the
    card's open chain (sync-install first, then a standalone window). */
