@@ -319,6 +319,7 @@ test('Pi executes inherited plugins with fresh grants, restores selections, cons
       await send(featureAuthor, text, options);
       assert.match(latestUserText(), /"authoring":\{"intent":"plugin-authoring"/);
       assert.match(latestUserText(), /changing values.*plugin inputs/);
+      assert.match(latestUserText(), /client uses AskUserQuestion across all runtimes.*one at a time.*without repeating answered questions/);
       assert.equal(require('../main/pi-session/plugin-context').parse(latestUserText()).text, text);
     }
     const receipts = [];
@@ -345,5 +346,52 @@ test('Pi executes inherited plugins with fresh grants, restores selections, cons
     assert.equal(connectorGrants, 1);
     assert.doesNotMatch(latestUserText(), /"authoring":/);
     assert.doesNotMatch(JSON.stringify(featureAuthor.snapshot().messages), /"authoring":|changing values/);
+    for (const mode of ['limit', 'protocol', 'stall']) await t.test('native ' + mode +
+      ' exception retains the plugin-only hold after reopening', async t => {
+      const sender = require('../main/pi-session/session-send'), create = sender.create;
+      const gate = require('../main/pi-session/plugin-generation-gate.cjs');
+      const drafts = require('../main/pi-session/plugin-draft');
+      const file = path.join(cwd, drafts.DRAFT_NAME);
+      fs.rmSync(file, { force: true });
+      executions.length = 0;
+      let state;
+      t.mock.method(sender, 'create', ctx => { state = ctx; return create(ctx); });
+      const author = await open({ ref: 'pause-' + mode });
+      // Run the real SDK prompt and archive. Simulate a native interruption
+      // after writing a valid app, without launching a background retry.
+      const prompt = state._promptComplete;
+      Object.defineProperties(state, {
+        _promptComplete: { value: async (...args) => {
+          await prompt(...args);
+          fs.writeFileSync(file, JSON.stringify({ template: 'app', key: 'gallery', name: 'Gallery', version: '1.0.0',
+            description: 'Synthetic gallery', instructions: 'View images.',
+            ui: { contributions: [{ id: 'main', title: 'Gallery', slot: 'workspace.navigation',
+              source: { type: 'external', url: 'https://example.invalid' } }] } }));
+          state.run.stopReason = mode;
+          if (mode === 'stall') throw require('../main/pi-session/stall-recovery').error(mode);
+          state.limitRequest = { kind: mode, reason: mode };
+          throw Error(mode);
+        } },
+        _scheduleStallRecovery: { value: () => { state.run.stallPending = true; return { recovering: true }; } },
+        _scheduleProtocolRecovery: { value: () => mode === 'protocol' },
+      });
+      const result = await author.send('Create a reusable plugin', [], { pluginIds: ['local:plugin-builder'] });
+      assert.equal(result.ok, true, result.reason);
+      assert.equal(result.paused, mode === 'limit');
+      assert.equal(result.recovering, mode !== 'limit');
+      const [receipt] = gate.records(author);
+      assert.equal(receipt?.state, 'pending');
+      assert.equal(receipt.authoring, 'plugin');
+      assert.equal(grants.size, 0);
+      const resumePath = archives.get(author.sessionId);
+      author.close();
+      const reopened = await open({ ref: 'resumed-' + mode, resumePath, resumeCwd: cwd });
+      assert.deepEqual(gate.records(reopened), [receipt]);
+      assert.equal((await drafts.readRecentAsync([reopened])).ok, false);
+      const [checked] = await gate.inspect({ handle: reopened, snapshot: await reopened.outputSnapshotAsync() });
+      assert.equal(checked?.state, 'invalid');
+      assert.equal(checked.diagnostic.field, 'template');
+      reopened.close();
+    });
     await require('../main/app-resource-cache.cjs').close();
   });

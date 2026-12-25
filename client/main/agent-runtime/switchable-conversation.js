@@ -493,6 +493,8 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
   }
   const own = {
     selectAgent: beginSwitch, snapshot,
+    // Generation receipts are keyed by the native handle, not this facade.
+    pluginValidationRecords: () => require('../pi-session/plugin-generation-gate.cjs').records(raw),
     toolDetail(id) {
       const old = prefix.tools.find(tool => String(tool.id) === String(id));
       if (old) return old;

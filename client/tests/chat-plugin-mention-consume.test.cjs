@@ -203,3 +203,95 @@ test('a pending restored catalog reconciles the latest draft without reviving pr
   assert.deepEqual(api.draft()[0].inputValues, { retained: 'current value' });
   api.destroy();
 });
+
+function questionPicker(extra = {}) {
+  const events = new Map(), prompts = [], sent = [];
+  const editor = Object.assign(makeElement(), {
+    value: '', dispatchEvent() {},
+    ownerDocument: { defaultView: {
+      addEventListener(name, listener) { events.set(name, listener); },
+      removeEventListener(name) { events.delete(name); },
+      SoduWorkQuestions: { askUserQuestion(options) {
+        prompts.push(options);
+        return { close: () => options.onCancel() };
+      } },
+    } },
+  });
+  const item = { pluginId: 'local:report', name: 'Report', personal: true, version: '1.0',
+    inputs: [{ key: 'week', type: 'text', label: 'Week', required: true }] };
+  const api = mention.create({ input: editor, host,
+    catalog: async () => ({ items: [item, { ...item, builtIn: true, pluginId: 'local:creator' }] }),
+    submitPlugin: async () => { sent.push(await api.resolve('chat')); }, ...extra });
+  const select = (id = item.pluginId) => api.select(id, () => true, { keepText: true });
+  return { api, select, editor, events, item, prompts, sent };
+}
+
+test('an empty message can submit personal plugin answers without copying field values into chat', async () => {
+  const { api, select, editor, prompts, sent } = questionPicker();
+  await select('local:creator');
+  assert.equal(prompts.length, 0);
+  api.clear();
+  await select();
+  await select();
+  assert.equal(prompts.length, 1);
+  assert.equal(prompts[0].questions[0].key, 'week');
+  assert.equal(prompts[0].anchor, host);
+  prompts[0].onAnswer({ week: 'private input' });
+  prompts[0].onAnswer({ week: 'duplicate' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, '请根据我的回答执行插件。');
+  assert.deepEqual(sent[0].items[0].inputValues, { week: 'private input' });
+  assert.equal(editor.value, sent[0].text);
+  api.destroy();
+});
+
+test('skipping an optional question clears an earlier answer while preserving the other answers', async () => {
+  const { api, select, editor, prompts, item } = questionPicker();
+  item.inputs.push({ key: 'note', type: 'text', label: 'Note', required: false });
+  editor.value = 'Generate a report';
+  await select();
+  let waiting = api.resolve('chat');
+  prompts[0].onAnswer({ week: 'this week', note: 'previous draft' });
+  assert.equal((await waiting).items[0].inputValues.note, 'previous draft');
+  await select();
+  assert.equal(prompts[1].initialValues.note, 'previous draft');
+  waiting = api.resolve('chat');
+  prompts[1].onAnswer({ week: 'next week' });
+  assert.deepEqual((await waiting).items[0].inputValues, { week: 'next week' });
+  api.destroy();
+});
+
+test('sending while a question is open waits for the answer and never sends twice', async () => {
+  const { api, select, editor, prompts, sent } = questionPicker();
+  editor.value = 'Use this time range';
+  await select();
+  const waiting = api.resolve('chat');
+  prompts[0].onAnswer({ week: 'last week' });
+  const turn = await waiting;
+  assert.equal(turn.text, editor.value);
+  assert.equal(turn.items[0].inputValues.week, 'last week');
+  assert.equal(sent.length, 0);
+  api.destroy();
+});
+
+test('cancelling, changing scope or removing the plugin settles pending sends and ignores late submissions', async () => {
+  for (const action of ['cancel', 'view', 'account', 'remove', 'destroy']) {
+    let view = 0;
+    const { api, editor, select, prompts, sent, item, events } = questionPicker({ questionScope: () => view });
+    editor.value = 'Keep this draft';
+    await select();
+    const waiting = api.resolve('chat');
+    if (action === 'cancel') prompts[0].onCancel();
+    if (action === 'view') view++;
+    if (action === 'account') events.get('soduwork-data-scope-changed')();
+    if (action === 'remove') events.get('soduwork:plugins-changed')({ detail: { removed: true, pluginId: item.pluginId } });
+    if (action === 'destroy') api.destroy();
+    prompts[0].onAnswer({ week: 'stale value' });
+    assert.equal(await waiting, null, action);
+    assert.equal(sent.length, 0);
+    assert.equal(editor.value, 'Keep this draft');
+    assert.doesNotMatch(JSON.stringify(api.draft()), /stale value/);
+    api.destroy();
+  }
+});

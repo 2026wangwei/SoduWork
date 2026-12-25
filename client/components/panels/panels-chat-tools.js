@@ -461,6 +461,12 @@
       };
     }
     if (t.name === 'soduwork_agent_setup') return setupCard(t);
+    if (/^(?:ask_user_question|AskUserQuestion)$/i.test(t.name || '')) {
+      // Keep the trace compact without copying the answer into the transcript.
+      const label = t.state === 'running' ? '等待回答' : t.isError ? '提问未完成' : '已提问';
+      return { title: global.SoduWorkI18n?.translateText?.(label) || label,
+        sub: '', summaryOnly: true, body: '', tip: '' };
+    }
     // Conversation command cards show status only, without expandable command/receipt details or hover payloads.
     // Avoid reading potentially large result/partial payloads here; execution records retain them intact.
     if (isCommandTool(t)) {

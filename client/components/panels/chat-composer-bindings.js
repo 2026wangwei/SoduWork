@@ -713,6 +713,12 @@ function _bind(el) {
         input, host: el.querySelector('.nbox'),
         formHost: () => el.querySelector('.nchat-draft'),
         formAnchor: () => el.querySelector('#nchatTaskSuggest'),
+        questionScope: () => ctx._viewEpoch,
+        canSubmitPlugin: () => !ctx._snap?.cloudHandoff && !ctx._snap?.openBlocked &&
+          (!ctx._snap?.localReplica || ctx._snap.execution?.canContinueOnDevice === true) &&
+          !ctx._activeCollabTaskId && !ctx._sessionOptions?.taskRef && !ctx._sessionOptions?.acceptanceSession &&
+          !ctx._sessionOptions?.reworkSession && !ctx._snap?.workOnly,
+        submitPlugin: () => ctx._send(),
         inputText: () => ctx._messageAttachments?.submissionText?.(input.value) ?? input.value,
         inputContext: () => ({
           attachmentNames: ctx._messageAttachments ? ctx._messageAttachments.names() : [],

@@ -4,6 +4,7 @@
     creationStarter: true,
     get _rememberComposeDraft() { return _rememberComposeDraft; },
     get makeDraft() { return submitStarter; },
+    get questionEpoch() { return _composeViewSeq; },
     get _openRequirementPicker() { return _openRequirementPicker; },
     get _attachments() { return _attachments; }, set _attachments(value) { _attachments = value; },
     get _loadCapabilities() { return _loadCapabilities; },
@@ -472,6 +473,7 @@
     }, 40);
   }
   function advanceStarterView() {
+    _pluginMention?.dismissQuestions?.();
     _composeViewSeq++;
     if (_submittingView !== null) {
       _submittingView = null;
@@ -762,6 +764,7 @@
     } finally { if (button) button.disabled = false; }
   }
   async function submitStarter() {
+    if (_pluginMention?.focusPendingQuestions?.()) return;
     const view = _composeViewSeq;
     if (_submittingView === view) return;
     _submittingView = view;
@@ -1073,7 +1076,8 @@
     }
     if (!q.chatId && global.NativeChat && typeof NativeChat.refreshHistory === 'function') NativeChat.refreshHistory();
     if (q.fileOpen?.file && global.NativeChat) {
-      global.ComposeDirectoryPreferences?.stop();
+      _rememberComposeDraft();
+      _leaveStarterForHistory();
       global.ComposeSurface.setStage(p, 'chat'); setTab();
       const accessMode = global.AccessPreferences?.snapshot?.().mode === 'readonly' ? 'readonly' : 'standard';
       return NativeChat.enter('', '', {
@@ -1140,9 +1144,9 @@
     }
     const taskSources = new Set(['task-create', 'task-list', 'incoming-task', 'task-open', 'task-retry', 'task-add']);
     if (q.taskId && (taskSession || taskSources.has(String(q.source || '')))) {
-      global.ComposeDirectoryPreferences?.stop();
       if (chatOpenSeq !== _chatOpenSeq) return false;
-      _accessConsent?.reset();
+      _rememberComposeDraft();
+      _leaveStarterForHistory();
       global.ComposeSurface.setStage(p, 'chat');
       setTab();
       if (!global.NativeChat || typeof NativeChat.openTask !== 'function') {
@@ -1178,8 +1182,8 @@
       });
     }
     if (q.taskMode === 'create' && global.NativeChat && global.WorkEntrySheet) {
-      global.ComposeDirectoryPreferences?.stop();
-      _accessConsent?.reset();
+      _rememberComposeDraft();
+      _leaveStarterForHistory();
       global.ComposeSurface.setStage(p, 'chat');
       NativeChat.prepare();
       setTab();

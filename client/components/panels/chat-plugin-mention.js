@@ -99,6 +99,15 @@
     let catalogRevision = 0;
     let destroyed = false;
     const inputDrafts = new Map();
+    let pendingQuestions = null;
+    function dismissQuestions(id) {
+      const form = pendingQuestions;
+      if (!form || (id && form.pluginId !== id)) return;
+      pendingQuestions = null;
+      form.handle?.close?.();
+      form.finish(false);
+    }
+    const clearQuestions = () => dismissQuestions();
     const initialActions = typeof o.actions === 'function' ? o.actions() : o.actions;
     actions = normalizeActions(initialActions);
 
@@ -143,57 +152,79 @@
       const maker = icons && icons.image;
       return typeof maker === 'function' ? maker(item && item.icon) : '';
     };
-    function openPluginForm(item, options) {
-      const mode = options || {};
-      if (!item || !item.inputs || !item.inputs.length || !eventRoot ||
-          !eventRoot.PluginInputSheet || typeof eventRoot.PluginInputSheet.open !== 'function') return false;
-      const seed = mode.seed == null ? currentInputText() : String(mode.seed);
+    // Collect public inputs before dispatch, regardless of the selected runtime.
+    // Built-in creators, task actions and scheduled runs have their own flows.
+    const canSubmit = item => item.personal && !item.builtIn && !creator && !selectedAction &&
+      typeof o.submitPlugin === 'function' && o.canSubmitPlugin?.() !== false;
+    function askOnSelection(item) {
+      if (item.inputs?.length && canSubmit(item)) askPluginInputs(item, { automatic: true });
+    }
+    function askPluginInputs(item, mode = {}) {
+      if (destroyed || !item?.inputs?.length || !eventRoot?.SoduWorkQuestions?.askUserQuestion) return null;
+      if (pendingQuestions?.pluginId === item.pluginId) {
+        pendingQuestions.handle?.focus?.();
+        return pendingQuestions;
+      }
+      const seed = mode.seed ?? currentInputText();
       const plan = prepareConversationInputs(item.inputs, seed, inputDrafts.get(item.pluginId),
         mode.context || currentInputContext());
-      const shownFields = mode.missingOnly ? plan.missing : plan.fields;
-      if (!shownFields.length) return false;
-      const sheet = eventRoot.PluginInputSheet.open({
-        plugin: Object.assign({}, item, { inputs: shownFields }),
-        host: formHost,
-        anchor: formAnchor,
-        seed,
+      const fields = mode.missingOnly ? plan.missing : mode.automatic
+        ? plan.fields.filter(field => !plan.inferredKeys.includes(field.key)) : plan.fields;
+      if (!fields.length) return null;
+      dismissQuestions();
+      const scope = o.questionScope?.();
+      const send = !mode.missingOnly && canSubmit(item);
+      let finish;
+      const result = new Promise(resolve => { finish = resolve; });
+      const request = pendingQuestions = { pluginId: item.pluginId, result, finish, send, waiting: false };
+      const current = () => !destroyed && scope === o.questionScope?.() &&
+        selected.some(row => row.pluginId === item.pluginId && row.version === item.version);
+      const done = accepted => {
+        if (pendingQuestions === request) {
+          pendingQuestions = null;
+          if (current()) input.focus();
+        }
+        finish(accepted);
+      };
+      request.handle = eventRoot.SoduWorkQuestions.askUserQuestion({
+        title: item.name, anchor: host, questions: fields,
         initialValues: plan.values,
-        surfaceContext: 'conversation',
-        sectionSubtitle: mode.missingOnly ? '只补充当前对话无法判断的必填信息' : '按需调整，本轮有效',
-        footnote: '这些设置只用于本轮，不会修改插件默认配置',
-        submitLabel: mode.missingOnly ? '补充并发送' : '保存本轮参数',
-        onApply(_prompt, values) {
-          // A missing-fields sheet does not show the inferred goal. Only its
-          // displayed fields are confirmed; infer hidden goals again next send.
-          const confirmed = mode.missingOnly ? Object.fromEntries(shownFields
-            .filter(field => Object.prototype.hasOwnProperty.call(values, field.key))
-            .map(field => [field.key, values[field.key]])) : { ...plan.values, ...values };
-          inputDrafts.set(item.pluginId, { ...(inputDrafts.get(item.pluginId) || {}), ...confirmed });
+        submitLabel: mode.missingOnly || send ? '发送' : '保存本轮参数',
+        onAnswer(values) {
+          if (pendingQuestions !== request || !current()) return done(false);
+          if (send && !canSubmit(item)) {
+            say(_uiText('会话设置已变化，请重新发送'));
+            return done(false);
+          }
+          // Only save explicit answers. Infer the goal again from the current
+          // message when a refused send is edited and retried.
+          const confirmed = { ...inputDrafts.get(item.pluginId) };
+          for (const { key } of fields) {
+            if (Object.hasOwn(values, key)) confirmed[key] = values[key];
+            else delete confirmed[key]; // Skipping clears a previous answer to this question.
+          }
+          inputDrafts.set(item.pluginId, confirmed);
           renderStrip();
-          input.focus();
-          if (typeof mode.onDone === 'function') mode.onDone(true);
+          done(true);
+          if (!send || request.waiting) return;
+          // Keep the answers separate from the visible message and use the
+          // normal send path, including its authorization and retry checks.
+          if (!currentInputText().trim() && !currentInputContext().attachmentNames?.length) {
+            input.value = _uiText('请根据我的回答执行插件。');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          Promise.resolve().then(() => current() && o.submitPlugin()).catch(error => say(error?.message || error));
         },
-        onClose() {
-          if (typeof mode.onDone === 'function') mode.onDone(false);
-        },
+        onCancel: () => done(false),
       });
-      return Boolean(sheet);
+      if (!request.handle) done(false);
+      return request;
     }
 
-    async function requestMissingInputs(item, seed, context) {
+    function requestMissingInputs(item, seed, context) {
       const plan = prepareConversationInputs(item.inputs, seed, inputDrafts.get(item.pluginId), context);
       if (plan.ready) return true;
-      return new Promise((resolve) => {
-        let settled = false;
-        const done = (accepted) => {
-          if (settled) return;
-          settled = true;
-          resolve(Boolean(accepted));
-        };
-        if (!openPluginForm(item, {
-          seed, context, missingOnly: true, onDone: done,
-        })) done(false);
-      });
+      return askPluginInputs(item, { seed, context, missingOnly: true })?.result || false;
     }
 
     function matches() {
@@ -252,11 +283,11 @@
           chip.setAttribute('role', 'button');
           chip.tabIndex = 0;
           chip.title = '\u8c03\u6574\u201c' + item.name + '\u201d\u7684\u672c\u8f6e\u53c2\u6570';
-          chip.addEventListener('click', () => openPluginForm(item));
+          chip.addEventListener('click', () => askPluginInputs(item));
           chip.addEventListener('keydown', (event) => {
             if (event.key !== 'Enter' && event.key !== ' ') return;
             event.preventDefault();
-            openPluginForm(item);
+            askPluginInputs(item);
           });
         }
         const mark = document.createElement('i');
@@ -284,7 +315,7 @@
         remove.addEventListener('click', (event) => {
           event.stopPropagation();
           if (binding) { binding.exit(); return; }
-          if (!action && eventRoot && eventRoot.PluginInputSheet) eventRoot.PluginInputSheet.close(item.pluginId);
+          if (!action) dismissQuestions(item.pluginId);
           if (action) selectedAction = null;
           else {
             selected = selected.filter((row) => row.pluginId !== item.pluginId);
@@ -416,9 +447,17 @@
         item.pluginId.startsWith('local:') && payload.personalComplete === true);
       removed.forEach(item => {
         inputDrafts.delete(item.pluginId);
-        eventRoot?.PluginInputSheet?.close(item.pluginId);
+        dismissQuestions(item.pluginId);
       });
       const missing = new Set(removed.map(item => item.pluginId));
+      for (const item of selected) {
+        const next = byId.get(item.pluginId);
+        if (next && (next.version !== item.version || next.enabled === false)) {
+          dismissQuestions(item.pluginId);
+          // A restored placeholder can lack the version until its first catalog response.
+          if (item.version && next.version !== item.version) inputDrafts.delete(item.pluginId);
+        }
+      }
       selected = selected.filter(item => !missing.has(item.pluginId)).map(item => byId.get(item.pluginId) || item);
       if (removed.length || selected.length) renderStrip();
     }
@@ -534,6 +573,7 @@
           }
           renderStrip();
           input.focus();
+          askOnSelection(chosen);
           say('\u5df2\u5b89\u88c5\u300c' + (chosen.name || installedItem && installedItem.name || item.name) +
             '\u300d\uff0c\u53ef\u4ee5\u7ee7\u7eed\u53d1\u9001');
         },
@@ -547,6 +587,7 @@
     async function choose(item, keepText = false) {
       if (destroyed || !item || !usable(item)) return;
       if (isAction(item)) {
+        dismissQuestions();
         const detail = selectAction(item);
         close();
         input.focus();
@@ -580,6 +621,7 @@
       close();
       renderStrip();
       input.focus();
+      askOnSelection(item);
     }
 
     function update() {
@@ -642,7 +684,7 @@
       if (removed) {
         catalog = catalog.filter(item => item.pluginId !== removed);
         inputDrafts.delete(removed);
-        eventRoot?.PluginInputSheet?.close(removed);
+        dismissQuestions(removed);
         if (selected.some(item => item.pluginId === removed)) {
           selected = selected.filter(item => item.pluginId !== removed);
           renderStrip();
@@ -658,10 +700,12 @@
     document.addEventListener('mousedown', onDocumentMouseDown);
     if (eventRoot) eventRoot.addEventListener('soduwork:plugins-changed', onCatalogChanged);
     eventRoot?.addEventListener('soduwork-locale-change', onLocaleChanged);
+    eventRoot?.addEventListener('soduwork-data-scope-changed', clearQuestions);
 
     return {
       setCreator(item) {
         if (!creator && !item) return;
+        dismissQuestions();
         creator = item;
         if (creator) void load(!builtIn(catalog, creator.pluginId) || Date.now() - loadedAt > 5000);
         renderStrip(false);
@@ -696,6 +740,13 @@
         close();
       },
       open: openPicker,
+      dismissQuestions,
+      // A send from the composer must not outlive cancelled questions.
+      focusPendingQuestions() {
+        if (!pendingQuestions?.send) return false;
+        pendingQuestions.handle?.focus?.();
+        return true;
+      },
       restoreAction(item) {
         selectedAction = item && isAction(item) ? item : null;
         renderStrip();
@@ -712,6 +763,7 @@
         let action = actions.find((row) => row.actionId === key);
         if (action) {
           if (!current()) return null;
+          dismissQuestions();
           selectedAction = action;
           if (!keepText) {
             input.value = '';
@@ -726,6 +778,7 @@
         if (destroyed || !current()) return null;
         action = actions.find((row) => row.actionId === key);
         if (action) {
+          dismissQuestions();
           selectedAction = action;
           if (!keepText) {
             input.value = '';
@@ -743,6 +796,7 @@
         return current() ? item : null;
       },
       restore(items) {
+        dismissQuestions();
         const source = Array.isArray(items) ? items : [];
         const ids = new Set(source.map((item) => String(item && item.pluginId || '')).filter(Boolean));
         source.forEach(item => {
@@ -782,17 +836,18 @@
         }
       },
       clear() {
+        dismissQuestions();
         // Empty drafts need no repaint and must not close an open slash menu.
         if (!selected.length && !selectedAction) return;
         selected = [];
         selectedAction = null;
         inputDrafts.clear();
-        if (eventRoot && eventRoot.PluginInputSheet) eventRoot.PluginInputSheet.close();
         renderStrip();
         close();
       },
       consume(items) {
         const ids = new Set((items || []).map(item => item.pluginId).filter(Boolean));
+        if (pendingQuestions && ids.has(pendingQuestions.pluginId)) dismissQuestions();
         if (!selected.some(item => ids.has(item.pluginId))) return;
         /* Follow-up-turn semantics: after a successful send, workflow plugins stay in the
            composer so sending again in the same session starts a new round; plain plugins
@@ -815,8 +870,16 @@
         /* The picker returns display-safe selection data only. Electron main
            resolves ids, immutable versions, instructions and grants exactly
            once when the turn reaches the queue head. */
+        const questionScope = o.questionScope?.();
+        const pending = pendingQuestions;
+        if (pending) {
+          // A composer send can arrive before the answers arrive. Join it
+          // so answering never dispatches a second turn.
+          pending.waiting = true;
+          if (!await pending.result) return null;
+        }
         if (selected.length) await load(false);
-        if (destroyed) return null;
+        if (destroyed || questionScope !== o.questionScope?.()) return null;
         const scopeProject = String(projectId || currentProjectId()).trim();
         const selectedForTurn = selected.slice();
         const blocked = selectedForTurn.map((item) => ({
@@ -828,6 +891,7 @@
           context && typeof context === 'object' ? context : {});
         for (const item of selectedForTurn) {
           if (!await requestMissingInputs(item, originalText, inputContext)) return null;
+          if (destroyed || questionScope !== o.questionScope?.()) return null;
         }
         // Inferred goals belong to this submission, not the editable parameter
         // draft: retrying after an edit must infer from the current original.
@@ -853,7 +917,8 @@
         document.removeEventListener('mousedown', onDocumentMouseDown);
         if (eventRoot) eventRoot.removeEventListener('soduwork:plugins-changed', onCatalogChanged);
         eventRoot?.removeEventListener('soduwork-locale-change', onLocaleChanged);
-        if (eventRoot && eventRoot.PluginInputSheet) eventRoot.PluginInputSheet.close();
+        eventRoot?.removeEventListener('soduwork-data-scope-changed', clearQuestions);
+        dismissQuestions();
         close();
         strip.remove();
         menu.remove();

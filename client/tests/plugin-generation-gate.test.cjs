@@ -16,6 +16,157 @@ function fixture(t) {
 }
 test.after(()=>cache.close());
 
+const builder = require('../main/plugin-builder-plugin.cjs');
+const appBody = { ...body, template: 'app', ...JSON.parse(builder.packagedUiExample),
+  resources: [{ path: 'ui/index.html', kind: 'ui', encoding: 'utf8', content: '<p>Ready</p>' }] };
+const pluginSelection = { selectedPluginIds: ['local:plugin-builder'] };
+
+test('Plugin Developer limits drafts to reusable plugin templates with public inputs', () => {
+  assert.match(builder.authoringInstructions(), /method, connector or workflow.*public root inputs/);
+  for (const template of ['method', 'connector', 'workflow'])
+    builder.assertPluginDraft({ ...body, template, inputs: [{ key: 'city', type: 'text', label: 'City' }] });
+  builder.assertPluginDraft({ ...body, ui: { contributions: [{ slot: 'task.detail.tab' }] } });
+  for (const invalid of [appBody, { template: ' APP ' }, { template: 'skill' }, { ...appBody, template: 'method' },
+    { ...body, ui: { contributions: [{ slot: ' workspace.navigation ', source: { type: 'external' } }] } },
+    ...['jiyong', 'appWindow', 'appCategory', 'sharedMedia'].map(field => ({ ...body, [field]: {} }))]) {
+    assert.throws(() => builder.assertPluginDraft(invalid), error =>
+      error.code === 'PLUGIN_AUTHORING_CONTRACT' && !!error.diagnostic.field && /root inputs/.test(error.message));
+  }
+});
+
+test('Plugin Developer rejects valid app outputs while ordinary turns and App Developer retain app support', async t => {
+  for (const selectedPluginIds of [[], ['local:app-developer'], ['local:other'], ['local:plugin-builder']]) {
+    const f = fixture(t);
+    const turn = await gate.begin({ handle: f.handle, selectedPluginIds });
+    f.write(appBody);
+    const result = await turn.finish({ ok: true });
+    const plugin = selectedPluginIds[0] === 'local:plugin-builder';
+    assert.equal(result.ok, !plugin, result.reason);
+    const [row] = gate.records(f.handle);
+    assert.equal(row.state, plugin ? 'invalid' : 'ready');
+    assert.equal(row.authoring, plugin ? 'plugin' : undefined);
+    if (plugin) assert.equal(row.diagnostic.field, 'template');
+  }
+});
+
+test('existing files and every repair pass retain the builder constraint before a custom preflight', async t => {
+  const f = fixture(t), preflight = t.mock.fn(() => ({ ok: true }));
+  f.write();
+  const repairs = [];
+  const turn = await gate.begin({ handle: f.handle, ...pluginSelection, preflight, repair: async prompt => {
+    repairs.push(prompt);
+    if (repairs.length === 1) f.write({ ...appBody, template: 'method' });
+    else f.write({ ...body, inputs: [{ key: 'city', label: 'City', type: 'text' }] });
+    return { ok: true };
+  } });
+  f.write(appBody);
+  const result = await turn.finish({ ok: true });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(repairs.length, 2);
+  assert.match(repairs[0], /"field":"template"/);
+  assert.match(repairs[1], /"field":"ui\.contributions"/);
+  for (const prompt of repairs) {
+    assert.match(prompt, /method, connector or workflow.*root inputs.*client handles AskUserQuestion/);
+    assert.doesNotMatch(prompt, /Packaged app example|ui\/index\.html/);
+  }
+  assert.equal(preflight.mock.callCount(), 1);
+  assert.equal(preflight.mock.calls[0].arguments[0].inputs[0].key, 'city');
+  assert.equal(gate.records(f.handle)[0].authoring, 'plugin');
+});
+
+test('an ordinary follow-up keeps the exact authored package a plugin without changing unrelated app creation', async t => {
+  const f = fixture(t), other = path.join(f.cwd, 'other', candidates.DRAFT_NAME);
+  includeDraft(f, other);
+  const turn = await gate.begin({ handle: f.handle, ...pluginSelection });
+  f.write();
+  assert.equal((await turn.finish({ ok: true })).ok, true);
+  const followup = await gate.begin({ handle: f.handle });
+  f.write(appBody);
+  fs.mkdirSync(path.dirname(other));
+  fs.writeFileSync(other, JSON.stringify({ ...appBody, key: 'unrelated-app', name: 'Unrelated app' }));
+  assert.equal((await followup.finish({ ok: true })).ok, false);
+  assert.deepEqual(gate.records(f.handle).map(row => [row.relative, row.state, row.authoring]), [
+    [candidates.DRAFT_NAME, 'invalid', 'plugin'], ['other/' + candidates.DRAFT_NAME, 'ready', undefined],
+  ]);
+  const app = await gate.begin({ handle: f.handle, selectedPluginIds: ['local:app-developer'] });
+  f.write({ ...appBody, version: '1.0.1' });
+  assert.equal((await app.finish({ ok: true })).ok, true);
+  assert.equal(gate.records(f.handle)[0].authoring, undefined);
+});
+
+test('the same logical builder turn retains its type check across a native pause and read-only inspection', async t => {
+  const f = fixture(t), logicalOwner = {};
+  const start = await gate.begin({ handle: f.handle, logicalOwner, ...pluginSelection });
+  f.write(appBody);
+  assert.equal((await start.finish({ ok: true, paused: true })).paused, true);
+  f.handle.inFlight = () => false;
+  const drafts = require('../main/pi-session/plugin-draft');
+  assert.equal((await drafts.readRecentAsync([f.handle])).ok, false, 'paused drafts require authoring validation');
+  const [waiting] = await gate.inspect({ handle: f.handle, snapshot: f.handle.outputSnapshot() });
+  assert.equal(waiting.state, 'invalid');
+  assert.equal(waiting.authoring, 'plugin');
+  const resumed = await gate.begin({ handle: f.handle, logicalOwner });
+  assert.equal((await resumed.finish({ ok: true })).ok, false);
+  const [row] = gate.records(f.handle);
+  const handle = { ...f.handle, inFlight: () => false };
+  const snapshot = { ...handle.outputSnapshot(), pluginValidation: [
+    { ...row, state: 'ready', checksum: 'legacy', authoring: undefined }, { ...row, interrupted: true },
+  ] };
+  const [checked] = await gate.inspect({ handle, snapshot });
+  assert.equal(checked.state, 'invalid');
+  assert.equal(checked.authoring, 'plugin');
+  assert.equal(checked.diagnostic.field, 'template');
+});
+
+test('a restarted worker keeps paused drafts on hold until the exact revision passes plugin-only inspection', async t => {
+  const drafts = require('../main/pi-session/plugin-draft');
+  const runtime = require('../main/conversation/artifact-runtime');
+  const { createPublisher } = require('../main/agent-runtime/process-projection');
+  for (const draft of [appBody, body]) {
+    const f = fixture(t), entries = [], valid = draft === body;
+    const manager = { appendCustomEntry: (customType, data) => entries.push({ type: 'custom', customType, data }) };
+    const turn = await gate.begin({ handle: f.handle, ...pluginSelection });
+    f.write(draft);
+    await turn.finish({ ok: true, paused: true });
+    gate.persistRejections(f.handle, manager);
+    const [pending] = gate.records(f.handle);
+    assert.deepEqual(entries[0].data.revisions, [[pending.relative, pending.revision, 'pending']]);
+    const child = { ...f.handle, inFlight: () => false, status: () => 'idle', historyRow: () => ({}),
+      snapshot: () => ({}), goalView: () => ({}), resumeLocation: () => '' };
+    gate.restoreRejections(child, entries);
+    gate.persistRejections(child, manager);
+    assert.equal(entries.length, 1, 'reopening does not append duplicate holds');
+    const { properties } = createPublisher(child, () => {}).capture().data;
+    assert.deepEqual(properties.pendingPluginRevisions, [[pending.relative, pending.revision]]);
+    assert.deepEqual(properties.rejectedPluginRevisions, []);
+    const workerChecks = gate.records(child);
+    const parent = { ...properties, outputSnapshot: f.handle.outputSnapshot,
+      outputSnapshotAsync: async () => ({ ...f.handle.outputSnapshot(), pluginValidation: workerChecks }) };
+    assert.equal(drafts.readRecent([parent]).ok, false);
+    assert.equal(drafts.readSession(parent, f.file).ok, false);
+    assert.equal((await drafts.readRecentAsync([parent])).ok, false);
+    const card = (await runtime.snapshotAsync(parent)).items.find(item => item.pluginDraft);
+    assert.equal(card.pluginValidation.state, valid ? 'ready' : 'invalid');
+    assert.equal(card.pluginValidation.authoring, 'plugin');
+    assert.equal(drafts.readRecent([parent]).ok, valid);
+    assert.equal(drafts.readSession(parent, f.file).ok, valid);
+    assert.equal((await drafts.readRecentAsync([parent])).ok, valid);
+    assert.equal(workerChecks[0].state, 'pending', 'the parent must not mutate the worker snapshot');
+    if (valid) {
+      workerChecks[0] = { ...pending, state: 'invalid', diagnostic: { message: 'Rejected by the worker' } };
+      assert.equal((await drafts.readRecentAsync([parent])).ok, false);
+      assert.equal((await runtime.snapshotAsync(parent)).items.find(item => item.pluginDraft).pluginValidation.state, 'invalid');
+      assert.equal(drafts.readRecent([parent]).ok, false, 'a later denial wins over cached readiness');
+    }
+    const retry = await gate.begin({ handle: child, ...pluginSelection });
+    f.write({ ...body, version: '1.0.1' });
+    assert.equal((await retry.finish({ ok: true })).ok, true);
+    gate.persistRejections(child, manager);
+    assert.deepEqual(entries.at(-1).data.revisions, []);
+    assert.equal((await drafts.readRecentAsync([child])).ok, true);
+  }
+});
+
 test('a malformed UI container gets an actionable example and is rechecked from disk', async t => {
   const f = fixture(t);
   const builder = require('../main/plugin-builder-plugin.cjs');

@@ -207,7 +207,16 @@ function create(ctx) {
               ctx.acc.state.tools.slice(toolFrom), outputSnapshot),
           };
         };
-        let pluginGate = null;
+        let pluginGate = null, gateFinished = false;
+        // Native pauses can arrive as exceptions after the provider wrote a
+        // draft. Settle before cleanup so a resumed process sees the same hold.
+        const finishPluginGeneration = async result => {
+          if (!pluginGate || gateFinished) return result;
+          gateFinished = true;
+          const checked = await pluginGate.finish(result);
+          if (!ctx.closed) require('./plugin-generation-gate.cjs').persistRejections(ctx.handle, ctx.piSession.sessionManager);
+          return checked;
+        };
         let restoreSkills = () => {};
         let restoreTools = () => {};
         let releaseImageTool = () => {};
@@ -272,8 +281,9 @@ function create(ctx) {
           const observationInputs = imageRouting.observationInputs(ctx.prep.model, visualInputs, ctx.piSession.messages,
             { allowHistoryOmission: true });
           checkingImageInput = false;
-          const ordinaryChat = !effectivePluginIds.length && !turn.controlled && !turn.internal && !turn.taskId && !ctx.handle.taskRef &&
+          const chatTurn = !turn.controlled && !turn.internal && !turn.taskId && !ctx.handle.taskRef &&
             !ctx.handle.taskIds?.length && !runAsGoal && !ctx.goalVisible && turn.source !== 'automation';
+          const ordinaryChat = !effectivePluginIds.length && chatTurn;
           if (ordinaryChat && ctx.opts.recallPersonal && !files.length && !selectedSkills.skills.length) {
             await require('../conversation/local-fork-recall.cjs').stage(ctx.piSession, inputPrepText,
               ctx.opts.recallPersonal, ctx.acc.state.messages);
@@ -282,6 +292,9 @@ function create(ctx) {
           releaseImageTool = require('./image-generation-tool.cjs').prepare(ctx, ordinaryChat,
             turn.submissionId || ctx.desktopControlScope);
           releaseSetupTool = require('./agent-setup-tool.cjs').prepare(ctx.piSession, ordinaryChat);
+          ctx.questions?.prepare(chatTurn && turn.interactiveQuestions === true && !ctx.opts.ephemeral &&
+            !ctx.opts.appContext && !ctx.handle.appPluginId && !turn.taskExecution && !turn.acceptanceReportPath &&
+            ctx.prep.model?.capabilityProfile?.toolCalling?.state !== 'unsupported');
           restoreTools = require('./model-tools.cjs').prepare(ctx.piSession, ctx.prep.model,
             Boolean(effectivePluginIds.length || selectedSkills.skills.length ||
               runAsGoal && profile.kind !== 'conversation'));
@@ -314,8 +327,10 @@ function create(ctx) {
           await ctx.beginTurnJournal(turn);
           if (ctx.activeTurnJournal && effectivePluginIds.includes(creation.MCP_STUDIO_ID))
             ctx.activeTurnJournal.mcpStudio = true;
-          // Native recovery remains part of the original logical submission.
-          if (!(turn.internal && turn.runtimeRecovery) || !ctx.run.pluginGenerationTurn)
+          // Preserve the plugin baseline and repair budget across native recovery
+          // and an internal continuation of an authorized builder goal.
+          const continuingBuilder = continuing && effectivePluginIds.includes(creation.BUILDER_ID);
+          if (!(internal && (turn.runtimeRecovery || continuingBuilder)) || !ctx.run.pluginGenerationTurn)
             ctx.run.pluginGenerationTurn = { permissionRevision: ctx.accessPolicy?.revision };
           const pluginGenerationTurn = ctx.run.pluginGenerationTurn;
           const startingPolicy = ctx.accessPolicy;
@@ -338,7 +353,8 @@ function create(ctx) {
             // Static draft inspection reads its outputs; a model repair uses the original policy.
             validationAllowed: () => samePermissions() || approvedInPlace(),
           repairAllowed,
-            pauseConfirmed: () => Boolean(ctx.limitRequest) && !turnCancelled() && repairAllowed(),
+            pauseConfirmed: () => Boolean(ctx.limitRequest || ctx.run.stallPending || ctx.run.protocolPending) &&
+              !turnCancelled() && repairAllowed(),
             changed: () => ctx._emit({ kind: 'plugin-validation' }),
             repair: async prompt => {
               await ctx._promptComplete(prompt, { pluginRepair: true, canResume: repairAllowed });
@@ -361,6 +377,7 @@ function create(ctx) {
                 fileCreation: Boolean(creationKind),
                 reasoningRecovery: turn.reasoningRecovery,
                 workflowOutputFiles: ctx.opts.workflowOutputFiles });
+            ctx.questions?.end();
             const finished = !completion?.incomplete && !stopped() && ctx.acc.status() === 'idle';
             if (finished && turn.source === 'automation' && repairAllowed() && ctx.accessPolicy?.mode !== 'readonly' &&
                 !ctx.opts.readOnly && ctx.piSession.getActiveToolNames?.()?.includes('write')) {
@@ -588,7 +605,7 @@ function create(ctx) {
             goalMode: runAsGoal, request: rawText,
             pluginIds: effectivePluginIds, projectId: turn.projectId, skills: selectedSkills.names,
           });
-          deliveryResult = await pluginGate.finish({ ok: true, paused: Boolean(ctx.limitRequest) && !recovering,
+          deliveryResult = await finishPluginGeneration({ ok: true, paused: Boolean(ctx.limitRequest) && !recovering,
             recovering, modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() });
           if (verifyTarget && !stopped() && require('./task-turn').resultState(deliveryResult) === 'completed') {
             // Finalize once so asynchronous media downloads and the ordinary
@@ -632,7 +649,7 @@ function create(ctx) {
               pluginIds: effectivePluginIds, projectId: turn.projectId, skills: selectedSkills.names,
             });
             if (stalled.recovering) {
-              return { ok: true, paused: false, recovering: true, snapshot: ctx._snapshot() };
+              return await finishPluginGeneration({ ok: true, paused: false, recovering: true, snapshot: ctx._snapshot() });
             }
             ctx.failedLastTurn = true;
             return {
@@ -662,7 +679,7 @@ function create(ctx) {
             pluginIds: effectivePluginIds, projectId: turn.projectId, skills: selectedSkills.names,
           });
           if (protocolRecovering) {
-            return { ok: true, paused: false, recovering: true, snapshot: ctx._snapshot() };
+            return await finishPluginGeneration({ ok: true, paused: false, recovering: true, snapshot: ctx._snapshot() });
           }
           if (ctx.limitRequest) {
             ctx.failedLastTurn = false;
@@ -672,7 +689,7 @@ function create(ctx) {
               goalMode: runAsGoal, request: rawText,
               pluginIds: effectivePluginIds, projectId: turn.projectId, skills: selectedSkills.names,
             });
-            return { ok: true, paused: !recovering, recovering, snapshot: ctx._snapshot() };
+            return await finishPluginGeneration({ ok: true, paused: !recovering, recovering, snapshot: ctx._snapshot() });
           }
           ctx.failedLastTurn = true;
           if (runAsGoal) {
@@ -695,6 +712,7 @@ function create(ctx) {
           releaseReminder?.();
           releaseImageTool();
           releaseSetupTool();
+          ctx.questions?.end();
           try { restoreTools(); } finally { restoreSkills(); }
         }
       } finally {

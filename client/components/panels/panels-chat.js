@@ -798,6 +798,8 @@
     if (!api || !_ref) return;
     const answerRef = _ref, answerEpoch = _viewEpoch;
     if (method === 'permission' && button?.closest('.access-request')?.dataset.permissionRef !== answerRef) return;
+    const failure = button?.closest('.access-question') ? '提交回答失败，请重试' : '权限确认失败，请重试';
+    const feedback = reason => global.SoduWorkI18n?.translateText?.(reason || failure) || reason || failure;
     const res = method === 'permission' ? { requestId: button.dataset.permissionRequest,
       policyRevision: Number(button.dataset.permissionRevision), decision: value } : method === 'confirm' ? { confirmed: value === 'yes' }
       : method === 'select' ? { value }
@@ -808,9 +810,9 @@
       if (answerEpoch !== _viewEpoch || answerRef !== _ref) return;
       if (value === 'full' && result?.snapshot) { _snap = result.snapshot; _scheduleRender(); }
       if (result?.warning && typeof petSay === 'function') petSay(result.warning);
-      if (result?.ok === false && !result.cancelled && !result.canceled && typeof petSay === 'function') petSay(result.reason || '权限确认失败，请重试');
+      if (result?.ok === false && !result.cancelled && !result.canceled && typeof petSay === 'function') petSay(feedback(result.reason));
     } catch (error) {
-      if (answerEpoch === _viewEpoch && answerRef === _ref && typeof petSay === 'function') petSay('权限确认失败，请重试');
+      if (answerEpoch === _viewEpoch && answerRef === _ref && typeof petSay === 'function') petSay(feedback());
     } finally { if (method !== 'permission' && button?.isConnected) button.disabled = false; }
   }
   async function _goalAction(action) {
@@ -918,6 +920,7 @@
           (_snap?.devicePage && (launchOptions.taskRef || launchOptions.requireTaskBinding)))) reset();
     else if (chatId && String(chatId) !== _sessionId) {
       // New navigation invalidates earlier asynchronous history restoration, even from an empty page.
+      _pluginMention?.dismissQuestions?.();
       _viewEpoch += 1;
       global.ComposeDraft?.clear();
     }

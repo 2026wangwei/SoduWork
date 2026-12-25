@@ -633,6 +633,60 @@ function setupRender({ earlyTool = false } = {}) {
   return { renderer, ctx, list, sandbox };
 }
 
+test('a permission can mask a Pi question without answering, duplicating or reviving it on another view', async () => {
+  const { sandbox, renderer, ctx } = setupRender();
+  const prompts = [], sent = [], closed = [];
+  sandbox.SoduWorkQuestions = { askUserQuestion(options) {
+    prompts.push(options);
+    return { close() { closed.push(options); options.onCancel('dismiss'); } };
+  } };
+  ctx._api = () => ({ answerUi: async (...args) => { sent.push(args); return { ok: true }; } });
+  const ask = { method: 'askUserQuestion', requestId: 'ask-user:first', questions: [] };
+  const permission = { method: 'permission', requestId: 'gate' };
+  function show(request) {
+    ctx._snap.pendingUi = request;
+    ctx._snap.pendingPermissions = request === permission ? [request] : [];
+    renderer._render();
+  }
+  show(ask);
+  show(permission);
+  await prompts[0].onAnswer({ note: 'hidden' });
+  show(ask);
+  assert.equal(prompts.length, 1);
+  assert.equal(closed.length, 0);
+  show(permission);
+  ctx._viewEpoch = 2;
+  show(ask);
+  assert.equal(closed.length, 1);
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].initialValues, undefined);
+  await prompts[0].onAnswer({ note: 'stale' });
+  assert.deepEqual(sent, []);
+  await prompts[1].onAnswer({ note: 'current' });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0][1].values.note, 'current');
+});
+
+test('Pi validates long or sensitive replies locally and retries only checked answers on the same request', async () => {
+  const { sandbox, renderer, ctx } = setupRender();
+  const prompts = [];
+  sandbox.SoduWorkQuestions = { askUserQuestion(options) { prompts.push(options); return { close() {} }; } };
+  sandbox.CreationCredentials = require('../core/creation-credentials');
+  ctx._scheduleRender = () => renderer._render();
+  ctx._api = () => ({ answerUi: async () => ({ ok: false }) });
+  ctx._snap.pendingUi = { method: 'askUserQuestion', requestId: 'ask-user:retry', questions: [] };
+  renderer._render();
+  const prompt = prompts[0];
+  assert.equal(prompt.validateReply('字'.repeat(5000)), undefined);
+  assert.match(prompt.validateReply('字'.repeat(5001)), /5000/);
+  assert.match(prompt.validateReply('密码：示例123'), /密码/);
+  await prompt.onAnswer({ city: '北京', count: 0, flag: false, privateText: '密码：示例123' });
+  assert.deepEqual({ ...prompts[1].initialValues }, { city: '北京', count: 0, flag: false });
+  ctx._snap.pendingUi.requestId = 'ask-user:other';
+  renderer._render();
+  assert.equal(prompts[2].initialValues, undefined);
+});
+
 function setupPickerRender(getTasksSnapshot) {
   const harness = setupRender();
   const { ctx, list, renderer, sandbox } = harness;

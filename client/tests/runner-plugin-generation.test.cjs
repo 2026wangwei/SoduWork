@@ -30,7 +30,16 @@ async function fixture(t, fixes, options = {}) {
       } else if (!options.leaveDraftUntouched) write(Boolean(options.validFirst));
       return { ok: true, data: { ok: true, ref: _uuidV5('9af442c8-cd1d-4b91-a668-22da2b2635bf', value.dispatchId) } };
     }
-    if (op === 'job.comment') { round++; write(options.goalScenario && round === 2 ? false : fixes); if (options.switchOwnerOnRepair) handle.deliveryOwner = 'changed-owner'; return { ok: true, data: { ok: true, state: 'running' } }; }
+    if (op === 'job.comment') {
+      round++;
+      if (options.appOnContinue && value.taskGoalControl === 'continue') {
+        fs.writeFileSync(file, JSON.stringify({ ...body, template:'app',
+          ...JSON.parse(require('../main/plugin-builder-plugin.cjs').packagedUiExample),
+          resources:[{path:'ui/index.html',kind:'ui',encoding:'utf8',content:'<p>App</p>'}] }));
+      } else write(options.goalScenario && round === 2 ? false : fixes);
+      if (options.switchOwnerOnRepair) handle.deliveryOwner = 'changed-owner';
+      return { ok: true, data: { ok: true, state: 'running' } };
+    }
     if (op === 'job.session') return { ok: true, data: { ok: true, status: 'done', round, seq: round + 1, items: [
       ...(round === 1 ? [{ seq: 1, kind: 'user', text: 'Make a plugin' }] : []),
       { seq: round + 1, kind: 'say', text: 'Draft produced' },
@@ -51,7 +60,7 @@ async function fixture(t, fixes, options = {}) {
     }
   });
   t.after(async () => { await session.dispose(); await delay(20); fs.rmSync(root, { recursive: true, force: true }); });
-  const turn = handle.submit('Make a plugin', [], { pluginIds: options.htmlOnly ? ['local:plugin-builder'] : [],
+  const turn = handle.submit('Make a plugin', [], { pluginIds: options.htmlOnly || options.appOnContinue ? ['local:plugin-builder'] : [],
     afterTurn: (state, result) => observed.push({ state, result }) });
   return { turn, handle, calls, observed, file, invalidCompletion: () => exposedInvalidCompletion };
 }
@@ -139,6 +148,18 @@ test('an untouched invalid draft predating a Runner conversation is not repaired
   const snapshot = f.handle.outputSnapshot();
   assert.equal(snapshot.files.some(row => row.path === f.file), false);
   assert.deepEqual(snapshot.pluginValidation, []);
+});
+test('Runner retains the builder constraint when an internal goal continuation carries no selection', async t => {
+  const f = await fixture(t, true, { leaveDraftUntouched: true, goalScenario: true, appOnContinue: true });
+  assert.equal((await f.turn.completion).ok, true);
+  assert.equal(f.handle.pauseGoal().ok, true);
+  await waitFor(() => f.handle.snapshot().execution.terminalConfirmed);
+  const resumed = f.handle.continueGoal();
+  assert.equal((await resumed.completion).ok, true);
+  assert.equal(JSON.parse(fs.readFileSync(f.file, 'utf8')).template, 'method');
+  assert.equal(f.handle.outputSnapshot().pluginValidation[0].authoring, 'plugin');
+  assert.deepEqual(f.calls.filter(row => row.op === 'job.comment').map(row => row.value.taskGoalControl),
+    ['continue', undefined]);
 });
 test('Runner resumed native goal validates the generated draft before completing', async t => {
   const f = await fixture(t, true, { validFirst: true, goalScenario: true });

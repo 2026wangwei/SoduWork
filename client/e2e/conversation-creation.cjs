@@ -426,6 +426,7 @@ if (typeof electron === 'string') {
           plugins: template === 'app' ? [] : [creator] });
         plugin.template = template;
         Object.assign(installed, { template, name: plugin.name, setup: {}, dependencyReadiness: {}, capabilities: {} });
+        if (template === 'method') installed.inputs = [{ key: 'week', type: 'text', label: '统计周期', required: true }];
         if (template === 'app') installed.ui = { contributions: [
           { id: 'weekly', slot: 'workspace.navigation', source: { type: 'package', entry: 'ui/index.html' } },
         ] };
@@ -1707,7 +1708,17 @@ if (typeof electron === 'string') {
       await until('document.querySelector(".cp-box .nplugin-chip > span")?.checkVisibility()');
       assert.equal(await js('document.querySelector(".cp-box .nplugin-chip > span").innerText'), '周报整理');
       assert.match(await js('document.getElementById("cpInput").value'), /周报整理/);
+      await until('document.querySelector("dialog[open] [data-ask-input=week]")?.checkVisibility()');
+      assert.equal(await js('!!document.querySelector(".cp-mid dialog,#nchatScroll dialog,.pis-sheet")'), false);
+      const heading = 'getComputedStyle(document.querySelector("#cpTask .cp-hero")).visibility';
+      assert.equal(await js(heading), 'hidden', 'a short question never overlaps part of the starter heading');
       await capture('plugin-installed-trial');
+      await click('[data-ask-action=cancel]');
+      await until('!document.querySelector("[data-ask-user-question]")');
+      assert.equal(await js(heading), 'visible');
+      assert.match(await js('document.getElementById("cpInput").value'), /周报整理/);
+      await click('.cp-box .nplugin-chip.has-form');
+      await until('document.querySelector("[data-ask-input=week]")?.checkVisibility()');
     } else {
       if (useNow) await until('packageTest.opened.length');
       await checkInstalled();
@@ -1716,11 +1727,22 @@ if (typeof electron === 'string') {
     }
     assert.deepEqual(await js('packageTest.opened'), app && useNow ? [{ pluginId: 'local:weekly-report', contributionId: 'weekly' }] : []);
     await reopen();
+    assert.equal(await js('!!document.querySelector("[data-ask-user-question]")'), false);
     await checkInstalled();
     assert.deepEqual(await js('packageTest.operations'), [...preview, 'plugin-read', 'plugin-install']);
     assert.equal(await js('submitted.length'), 1, 'Installing or trying must never submit a new message');
     assert.equal(await js('packageTest.leaked()'), false);
     await capture((useNow ? template : 'install-only') + '-installed-history');
+    if (useNow && !app) {
+      await js('WorkspaceHost.open("create", { newSession: true, pluginId: "local:weekly-report", pluginTrial: true }); void 0');
+      await until('document.querySelector("[data-ask-input=week]")?.checkVisibility()');
+      await type('[data-ask-input=week]', 'fixture-week');
+      await click('[data-ask-action=submit]');
+      await until('submitted.length === 2 && NativeChat.sessionInfo()?.sessionId === "thread"');
+      assert.equal(await js('!!document.querySelector("[data-ask-user-question]")'), false);
+      assert.equal(await js('submitted[1].plugins[0].inputValues.week'), 'fixture-week');
+      assert.doesNotMatch(await js('submitted[1].text'), /fixture-week/);
+    }
   }
   async function upgradeFlow() {
     const connection = { id: 'legacy-pg', name: '周报库', templateKey: 'connector-postgres', enabled: true,

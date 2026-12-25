@@ -89,8 +89,9 @@ function recoveredFiles(session) {
 function draftDiscovery(session, scanned, continued) {
   // A later self-check can have an empty journal. Only this handle's own
   // completed checks can recover a draft outside the normal time window.
-  const checkedRevisions = new Map(require('../pi-session/plugin-generation-gate.cjs').records(session)
-    .filter(row => row.state === 'ready').map(row => [row.relative, row.revision]));
+  const checkedRevisions = new Map(versions.pluginChecks(session)
+    .filter(row => row.state === 'ready' || versions.isPluginRejection(row))
+    .map(row => [row.relative, row.revision]));
   return { ...scanned, checkedRevisions, ...(continued && { excludedDrafts: continued.paths }) };
 }
 
@@ -403,6 +404,7 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
     if (legacy >= 0) items[legacy] = item; else items.push(item);
     indexed.add(path.resolve(file.path));
   }
+  const rejected = drafts.length ? versions.pluginRejections(session) : null;
   for (const file of drafts) {
     const checked = recorded.get(file.path);
     if (continued?.paths.includes(file.path) ? !checked || checked.pluginRevision !== file.pluginRevision
@@ -419,6 +421,9 @@ function sessionSnapshot(session, scanned, recovered, candidates) {
       artifactId: checked?.artifactId || previous?.artifactId || (file.historical && file.artifactId) || deliveryContract._artifactId('file', file.relative),
       kind: 'file', primary: previous ? previous.primary !== false : false,
       preview: false, actions: ['open', 'reveal'] };
+    // A continued device segment may also have a generic static receipt.
+    if (item.pluginValidation.state === 'ready' || item.pluginValidation.state === 'pending')
+      item.pluginValidation = versions.rejectedPlugin(item, rejected) || item.pluginValidation;
     if (existing >= 0) items[existing] = item; else items.push(item);
   }
   draftPages.annotate(items, drafts);

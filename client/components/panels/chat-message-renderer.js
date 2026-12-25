@@ -171,7 +171,69 @@
       if (current()) { request.failed = true; _render(); }
     });
   }
+  // A runtime question belongs to a live request, not to a message node.
+  // Repainting or leaving the view must never answer it on the user's behalf.
+  let runtimeQuestion;
+  function releaseQuestion() {
+    const previous = runtimeQuestion;
+    runtimeQuestion = null;
+    previous?.dialog?.close();
+  }
+  function validateReply(value) {
+    if (typeof value !== 'string') return;
+    if (value.length > 5000) return '每个回答最多 5000 个字符。';
+    if (global.CreationCredentials?.sensitiveSubmission(value)) return '请勿在回答中输入密码、令牌或密钥。';
+  }
+  function syncQuestion(el) {
+    const req = ctx._snap?.pendingUi;
+    // A permission prompt can temporarily mask the active Pi request. The
+    // dialog pauses while the dock is blocked and resumes only for the same ID.
+    const blocked = ctx._snap?.pendingPermissions?.length;
+    if (blocked && runtimeQuestion?.sameView() && !ctx._snap.localReplica) return;
+    if (req?.method !== 'askUserQuestion' || !req.requestId || !ctx._ref ||
+        blocked || ctx._snap.localReplica || !global.SoduWorkQuestions) {
+      if (runtimeQuestion) releaseQuestion();
+      return;
+    }
+    const ref = ctx._ref, epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch;
+    const { requestId, method } = req;
+    const sameView = () => ctx._ref === ref && ctx._viewEpoch === epoch && ctx._draftScopeEpoch === scope;
+    const current = () => sameView() && ctx._snap?.pendingUi?.method === method && ctx._snap.pendingUi.requestId === requestId;
+    const sameRequest = runtimeQuestion?.current();
+    if (sameRequest && runtimeQuestion.dialog) return;
+    const initialValues = sameRequest ? runtimeQuestion.retryValues : undefined;
+    releaseQuestion();
+    const request = runtimeQuestion = { sameView, current };
+    async function reply(answer) {
+      if (runtimeQuestion !== request || !current() || ctx._snap.pendingPermissions?.length || request.sent) return;
+      request.sent = true;
+      try {
+        const result = await ctx._api().answerUi(ref, { method, requestId, ...answer });
+        if (result?.ok !== false) return;
+      } catch { /* Keep the pending request available for another attempt. */ }
+      if (runtimeQuestion === request && sameView()) {
+        // Retry only in this live request. Never retain an unchecked string
+        // or copy answers to the transcript or persistent composer draft.
+        request.retryValues = Object.fromEntries(Object.entries(answer.values || {}).filter(([, value]) =>
+          typeof value !== 'string' || (global.CreationCredentials?.sensitiveSubmission && !validateReply(value))));
+        request.dialog = null;
+        global.petSay?.(uiText('提交回答失败，请重试'));
+        ctx._scheduleRender();
+      }
+    }
+    request.dialog = global.SoduWorkQuestions.askUserQuestion({
+      anchor: el.querySelector('.nbox'), title: req.title, questions: req.questions, allowRequiredFalse: true,
+      initialValues, validateReply,
+      onAnswer: values => reply({ values }),
+      onCancel(reason) {
+        if (reason === 'cancel') return reply({ cancelled: true });
+        if (runtimeQuestion === request) runtimeQuestion = null;
+      },
+    });
+    if (!request.dialog) releaseQuestion();
+  }
   function reset() {
+    releaseQuestion();
     detailRequest?.auth?.disconnect();
     detailRequest = null;
     global.SoduWorkReadAloud?.stop();
@@ -771,6 +833,7 @@
     global.ChatCloudHandoff?.sync(el, ctx._snap);
     global.AccessControls?.sync(el, ctx._ref, ctx._snap, ctx.esc, button =>
       ctx._answerUi('permission', button.dataset.uiValue, button));
+    syncQuestion(el);
     const turnState = (ctx._snap?.execution || {}).turnQueue || {};
     (turnState.tasks || []).forEach(row => {
       const entry = ctx._collabTasks.get(String(row.taskId));
@@ -1420,7 +1483,7 @@
   function _uiHtml(req, st) {
     if (!req || st !== 'waiting-user') return '<div class="nask-ui"></div>';
     if (global.SoduWorkCreatorRegistry?.handles(req.method)) return '';
-    if (req.method === 'permission') return ''; // Permission requests live above the composer.
+    if (req.method === 'permission' || req.method === 'askUserQuestion') return '';
     const title = ctx.esc(req.title || '需要你确认一下');
     const msg = ctx.esc(req.message || '');
     let btns = '';

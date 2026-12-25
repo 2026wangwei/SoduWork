@@ -189,10 +189,12 @@ test('pending plugin send is fenced to its original view, account and execution 
  assert.match(preparation,/await global\.ComposeModelPicker\?\.ready\?\.\(\);\s*if \(!current\(\)\) return false/);
  assert.match(preparation,/await _capabilityPromise\.catch\(\(\) => \{\}\);\s*if \(!current\(\)\) return false/);
  assert.match(preparation,/await _pluginSelectTask;\s*await global\.ComposeRuntime\?\.ready\?\.\(\);\s*if \(!current\(\)\) return false/);
- const view={_composeViewSeq:1,_submittingView:null};
+ let dismissals=0;
+ const view={_composeViewSeq:1,_submittingView:null,_pluginMention:{dismissQuestions(){dismissals++;}}};
  const advance=source.slice(source.indexOf('  function advanceStarterView()'),source.indexOf('  function _leaveStarterForHistory()'));
  vm.runInNewContext(advance+'\nadvanceStarterView();',view);
  assert.equal(view._composeViewSeq,2,'leaving a starter invalidates its pending submission');
+ assert.equal(dismissals,1,'leaving a starter clears the pending questions');
 });
 test('delete action is visible in the chat menu and preserves the existing delete handler',()=>{
  const source=read('components/workspace/workspace-shell.js');

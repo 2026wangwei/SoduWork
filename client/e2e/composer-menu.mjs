@@ -22,7 +22,9 @@ const server=http.createServer((request,response)=>{
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const origin='http://127.0.0.1:'+server.address().port;
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'soduwork-composer-menu-'));
-const child=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',[
+const chrome=process.platform==='darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  : 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const child=spawn(chrome,[
  '--headless=new','--disable-gpu','--no-first-run','--no-default-browser-check',
  '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,
  '--window-size=1440,1000','about:blank'],{windowsHide:true,stdio:'ignore'});
@@ -196,8 +198,9 @@ try{
  }
  const chatRow=await page.run(()=>{const r=document.querySelector('.ws-chat-row').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}});
  await page.call('Input.dispatchMouseEvent',{type:'mouseMoved',...chatRow});await delay(180);
- assert.equal(await page.run(()=>document.querySelector('.ws-chat-row .ws-chat-delete').hidden),false);
+ // Recent chat actions are created lazily on the first menu open.
  await click('.ws-chat-row .ws-chat-more');
+ assert.equal(await page.run(()=>document.querySelector('.ws-chat-row .ws-chat-delete').hidden),false);
  await click('.ws-chat-row .ws-chat-delete');
  assert.ok(await page.run(()=>fixtureCalls.some(c=>c[0]==='delete'&&c[1]==='fixture-a')));
  await page.call('Input.dispatchMouseEvent',{type:'mouseMoved',...chatRow});await delay(180);
