@@ -6,6 +6,10 @@
   // Product localization uses the same app concept in Chinese and English.
   // This is intentional, not a literal translation; keep app/jiyong IDs stable.
   const messages = {
+    "上一条推荐": "Previous recommendation",
+    "下一条推荐": "Next recommendation",
+    "播放轮播": "Play carousel",
+    "从市场添加远端即用，或导入本机的即用包。": "Add an app from the marketplace or import a local app package.",
     "状态不可用": "Status unavailable",
     "请在“已配对设备”中刷新连接状态。": "Refresh the connection status under Paired devices.",
     "绑定用户": "Linked user",

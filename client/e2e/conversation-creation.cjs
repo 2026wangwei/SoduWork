@@ -30,7 +30,7 @@ if (typeof electron === 'string') {
     const recommended = { pluginId: 'fixture-weekly', name: '周报工具', enabled: true, template: 'app',
       ui: { contributions: [{ slot: 'workspace.navigation' }] } };
     window.fixtureData.pluginCatalog = { items: [...items, recommended] };
-    window.fixtureData.composeRecommendations = { items: [{ targetId: recommended.pluginId }] };
+    window.fixtureData.composeRecommendations = { items: [{ targetId: recommended.pluginId, surface: 'compose', kind: 'app' }] };
     window.fixtureData.capabilityCatalog.mcpTemplates = connectors.map(item => ({
       key: 'connector-' + item.id, name: item.name, configurable: true, setup: item.setup, connectionFields: item.fields, tools: item.tools,
       category: item.category, trust: 'reviewed',
@@ -1839,6 +1839,63 @@ if (typeof electron === 'string') {
       await until('document.querySelector("#cpRecs .appsx-card")?.checkVisibility()');
     };
     await openStarter();
+    if (process.env.SODUWORK_TEST_STARTER_RECS === '1') {
+      const checkFit = async () => {
+        for (const [w,h] of [[900,560],[1180,700],[1550,960]]) {
+          win.setContentSize(w,h);
+          await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+          const bounds = await js(`(() => {
+            const box = document.querySelector('#cpTask .cp-starter-extras');
+            const card = box.querySelector('.sw-rec-current,.appsx-card');
+            const bar = box.querySelector('.sw-rec-bar') || card;
+            const editor = document.querySelector('#cpTask .cp-box').getBoundingClientRect();
+            const rec = box.querySelector('.cp-recs').getBoundingClientRect();
+            if (Math.abs(editor.left-rec.left)>1 || Math.abs(editor.right-rec.right)>1) throw Error('Misaligned recommendation width');
+            const track = box.querySelector('.sw-rec-track')?.getBoundingClientRect();
+            if (track) {
+              const panel = box.closest('.cp-mid').getBoundingClientRect();
+              for (const button of box.querySelectorAll('.sw-rec-arrow')) {
+                const r = button.getBoundingClientRect();
+                const x = r.left + r.width / 2, y = r.top + r.height / 2;
+                if (r.left < panel.left-1 || r.right > panel.right+1 ||
+                    (r.right > track.left+1 && r.left < track.right-1) ||
+                    Math.abs(y-track.top-track.height/2)>1 || !button.contains(document.elementFromPoint(x,y)))
+                  throw Error('Expected centered, clickable arrows outside the card track');
+              }
+            }
+            return [box.clientHeight,box.scrollHeight,bar.getBoundingClientRect().bottom,
+              box.getBoundingClientRect().bottom,card.clientHeight,card.scrollHeight];
+          })()`);
+          const [height,total,end,bottom,card,inside] = bounds;
+          assert.ok(total<=height+1 && end<=bottom+1 && card>40 && inside<=card+1, JSON.stringify({w,h,bounds}));
+        }
+      };
+      await checkFit();
+      assert.equal(await js('document.querySelectorAll("#cpRecs .sw-rec-arrow").length'), 0);
+      await js(`(() => {
+        const base = fixtureData.pluginCatalog.items.at(-1);
+        const rows = Array.from({length:14}, (_, i) => ({...base, pluginId: 'rec-' + i,
+          permissions:{canUse:i!==12}}));
+        fixtureData.pluginCatalog.items.push(...rows);
+        fixtureData.composeRecommendations.items = rows.map((r,i)=>({
+          targetId:r.pluginId, surface:i===13?'sidebar':'compose', kind:'app'
+        }));
+        window.dispatchEvent(new Event('soduwork-plugin-policy'));
+      })()`);
+      await until('document.querySelectorAll("#cpRecs .sw-rec-dot").length===12');
+      for (const id of await js('SkinRegistry.getSelectableSkins().map(s=>s.id)')) {
+        await js('applySkin('+JSON.stringify(id)+');void 0');
+        await until('document.querySelector("#cpRecs .sw-rec-current").offsetWidth>200');
+        assert.ok(await js('!document.querySelector("#cpRecs .sw-rec-play")'));
+      }
+      await checkFit();
+      await js('document.querySelector("#cpRecs .sw-rec-next").click()');
+      assert.ok(await js('document.querySelector("#cpRecs .sw-rec-dot:nth-child(2)").ariaCurrent==="true"'));
+      await js('fixtureData.composeRecommendations.items=[];Store.applyServerEvent({type:"plugins.recommendations"});void 0');
+      await until('!document.querySelector("#cpRecs")');
+      console.log('PASS: starter recommendation eligibility, skins, navigation and removal');
+      win.destroy(); app.exit(0); return;
+    }
     await longTextFlow();
     await openStarter();
     const welcome = await starterContent();

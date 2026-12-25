@@ -114,9 +114,8 @@
                   (row.localOnly !== true && !name.startsWith('local:')) ||
                   !/^local:model-[a-f0-9]{32}$/.test(name) || seen.has(name)) continue;
               seen.add(name);
-              const label = String(row.label || row.modelName || name).trim();
-              const provider = String(row.providerName || '').trim();
-              localModelOptions.push({ name, label: [label, provider, '本机'].filter(Boolean).join(' · '), localOnly: true });
+              const label = String(row.label || '').trim() || String(row.modelName || '').trim() || name;
+              localModelOptions.push({ name, label, localOnly: true });
             }
           } catch (error) {
             // A scope change means the whole snapshot belongs to another

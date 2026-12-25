@@ -511,6 +511,7 @@
     global.addEventListener?.('soduwork-device-auth', syncAuthLifecycle);
     global.addEventListener?.('soduwork-client-auth-required', syncAuthLifecycle);
     global.addEventListener?.('soduwork-ws-open', () => {
+      store.scheduleRecommendationRefresh?.();
       if (store._remoteReady && !store._waitingHeartbeat) void store.refreshTasks();
       global.MateNoticeSync?.tick(true);
     });

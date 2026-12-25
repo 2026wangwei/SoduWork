@@ -277,6 +277,8 @@ async function verifyFlowRelogin() {
   motion(true);
   await delay(1100);
   assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false);
+  assert.equal(await js('sessionStorage.getItem("soduwork.skin-flow.previewed")'), null,
+    'the pre-login document and onboarding must not consume the Flow preview');
   await js("document.querySelector('#soduworkFirstRun .sw-intro-top .sw-intro-quiet').click()");
   await until(() => js(`!(${wizard})`), 'onboarding dismissed');
   try {
@@ -290,6 +292,8 @@ async function verifyFlowRelogin() {
     })`);
     throw Error(error.message + ' ' + JSON.stringify(state));
   }
+  assert.ok(await js('sessionStorage.getItem("soduwork.skin-flow.previewed")'),
+    'the authenticated document consumes the preview when it starts');
   await js(`WorkspaceHost.open('skin');renderSkinGrid();
     document.querySelector('.skin-card[data-id="jade-orb"]').click();
     document.querySelector('#visualStyleSeg [data-style=minimal]').click();`);
