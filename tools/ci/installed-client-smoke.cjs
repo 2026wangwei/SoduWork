@@ -5,7 +5,7 @@ const path = require('node:path');
 const net = require('node:net');
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
-const { hasStartupPages, waitForRenderer } = require('./installed-client-inspection.cjs');
+const { hasStartupPages, waitForRenderer, shouldCapturePage } = require('./installed-client-inspection.cjs');
 const { acceptanceTiming } = require('./installed-client-timing.cjs');
 const { connect } = require('./installed-client-cdp.cjs');
 const { secureStorageProbe } = require('./installed-client-secure-storage.cjs');
@@ -121,10 +121,14 @@ async function main() {
       const stored = await call('Runtime.evaluate', { returnByValue: true, expression: `localStorage.getItem('${key}')` });
       assert.equal(stored.result.value, 'preserved', 'Renderer user data was not preserved');
       phase('renderer-screenshot-' + report.pages.length);
-      const shot = await call('Page.captureScreenshot', { format: 'png' });
-      const screenshot = output + '.page-' + report.pages.length + '.png';
-      fs.writeFileSync(screenshot, Buffer.from(shot.data, 'base64'));
-      report.pages.push({ ...dom, screenshot, localStoragePreserved: true });
+      if (await shouldCapturePage(dom, evaluateMain)) {
+        const shot = await call('Page.captureScreenshot', { format: 'png' });
+        const screenshot = output + '.page-' + report.pages.length + '.png';
+        fs.writeFileSync(screenshot, Buffer.from(shot.data, 'base64'));
+        report.pages.push({ ...dom, screenshot, localStoragePreserved: true });
+      } else {
+        report.pages.push({ ...dom, screenshot: null, nativeOverlayHidden: true, localStoragePreserved: true });
+      }
       if (page === pages.at(-1)) {
         phase('graceful-exit');
         // Ask Electron to exit normally through its local main-process inspector.
