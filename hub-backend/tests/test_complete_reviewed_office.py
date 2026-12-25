@@ -5,6 +5,7 @@ import unittest
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -29,6 +30,12 @@ class ReviewedOfficeCompletionTests(unittest.IsolatedAsyncioTestCase):
 
     async def complete(self, who="owner", version="version"):
         return await self.call("POST", "tasks/article/complete-reviewed", who, json={"artifactVersionId": version})
+
+    async def test_missing_task_after_detail_lookup_returns_not_found(self):
+        detail = {"status": "doing", "requirementStage": "delivering"}
+        with patch("app.api.tasks.svc.get_task", return_value=detail):
+            response = await self.call("GET", "tasks/removed")
+        self.assertEqual(response.status_code, 404, response.text)
 
     async def test_read_only_preview_then_exactly_one_canonical_completion(self):
         def forbid_write(_conn, _cursor, sql, *_):

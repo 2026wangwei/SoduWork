@@ -409,7 +409,7 @@ async def _reviewed_office_delivery(session: AsyncSession, task: models.Task,
     rows = await session.execute(select(attachment.id, attachment.evidence_meta["sha256"].as_string()).where(
         attachment.task_id == task.id, attachment.role == "output", attachment.source_ref == ref,
         attachment.id.in_(files), attachment.evidence_meta["identifier"].as_string() == turn["turnId"]))
-    if dict(rows.all()) != files:
+    if {file_id: digest for file_id, digest in rows} != files:
         return False
     if task.status == "doing":
         # A new execution can be reserved before any run or session exists.

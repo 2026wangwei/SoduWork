@@ -281,6 +281,8 @@ async def get_task(
         raise HTTPException(status_code=404, detail="需求不存在")
     if r.get("requirementStage") == "delivering" and r.get("status") == "doing":
         task = await session.get(Task, tid)
+        if task is None:
+            raise HTTPException(status_code=404, detail="需求不存在")
         artifact_id = await _reviewed_office_artifact(session, task, client)
         if artifact_id:
             r.update(reviewedOfficeArtifactId=artifact_id, canSubmitReview=False)
@@ -2237,7 +2239,12 @@ async def submit_task_for_review(
     review request.  Completion remains a separate decision through
     ``/review`` or the approval inbox.
     """
-    from ..services import release_control, review_delivery, task_notifications, task_requirements
+    from ..services import (
+        release_control,
+        review_delivery,
+        task_notifications,
+        task_requirements,
+    )
     from ..services import task_events as ev
     task = await _lock_review_task(session, client, tid, "提交验收")
     if not task_requirements.is_review_submitter(task, client):
