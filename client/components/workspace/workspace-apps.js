@@ -46,12 +46,15 @@
       slot.after(more);
     }
     const bottom = rail.querySelector('.ws-rail-bottom');
+    const top = slot.closest('.ws-rail-top');
     const update = () => {
       const count = slot.children.length;
       const gap = parseFloat(getComputedStyle(slot).rowGap) || 6;
       const unit = (slot.firstElementChild?.offsetHeight || 36) + gap;
       const space = rail.getBoundingClientRect().bottom - bottom.offsetHeight - 12 -
-        slot.getBoundingClientRect().top;
+        slot.getBoundingClientRect().top + top.scrollTop;
+      // Keep account controls fixed when even one row and the toggle cannot fit.
+      top.classList.toggle('short-rail', space + gap < Math.min(count, 2) * unit);
       const capacity = Math.max(1, Math.floor((space + gap) / unit));
       more.hidden = count <= Math.min(5, capacity);
       if (more.hidden) expanded = false;

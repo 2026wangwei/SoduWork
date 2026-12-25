@@ -1840,8 +1840,8 @@ if (typeof electron === 'string') {
     };
     await openStarter();
     if (process.env.SODUWORK_TEST_STARTER_RECS === '1') {
-      const checkFit = async () => {
-        for (const [w,h] of [[900,560],[1180,700],[1550,960]]) {
+      const checkFit = async (sizes = [[900,560],[1180,700],[1550,960]]) => {
+        for (const [w,h] of sizes) {
           win.setContentSize(w,h);
           await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
           const bounds = await js(`(() => {
@@ -1851,6 +1851,8 @@ if (typeof electron === 'string') {
             const editor = document.querySelector('#cpTask .cp-box').getBoundingClientRect();
             const rec = box.querySelector('.cp-recs').getBoundingClientRect();
             if (Math.abs(editor.left-rec.left)>1 || Math.abs(editor.right-rec.right)>1) throw Error('Misaligned recommendation width');
+            if (rec.top < editor.bottom-1 || bar.getBoundingClientRect().bottom > innerHeight+1)
+              throw Error('Recommendations must fit below the composer and inside the window');
             const track = box.querySelector('.sw-rec-track')?.getBoundingClientRect();
             if (track) {
               const panel = box.closest('.cp-mid').getBoundingClientRect();
@@ -1889,6 +1891,18 @@ if (typeof electron === 'string') {
         assert.ok(await js('!document.querySelector("#cpRecs .sw-rec-play")'));
       }
       await checkFit();
+      await js("applyFontScale('large');void 0");
+      const draft = 'line\n'.repeat(18);
+      await type('#cpInput', draft);
+      await checkFit([[1040,680],[900,560]]);
+      assert.equal(await js('document.querySelector("#cpInput").value'), draft);
+      await js(`(() => {
+        const input = document.querySelector('#cpInput');
+        input.value = '';
+        input.dispatchEvent(new Event('input', {bubbles:true}));
+        applyFontScale('normal');
+      })()`);
+      await checkFit([[1180,700]]);
       await js('document.querySelector("#cpRecs .sw-rec-next").click()');
       assert.ok(await js('document.querySelector("#cpRecs .sw-rec-dot:nth-child(2)").ariaCurrent==="true"'));
       await js('fixtureData.composeRecommendations.items=[];Store.applyServerEvent({type:"plugins.recommendations"});void 0');
