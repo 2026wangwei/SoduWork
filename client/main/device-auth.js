@@ -698,9 +698,9 @@ async function login(app, raw = {}, action = 'legacy') {
   const ctl = new AbortController();
   let timer;
   try {
-    // Hub login can activate a device before the local preference is saved.
-    // Keep it manual across a crash or write failure during that transition.
-    if (typeof raw.autoLogin === 'boolean') _setLoginState(app, id, true);
+    // Keep restoration blocked until the Hub confirms the new owner. Legacy
+    // Linux credentials already block enrollment until migration succeeds.
+    if (!id.pendingMigration) _setLoginState(app, id, true);
     // Enrollment may still report the previous account. Never expose that
     // intermediate session while an explicit account change is in flight.
     const enrolled = await _requestEnrollment(id, raw, app, generation, { cache: false });
@@ -740,7 +740,10 @@ async function login(app, raw = {}, action = 'legacy') {
       created: !!data.created, user: data.user || null, quota: data.quota || null,
     };
     if (!safe.session) return { ok: false, stored: true, error: TEXT.noSession };
-    if (_setLoginState(app, id, false, raw.autoLogin, safe.user?.id)) safe.firstDeviceLogin = true;
+    // The login form no longer sends checkbox values. Only a successful
+    // interactive login can replace a manual-only profile or a previous owner.
+    const autoLogin = raw.autoLogin ?? Boolean(safe.user?.id);
+    if (_setLoginState(app, id, false, autoLogin, safe.user?.id)) safe.firstDeviceLogin = true;
     _sessions.set(_sessionSlot(id.hub, id.clientId), {
       token: safe.session, expiresAt: Date.now() + expiresIn * 1000,
       localOwner: _advanceOwner(app, _sessions.get(_sessionSlot(id.hub, id.clientId)), id, safe.session),
