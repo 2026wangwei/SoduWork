@@ -5,7 +5,7 @@ import { pointerPitch } from './tianqing/PetMotion.mjs'
 import { profile } from './tianqing/Surface.mjs'
 
 const { PI, sin, cos, abs, max, sqrt } = Math
-const { damp, clamp, smoothstep } = T.MathUtils
+const { damp, clamp, lerp, smoothstep } = T.MathUtils
 const fur = 0xffaf58, caramel = 0xdb7227, paw = 0xffefda, pads = 0xff8882
 const ivory = new T.Color(paw), tailTip = new T.Color(0xffd191)
 const down = new T.Vector3(0,-1,0)
@@ -247,15 +247,17 @@ export class PuddingTabby {
       // Start with both mittens folded over the white bib. A tap opens one
       // paw, completion opens both. Typing alternates at seven cycles per clip.
       const wrist = 191+4*breath
-      const px = 82 + raise*(252+14*swing+116*(1-raise)) + 175*lift + 65*sleep + work*21
-      const py = wrist + (510-wrist+15*swing)*raise - 25*lift - 37*curled - 52*sleep
+      // Raise the shoulders with both paws during a cheer instead of stretching
+      // the forelegs from the lower bib to the tips of the cheeks.
+      const px = 82 + raise*(lerp(252,142,cheer)+14*swing+116*(1-raise)) + 175*lift + 65*sleep + work*21
+      const py = wrist + (lerp(510,396,cheer)-wrist+15*swing)*raise - 25*lift - 37*curled - 52*sleep
         + (111.2-wrist+70*typing)*work
       // Sweep the mittens in front of the wider cheeks on the way up.
-      const pz = 217+raise*(194+125*(1-raise))-72*lift+49*curled+161*sleep+work*(79+13*sin(phase*3))
+      const pz = 217+raise*(lerp(194,75,cheer)+125*(1-raise))-72*lift+49*curled+161*sleep+work*(79+13*sin(phase*3))
       hand.position.set(side*px, py, pz)
       hand.rotation.set(.18-.19*rest-.18*raise-.18*lift, side*(-3.09+3.09*raise+2.85*lift),
         side*(-.42+.42*rest+(2.97+.24*swing)*raise+1.42*lift+.42*work), 'ZXY')
-      arm.position.set(side*(132+16*raise-8*sleep), 253 - 37*work - 36*curled - 63*sleep - 34*raise,
+      arm.position.set(side*(132+16*raise-8*sleep), 253 - 37*work - 36*curled - 63*sleep + lerp(-34,20,cheer)*raise,
         113 + 29*curled + 53*sleep + 21*work + 21*raise)
       reach.subVectors(hand.position,arm.position)
       arm.scale.y = reach.length()/180

@@ -127,6 +127,37 @@ test('compact animals reuse their meshes and keep finite geometry across pose tr
   }
 });
 
+test('a second tap brings both paws in below the cheeks without shortening the single-paw greeting', async t => {
+  installFaceCanvas(t);
+  const { loadModel, disposeScene } = await import('../components/companion-3d/scene.mjs');
+  for (const id of ['office-hamster', 'soduwork-signature', 'red-panda']) {
+    const { Model } = await loadModel(id);
+    for (const compact of [true, false]) {
+      const pet = new Model({ compact });
+      const host = await clock();
+      const update = pose => pet.update(1 / 60, pose);
+      host.advance(12, host.tap(), update);
+      const [left, right] = pet.limbs;
+      assert.ok(left.hand.position.y > 440 && right.hand.position.y < 230, id + ' waves one paw');
+      let raisedFrames = 0;
+      host.advance(96, host.tap(true), pose => {
+        update(pose);
+        if (pose.cheer < .8) return;
+        raisedFrames++;
+        // Measure in torso space so the jump itself cannot hide stretched arms.
+        for (const { hand, side } of pet.limbs) {
+          const { x, y, z } = hand.position;
+          assert.ok(y > 320 && y < 430, id + ' lifts both wrists to the lower cheeks');
+          assert.ok(side*x > 150 && side*x < 285 && z < 335, id + ' keeps the paws close to the body');
+        }
+      });
+      assert.ok(raisedFrames > 20, id + ' holds the cheer');
+      assert.ok(pet.limbs.every(({ hand }) => hand.position.y < 230), id + ' relaxes both paws');
+      disposeScene(pet.object3D);
+    }
+  }
+});
+
 test('continuous work and active interaction keep full rate after idle throttling', async () => {
   const { frameRate } = await import('../components/companion-3d/scene.mjs');
   assert.equal(frameRate('idle', idleInput, false), 20);

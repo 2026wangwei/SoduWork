@@ -251,13 +251,16 @@ export class Otter {
       const wrist = left?grip:support
       const hx = lerp(124+4*breath,left?51:48,fold)
       const hy = lerp(160,left?182:155,fold)+5*breath-19*sleep
+      // Lift both pads to the lower cheeks with elbows tucked by the straps.
+      const raisedX = lerp(340,232,cheer)+18*beat
+      const raisedY = lerp(491,372,cheer)-101*lift+16*beat
       bend(
-        side*lerp(183-30*fold+raise*(102+12*beat)+10*salute,left?165:209,work),
-        lerp(207+3*breath-16*fold+88*raise+27*salute,left?213+9*focus:180,work),
-        lerp(165+18*fold+120*raise+20*salute,left?220:212,work),
-        lerp(side*(lerp(hx,340+18*beat,raise)+17*salute),wrist.x,reach),
-        lerp(lerp(hy,491-101*lift+16*beat,raise)+76*salute,wrist.y,reach),
-        lerp(lerp(202,236,fold)+149*raise+51*salute,wrist.z,reach))
+        side*lerp(183-30*fold+raise*(lerp(102,45,cheer)+12*beat)+10*salute,left?165:209,work),
+        lerp(207+3*breath-16*fold+lerp(88,50,cheer)*raise+27*salute,left?213+9*focus:180,work),
+        lerp(165+18*fold+lerp(120,48,cheer)*raise+20*salute,left?220:212,work),
+        lerp(side*(lerp(hx,raisedX,raise)+17*salute),wrist.x,reach),
+        lerp(lerp(hy,raisedY,raise)+76*salute,wrist.y,reach),
+        lerp(lerp(202,236,fold)+lerp(149,82,cheer)*raise+51*salute,wrist.z,reach))
       hand.rotation.set(lerp(-.26*fold, left ? .26 : -.47,reach),
         side*lerp(-2.84*(1-raise),left ? -2.6 : -2.93,work),
         side*lerp(-.62-.6*fold+3.14*raise+beat*.19,-.65,work),'ZXY')

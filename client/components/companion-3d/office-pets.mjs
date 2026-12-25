@@ -135,15 +135,18 @@ export class Hamster {
       const tipX=119+11*sin(6*t+side)
       const tipY=149+27*(1+side*type)
       const tipZ=327+11*cos(4*t+side)
+      // A two-paw cheer curls up under the cheeks, closer than a one-paw wave.
+      const raisedX=lerp(352,235,cheer)+19*beat
+      const raisedY=lerp(471,376,cheer)-84*lift+17*beat
       bend(
-        side*lerp(elbowX+raise*(84+15*beat)+12*salute,workElbow,work),
-        lerp(245+3*breath-25*sitPose+prop*149+104*raise+34*salute,workHeight,work),
-        lerp(168+12*sitPose+prop*70+102*raise+14*salute,183,work),
-        side*lerp(lerp(handX,352+19*beat,raise)+22*salute,tipX,work),
-        lerp(lerp(handY,471-84*lift+17*beat,raise)+79*salute,tipY,work),
+        side*lerp(elbowX+raise*(lerp(84,35,cheer)+15*beat)+12*salute,workElbow,work),
+        lerp(245+3*breath-25*sitPose+prop*149+lerp(104,55,cheer)*raise+34*salute,workHeight,work),
+        lerp(168+12*sitPose+prop*70+lerp(102,48,cheer)*raise+14*salute,183,work),
+        side*lerp(lerp(handX,raisedX,raise)+22*salute,tipX,work),
+        lerp(lerp(handY,raisedY,raise)+79*salute,tipY,work),
         lerp(lerp(212,234,sitPose)+prop*66+39*raise+16*salute,tipZ,work))
       hand.rotation.set(lerp(-.34*sitPose,-.35,work), -side*.27*sitPose,
-        side*lerp(-.96-.22*sitPose-1.75*prop+1.55*raise+beat*.16,-.06,work))
+        side*lerp(-.96-.22*sitPose-1.75*prop+lerp(1.55,3.5,cheer)*raise+beat*.16,-.06,work))
       hip.visible=sitPose>.01
       hip.scale.setScalar(max(.01,sitPose))
       hip.position.set(side*149,107,94)
