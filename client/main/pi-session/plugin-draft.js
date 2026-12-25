@@ -10,7 +10,7 @@ const deliveryWorkspaces = require('../conversation/delivery-workspace.cjs');
 const outputRoot = handle => deliveryWorkspaces.root(handle.cwd, handle.deliveryWorkspace);
 const resources = require('../plugin-resources');
 const candidates = require('./plugin-draft-candidates');
-const { continuedPlugins, pluginChecks, pluginRejections, rejectedPlugin } = require('../conversation/runtime-artifacts.cjs');
+const { continuedPlugins, isAuthored, pluginChecks, pluginRejections, rejectedPlugin } = require('../conversation/runtime-artifacts.cjs');
 
 const { DRAFT_NAME, MAX_BYTES } = candidates;
 
@@ -71,10 +71,10 @@ function denied({ handle, file, snapshotChecks }) {
   if (rejection) return { ok: false, reason: rejection.diagnostic.message };
   // A paused authoring turn can have a draft on disk before its first check.
   // Recent-draft lookup must not present those bytes as an installable app.
-  const matches = row => row?.authoring === 'plugin' && row.relative === file.relative && row.revision === file.pluginRevision;
+  const matches = row => isAuthored(row) && row.relative === file.relative && row.revision === file.pluginRevision;
   const checks = [...(snapshotChecks || []), ...pluginChecks(handle)].filter(matches);
   // Explicit rejections above take priority. A completed parent inspection
-  // can release a stale worker hold only for the same plugin-only revision.
+  // can release a stale worker hold only for the same authored revision.
   if (checks.length && !checks.some(row => row.state === 'ready' && !row.interrupted && row.checksum))
     return { ok: false, reason: '插件还在制作中，请等本轮完成后安装' };
 }

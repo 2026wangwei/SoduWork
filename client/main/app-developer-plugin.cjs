@@ -7,6 +7,15 @@ const VALIDATION_FILES = ['main/plugin-resources.js', 'main/personal-plugin-sche
   'main/plugin-capability-names.cjs', 'core/plugin-platforms.js', 'core/plugin-icon.js',
   'core/jiyong-initialization.cjs', 'core/plugin-extensions.cjs', 'core/jiyong-contract.cjs', 'core/plugin-app-contract.cjs', 'core/plugin-package-page.cjs', 'core/plugin-shared-media.cjs', 'core/plugin-locales.js',
   'core/plugin-cover.cjs', 'core/app-window-sizing.js'];
+function authoringInstructions() {
+  return [
+    'The user selected App Developer. Build or revise the installable SoduWork app described in this conversation. Apply the latest user corrections to the current work, including on short follow-ups. A necessary clarification may finish without a draft.',
+    'A standalone HTML page is a preview. If a page already exists, preserve it and its assets and use them to package the working app. Keep the current app key, user-selected appCategory and jiyong.storage.location unless the user explicitly changes them.',
+    'Create or update soduwork-plugin-draft.json with template=app under the current delivery root, outside hidden folders. Follow references/developer/plugin-development.md. Declare a workspace.navigation entry in ui.contributions. For local HTML use source.type=package, an entry such as ui/index.html and real files listed in resources for the page and its dependencies.',
+    'For normal delivery, validate the final files with references/developer/scripts/validate.cjs using --draft and --work-root, then link the verified draft using a relative Markdown link. During a host-requested repair, leave validation to the host and do not run bundled scripts.',
+    'Report blockers honestly. Do not install the app yourself. The host installs only after the user confirms in this conversation.',
+  ].join('\n');
+}
 function appGuide() {
   return [
     '即用开发的 template 必须为 app。草稿顶层 mcpServers、runtimeCapabilities、skills 使用字符串数组，只填写真实能力名称。',
@@ -60,4 +69,4 @@ function body(app) {
     ],
   };
 }
-module.exports = { body, FILES, VALIDATION_FILES };
+module.exports = { body, authoringInstructions, FILES, VALIDATION_FILES };

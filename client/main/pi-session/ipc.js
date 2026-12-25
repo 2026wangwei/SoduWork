@@ -1239,7 +1239,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const workspaceBinding = resume && !startSavedCopy
         ? await workspaces.resolve(app, opts.chatId, resume.cwd, {
           workRoot: workDir(app, { create: false }),
-          automation: desktopContinuation && local && !continuationGrant && !work.first && !historyAccess.requestsAccountContext(opts)
+          localArchive: desktopContinuation && local && !continuationGrant &&
+            (local.workOwner || local.activeTaskId || !historyAccess.requestsAccountContext(opts))
             ? { row: local, actor: historyActor, session } : undefined,
           fallback: opts.nativeRelay ? null : () => _defaultCwd(app),
           choose: desktopContinuation && !viewingHistory ? (old, known) => workspaces.pick(
@@ -1393,11 +1394,15 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const scratchWorkRoot = localChat && !explicitProject ? workDir(app) : undefined;
       if (scratchWorkRoot && !resume && workspaces.ownsScratch({ ...workspaceBinding, scratchRef: ref }, scratchWorkRoot, cwd))
         workspaceBinding.scratchRef = ref;
-      // Private automation workspaces need remount evidence too. Keep this
-      // separate from the ordinary chat's artifact collection authority.
-      if (newAutomation && !opts.cwd && !scratchWorkRoot && !explicitProject &&
-          workspaces.ownsScratch({ ...workspaceBinding, scratchRef: ref }, workDir(app), cwd))
-        workspaceBinding.automationRef = ref;
+      // Record the private allocation without granting artifact collection.
+      // This also works for adapters without a Pi session header.
+      const newAppEdit = editSource && desktopContinuation && !resume && !continuationGrant &&
+        !fork && !spec.taskRef && !opts.taskId && !work.first;
+      if ((newAutomation || newAppEdit) && !opts.cwd && !scratchWorkRoot && !explicitProject &&
+          workspaces.ownsScratch({ ...workspaceBinding, scratchRef: ref }, workDir(app), cwd)) {
+        if (newAppEdit) workspaceBinding.appEditRef = ref;
+        else workspaceBinding.automationRef = ref;
+      }
       let openingTimedOut = false;
       const openingPromise = Promise.resolve().then(async () => {
         await assertHistoryCurrent();
@@ -1415,6 +1420,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         ...(fork ? { forkReference: fork.turns } : {}),
         ...(fork?.recall || recallPersonal ? { recallPersonal: fork?.recall || recallPersonal } : {}),
         app, identity, cwd: spec.cwd, ref, deliveryWorkspace, runtimeConversationId: resume?.runtimeConversationId,
+        ...(newAppEdit && workspaceBinding.appEditRef ? { appEditDraft: editSource.draft } : {}),
         deviceHistoryRecovery, deviceContinuationGrant: continuationGrant, startDeviceSegment,
         workConversation: work.bootstrap,
         workConversationId: work.first ? resume.id : undefined,

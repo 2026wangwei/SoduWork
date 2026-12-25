@@ -322,6 +322,12 @@ test('Pi executes inherited plugins with fresh grants, restores selections, cons
       assert.match(latestUserText(), /client uses AskUserQuestion across all runtimes.*one at a time.*without repeating answered questions/);
       assert.equal(require('../main/pi-session/plugin-context').parse(latestUserText()).text, text);
     }
+    for (const [text, options] of [['制作一个小游戏', { pluginIds: ['local:app-developer'] }], ['新增一个关卡', {}]]) {
+      await send(featureAuthor, text, options);
+      assert.match(latestUserText(), /"authoring":\{"intent":"app-authoring"/);
+      assert.match(latestUserText(), /soduwork-plugin-draft\.json.*template=app/);
+      assert.equal(require('../main/pi-session/plugin-context').parse(latestUserText()).text, text);
+    }
     const receipts = [];
     featureAuthor.captureArtifactTurn = async journal => { receipts.push(journal); };
     for (const pluginId of ['local:skill-studio', 'local:mcp-studio']) {
@@ -346,7 +352,41 @@ test('Pi executes inherited plugins with fresh grants, restores selections, cons
     assert.equal(connectorGrants, 1);
     assert.doesNotMatch(latestUserText(), /"authoring":/);
     assert.doesNotMatch(JSON.stringify(featureAuthor.snapshot().messages), /"authoring":|changing values/);
-    for (const mode of ['limit', 'protocol', 'stall']) await t.test('native ' + mode +
+    await t.test('App Developer keeps the original HTML delivery and repair budget across a native pause', async t => {
+      const sender = require('../main/pi-session/session-send'), create = sender.create;
+      let state;
+      t.mock.method(sender, 'create', ctx => { state = ctx; return create(ctx); });
+      executions.length = 0;
+      for (const name of ['soduwork-plugin-draft.json', 'report.html', '.soduwork/delivery.json'])
+        fs.rmSync(path.join(cwd, name), { force: true });
+      const author = await open({ ref: 'app-pause', intent: 'goal', goal: '简短回答“就绪”' });
+      const prompt = state._promptComplete, repairs = [], firstGrant = resolutions.length;
+      Object.defineProperty(state, '_promptComplete', { value: async (text, options) => {
+        if (!options.pluginRepair) {
+          const result = await prompt(text, options);
+          if (!repairs.length) fs.writeFileSync(path.join(cwd, 'game.html'), '<!doctype html><h1>Game</h1>');
+          return result;
+        }
+        repairs.push(text);
+        if (repairs.length === 1) {
+          state.limitRequest = { kind: 'limit', reason: 'Synthetic pause' };
+          state.run.stopReason = 'Synthetic pause';
+        }
+      } });
+      const paused = await author.send('Build an app', [], { pluginIds: ['local:app-developer'] });
+      assert.equal(paused.paused, true, paused.reason);
+      const resumed = author.continueGoal();
+      assert.equal(resumed.ok, true, resumed.reason);
+      const result = await resumed.completion;
+      assert.equal(result.failureKind, 'plugin-validation');
+      assert.equal(repairs.length, 2);
+      assert.match(repairs[1], /Repair attempt 2\/2/);
+      assert.match(repairs[1], /template=app/);
+      assert.deepEqual(resolutions.slice(firstGrant), [['local:app-developer'], ['local:app-developer']]);
+      assert.equal(grants.size, 0);
+      author.close();
+    });
+    for (const mode of ['limit', 'protocol', 'stall', 'failed', 'incomplete']) await t.test('native ' + mode +
       ' exception retains the plugin-only hold after reopening', async t => {
       const sender = require('../main/pi-session/session-send'), create = sender.create;
       const gate = require('../main/pi-session/plugin-generation-gate.cjs');
@@ -367,6 +407,8 @@ test('Pi executes inherited plugins with fresh grants, restores selections, cons
             description: 'Synthetic gallery', instructions: 'View images.',
             ui: { contributions: [{ id: 'main', title: 'Gallery', slot: 'workspace.navigation',
               source: { type: 'external', url: 'https://example.invalid' } }] } }));
+          if (mode === 'failed') throw Error('Provider failed');
+          if (mode === 'incomplete') return { incomplete: true, incompleteReason: 'length' };
           state.run.stopReason = mode;
           if (mode === 'stall') throw require('../main/pi-session/stall-recovery').error(mode);
           state.limitRequest = { kind: mode, reason: mode };
@@ -376,9 +418,15 @@ test('Pi executes inherited plugins with fresh grants, restores selections, cons
         _scheduleProtocolRecovery: { value: () => mode === 'protocol' },
       });
       const result = await author.send('Create a reusable plugin', [], { pluginIds: ['local:plugin-builder'] });
-      assert.equal(result.ok, true, result.reason);
-      assert.equal(result.paused, mode === 'limit');
-      assert.equal(result.recovering, mode !== 'limit');
+      if (mode === 'failed' || mode === 'incomplete') {
+        assert.equal(result.ok, false);
+        if (mode === 'failed') assert.match(result.reason, /Provider failed/);
+        else assert.equal(result.failureKind, 'output-incomplete');
+      } else {
+        assert.equal(result.ok, true, result.reason);
+        assert.equal(result.paused, mode === 'limit');
+        assert.equal(result.recovering, mode !== 'limit');
+      }
       const [receipt] = gate.records(author);
       assert.equal(receipt?.state, 'pending');
       assert.equal(receipt.authoring, 'plugin');

@@ -408,6 +408,63 @@ test('locked definitions retain separately authorized review and material operat
   assert.ok(f.calls.some(row=>row[0]==='notice' && /已提交验收/.test(row[1])));
 });
 
+test('approved office work closes only the version offered by the Hub, without dispatch or review', async () => {
+  const response = deferred(), requested = [];
+  const f = fixture({
+    getTask: async id => ({...task(id), status: 'doing', reviewedAt: 100, projectId: 'office',
+      canContinueExecution: true, canSubmitReview: true, reviewedOfficeArtifactId: 'frozen-v1',
+      workRouting: {outputContract: {kind: 'office-artifact'}}}),
+    completeReviewedTask: (...args) => { requested.push(args); return response.promise; },
+  });
+  await f.api.open('article');
+  assert.match(f.content().innerHTML, /已验收 · 待办结/);
+  const footer = f.active().querySelector('.rq-detail-footer').innerHTML;
+  assert.match(footer, /data-rq-complete-reviewed="frozen-v1">办结需求/);
+  assert.match(footer, /data-rq-chat/);
+  assert.doesNotMatch(footer, /data-rq-submit-review/);
+  assert.deepEqual(requested, []);
+  f.click('[data-rq-complete-reviewed]', {rqCompleteReviewed:'older'});
+  await new Promise(setImmediate);
+  assert.deepEqual(requested, []);
+  f.click('[data-rq-complete-reviewed]', {rqCompleteReviewed:'frozen-v1'});
+  f.click('[data-rq-complete-reviewed]', {rqCompleteReviewed:'frozen-v1'});
+  assert.deepEqual(requested, [['article', 'frozen-v1']]);
+  response.resolve({ id: 'article', status: 'done' });
+  await new Promise(setImmediate);
+  assert.equal(f.active(), undefined);
+  assert.ok(f.calls.some(row => row[0] === 'notice' && row[1] === '需求已办结'));
+});
+
+test('a rejected office completion stays open, and refreshed authority removes the action', async () => {
+  let id = 'v1';
+  const f = fixture({
+    getTask: async key => ({...task(key), status: 'doing', reviewedAt: 100,
+      canContinueExecution: true, reviewedOfficeArtifactId: id}),
+    completeReviewedTask: async () => { id = ''; throw Object.assign(Error('stale'), { status: 409 }); },
+  });
+  await f.api.open('article');
+  f.click('[data-rq-complete-reviewed]', {rqCompleteReviewed:'v1'});
+  await new Promise(setImmediate);
+  assert.doesNotMatch(f.active().querySelector('.rq-detail-footer').innerHTML, /data-rq-complete-reviewed/);
+  assert.ok(!f.calls.some(row => row[0] === 'notice'));
+  assert.equal(f.active().querySelector('[data-rq-error]').textContent, 'stale');
+  const listRow = {status:'doing', reviewedAt:100, canSubmitReview:true, workRouting:{
+    outputContract:{kind:'office-artifact'}, conversationTurn:{executor:'native',state:'completed'}}};
+  assert.equal(Requirements.canSubmitReview(listRow), false);
+  assert.equal(Requirements.canCompleteReviewed(listRow), false);
+  assert.equal(Requirements.canSubmitReview({...listRow, actualEnd:100}), true);
+  assert.equal(Requirements.canSubmitReview({...listRow, reviewSubmission:{ok:true}}), true);
+  const manual = {...listRow, workRouting:{...listRow.workRouting, executionSubmissionMode:'manual'}};
+  assert.equal(Requirements.canSubmitReview(manual), true);
+  const nextTurn = fixture({getTask: async key => ({...task(key), ...manual, reviewSubmission:{ok:true, candidates:[]}})});
+  await nextTurn.api.open('follow-up');
+  assert.match(nextTurn.active().querySelector('.rq-detail-footer').innerHTML, /data-rq-submit-review/);
+  const ready = {status:'doing', reviewedAt:100, reviewedOfficeArtifactId:'v1', canContinueExecution:true};
+  for (const change of [{readOnly:true}, {canContinueExecution:false}, {archivedAt:123}, {status:'done'},
+    {maintenanceBlocked:true}, {workRouting:{reworkPending:{}}}, {canViewExecution:false}, {ai:{state:'running'}}])
+    assert.equal(Requirements.canCompleteReviewed({...ready, ...change}), false);
+});
+
 test('no-delivery work exposes manual submission in More even with a stale auto mode', async () => {
   const f = fixture({getTask: async id => ({...task(id), status: 'doing',
     canSubmitReview: true, workRouting: {executionSubmissionMode: 'auto'},

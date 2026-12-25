@@ -329,7 +329,7 @@ function create(ctx) {
             ctx.activeTurnJournal.mcpStudio = true;
           // Preserve the plugin baseline and repair budget across native recovery
           // and an internal continuation of an authorized builder goal.
-          const continuingBuilder = continuing && effectivePluginIds.includes(creation.BUILDER_ID);
+          const continuingBuilder = continuing && creation.packageAuthor(effectivePluginIds);
           if (!(internal && (turn.runtimeRecovery || continuingBuilder)) || !ctx.run.pluginGenerationTurn)
             ctx.run.pluginGenerationTurn = { permissionRevision: ctx.accessPolicy?.revision };
           const pluginGenerationTurn = ctx.run.pluginGenerationTurn;
@@ -706,7 +706,14 @@ function create(ctx) {
               ...require('../../core/token-quota').fields(e),
             modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() };
         } finally {
-          pluginGate?.dispose();
+          // An incomplete response or provider error can follow a successful
+          // file write. Retain the creator check without scheduling a repair
+          // or replacing the original error with a discovery failure.
+          try {
+            if (pluginGate && !gateFinished && pluginGate.canStart())
+              await finishPluginGeneration({ ok: false });
+          } catch { /* Preserve the provider result. */ }
+          finally { pluginGate?.dispose(); }
           if (ctx.opts.recallPersonal) require('../conversation/local-fork-recall.cjs').release(ctx.piSession);
           runControl.finishTurn(ctx.run);
           releaseReminder?.();

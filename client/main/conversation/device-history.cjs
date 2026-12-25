@@ -247,12 +247,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       } else await archive.retire(profile, row.id, prior?.archive, backup?.archive, false).catch(() => {});
     }
   }
-  async function refresh(id, { verify, journal, rejectedPlugins, allowOversizedPrefix = false, updateCatalog = true, checkSource, idlePi } = {}, priorBody) {
+  async function refresh(id, { verify, journal, rejectedPlugins, pendingPlugins, allowOversizedPrefix = false, updateCatalog = true, checkSource, idlePi } = {}, priorBody) {
     // A stricter caller must inspect its own native ownership receipt instead
     // of borrowing a background read authorized only for the local desktop.
     // A desktop preview may return an incomplete prefix. Never share that job
     // with callers reading a complete native history for export or transfer.
-    const key = verify || checkSource || journal || rejectedPlugins?.size || allowOversizedPrefix || !updateCatalog || idlePi ? Symbol(id) : id;
+    const key = verify || checkSource || journal || rejectedPlugins?.size || pendingPlugins?.size || allowOversizedPrefix || !updateCatalog || idlePi ? Symbol(id) : id;
     if (pending.has(key)) return pending.get(key);
     const work = (async () => {
       // Preserve per-turn file receipts when an independent strict read overlaps a capture.
@@ -378,7 +378,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
         // local turn can contribute only its verified on-disk change receipts.
         // The terminal callback owns collection in a managed delivery directory.
         // A passive replay must not attribute unrelated project changes to it.
-        const collected = row.deliveryWorkspaceKey ? prior : await require('./device-history-artifacts.cjs').capture({ row, previous: prior, rejectedPlugins,
+        const collected = row.deliveryWorkspaceKey ? prior : await require('./device-history-artifacts.cjs').capture({ row, previous: prior, rejectedPlugins, pendingPlugins,
           journal: journal || (!receivingTurn && nativeJournal), nativePiEvidence: !receivingTurn && !journal && Boolean(nativeJournal),
           ...(!receivingTurn ? { workspace, workRoot: workspace ? workRoot?.() : null, retained: manifest?.artifactHistory } : {}) });
         const artifacts = archive.retain(prior, collected);

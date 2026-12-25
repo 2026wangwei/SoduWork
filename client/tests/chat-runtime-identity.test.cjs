@@ -108,6 +108,16 @@ test('a live policy or an actual approval channel determines the current chat pe
   }
 });
 
+test('a confirmed live permission updates the chat cache immediately and ignores stale acknowledgements', t => {
+  const f = fixture(t), remembered = [];
+  f.ctx._rememberConversationSnapshot = (id, snapshot) => remembered.push([id, snapshot.accessPolicy.mode]);
+  f.options.accessChanged({ snapshot: { accessPolicy: { mode: 'full', revision: 3 } } });
+  f.options.accessChanged({ snapshot: { accessPolicy: { mode: 'standard', revision: 2 } } });
+  assert.deepEqual(remembered, [['public-chat', 'full']]);
+  assert.equal(f.root.querySelector('#nchatModeName').textContent, '完全访问');
+  assert.equal(f.ctx._snap.messages[0].text, 'Original answer');
+});
+
 test('unsent fork selections keep the visible thinking level after a model change', t => {
   const source = fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat.js'), 'utf8');
   const method = source.slice(source.indexOf('    localForkSelection(id)'), source.indexOf('    readingPosition:'));
@@ -123,7 +133,7 @@ test('unsent fork selections keep the visible thinking level after a model chang
   }
 });
 
-test('history keeps a neutral badge until the selected runtime can confirm its saved mode', async t => {
+test('verified history shows the current conversation’s mode while discovery only gates editing', async t => {
   const f = fixture(t);
   const pending = [];
   f.ctx._api = () => ({ runtimes: () => new Promise(resolve => pending.push(resolve)) });
@@ -140,21 +150,24 @@ test('history keeps a neutral badge until the selected runtime can confirm its s
     assert.equal(f.state().accessControl, null);
   };
   show('pi', 'full');
-  assert.equal(label(), '');
+  assert.equal(label(), '完全访问');
+  assert.equal(f.root.querySelector('#nchatMode').dataset.permissionIcon, 'shieldAlert');
   show('opencode', 'readonly');
-  assert.equal(label(), '');
+  assert.equal(label(), '只读');
   show('pi', 'full', 'opencode');
   assert.equal(label(), '', 'A pending read cannot display the previous choice or a transient error');
   assert.equal(f.root.querySelector('#nchatMode').getAttribute('aria-busy'), 'true');
   show('pi', 'standard');
-  assert.equal(label(), '');
+  assert.equal(label(), '默认权限');
   const latest = pending.pop();
   for (const stale of pending) stale({ ok: false });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(label(), '');
+  assert.equal(label(), '默认权限');
   latest({ ok: true, availableRuntimes: [] });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(label(), '权限未确认');
+  assert.equal(label(), '默认权限');
+  assert.equal(f.state().accessControl, null);
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
   assert.equal(f.root.querySelector('#nchatMode').getAttribute('aria-busy'), 'false');
 });
 
@@ -305,6 +318,58 @@ test('owner history opens pickers only on its own verified native handle', async
     await activate();
     assert.deepEqual(clicks, ['native']);
   }
+});
+
+test('the permission picker verifies a text-only page or joins its existing preview before offering full access', async t => {
+  for (const scenario of ['text-only', 'joining', 'account switch', 'refused']) {
+    const f = fixture(t, 'done', { adapterId: 'pi', localReplica: true, devicePage: true, previewAccessMode: 'full',
+      execution: { readOnly: true, canContinueOnDevice: true } });
+    const button = f.root.querySelector('#nchatMode'), clicks = [];
+    button.isConnected = true;
+    button.click = () => clicks.push(f.ctx._ref);
+    const verified = Promise.withResolvers();
+    const policy = { schema: 'soduwork.access-policy/v1', supported: true, modes: ['standard', 'readonly', 'full'] };
+    f.ctx._api = () => ({ runtimes: async () => ({ ok: true, runtimes: [{ id: 'pi', accessControl: policy }] }) });
+    if (scenario === 'joining')
+      f.ctx._openingTask = Object.assign(verified.promise, { previewRef: f.ctx._ref, previewOnly: true });
+    f.ctx._ensure = async (...args) => {
+      assert.notEqual(scenario, 'joining');
+      assert.deepEqual(args.slice(0, 4), ['public-chat', 'same-ref', '', '']);
+      assert.equal(args[4].previewOnly, true);
+      return verified.promise;
+    };
+    const pending = button.events.get('click')[0].callback({ currentTarget: button, preventDefault() {}, stopImmediatePropagation() {} });
+    assert.deepEqual(clicks, []);
+    assert.equal(f.state().accessPolicy, null);
+    if (scenario === 'account switch') f.ctx._draftScopeEpoch = 2;
+    if (scenario !== 'refused') {
+      f.ctx._ref = 'verified';
+      f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { readOnly: true, canContinueOnDevice: true,
+        continuationAccess: { adapterId: 'pi', mode: 'standard' } } };
+    }
+    verified.resolve(scenario !== 'refused');
+    await pending;
+    assert.deepEqual(clicks, scenario === 'account switch' ? [] : [f.ctx._ref]);
+    if (scenario === 'account switch') continue;
+    f.options.draft.prepareAccess();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.state().accessControl.modes.includes('full'), scenario !== 'refused');
+    assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  }
+});
+
+test('a verified legacy Pi archive never displays a new-chat mode or enables full access', async t => {
+  const f = fixture(t);
+  const control = { schema: 'soduwork.access-policy/v1', supported: true, modes: ['standard', 'readonly', 'full'] };
+  f.ctx._api = () => ({ runtimes: async () => ({ ok: true, runtimes: [{ id: 'pi', accessControl: control }] }) });
+  f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { readOnly: true, canContinueOnDevice: true, legacyAccess: true } };
+  f.ctx._paintBar();
+  const label = () => f.root.querySelector('#nchatModeName').textContent;
+  assert.equal(label(), '旧版权限');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(label(), '旧版权限');
+  assert.equal(f.state().accessPolicy, null);
+  assert.equal(f.state().accessControl.modes.includes('full'), false);
 });
 
 test('a relocated workspace keeps plain text editable but cannot submit or receive files until verified', t => {

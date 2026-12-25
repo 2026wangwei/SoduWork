@@ -274,6 +274,8 @@
           .finally(() => { if (request === seq) busy = false; });
         return;
       }
+      const complete = event.target.closest('[data-rq-complete-reviewed]');
+      if (complete && !busy && R.canCompleteReviewed(task)) { void completeReviewed(complete); return; }
       const submitReview = event.target.closest('[data-rq-submit-review]');
       if (submitReview && task && !busy && R.canSubmitReview(task) && global.SoduWorkAPI?.submitTaskReview) {
         if (task.reviewSubmission?.ok === false) return;
@@ -747,6 +749,7 @@
       (task.canClaim === true ? '<button type="button" class="rq-primary" data-rq-claim>认领需求</button>' : '') +
       (R.canTriage(task) && ['intake', 'clarifying'].includes(phase) ? '<button type="button" class="rq-primary" data-rq-ready>移至待开始</button>' : '') +
       (canArrange ? '<button type="button" class="rq-primary" data-rq-assign>安排执行</button>' : '') +
+      (R.canCompleteReviewed(task) ? '<button type="button" class="rq-primary" data-rq-complete-reviewed="' + esc(task.reviewedOfficeArtifactId) + '">办结需求</button>' : '') +
       (recoveryAction ? '' : chatAction) +
       (canEdit ? '<button type="button" data-rq-edit>编辑</button>' : '') +
       (more ? '<details class="rq-detail-more"><summary>更多</summary><div class="rq-detail-more-menu">' + more + '</div></details>' : '') + '</div>';
@@ -890,8 +893,8 @@
     // For project tasks, waiting at merge or release after review is a valid intermediate state.
     // For non-project tasks, the corresponding unresolved state is blocked.
     const closedDone = /^(done|completed|delivered)$/.test(String(task.status || ''));
-    const contractKind = String(task.workRouting?.outputContract?.kind || '');
-    const hasEngineering = Boolean(task.projectId || task.repoId) || contractKind === 'repository-change';
+    const hasEngineering = R.awaitsMerge(task);
+    const canComplete = R.canCompleteReviewed(task);
     const phase = R.stage(task);
     // Execution evidence can arrive before the business-stage projection.
     const hasExecution = task.maintenanceBlocked === true || ['running', 'dispatching', 'done'].includes(task.ai?.state) ||
@@ -901,7 +904,7 @@
     const deliveryState = delivery?.issueBlocked ? delivery.text
       : task.issueDeliveryCompleted && phase === 'delivered' ? '代码已合并'
       : reviewed ? (closedDone ? '已验收'
-        : hasEngineering ? '已验收 · 待合并' : '已验收 · 办结受阻')
+        : canComplete ? '已验收 · 待办结' : hasEngineering ? '已验收 · 待合并' : '已验收 · 办结受阻')
       : phase === 'closed' ? '已归档' : delivery?.blocked ? delivery.text : awaitingReview ? '待验收'
       : delivery ? delivery.text
       : preparing ? '尚未开始' : task.status === 'paused' ? '已暂停' : task.ai?.state === 'failed' ? '执行异常'
@@ -909,7 +912,7 @@
     const deliveryStateClass = delivery?.issueBlocked ? delivery.className
       : task.issueDeliveryCompleted && phase === 'delivered' ? 'is-reviewed'
       : reviewed ? (closedDone ? 'is-reviewed'
-        : hasEngineering ? 'is-reviewed' : 'is-reviewed is-stalled')
+        : canComplete || hasEngineering ? 'is-reviewed' : 'is-reviewed is-stalled')
       : phase === 'closed' ? 'is-idle' : delivery ? delivery.className : awaitingReview ? 'is-ready' : preparing ? 'is-idle' : 'is-active';
     // Show persisted rework failures with their feedback and a retry action.
     const reworkPending = task.workRouting && task.workRouting.reworkPending || null;
@@ -1206,6 +1209,39 @@
       }
     } catch (error) { if (request === seq) { feedback(errorText(error)); bundleFeedback(errorText(error)); } }
     finally { button.disabled = false; button.setAttribute?.('aria-busy', 'false'); }
+  }
+  async function completeReviewed(button) {
+    const request = seq, id = task.id, version = button.dataset.rqCompleteReviewed;
+    if (!version || version !== task.reviewedOfficeArtifactId) {
+      button.disabled = true;
+      void refresh(id);
+      return;
+    }
+    busy = true; button.disabled = true; feedback('');
+    let failure;
+    try {
+      const result = await global.SoduWorkAPI.completeReviewedTask(id, version);
+      if (request !== seq) return;
+      if (result?.id !== id || result.status !== 'done' || result.statusTransition?.applied === false)
+        throw Error('需求尚未办结，请刷新后查看交付状态');
+      close(true);
+      global.petSay?.('需求已办结');
+      await global.RequirementsBoard?.refresh?.();
+    } catch (error) {
+      failure = error;
+    } finally {
+      if (request === seq) {
+        busy = false;
+        if (refreshPending || failure?.status === 409 || failure?.status === 403) {
+          refreshPending = false;
+          await refresh(id);
+        }
+        if (request === seq && !busy) {
+          button.disabled = !R.canCompleteReviewed(task) || version !== task.reviewedOfficeArtifactId;
+          if (failure) feedback(errorText(failure));
+        }
+      }
+    }
   }
   async function removeAttachment(id) {
     if (busy || !task || !R.canManageMaterials(task)) return;

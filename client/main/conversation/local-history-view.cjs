@@ -25,7 +25,8 @@ async function create({ row, read, readWindow, initialLimit, historyPreview = fa
     execution: { readOnly: true, localReplica: true,
       ...(canForkOnDevice ? { canForkOnDevice: true } : {}), ...(historyPreview ? {
       ...(requirementPreview ? { requirementPreview: true } : {}),
-      ...(ownerHistoryPreview ? { ownerHistoryPreview: true, ...(choice?.legacyAccess ? { legacyAccess: true } : {}) } : {}),
+      ...(ownerHistoryPreview ? { ownerHistoryPreview: true } : {}),
+      ...(choice?.legacyAccess ? { legacyAccess: true } : {}),
       ...(choice?.accessMode ? { continuationAccess: { adapterId, mode: choice.accessMode } } : {}),
       canContinueOnDevice: allowContinuation && row.historyContentState === 'available' } : {}) }, localReplica: true };
   if (historyPreview && previewReasonCode) value.historyRecovery = {

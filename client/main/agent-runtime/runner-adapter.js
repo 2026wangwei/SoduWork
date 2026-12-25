@@ -848,9 +848,16 @@ async function createRunnerHandle(request, defaults, initialSession, pendingSess
 
   const taskMessages = require('../conversation/task-message-stream.cjs').create(state,
     row => taskJournal.append(state.seq, row));
+  let pendingAppDraft = null;
   async function restoreTaskOutput(through) {
     await taskJournal.restore(through, row => {
       if (row.kind === 'plugin-selection') state.activePluginIds = _pluginIds(row.pluginIds);
+      else if (row.kind === 'app-draft') {
+        const checks = Array.isArray(row.checks) ? row.checks.slice(-64).filter(pair => Array.isArray(pair) &&
+          typeof pair[0] === 'string' && pair[0] && pair[0].length <= 4096 &&
+          typeof pair[1] === 'string' && /^[a-f0-9]{64}$/.test(pair[1])) : [];
+        pendingAppDraft = row.required === true || checks.length ? { ...row, checks } : null;
+      }
       else if (row.kind === 'tool') chatEvents.apply(state, row.event);
       else if (row.kind === 'message') state.messages.push(taskOutputJournal.message(row));
     });
@@ -1046,6 +1053,9 @@ async function createRunnerHandle(request, defaults, initialSession, pendingSess
     }
     if (kind === 'user') {
       if (!rawText) return;
+      // The journal is replayed at its native cursor. Only the matching echo
+      // can follow a pause recorded before Runner published that user event.
+      if (!item.submissionId || pendingAppDraft?.submissionId !== item.submissionId) pendingAppDraft = null;
       // Restore the first user title before publishing the resumed history.
       state.title = state.title || require('../pi-session/history-state').messageTitle({ messages: [{ role: 'user', text: rawText }] });
       messageStream.finish();
@@ -1921,11 +1931,29 @@ async function createRunnerHandle(request, defaults, initialSession, pendingSess
     const samePolicy = () => (state.nextAccessPolicy || state.accessPolicy)?.revision === revision;
     // Internal goal continuation has no plugin selection of its own. Retain
     // the original builder's validation scope, never its execution grants.
-    const selectedPluginIds = pluginTurn.requestedIds(options);
+    let selectedPluginIds = pluginTurn.requestedIds(options);
     let logicalOwner = null;
-    if (!turn && options.taskGoalControl === 'continue') logicalOwner = builderGoal;
-    else if (state.goalVisible && selectedPluginIds.includes(creation.BUILDER_ID)) logicalOwner = { revision };
+    if (!turn && options.taskGoalControl === 'continue') {
+      logicalOwner = builderGoal;
+      if (!logicalOwner && resumeNative && !state.turnSerial && state.goalVisible) {
+        // Only the latest native user event can narrow static checks. Neither
+        // its execution grants nor its remaining repair budget survived restart.
+        const last = state.messages.findLast(row => row.role === 'user');
+        const builders = last?.runnerPersisted ? _pluginIds(last.plugins).filter(id =>
+          id === creation.BUILDER_ID || id === creation.APP_DEVELOPER_ID) : [];
+        if (builders.length === 1 && state.activePluginIds.includes(builders[0])) {
+          selectedPluginIds = builders;
+          logicalOwner = { revision, validationOnly: true };
+          if (builders[0] === creation.APP_DEVELOPER_ID && pendingAppDraft &&
+              (!pendingAppDraft.submissionId || pendingAppDraft.submissionId === last.submissionId)) {
+            logicalOwner.requireAppDraft = pendingAppDraft.required === true;
+            logicalOwner.resumeAppChecks = pendingAppDraft.checks;
+          }
+        }
+      }
+    } else if (state.goalVisible && creation.packageAuthor(selectedPluginIds)) logicalOwner = { revision };
     const repairAllowed = () => samePolicy() && !state.accessChangePending && (!logicalOwner || logicalOwner.revision === revision);
+    const pauseConfirmed = () => Boolean(logicalOwner && state.goalPaused && !state.disposed && !stopRequested() && repairAllowed());
     const checkFailure = (error, beforeAdmission = false) => {
       // A late worker rejection belongs to its original turn, never a newer
       // stop, access revision or account/owner. Preserve their control state.
@@ -1959,14 +1987,15 @@ async function createRunnerHandle(request, defaults, initialSession, pendingSess
       // A live change may release a pending tool in this very turn. Keep
       // the native result, but never start an implicit repair under a new policy.
       gate = await pluginGeneration.begin({ handle, app, identity, cancelled: stopped, repairAllowed,
-        selectedPluginIds, logicalOwner,
-        pauseConfirmed: () => Boolean(logicalOwner && state.goalPaused && !state.disposed && !stopRequested() && repairAllowed()),
+        selectedPluginIds, logicalOwner, pauseConfirmed, requireAppDraft: logicalOwner?.requireAppDraft,
+        resumeAppChecks: logicalOwner?.resumeAppChecks,
         // The gate compares content revisions against its pre-dispatch baseline.
         // Filesystem clocks can lag the conversation clock, so time filtering
         // here could let a newly generated invalid draft bypass validation.
         // Public output snapshots retain their conversation ownership boundary.
         outputSnapshot: () => outputs.scanAsync(outputRoot(), 0, state.startedAt),
-        repair: prompt => continueTurn(prompt, [], { ...options, promptText: prompt, recordUser: false }, true),
+        repair: logicalOwner?.validationOnly ? undefined :
+          prompt => continueTurn(prompt, [], { ...options, promptText: prompt, recordUser: false }, true),
         changed() {
           const phase = pluginGeneration.records(handle).find(row => ['checking', 'repairing'].includes(row.state))?.state;
           if (phase && !stopped() && samePolicy()) {
@@ -2025,8 +2054,30 @@ async function createRunnerHandle(request, defaults, initialSession, pendingSess
     return Promise.resolve(native).then(async result => {
       // Catch only host validation failures here; native send failures retain
       // their existing admission/recovery and queue semantics.
-      try { result = await gate.finish(result); }
+      try {
+        result = await gate.finish(result);
+        // Persist only a changed obligation for this user turn. A cold resume
+        // can validate the delivery but must never recover a repair grant.
+        if (logicalOwner && (pauseConfirmed() || (result?.ok && !stopped() && repairAllowed())) &&
+            handle.deliveryOwner === owner && require('../device-auth-request').accountScopeKey(identity) === account) {
+          const paused = pauseConfirmed();
+          const required = paused && gate.requiresAppDraft();
+          const checks = paused ? gate.pendingAppChecks() : [];
+          if (required !== Boolean(logicalOwner.requireAppDraft) ||
+              JSON.stringify(checks) !== JSON.stringify(logicalOwner.resumeAppChecks || [])) {
+            const user = turn?.runnerUserMessage || state.messages.findLast(row => row.role === 'user');
+            const receipt = { kind: 'app-draft', required, checks, submissionId: user?.submissionId || '' };
+            taskJournal.append(state.seq, receipt);
+            pendingAppDraft = required || checks.length ? receipt : null;
+            logicalOwner.requireAppDraft = required;
+            logicalOwner.resumeAppChecks = checks;
+          }
+        }
+      }
       catch (error) { return checkFailure(error); }
+      if (logicalOwner?.validationOnly && result?.failureKind === 'plugin-validation') {
+        result = { ...result, reason: '请在当前会话发送新消息，要求补全或修复安装包。' + result.reason };
+      }
       if (['plugin-validation', 'plugin-repair'].includes(result?.failureKind)) {
         state.status = 'unreachable'; state.statusText = result.reason;
         state.completion = { reason: 'error', error: result.reason };
@@ -2269,6 +2320,9 @@ async function createRunnerHandle(request, defaults, initialSession, pendingSess
     get taskIds() { return taskBindings.view().taskIds; },
     get taskBindings() { return taskBindings.view().taskBindings; },
     get activeTaskId() { return taskBindings.view().activeTaskId; },
+    get pendingPluginRevisions() {
+      return (pendingAppDraft?.checks || []).map(([relative, revision]) => [relative, revision, 'app']);
+    },
     bindTask(id, title) {
       const result = taskBindings.bind(id, title);
       if (result.ok) emit('task-bound', { taskId: id });

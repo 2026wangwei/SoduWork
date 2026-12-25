@@ -58,6 +58,31 @@ test('selected Plugin Developer owns authoring intent without changing visible f
   }
 });
 
+test('only the resolved App Developer adds hidden app packaging instructions to HTML requests', () => {
+  const request = '即用开发 local:app-developer，保留已有 HTML，再增加一个关卡。';
+  const selected = { pluginId: 'local:app-developer', name: 'App Developer', context: 'x'.repeat(20000) };
+  const prompt = pluginContext.augment(request, [selected]);
+  const payload = JSON.parse(prompt.split(pluginContext.START)[1].split(pluginContext.END)[0]);
+  assert.equal(payload.authoring.intent, 'app-authoring');
+  const { instructions } = payload.authoring;
+  assert.equal(instructions, require('../main/app-developer-plugin.cjs').authoringInstructions());
+  assert.match(instructions, /HTML.*preview.*preserve.*assets/);
+  assert.match(instructions, /appCategory.*jiyong\.storage\.location/);
+  assert.match(instructions, /soduwork-plugin-draft\.json.*template=app/);
+  assert.match(instructions, /workspace\.navigation.*ui\.contributions.*source\.type=package.*ui\/index\.html.*resources/);
+  assert.match(instructions, /validate\.cjs.*relative Markdown link/);
+  assert.match(instructions, /host-requested repair.*do not run bundled scripts/);
+  assert.match(instructions, /Do not install.*only after the user confirms/);
+  assert.doesNotMatch(instructions, /Remove workspace\.navigation/);
+  assert.equal(payload.plugins[0].context.length, pluginContext.MAX_CONTEXT);
+  assert.equal(pluginContext.parse(prompt).text, request);
+  assert.doesNotMatch(JSON.stringify(pluginContext.parse(prompt)), /app-authoring|soduwork-plugin-draft/);
+  for (const pluginId of ['', 'local:other', 'local:app-developer-copy', 'remote:app-developer']) {
+    const ordinary = pluginId ? [{ ...selected, pluginId, context: 'Make a website' }] : [];
+    assert.doesNotMatch(pluginContext.augment(request, ordinary), /"authoring":|soduwork-plugin-draft/);
+  }
+});
+
 test('creator selection requires matching host resolution, file access and zero business grants', () => {
   const pluginId = 'local:plugin-builder', plugin = { pluginId, context: 'Build a plugin' };
   const options = { requestedIds: [pluginId] };

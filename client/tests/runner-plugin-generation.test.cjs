@@ -7,6 +7,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function fixture(t, fixes, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-plugin-gate-'));
   const file = path.join(root, 'soduwork-plugin-draft.json'), calls = [], observed = [];
+  const request = options.appDeveloper ? 'Build a puzzle game' : 'Make a plugin';
   let round = 1, exposedInvalidCompletion = false;
   const body = { template: 'method', key: 'draft-check', name: 'Draft check', version: '1.0.1', description: 'Fixture', instructions: 'Summarize input' };
   const write = valid => {
@@ -32,16 +33,18 @@ async function fixture(t, fixes, options = {}) {
     }
     if (op === 'job.comment') {
       round++;
-      if (options.appOnContinue && value.taskGoalControl === 'continue') {
+      // In the app scenario the first repair writes a valid method, the second a packaged app.
+      if ((options.appOnContinue && value.taskGoalControl === 'continue') || (options.appDeveloper && round === 3)) {
+        const content = options.appDeveloper ? fs.readFileSync(path.join(root, 'report.html'), 'utf8') : '<p>App</p>';
         fs.writeFileSync(file, JSON.stringify({ ...body, template:'app',
           ...JSON.parse(require('../main/plugin-builder-plugin.cjs').packagedUiExample),
-          resources:[{path:'ui/index.html',kind:'ui',encoding:'utf8',content:'<p>App</p>'}] }));
+          resources:[{path:'ui/index.html',kind:'ui',encoding:'utf8',content}] }));
       } else write(options.goalScenario && round === 2 ? false : fixes);
       if (options.switchOwnerOnRepair) handle.deliveryOwner = 'changed-owner';
       return { ok: true, data: { ok: true, state: 'running' } };
     }
     if (op === 'job.session') return { ok: true, data: { ok: true, status: 'done', round, seq: round + 1, items: [
-      ...(round === 1 ? [{ seq: 1, kind: 'user', text: 'Make a plugin' }] : []),
+      ...(round === 1 ? [{ seq: 1, kind: 'user', text: request }] : []),
       { seq: round + 1, kind: 'say', text: 'Draft produced' },
     ] } };
     return { ok: true, data: { ok: true } };
@@ -51,7 +54,9 @@ async function fixture(t, fixes, options = {}) {
     modelConfig: { fetchModel: async () => model, fetchSelection: async () => model } });
   const session = await adapter.createSession({ identity: {}, native: { runner: { openOptions: {
     app, cwd: root, ref: 'chat-plugin-gate', intent: options.goalScenario ? 'goal' : '',
-    resolvePlugins: async ids => ({ items: ids.map(pluginId => ({ pluginId, name: 'Plugin Developer', context: 'Create a reusable plugin package.' })) }),
+    resolvePlugins: async ids => ({ items: ids.map(pluginId => options.appDeveloper
+      ? { pluginId, name: 'App Developer', context: 'Create an installable app.' }
+      : { pluginId, name: 'Plugin Developer', context: 'Create a reusable plugin package.' }) }),
   } } } });
   const handle = getRunnerSessionDetails(session).handle;
   handle.on((_event, snapshot) => {
@@ -60,7 +65,8 @@ async function fixture(t, fixes, options = {}) {
     }
   });
   t.after(async () => { await session.dispose(); await delay(20); fs.rmSync(root, { recursive: true, force: true }); });
-  const turn = handle.submit('Make a plugin', [], { pluginIds: options.htmlOnly || options.appOnContinue ? ['local:plugin-builder'] : [],
+  const pluginIds = options.appDeveloper ? ['local:app-developer'] : options.htmlOnly || options.appOnContinue ? ['local:plugin-builder'] : [];
+  const turn = handle.submit(request, [], { pluginIds,
     afterTurn: (state, result) => observed.push({ state, result }) });
   return { turn, handle, calls, observed, file, invalidCompletion: () => exposedInvalidCompletion };
 }
@@ -74,6 +80,21 @@ for (const source of ['manifest', 'inferred']) test('Runner selected authoring p
   assert.equal(f.handle.outputSnapshot().pluginValidation[0].state, 'ready');
   assert.equal(f.observed.length, 1);
   assert.match(fs.readFileSync(path.join(path.dirname(f.file), 'report.html'), 'utf8'), /Preview/);
+});
+test('Runner App Developer repairs HTML and a mismatched method before reporting a single completed app', async t => {
+  const f = await fixture(t, true, { htmlOnly: 'inferred', appDeveloper: true });
+  const result = await f.turn.completion;
+  assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(f.calls.filter(row => row.op === 'job.comment').map(row => row.value.recordUser), [false, false]);
+  assert.deepEqual(f.observed.map(row => row.state), ['completed']);
+  assert.equal(f.handle.snapshot().messages.filter(row => row.role === 'user').length, 1);
+  const draft = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  assert.equal(draft.template, 'app');
+  assert.match(draft.resources[0].content, /Preview/);
+  const [receipt] = f.handle.outputSnapshot().pluginValidation;
+  assert.equal(receipt.authoring, 'app');
+  assert.equal(receipt.state, 'ready');
+  assert.equal(receipt.checksum, require('../main/personal-plugins').build(draft).checksum);
 });
 test('Runner repairs the final draft before logical success and without a duplicate user message', async t => {
   const f = await fixture(t, true), result = await f.turn.completion;

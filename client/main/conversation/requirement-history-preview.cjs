@@ -71,7 +71,7 @@ function window(body, limit, before, toolBefore) {
     nextIsUser: messages[end]?.role === 'user' };
 }
 
-async function create({ app, row, captured, currentActor, store, cache, workRoot, attachments, materialize }) {
+async function create({ app, row, captured, currentActor, store, cache, session, workRoot, attachments, materialize }) {
   if (!eligible(row) || !captured.readScope || !store.requirementHistoryWindow) return null;
   const authorize = () => access.assertReadable(app, row.id, currentActor(captured), row);
   authorize();
@@ -161,8 +161,13 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
   let accessMode;
   if (row.cwd && (record?.accessPolicy || adapterId === 'pi')) {
     try {
-      const workspaces = require('./workspace-binding.cjs'), stored = workspaces.read(app, row.id);
-      if (!stored || workspaces.at(stored, row.cwd)) {
+      const workspaces = require('./workspace-binding.cjs');
+      let recorded;
+      const binding = workspaces.read(app, row.id, stat => { recorded = stat; });
+      const stored = binding && !workspaces.at(binding, row.cwd)
+        ? await workspaces.previewRemount(app, row, binding, recorded, { actor: captured, session, workRoot, validate: authorize })
+        : binding;
+      if (!binding || (stored && workspaces.at(stored, row.cwd))) {
         const policy = adapterId === 'pi' ? await require('../pi-session/session').archivedAccessPolicy(app, active?.sessionId || row.id, row.cwd, stored)
           : require('../access-control/policy').normalize(workspaces.rebasePolicy(record.accessPolicy, stored), row.cwd);
         accessMode = policy?.mode;

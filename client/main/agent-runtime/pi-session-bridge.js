@@ -1079,7 +1079,7 @@ function createPiSessionBridge(options) {
   // The catalog is only a declaration of what this build knows about. UI
   // pickers must use a health-checked projection so an installed-but-offline
   // Runner cannot be selected and leave the conversation on a dead path.
-  const availabilityCache = { app: null, at: 0, value: null, flight: null, generation: 0 };
+  const availabilityCache = { app: null, scope: '', at: 0, value: null, flight: null, generation: 0 };
   const activeRunnerProbes = new Set();
   function invalidateRuntimes() {
     availabilityCache.generation++; availabilityCache.value = null; availabilityCache.at = 0; availabilityCache.flight = null;
@@ -1088,11 +1088,16 @@ function createPiSessionBridge(options) {
   async function availableRuntimes(app, options = {}) {
     const owner = app || opts.app || null;
     const force = options && options.force === true;
-    if (availabilityCache.flight && availabilityCache.app === owner) {
-      return availabilityCache.flight;
+    const scope = owner ? require('../device-auth').localOwner(owner) : '';
+    if (availabilityCache.app !== owner || availabilityCache.scope !== scope) {
+      invalidateRuntimes();
+      availabilityCache.app = owner; availabilityCache.scope = scope;
     }
-    if (!force && availabilityCache.value && availabilityCache.app === owner &&
-        Date.now() >= availabilityCache.at && Date.now() - availabilityCache.at < AVAILABILITY_TTL_MS) {
+    if (availabilityCache.flight) return availabilityCache.flight;
+    // Pickers display the last discovery until a configuration change. Other
+    // callers (such as device transfers) retain their bounded freshness check.
+    const age = Date.now() - availabilityCache.at;
+    if (!force && availabilityCache.value && (options?.picker === true || age >= 0 && age < AVAILABILITY_TTL_MS)) {
       return availabilityCache.value;
     }
     const generation = ++availabilityCache.generation;
@@ -1150,10 +1155,10 @@ function createPiSessionBridge(options) {
         availabilityCache.value = null;
         return { ...value, retryable: true };
       }
-      availabilityCache.app = owner; availabilityCache.at = value.checkedAt; availabilityCache.value = value;
+      availabilityCache.at = value.checkedAt; availabilityCache.value = value;
       return value;
     }).catch(error => ({ ok: false, reason: _reason(error), runtimes: [], availableRuntimes: [], missing: catalogRows }));
-    availabilityCache.app = owner; availabilityCache.flight = job;
+    availabilityCache.flight = job;
     return job.finally(() => { if (availabilityCache.flight === job) availabilityCache.flight = null; });
   }
 

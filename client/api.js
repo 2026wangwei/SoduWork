@@ -1616,6 +1616,11 @@
       mark(true);
       return task;
     },
+    async completeReviewedTask(taskId, artifactVersionId) {
+      return jfetch('/tasks/' + encodeURIComponent(taskId) + '/complete-reviewed', {
+        method: 'POST', taskScope: taskStorageKey('ops'), body: JSON.stringify({ artifactVersionId })
+      });
+    },
     async prepareRequirementExecution(taskId) {
       var requestHub = base(), scope = taskStorageKey('ops'), epoch = _registrationEpoch;
       var task = await jfetch('/tasks/' + encodeURIComponent(taskId) + '/prepare-execution', {method: 'POST', body: '{}'});

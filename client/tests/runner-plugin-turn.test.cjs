@@ -168,6 +168,28 @@ for (const spec of catalog.runnerRuntimes()) test(spec.id + ' separates selected
   assert.doesNotMatch(JSON.stringify(session.snapshot().messages), /"authoring":|changing values/);
 });
 
+for (const spec of catalog.runnerRuntimes()) test(spec.id + ' keeps the app package contract until App Developer is cleared', async t => {
+  const h = harness(t, { spec, open: { resolvePlugins: async ids => ({ items: ids.map(id => plugin(id)) }) } });
+  const session = await h.open(), handle = getRunnerSessionDetails(session).handle;
+  async function send(text, options) {
+    const result = await session.send({ text, options }).completion;
+    assert.equal(result.ok, true, result.reason);
+    await until(() => !handle.inFlight());
+    const { op, payload } = h.calls.findLast(row => ['job.dispatch', 'job.comment'].includes(row.op));
+    assert.equal(op === 'job.dispatch' ? payload.ctx.conversationUserText : payload.text, text);
+    return op === 'job.dispatch' ? payload.task.note : payload.promptText;
+  }
+  const first = await send('制作一个 HTML 游戏', { pluginIds: ['local:app-developer'] });
+  const followUp = await send('保留原有画面，新增一个关卡');
+  for (const prompt of [first, followUp]) {
+    assert.match(prompt, /"authoring":\{"intent":"app-authoring"/);
+    assert.match(prompt, /soduwork-plugin-draft\.json.*template=app/);
+    assert.doesNotMatch(prompt, /Remove workspace\.navigation/);
+  }
+  assert.doesNotMatch(await send('只写 HTML', { clearPluginSelection: true }), /"authoring":/);
+  assert.doesNotMatch(JSON.stringify(session.snapshot().messages), /"authoring":|template=app/);
+});
+
 test('Runner switches creators, rejects mixed selection and keeps credentials out of history', async t => {
   const resolutions = [];
   let grants = 0;
@@ -803,3 +825,107 @@ test('cancelling an ordinary attachment read stops the Runner before dispatch', 
   assert.equal(h.calls.some(row => row.op === 'job.dispatch'), false);
   assert.deepEqual(s.snapshot().messages, []);
 });
+
+test('an internal Runner goal continuation retains App Developer validation without another grant', async t => {
+  const resolutions = [];
+  const h = harness(t, {
+    spec: { ...catalog.runtime('opencode'), goalMode: 'native' },
+    open: { intent: 'goal', resolvePlugins: async ids => {
+      resolutions.push(ids);
+      return { items: ids.map(id => plugin(id)) };
+    } },
+    userEvents(echo, payload) {
+      if (payload.taskGoalControl === 'continue')
+        fs.writeFileSync(path.join(h.root, 'game.html'), '<!doctype html><h1>Game</h1>');
+      return [echo];
+    },
+  });
+  const session = await h.open(), handle = getRunnerSessionDetails(session).handle;
+  const first = await handle.submit('Build an app', [], { pluginIds: ['local:app-developer'] }).completion;
+  assert.equal(first.ok, true, first.reason);
+  assert.equal(handle.pauseGoal().ok, true);
+  await until(() => handle.snapshot().execution.terminalConfirmed);
+  const resumed = handle.continueGoal();
+  assert.equal(resumed.ok, true, resumed.reason);
+  const result = await resumed.completion;
+  assert.equal(result.failureKind, 'plugin-validation');
+  const comments = h.calls.filter(row => row.op === 'job.comment').map(row => row.payload);
+  assert.deepEqual(comments.map(row => row.taskGoalControl), ['continue', undefined, undefined]);
+  assert.ok(comments.every(row => row.recordUser === false));
+  assert.match(comments[2].promptText, /template=app/);
+  assert.deepEqual(resolutions, [['local:app-developer']]);
+});
+
+for (const scenario of ['missing', 'method', 'version only', 'packaged', 'packaged on resume', 'old page', 'another turn']) {
+  test('cold App Developer continuation checks the paused delivery only: ' + scenario, async t => {
+    const terminal = { status: 'stopped', taskGoal: { status: 'paused' } };
+    const page = '<!doctype html><h1>Game</h1>';
+    const draft = { key: 'game', name: 'Game', description: 'A game', instructions: 'Play', version: '1.0.0' };
+    const write = body => fs.writeFileSync(path.join(h.root, 'soduwork-plugin-draft.json'), JSON.stringify(body));
+    const pack = (content = page, version = draft.version) => write({
+      ...draft, template: 'app', version,
+      ...JSON.parse(require('../main/plugin-builder-plugin.cjs').packagedUiExample),
+      resources: [{ path: 'ui/index.html', kind: 'ui', content, encoding: 'utf8' }],
+    });
+    const selections = [];
+    const h = harness(t, {
+      terminal, spec: { ...catalog.runtime('opencode'), goalMode: 'native' },
+      open: { intent: 'goal', resolvePlugins: async ids => {
+        selections.push(ids);
+        return { items: ids.map(id => plugin(id)) };
+      } },
+      userEvents(echo, payload, first) {
+        if (first) {
+          if (scenario !== 'old page') fs.writeFileSync(path.join(h.root, 'game.html'), page);
+          if (scenario === 'packaged') pack();
+          if (scenario === 'method') write({ ...draft, template: 'method' });
+          return [echo];
+        }
+        if (scenario === 'packaged on resume') pack();
+        if (scenario === 'version only') pack('<p>Old game</p>', '1.0.1');
+        return [{ kind: 'say', text: 'Finished' }];
+      },
+    });
+    if (scenario === 'old page') fs.writeFileSync(path.join(h.root, 'game.html'), page);
+    if (scenario === 'version only') pack('<p>Old game</p>');
+    const session = await h.open(), handle = getRunnerSessionDetails(session).handle;
+    const first = await handle.submit('Build a game', [], { pluginIds: ['local:app-developer'] }).completion;
+    assert.equal(first.ok, true, first.reason);
+    assert.equal(handle.snapshot().execution.paused, true);
+    await session.dispose();
+    if (scenario === 'another turn') h.events.push({ ...h.events[0], seq: h.events.length + 1, text: 'Clarify' });
+    const reopened = getRunnerSessionDetails(await h.open({ resumePath: h.id })).handle;
+    await until(() => reopened.snapshot().execution.paused && reopened.snapshot().execution.terminalConfirmed);
+    await reopened.outputSnapshotAsync();
+    if (scenario === 'method' || scenario === 'packaged') {
+      const drafts = require('../main/pi-session/plugin-draft');
+      assert.equal(drafts.readRecent([reopened], h.app).ok, false, 'unverified paused package');
+      const snapshot = await require('../main/conversation/artifact-runtime').snapshotAsync(reopened);
+      const card = snapshot.items.find(item => item.pluginDraft);
+      assert.equal(card.pluginValidation.authoring, 'app');
+      assert.equal(card.pluginValidation.state, scenario === 'method' ? 'invalid' : 'ready');
+      assert.equal(drafts.readRecent([reopened], h.app).ok, scenario === 'packaged');
+    }
+    assert.equal(h.calls.some(row => row.op === 'job.comment'), false);
+    terminal.status = 'done';
+    terminal.taskGoal.status = 'completed';
+    const result = await reopened.continueGoal().completion;
+    const invalid = ['missing', 'method', 'version only'].includes(scenario);
+    assert.equal(result.ok, !invalid, result.reason);
+    if (invalid) {
+      assert.equal(result.failureKind, 'plugin-validation');
+      assert.match(result.reason, /发送新消息/);
+      if (scenario === 'method') assert.match(result.reason, /template=app/);
+      if (scenario === 'version only') assert.match(result.reason, /manifest metadata/);
+    } else assert.deepEqual(reopened.pendingPluginRevisions, []);
+    assert.deepEqual(selections, [['local:app-developer']]);
+    const comments = h.calls.filter(row => row.op === 'job.comment');
+    assert.deepEqual(comments.map(row => row.payload.taskGoalControl), ['continue']);
+    assert.deepEqual(comments[0].payload.plugins, []);
+    if (scenario === 'packaged') {
+      const finished = getRunnerSessionDetails(await h.open({ resumePath: h.id })).handle;
+      await until(() => finished.snapshot().execution.terminalConfirmed);
+      assert.deepEqual(finished.pendingPluginRevisions, [], 'successful completion clears the durable hold');
+    }
+  });
+}

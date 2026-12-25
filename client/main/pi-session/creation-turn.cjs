@@ -5,6 +5,13 @@ const secretFile = require('../../core/connector-secret-file');
 // Only host-owned catalog IDs confer a creation context. A name, key, prompt,
 // renderer flag or reference to a creator in an attachment cannot activate it.
 const { plugin: BUILDER_ID, skill: SKILL_STUDIO_ID, connector: MCP_STUDIO_ID } = require('../../core/creator-registry');
+// App Developer shares the package gate, not the exclusive-selection rules
+// of the plugin, skill and connector creators.
+const APP_DEVELOPER_ID = 'local:app-developer';
+function packageAuthor(ids) {
+  if (ids.includes(BUILDER_ID)) return 'plugin';
+  if (ids.includes(APP_DEVELOPER_ID)) return 'app';
+}
 const creators = new Set([BUILDER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID]);
 const secretWarning = '创建材料中可能含有凭据。请移除密码、密钥或令牌，改用占位符，授权时再安全填写。';
 
@@ -68,5 +75,5 @@ function checkResolution(ids, plugins, servers) {
     return failure('创建助手或连接器授权与本轮选择不符，请重新选择。');
 }
 
-module.exports = { BUILDER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID, selected, check, checkResolution, secretWarning,
+module.exports = { BUILDER_ID, APP_DEVELOPER_ID, packageAuthor, SKILL_STUDIO_ID, MCP_STUDIO_ID, selected, check, checkResolution, secretWarning,
   containsTemplate, rejectPrivateInput, templateWarning: secretFile.warning };

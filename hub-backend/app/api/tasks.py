@@ -257,6 +257,17 @@ async def clear_done(client: Client = Depends(current_client), session: AsyncSes
     return await svc.clear_done(session, client.id)
 
 
+async def _reviewed_office_artifact(session: AsyncSession, task: Task, client: Client) -> str | None:
+    if (task.status != "doing" or not task.reviewed_at or task.archived_at
+            or not client.user_ref or not task_access.is_owner(task, client)):
+        return None
+    from ..services import delivery_truth
+    truth = await delivery_truth.evaluate(session, task)
+    if truth.get("reviewedOfficeDelivery") and truth.get("canComplete"):
+        return (truth.get("artifact") or {}).get("id")
+    return None
+
+
 @router.get("/tasks/{tid}")
 async def get_task(
     tid: str, client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)
@@ -270,6 +281,9 @@ async def get_task(
         raise HTTPException(status_code=404, detail="需求不存在")
     if r.get("requirementStage") == "delivering" and r.get("status") == "doing":
         task = await session.get(Task, tid)
+        artifact_id = await _reviewed_office_artifact(session, task, client)
+        if artifact_id:
+            r.update(reviewedOfficeArtifactId=artifact_id, canSubmitReview=False)
         can_assign = _can_assign_review_recipient(task, await _actor_user(session, client))
         if can_assign or r.get("canViewExecution"):
             r["reviewSubmission"] = await _review_submission(session, task, can_assign)
@@ -2168,6 +2182,46 @@ async def get_review_submission(
     return {"found": True, "reviewStatus": approval.status if approval else "unavailable", **_review_receipt(event)}
 
 
+async def _lock_review_task(session: AsyncSession, client: Client, tid: str, action: str) -> Task:
+    # Keep a concurrent device login, task edit, or approval from changing the actor or target.
+    from ..services import artifact_version_guard
+    account, auth_version = client.user_ref, client.auth_version
+    if not account:
+        raise HTTPException(status_code=403, detail=f"请登录执行者账号后{action}")
+    sqlite = session.bind.dialect.name == "sqlite"
+    try:
+        # SQLite serializes writers at the task lock. PostgreSQL respects login's user/device lock order.
+        if sqlite:
+            await artifact_version_guard.lock_task(session, tid)
+        user = await session.get(User, account, with_for_update=True, populate_existing=True)
+        device = await session.get(Client, client.id, with_for_update=True, populate_existing=True)
+        if not sqlite:
+            await artifact_version_guard.lock_task(session, tid)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail="需求不存在") from error
+    if (not user or not user.is_active or user.account_deleted_at or not device or device.user_ref != account
+            or device.auth_version != auth_version or device.auth_state != "active" or device.revoked_at):
+        raise HTTPException(status_code=403, detail=f"账号授权已变化，请重新登录后{action}")
+    await session.get(Task, tid, populate_existing=True)
+    return await _view_task(session, device, tid)
+
+
+@router.post("/tasks/{tid}/complete-reviewed")
+async def complete_reviewed_task(
+    tid: str,
+    artifact_version_id: str = Body(..., embed=True, alias="artifactVersionId", strict=True, min_length=1, max_length=36),
+    client: Client = Depends(current_client),
+    session: AsyncSession = Depends(get_session),
+):
+    """Retry completion of the exact approved file version shown to its owner."""
+    task = await _lock_review_task(session, client, tid, "办结需求")
+    if not task_access.is_owner(task, client):
+        raise HTTPException(status_code=403, detail="只有原执行设备可以办结需求")
+    if await _reviewed_office_artifact(session, task, client) != artifact_version_id:
+        raise HTTPException(status_code=409, detail="需求或验收成果已变化，请刷新后再操作")
+    return await svc.update_task(session, client.id, tid, {"status": "done"})
+
+
 @router.post("/tasks/{tid}/submit-review")
 async def submit_task_for_review(
     tid: str,
@@ -2183,34 +2237,9 @@ async def submit_task_for_review(
     review request.  Completion remains a separate decision through
     ``/review`` or the approval inbox.
     """
-    # Keep a concurrent device login, task edit, or approval from changing the actor or target.
-    from ..services import (
-        artifact_version_guard,
-        release_control,
-        review_delivery,
-        task_notifications,
-        task_requirements,
-    )
+    from ..services import release_control, review_delivery, task_notifications, task_requirements
     from ..services import task_events as ev
-    account, auth_version = client.user_ref, client.auth_version
-    if not account:
-        raise HTTPException(status_code=403, detail="请登录执行者账号后提交验收")
-    sqlite = session.bind.dialect.name == "sqlite"
-    try:
-        # SQLite serializes writers at the task lock. PostgreSQL respects login's user/device lock order.
-        if sqlite:
-            await artifact_version_guard.lock_task(session, tid)
-        user = await session.get(User, account, with_for_update=True, populate_existing=True)
-        device = await session.get(Client, client.id, with_for_update=True, populate_existing=True)
-        if not sqlite:
-            await artifact_version_guard.lock_task(session, tid)
-    except ValueError as error:
-        raise HTTPException(status_code=404, detail="需求不存在") from error
-    if (not user or not user.is_active or user.account_deleted_at or not device or device.user_ref != account
-            or device.auth_version != auth_version or device.auth_state != "active" or device.revoked_at):
-        raise HTTPException(status_code=403, detail="账号授权已变化，请重新登录后提交验收")
-    await session.get(Task, tid, populate_existing=True)
-    task = await _view_task(session, client, tid)
+    task = await _lock_review_task(session, client, tid, "提交验收")
     if not task_requirements.is_review_submitter(task, client):
         raise HTTPException(status_code=403, detail="只有执行者可以提交验收")
     expected = body.get("requirementVersion")
