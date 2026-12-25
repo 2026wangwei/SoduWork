@@ -146,18 +146,26 @@ function extendsPiArchive(bytes, revision, previous) {
   }
   return false;
 }
+function mayBePartialJson(error, line) {
+  // V8 reports the offset of a syntax error or an unexpected token. Only
+  // rule out retries for definite errors before EOF, keeping unknown formats retryable.
+  const offset = / at position (\d+)(?: \(line \d+ column \d+\))?$/.exec(error.message);
+  return offset ? Number(offset[1]) >= line.length : !error.message.startsWith('Unexpected token');
+}
 async function readPiArchive(app, session, id, guard, previous, knownOversizedPath, options = {}) {
   // A reader can observe the final JSONL record mid-append. Reopen the file
   // for each attempt, preserving all identity, ownership and prefix checks.
   const retryDelays = options?.retryDelays;
-  const backoff = Array.isArray(retryDelays) && retryDelays.every(value => Number.isFinite(value) && value >= 0)
-    ? retryDelays : PI_TAIL_BACKOFF_MS;
+  const backoff = Array.isArray(retryDelays)
+    ? PI_TAIL_BACKOFF_MS.slice(0, retryDelays.length).map((limit, i) =>
+      Number.isFinite(retryDelays[i]) && retryDelays[i] >= 0 ? Math.min(limit, retryDelays[i]) : limit)
+    : PI_TAIL_BACKOFF_MS;
   let lastTailStamp = '', stableTailReads = 0;
   for (let attempt = 0; ; attempt++) {
     try { return await readPiSnapshot(app, session, id, guard, previous, knownOversizedPath); }
     catch (error) {
-      if (!error.incompletePiTail || attempt >= backoff.length) throw error;
-      const tailStamp = error.incompletePiTailStamp || '';
+      const tailStamp = error.incompletePiTailStamp;
+      if (!error.incompletePiTail || tailStamp === undefined || attempt >= backoff.length) throw error;
       if (tailStamp && tailStamp === lastTailStamp) stableTailReads++;
       else { lastTailStamp = tailStamp; stableTailReads = 0; }
       // A writer that has not changed the archive for several fresh reads is
@@ -191,6 +199,7 @@ async function readPiSnapshot(app, session, id, guard, previous, knownOversizedP
     bytes = await handle.readFile();
   } finally { await handle.close(); }
   guard();
+  const unchanged = async () => stamp(before) === stamp(await fs.lstat(await checkedPath(root, file), { bigint: true }));
   const entries = [];
   // These bytes stay private until the final guard checks their own bindings.
   // Keep yielding on fast parses without re-reading all ownership metadata on every yield.
@@ -205,11 +214,19 @@ async function readPiSnapshot(app, session, id, guard, previous, knownOversizedP
     start = newline < 0 ? bytes.length : newline + 1;
     if (line.trim()) {
       try { entries.push(JSON.parse(line)); }
-      catch (_) {
+      catch (cause) {
         const error = failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案尚未完整写入，请稍后重试');
         if (newline < 0 && entries[0]?.type === 'session' && entries[0]?.id === id) {
           error.incompletePiTail = true;
-          Object.defineProperty(error, 'incompletePiTailStamp', { value: stamp(before) });
+          // A writer may have finished while we parsed the previous bytes.
+          // Never count a changed snapshot toward the stable-read limit.
+          if (mayBePartialJson(cause, line)) {
+            const stable = await unchanged().catch(checkError => {
+              if (checkError.code === 'ENOENT') return false;
+              throw checkError;
+            });
+            Object.defineProperty(error, 'incompletePiTailStamp', { value: stable ? stamp(before) : '' });
+          }
         }
         throw error;
       }
@@ -226,7 +243,6 @@ async function readPiSnapshot(app, session, id, guard, previous, knownOversizedP
     }
   }
   if (entries[0]?.type !== 'session' || entries[0]?.id !== id) throw failure('NATIVE_HISTORY_UNAVAILABLE', '原生档案标识不匹配');
-  const unchanged = async () => stamp(before) === stamp(await fs.lstat(await checkedPath(root, file), { bigint: true }));
   if (!await unchanged()) throw failure('NATIVE_HISTORY_CHANGED', '会话正在更新，请稍后重试');
   // Authorization must describe the bytes being replayed, not only the earlier
   // directory summary. A task binding may have been appended between those reads.

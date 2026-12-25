@@ -1950,7 +1950,9 @@
         localDefaults = defaults.value;
       }
       var readLocalSources = Boolean(localCatalog || localDefaults);
-      localCatalog = localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} };
+      localCatalog = projectLocalModelCatalog(localCatalog || { providers: [], usable: [], myModels: [], mediaUsable: {} });
+      // The live composer can verify a device choice even if the Hub read stalls.
+      if (forSelection) options.onLocalCatalog?.(localCatalogUnavailable ? null : localCatalog);
       var r, managedCatalogUnavailable = false, managedCatalogStale = false;
       let recoverRead = options?.refreshManaged && options?.recoverManagedFailure;
       try {
@@ -1990,7 +1992,6 @@
         catch (_) { /* A validated directory is usable even if clearing the prior backoff fails. */ }
         assertModelScope();
       }
-      localCatalog = projectLocalModelCatalog(localCatalog);
       var managedProviders = (r.providers || []).filter(row => row?.localOnly !== true && !deviceProvider(row?.id))
         .map(row => ({ ...row, localOnly: false }));
       var managedModels = rows => (rows || []).filter(row => row?.localOnly !== true && !deviceProvider(row?.providerId) &&
