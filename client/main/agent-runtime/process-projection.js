@@ -39,7 +39,7 @@ function createPublisher(handle, send) {
       const drafts = require('../conversation/runtime-artifacts.cjs');
       properties.rejectedPluginRevisions = [...drafts.pluginRejections(handle)];
       properties.pendingPluginRevisions = drafts.pluginChecks(handle).filter(drafts.isPendingPlugin)
-        .slice(-64).map(row => [row.relative, row.revision]);
+        .slice(-64).map(row => row.authoring === 'app' ? [row.relative, row.revision, 'app'] : [row.relative, row.revision]);
     }
     const encoded = JSON.stringify(data);
     const packet = { ref: handle.ref, revision: ++revision,

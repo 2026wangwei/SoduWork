@@ -17,21 +17,40 @@ function recordedEvidence(file) {
 const stamp = stat => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].map(String);
 const same = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => value === b[index]);
 
-// Static validation accepts apps from other creators. Only an exact package
-// revision rejected by this handle's Plugin Developer has the narrower rule.
+// Apply creator restrictions only to the exact revision in this conversation.
+function isAuthored(row) {
+  return row?.authoring === 'plugin' || row?.authoring === 'app';
+}
+function assertCreatorDraft(authoring, draft) {
+  if (authoring === 'plugin') require('../plugin-builder-plugin.cjs').assertPluginDraft(draft.body);
+  if (authoring === 'app' && (draft.kind === 'skill' || draft.body?.template !== 'app')) {
+    const message = 'App Developer requires template=app with a workspace.navigation entry.';
+    throw Object.assign(Error(message), { code: 'PLUGIN_AUTHORING_CONTRACT', diagnostic: { field: 'template', message } });
+  }
+}
+function pendingChecks(handle) {
+  const checks = [];
+  for (const { metadata } of handle.artifactHistory?.items || []) {
+    const check = metadata?.pendingPluginCheck;
+    if (isAuthored(check)) checks.push({ relative: metadata.relative, revision: check.revision,
+      authoring: check.authoring, state: 'pending' });
+  }
+  // A live hold supersedes an inherited hold at the same relative path.
+  for (const [relative, revision, creator] of handle.pendingPluginRevisions || [])
+    checks.push({ relative, revision, authoring: creator === 'app' ? 'app' : 'plugin', state: 'pending' });
+  return checks;
+}
 function pluginChecks(handle) {
   // A worker can still report "pending" after the parent checked the same
   // bytes. Keep both observations so a completed check can settle that hold.
   const checks = require('../pi-session/plugin-generation-gate.cjs').records(handle);
-  for (const [relative, revision] of handle.pendingPluginRevisions || [])
-    checks.push({ relative, revision, authoring: 'plugin', state: 'pending' });
-  return checks.concat(handle.pluginValidationRecords?.() || []);
+  return pendingChecks(handle).concat(checks, handle.pluginValidationRecords?.() || []);
 }
 function isPluginRejection(row) {
-  return row?.authoring === 'plugin' && row.state === 'invalid' && !row.interrupted && /^[a-f0-9]{64}$/.test(row.revision);
+  return isAuthored(row) && row.state === 'invalid' && !row.interrupted && /^[a-f0-9]{64}$/.test(row.revision);
 }
 function isPendingPlugin(row) {
-  return row?.authoring === 'plugin' && (row.state === 'pending' || row.interrupted === true) &&
+  return isAuthored(row) && (row.state === 'pending' || row.interrupted === true) &&
     /^[a-f0-9]{64}$/.test(row.revision);
 }
 function pluginRejections(handle, snapshotChecks = []) {
@@ -44,11 +63,20 @@ function pluginRejections(handle, snapshotChecks = []) {
   for (const row of snapshotChecks) if (isPluginRejection(row)) rejected.set(row.relative, row.revision);
   return rejected;
 }
+// Only persist the type check for these exact bytes. History never carries an
+// approval and must revalidate the package and its resources before use.
+function historyPluginChecks(handle) {
+  const pendingPlugins = new Map();
+  for (const row of pluginChecks(handle)) {
+    if (isPendingPlugin(row)) pendingPlugins.set(row.relative, { revision: row.revision, authoring: row.authoring });
+  }
+  return { rejectedPlugins: pluginRejections(handle), pendingPlugins };
+}
 function rejectedPlugin(file, rejected) {
   const revision = file.pluginRevision;
   if (!revision || revision !== file.rejectedPluginRevision && revision !== rejected?.get(file.relative)) return;
   return { relative: file.relative, revision, authoring: 'plugin', state: 'invalid', attempt: 0,
-    diagnostic: { message: '插件开发助手未通过此版本的插件校验，请在原会话修复后重试' } };
+    diagnostic: { message: '当前版本未通过制作校验，请在原会话修复后重试' } };
 }
 
 function target(root, relative) {
@@ -85,6 +113,9 @@ function capture(cwd, snapshot, source, recordedPackages) {
       if (isPluginRejection(file.pluginValidation) && file.pluginRevision === file.pluginValidation.revision)
         metadata.rejectedPluginRevision = file.pluginRevision;
       else if (file.rejectedPluginRevision) metadata.rejectedPluginRevision = file.rejectedPluginRevision;
+      if (isPendingPlugin(file.pluginValidation) && file.pluginRevision === file.pluginValidation.revision)
+        metadata.pendingPluginCheck = { revision: file.pluginRevision, authoring: file.pluginValidation.authoring };
+      else if (file.pendingPluginCheck) metadata.pendingPluginCheck = file.pendingPluginCheck;
       metadata.at = at;
       metadata.relative = relative;
       if (file.historical) metadata.primary = file.historicalPrimary;
@@ -196,7 +227,7 @@ function continuedPlugins(handle) {
       const update = pending.then(async () => {
         guard();
         const receipt = await history.capture({ row: { id, adapterId: handle.adapterId, cwd },
-          previous: state.receipt, journal: { ...journal, files }, rejectedPlugins: pluginRejections(handle) });
+          previous: state.receipt, journal: { ...journal, files }, ...historyPluginChecks(handle) });
         guard();
         if (receipt) {
           state.receipt = receipt;
@@ -211,4 +242,5 @@ function continuedPlugins(handle) {
 }
 
 module.exports = { capture, restore, forContinuation, continuedPlugins, recordedEvidence, stamp, same,
-  pluginChecks, isPluginRejection, isPendingPlugin, pluginRejections, rejectedPlugin };
+  pluginChecks, isAuthored, assertCreatorDraft, pendingChecks, isPluginRejection, isPendingPlugin, pluginRejections,
+  historyPluginChecks, rejectedPlugin };

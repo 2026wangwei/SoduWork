@@ -114,6 +114,61 @@ test('an owner preview shows the saved permission and changes it through the aut
   assert.equal(f.ctx._snap.accessPolicy.revision, 8);
   assert.equal(f.calls.length, 0, 'Existing sessions use session-bound consent');
 });
+test('a verified Pi mode does not wait for new-chat defaults and cannot authorize an obsolete or passive handle', async () => {
+  for (const scenario of ['rejected', 'readonly', 'wrong agent', 'account changed', 'late reply']) {
+    const f = fixture(), original = { adapterId: 'pi', mode: 'standard' };
+    f.ctx._ref = 'preview';
+    f.ctx._sessionOptions = { adapterId: 'pi' };
+    f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { canContinueOnDevice: true, continuationAccess: original } };
+    f.g.soduWorkAPI.accessPreferences.get = () => assert.fail('verified modes must not depend on new-chat settings');
+    assert.equal(f.controls.state().previewAccessMode, original.mode);
+    await tick();
+    assert.equal(f.controls.state().accessControl.modes.includes('full'), true);
+    assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+    f.ctx._ensure = async () => {
+      assert.equal(f.ctx._sessionOptions.accessMode, original.mode);
+      if (scenario === 'rejected') return false;
+      f.ctx._ref = 'verified';
+      f.ctx._snap = { adapterId: scenario === 'wrong agent' ? 'qwen' : 'pi',
+        execution: { readOnly: scenario === 'readonly' }, accessPolicy: { mode: 'standard', revision: 6 } };
+      if (scenario === 'account changed') f.ctx._draftScopeEpoch = 2;
+      return true;
+    };
+    const calls = [];
+    f.api.setAccessMode = async (ref, mode, revision) => {
+      calls.push([ref, mode, revision]);
+      f.ctx._ref = 'different';
+      f.ctx._snap = { adapterId: 'pi', accessPolicy: { mode: 'readonly' } };
+      return { ok: true, snapshot: { accessPolicy: { mode: 'full', revision: 7 } } };
+    };
+    assert.equal(await f.controls.chooseAccess('full', 'pi', {}), false);
+    assert.deepEqual(calls, scenario === 'late reply' ? [['verified', 'full', 6]] : []);
+    if (scenario === 'late reply') assert.equal(f.ctx._snap.accessPolicy.mode, 'readonly');
+    if (scenario === 'rejected') assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+    f.controls.destroy();
+  }
+});
+test('an unsent restriction stays in force through native confirmation and caches only the resulting mode', async () => {
+  const f = fixture(), cached = [];
+  f.ctx._rememberConversationSnapshot = (id, value) => cached.push([id, value.accessPolicy.mode, value.messages]);
+  f.ctx._ref = 'preview';
+  f.ctx._sessionOptions = { adapterId: 'pi', accessMode: 'readonly' };
+  f.ctx._snap = { adapterId: 'pi', localReplica: true, execution: { canContinueOnDevice: true,
+    continuationAccess: { adapterId: 'pi', mode: 'full' } } };
+  f.ctx._ensure = async () => {
+    assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+    f.ctx._ref = 'native';
+    f.ctx._snap = { adapterId: 'pi', messages: ['latest'], accessPolicy: { mode: 'readonly', revision: 2 } };
+    return true;
+  };
+  f.api.setAccessMode = async (ref, mode, revision) => {
+    assert.deepEqual([ref, mode, revision], ['native', 'full', 2]);
+    return { ok: true, snapshot: { accessPolicy: { mode: 'full', revision: 3 }, messages: ['old'] } };
+  };
+  assert.equal(await f.controls.chooseAccess('full', 'pi', {}), true);
+  assert.deepEqual(cached, [['work-a', 'full', ['latest']]]);
+  f.controls.destroy();
+});
 test('opening Pi history reads its resident permissions without probing unrelated Runners until the picker opens', async () => {
   const f = fixture(), requests = [];
   f.ctx._ref = 'preview';

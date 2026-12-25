@@ -86,7 +86,8 @@
     function close(focus = false) { pop.hidden = true; button.setAttribute('aria-expanded', 'false'); if (focus) button.focus(); }
     function message(value = '') { capabilityNotice = false; status.hidden = !value; status.textContent = value; }
     function supported(state) {
-      if (state.cloudHandoff || state.accessControl?.supported !== true || state.accessControl.schema !== 'soduwork.access-policy/v1') return false;
+      if (state.cloudHandoff || state.readOnlyHistory || state.restoringHistory ||
+          state.accessControl?.supported !== true || state.accessControl.schema !== 'soduwork.access-policy/v1') return false;
       if (state.draftOnly) return !!options.draft;
       return !!(state.ref && typeof api()?.setAccessMode === 'function' && state.accessControl.canChangeDuringSession === true);
     }
@@ -176,6 +177,10 @@
       saving = true; message('正在更新权限…'); render();
       request = Promise.resolve().then(async () => {
         try {
+          if (destroyed || token !== generation) return false;
+          const current = options.state();
+          if (state.ref !== current.ref || current.adapterId !== state.adapterId ||
+              !supported(current) || !current.accessControl.modes?.includes(row.dataset.accessMode)) return false;
           if (state.draftOnly) {
             const accepted = await options.draft.chooseAccess(row.dataset.accessMode, state.adapterId, anchor);
             if (accepted && !destroyed && token === generation) { message(); close(true); }

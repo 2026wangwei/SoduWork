@@ -910,7 +910,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     const captured = scoped.actor();
     const open = async row => {
       const view = await require('./requirement-history-preview.cjs').create({ app, row, captured,
-        currentActor, store, workRoot, cache: previewCache, attachments: deviceHistory.attachments, materialize: deviceHistory.refresh });
+        currentActor, store, session, workRoot, cache: previewCache, attachments: deviceHistory.attachments, materialize: deviceHistory.refresh });
       return bindInputDirectory(view, row, captured);
     };
     try { return await open(row); }
@@ -1016,17 +1016,13 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     const choice = canContinueCopy ? { adapterId: row.adapterId, accessMode: 'standard',
       ...savedCloudModelChoice({ name: row.modelName, providerId: row.modelProviderId, model: { label: row.modelLabel } }) }
       : historyPreview && (canContinue || canResumeOwner) ? await previewChoice(row, actor, shared) : null;
-    if (choice && canResumeOwner) {
+    if (choice && !shared && !canContinueCopy) {
+      // Failure to validate native permission metadata must not prevent browsing.
       const label = await require('./device-local-continuation.cjs')
         .ownerAccessLabel(app, row, actor, session, choice.adapterId, {
-          workRoot, validate: () => currentActor(captured),
+          workRoot, validate: () => currentActor(captured), ordinary: !canResumeOwner,
         }).catch(() => ({}));
       Object.assign(choice, label);
-    } else if (choice && !shared && !canContinueCopy) {
-      // Failure to validate native permission metadata must not prevent browsing.
-      const policy = await require('./device-local-continuation.cjs')
-        .nativeAccessPolicy(app, row, actor, session, choice.adapterId, row.cwd, { preview: true }).catch(() => null);
-      if (policy) choice.accessMode = policy.mode;
     }
     // A materialized native snapshot already has final stream positions. Read a single
     // window from it. Unmaterialized event logs still use the delta-aware replay reader.
@@ -1536,10 +1532,10 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
           assertCurrent: evidence => scoped.captureActor(openingActor, () => ordinaryDeviceChat(evidence)) });
         return;
       }
-      // A failed generation check does not publish a completed-turn journal.
-      // Keep only the rejected revisions when the normal refresh sees them.
+      // A failure or pause need not publish a completed-turn journal. Preserve
+      // rejections and unfinished creator checks through the ordinary refresh.
       try { await deviceHistory.refresh(row.id, { journal: workspace ? undefined : handle.fileChanges || snapshot.fileChanges,
-        rejectedPlugins: require('./runtime-artifacts.cjs').pluginRejections(handle) }); }
+        ...require('./runtime-artifacts.cjs').historyPluginChecks(handle) }); }
       catch (error) {
         // A failed native read keeps the previous complete copy. The runtime
         // snapshot is still useful as explicitly partial crash-recovery data.

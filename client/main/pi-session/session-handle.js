@@ -30,6 +30,8 @@ function create(ctx) {
   function outputRoot() {
     return require('../conversation/delivery-workspace.cjs').root(ctx.effectiveCwd, ctx.opts?.deliveryWorkspace);
   }
+  const appEditDraft = ctx.opts?.resumePath
+    ? require('./resume-cwd').originalAppEdit(ctx.piSession.sessionManager, outputRoot()) : ctx.opts?.appEditDraft;
   function outputJournal() {
     return (ctx.opts?.deliveryWorkspace ? ctx.handle.deliveryFileChanges : ctx.handle.fileChanges) || null;
   }
@@ -75,7 +77,8 @@ outputSnapshot() {
         const journal = completedJournal();
         const scanned = require('./outputs').scan(outputRoot(), since, ctx.run.startedAt || 0, journal?.changes);
         return { ...scanned, ...(journal ? { turnManifestRevision: journal.manifestRevision } : {}),
-          pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges: outputJournal() };
+          pluginSince: ctx.pluginOutputSince, ...(appEditDraft ? { appEditDraft } : {}),
+          pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges: outputJournal() };
       },
 async outputSnapshotAsync() {
         const since = outputsSince();
@@ -85,7 +88,8 @@ async outputSnapshotAsync() {
         if ((ctx.run.startedAt || 0) !== turnSince || outputJournal() !== fileChanges || completedJournal() !== journal)
           throw Error('当前轮次的成果已变化，请刷新后重试');
         return { ...scanned, ...(journal ? { turnManifestRevision: journal.manifestRevision } : {}),
-          pluginSince: ctx.pluginOutputSince, pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };
+          pluginSince: ctx.pluginOutputSince, ...(appEditDraft ? { appEditDraft } : {}),
+          pluginValidation: require('./plugin-generation-gate.cjs').records(ctx.handle), fileChanges };
       },
 fileChanges: null,
 model: ctx.prep.model,

@@ -27,7 +27,7 @@ function select(row, request, action = request.action) {
 function checkDraft(request, draft) {
   if (!draft.ok) return draft;
   try {
-    if (request.authoring === 'plugin') require('./plugin-builder-plugin.cjs').assertPluginDraft(draft.body);
+    require('./conversation/runtime-artifacts.cjs').assertCreatorDraft(request.authoring, draft);
     if (request.readOnly) return draft;
     const checked = draft.kind === 'skill' ? draft : require('./personal-plugins').preflight(draft.body);
     const failures = (checked.checks || []).filter(row => row.ok === false);

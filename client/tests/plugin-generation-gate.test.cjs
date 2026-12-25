@@ -44,9 +44,27 @@ test('Plugin Developer rejects valid app outputs while ordinary turns and App De
     assert.equal(result.ok, !plugin, result.reason);
     const [row] = gate.records(f.handle);
     assert.equal(row.state, plugin ? 'invalid' : 'ready');
-    assert.equal(row.authoring, plugin ? 'plugin' : undefined);
+    assert.equal(row.authoring, plugin ? 'plugin' : selectedPluginIds[0] === 'local:app-developer' ? 'app' : undefined);
     if (plugin) assert.equal(row.diagnostic.field, 'template');
   }
+});
+
+test('App Developer rejects a method before custom preflight and validates only the repaired app', async t => {
+  const f = fixture(t), preflight = t.mock.fn(() => ({ ok: true })), prompts = [];
+  const turn = await gate.begin({ handle: f.handle, selectedPluginIds: ['local:app-developer'], preflight,
+    repair: async prompt => {
+      prompts.push(prompt);
+      f.write(appBody);
+      return { ok: true };
+    } });
+  f.write();
+  const result = await turn.finish({ ok: true });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /template.{0,24}app/i);
+  assert.equal(preflight.mock.callCount(), 1);
+  assert.equal(preflight.mock.calls[0].arguments[0].template, 'app');
+  assert.equal(gate.records(f.handle)[0].authoring, 'app');
 });
 
 test('existing files and every repair pass retain the builder constraint before a custom preflight', async t => {
@@ -91,7 +109,7 @@ test('an ordinary follow-up keeps the exact authored package a plugin without ch
   const app = await gate.begin({ handle: f.handle, selectedPluginIds: ['local:app-developer'] });
   f.write({ ...appBody, version: '1.0.1' });
   assert.equal((await app.finish({ ok: true })).ok, true);
-  assert.equal(gate.records(f.handle)[0].authoring, undefined);
+  assert.equal(gate.records(f.handle)[0].authoring, 'app');
 });
 
 test('the same logical builder turn retains its type check across a native pause and read-only inspection', async t => {
@@ -118,26 +136,29 @@ test('the same logical builder turn retains its type check across a native pause
   assert.equal(checked.diagnostic.field, 'template');
 });
 
-test('a restarted worker keeps paused drafts on hold until the exact revision passes plugin-only inspection', async t => {
+for (const [authoring, pluginId, expected] of [
+  ['plugin', 'local:plugin-builder', body], ['app', 'local:app-developer', appBody],
+]) test('a restarted worker keeps paused drafts on hold until the exact revision passes ' + authoring + ' inspection', async t => {
   const drafts = require('../main/pi-session/plugin-draft');
   const runtime = require('../main/conversation/artifact-runtime');
   const { createPublisher } = require('../main/agent-runtime/process-projection');
   for (const draft of [appBody, body]) {
-    const f = fixture(t), entries = [], valid = draft === body;
+    const f = fixture(t), entries = [], valid = draft === expected;
+    const creator = authoring === 'app' ? ['app'] : [];
     const manager = { appendCustomEntry: (customType, data) => entries.push({ type: 'custom', customType, data }) };
-    const turn = await gate.begin({ handle: f.handle, ...pluginSelection });
+    const turn = await gate.begin({ handle: f.handle, selectedPluginIds: [pluginId] });
     f.write(draft);
     await turn.finish({ ok: true, paused: true });
     gate.persistRejections(f.handle, manager);
     const [pending] = gate.records(f.handle);
-    assert.deepEqual(entries[0].data.revisions, [[pending.relative, pending.revision, 'pending']]);
+    assert.deepEqual(entries[0].data.revisions, [[pending.relative, pending.revision, 'pending', ...creator]]);
     const child = { ...f.handle, inFlight: () => false, status: () => 'idle', historyRow: () => ({}),
       snapshot: () => ({}), goalView: () => ({}), resumeLocation: () => '' };
     gate.restoreRejections(child, entries);
     gate.persistRejections(child, manager);
     assert.equal(entries.length, 1, 'reopening does not append duplicate holds');
     const { properties } = createPublisher(child, () => {}).capture().data;
-    assert.deepEqual(properties.pendingPluginRevisions, [[pending.relative, pending.revision]]);
+    assert.deepEqual(properties.pendingPluginRevisions, [[pending.relative, pending.revision, ...creator]]);
     assert.deepEqual(properties.rejectedPluginRevisions, []);
     const workerChecks = gate.records(child);
     const parent = { ...properties, outputSnapshot: f.handle.outputSnapshot,
@@ -147,7 +168,7 @@ test('a restarted worker keeps paused drafts on hold until the exact revision pa
     assert.equal((await drafts.readRecentAsync([parent])).ok, false);
     const card = (await runtime.snapshotAsync(parent)).items.find(item => item.pluginDraft);
     assert.equal(card.pluginValidation.state, valid ? 'ready' : 'invalid');
-    assert.equal(card.pluginValidation.authoring, 'plugin');
+    assert.equal(card.pluginValidation.authoring, authoring);
     assert.equal(drafts.readRecent([parent]).ok, valid);
     assert.equal(drafts.readSession(parent, f.file).ok, valid);
     assert.equal((await drafts.readRecentAsync([parent])).ok, valid);
@@ -157,9 +178,22 @@ test('a restarted worker keeps paused drafts on hold until the exact revision pa
       assert.equal((await drafts.readRecentAsync([parent])).ok, false);
       assert.equal((await runtime.snapshotAsync(parent)).items.find(item => item.pluginDraft).pluginValidation.state, 'invalid');
       assert.equal(drafts.readRecent([parent]).ok, false, 'a later denial wins over cached readiness');
+    } else {
+      await gate.inspect({ handle: child, snapshot: child.outputSnapshot() });
+      gate.persistRejections(child, manager);
+      const denial = authoring === 'app' ? ['invalid', 'app'] : [];
+      assert.deepEqual(entries.at(-1).data.revisions, [[pending.relative, pending.revision, ...denial]]);
+      const restarted = { ...child };
+      gate.restoreRejections(restarted, entries);
+      const [rejected] = gate.records(restarted);
+      assert.equal(rejected.authoring, authoring);
+      assert.equal(rejected.state, 'invalid');
+      assert.equal((await drafts.readRecentAsync([restarted])).ok, false);
+      const projection = createPublisher(restarted, () => {}).capture().data.properties;
+      assert.deepEqual(projection.rejectedPluginRevisions, [[pending.relative, pending.revision]]);
     }
-    const retry = await gate.begin({ handle: child, ...pluginSelection });
-    f.write({ ...body, version: '1.0.1' });
+    const retry = await gate.begin({ handle: child, selectedPluginIds: [pluginId] });
+    f.write({ ...expected, version: '1.0.1' });
     assert.equal((await retry.finish({ ok: true })).ok, true);
     gate.persistRejections(child, manager);
     assert.deepEqual(entries.at(-1).data.revisions, []);

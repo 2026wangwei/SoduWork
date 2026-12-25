@@ -14,7 +14,9 @@
     if (task.issueDeliveryCompleted && phase === 'delivered') return '代码已合并';
     if (task.reviewedAt) {
       if (/^(done|completed|delivered)$/.test(task.status)) return '已验收 · 已办结';
-      const engineering = task.projectId || task.repoId || task.workRouting?.outputContract?.kind === 'repository-change';
+      if (global.Requirements?.canCompleteReviewed?.(task)) return '已验收 · 待办结';
+      const engineering = global.Requirements?.awaitsMerge?.(task) ?? (task.projectId || task.repoId ||
+        task.workRouting?.outputContract?.kind === 'repository-change');
       return engineering ? '已验收 · 等待合并' : '已验收 · 办结中';
     }
     if (task.reviewRejected) return '已打回 · 等待返修';

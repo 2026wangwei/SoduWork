@@ -26,7 +26,7 @@ function journal(cwd, turnId, paths) {
   }) };
 }
 
-test('a Plugin Developer rejection follows only the reviewed revision through install, device replay and continuation', async t => {
+function authoringFixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-authoring-history-')));
   const id = 'builder-history', cwd = path.join(root, 'temp', 'chat-abcdef-1234'), relative = drafts.DRAFT_NAME;
   const file = path.join(cwd, relative), archive = path.join(root, 'pi-agent', 'sessions', id + '.jsonl');
@@ -49,10 +49,15 @@ test('a Plugin Developer rejection follows only the reviewed revision through in
   const gate = require('../main/pi-session/plugin-generation-gate.cjs');
   const handle = { cwd, sessionId: id, adapterId: 'pi', historyRow: () => row,
     snapshot: () => ({ messages, tools: [] }), outputSnapshot: () => ({ files: [{ path: file }], pluginValidation: gate.records(handle) }) };
-  const turn = await gate.begin({ handle, app, selectedPluginIds: ['local:plugin-builder'] });
   const body = { template: 'app', key: 'gallery', name: 'Gallery', description: 'View images', instructions: 'View images.',
     version: '1.0.0', ui: { contributions: [{ id: 'main', title: 'Gallery', slot: 'workspace.navigation',
       source: { type: 'external', url: 'https://example.invalid' } }] } };
+  return { root, id, cwd, relative, file, archive, app, actor, row, store, history, gate, handle, body };
+}
+
+test('a Plugin Developer rejection follows only the reviewed revision through install, device replay and continuation', async t => {
+  const { root, id, cwd, relative, file, archive, app, actor, row, store, history, gate, handle, body } = authoringFixture(t);
+  const turn = await gate.begin({ handle, app, selectedPluginIds: ['local:plugin-builder'] });
   fs.writeFileSync(file, JSON.stringify(body));
   handle.fileChanges = journal(cwd, 'build', [relative]);
   assert.equal((await turn.finish({ ok: true })).failureKind, 'plugin-validation');
@@ -118,6 +123,62 @@ test('a Plugin Developer rejection follows only the reviewed revision through in
   const reviewed = await project.view(cwd, updated, () => {}).snapshotAsync();
   assert.equal(reviewed.items.find(item => item.pluginDraft).pluginValidation.state, 'ready');
 });
+
+test('a live paused revision supersedes an older hold at the same historical path', () => {
+  const relative = drafts.DRAFT_NAME, revision = 'b'.repeat(64);
+  const artifactHistory = { items: [{ metadata: { relative,
+    pendingPluginCheck: { revision: 'a'.repeat(64), authoring: 'plugin' } } }] };
+  const handle = { artifactHistory, pendingPluginRevisions: [[relative, revision, 'app']] };
+  assert.deepEqual(versions.historyPluginChecks(handle).pendingPlugins.get(relative), { revision, authoring: 'app' });
+});
+
+for (const authoring of ['app', 'plugin']) for (const valid of [true, false]) test(
+  'device history rechecks the exact paused ' + authoring + ' revision and ' + (valid ? 'releases' : 'rejects') + ' it', async t => {
+    const { root, id, cwd, relative, file, app, actor, row, store, history, gate, handle, body } = authoringFixture(t);
+    const pluginId = authoring === 'app' ? 'local:app-developer' : 'local:plugin-builder';
+    const turn = await gate.begin({ handle, app, selectedPluginIds: [pluginId] });
+    const method = { ...body, template: 'method', ui: undefined };
+    fs.writeFileSync(file, JSON.stringify(valid === (authoring === 'app') ? body : method));
+    handle.fileChanges = journal(cwd, 'pause', [relative]);
+    assert.equal((await turn.finish({ ok: true, paused: true })).paused, true);
+    const [receipt] = gate.records(handle);
+    assert.equal(receipt.state, 'pending');
+    const check = { revision: receipt.revision, authoring };
+    const view = require('../main/agent-runtime/switchable-conversation').create({ raw: handle, options: { app } });
+    await history.capture(view, actor);
+    const saved = store.deviceHistory(id).localArtifactHistory;
+    assert.deepEqual(saved.items.find(item => item.metadata.relative === relative).metadata.pendingPluginCheck, check);
+    const verify = async target => {
+      const card = (await runtime.snapshotAsync(target)).items.find(item => item.pluginDraft);
+      assert.equal(card.pluginValidation.authoring, authoring);
+      assert.equal(card.pluginValidation.state, valid ? 'ready' : 'invalid');
+      assert.equal(card.pluginRevision, check.revision);
+      assert.equal(Boolean(card.pluginValidation.checksum), valid);
+      assert.equal((await drafts.readSessionAsync(target, card.artifactId, app, () => actor, card.pluginRevision)).ok, valid);
+    };
+    const backup = require('../main/conversation/device-artifact-archive.cjs').projection(root, id, saved);
+    for (const data of [saved, backup]) {
+      await verify({ sessionId: id, historyArtifacts: project.view(data.root, data, () => {}) });
+    }
+    await verify({ cwd, sessionId: id, artifactHistory: versions.forContinuation(cwd, saved), outputSnapshot: () => ({ files: [] }) });
+    const capture = versions.capture(cwd, runtime.snapshot(handle));
+    const resumed = { cwd, sessionId: id, artifactHistory: capture, outputSnapshot: () => ({ files: [{ path: file }] }) };
+    const target = capture.items.find(item => item.metadata.relative === relative).metadata.artifactId;
+    assert.equal(drafts.readSession(resumed, target).ok, false);
+    assert.equal(drafts.readRecent([resumed]).ok, false);
+    await verify(resumed);
+    const resolved = drafts.readSession(resumed, target);
+    assert.equal(resolved.ok, valid, resolved.reason);
+    assert.equal(drafts.readRecent([resumed]).ok, valid);
+    // The same filename with another revision does not inherit an old constraint.
+    fs.writeFileSync(file, JSON.stringify({ ...(authoring === 'app' ? method : body), version: '2.0.0' }));
+    const updated = await project.capture({ row, previous: saved, journal: journal(cwd, 'new', [relative]),
+      ...versions.historyPluginChecks(handle) });
+    const current = (await project.view(cwd, updated, () => {}).snapshotAsync()).items.find(item => item.pluginDraft);
+    assert.notEqual(current.pluginRevision, check.revision);
+    assert.equal(current.pluginValidation.state, 'ready');
+    assert.equal(current.pluginValidation.authoring, undefined);
+  });
 
 for (const id of generated.chats) {
   test('continuing ' + id + ' preserves the recorded install scope across segments', async t => {

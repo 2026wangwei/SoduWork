@@ -76,6 +76,48 @@ for (const mode of [null, 'readonly', 'full']) test('account-protected Pi histor
   if (other.ref) await close(other.ref);
 });
 
+test('personal Pi previews verify a remounted scratch policy without changing the binding or opening the runtime',
+  { skip: process.platform !== 'darwin' }, async t => {
+    const { f, id, row, file, close } = await archivedPiChat(t);
+    const workspaces = require('../main/pi-session/resume-cwd');
+    const rules = require('../main/access-control/policy');
+    const workRoot = path.join(fs.realpathSync.native(f.root), 'SoduWork');
+    const scratchRef = 'chat-personal-abcd', cwd = path.join(workRoot, 'temp', scratchRef);
+    fs.mkdirSync(path.dirname(cwd), { recursive: true });
+    fs.renameSync(row.cwd, cwd);
+    fs.writeFileSync(path.join(f.root, 'chat-config.json'), JSON.stringify({ workDir: workRoot }));
+    const entries = fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    entries[0].cwd = cwd;
+    const saveMode = mode => {
+      entries.push({ type: 'custom', customType: 'soduwork.access.policy', id: 'p' + entries.length,
+        parentId: entries.at(-1).id, data: rules.create(mode, cwd) });
+      fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
+    };
+    saveMode('standard');
+    await f.installed.deviceHistory.register([{ ...row, cwd }]);
+    const binding = workspaces.write(f.app, id, { ...workspaces.capture(cwd), scratchRef }, null);
+    const dir = path.join(f.root, 'conversation-workspaces'), record = path.join(dir, fs.readdirSync(dir)[0]);
+    const [dev, ino, birth] = binding.identity.split(':').map(BigInt);
+    const preview = async inode => {
+      const prior = { ...binding, identity: [dev + 1n, inode, birth].join(':') };
+      fs.writeFileSync(record, JSON.stringify(prior));
+      const view = await f.handlers.get('pi-session-open')(f.event, { chatId: id, historyIntent: 'view', previewOnly: true });
+      assert.equal(view.ok, true, view.reason);
+      assert.equal(view.snapshot.execution.readOnly, true);
+      assert.equal(view.snapshot.execution.ownerHistoryPreview, undefined);
+      assert.equal(view.snapshot.accessPolicy, undefined);
+      assert.deepEqual(workspaces.read(f.app, id), prior);
+      await close(view.ref);
+      return view.snapshot.execution.continuationAccess;
+    };
+    assert.deepEqual(await preview(ino), { adapterId: 'pi', mode: 'standard' });
+    saveMode('full');
+    assert.deepEqual(await preview(ino), { adapterId: 'pi', mode: 'full' });
+    assert.equal(await preview(ino + 1n), undefined);
+    assert.equal(f.engine.open.mock.callCount(), 0);
+    assert.deepEqual(f.turns, []);
+  });
+
 test('viewing an old automation whose folder moved keeps the transcript open until explicit relocation', async t => {
   const { f, id, row, file, archiveBytes, openView, close } = await archivedPiChat(t);
   const workspaces = require('../main/pi-session/resume-cwd');

@@ -469,9 +469,13 @@
         const adapter = current.adapterId || 'pi';
         let native, response, catalog, accountConfirmed = false;
         for (let attempt = 0; attempt < 2; attempt++) {
+          let declarations;
           try {
             // Only model ownership metadata is needed here, not every Agent's health probe.
-            catalog = await read(global.soduWorkAPI.conversationSession.runtimes({ catalogOnly: true }));
+            const api = global.soduWorkAPI.conversationSession;
+            const query = { catalogOnly: true };
+            declarations = global.ChatRuntimePicker?.localInventory?.(api, query) ?? api.runtimes(query);
+            catalog = await read(declarations);
             if (!valid()) return stale();
             const runtime = catalog?.ok && catalog.runtimes?.find(item => item.id === adapter);
             if (!runtime) throw new Error('Agent catalog unavailable');
@@ -526,7 +530,10 @@
           } catch (error) {
             // Retry only our bounded read timeout. Storage/auth failures and model mutations
             // must never be replayed or interpreted as an empty directory.
-            if (attempt || !valid() || !modelErrors.has(error) || error.code !== 'MODEL_CATALOG_TIMEOUT') throw error;
+            if (!modelErrors.has(error) || error.code !== 'MODEL_CATALOG_TIMEOUT') throw error;
+            // A stalled declaration read must not capture every future retry.
+            global.ChatRuntimePicker?.releaseInventory?.(declarations);
+            if (attempt || !valid()) throw error;
             flight.deadline = Date.now() + MODEL_WAIT_MS;
             catalogChanged(flight, 'loading', '正在重试读取模型列表…');
           }

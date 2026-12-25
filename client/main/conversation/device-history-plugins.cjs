@@ -124,13 +124,20 @@ async function load(root, relative, receipts, skillRuntimeEntry, profile, mediaO
 
 async function inspect(root, files, receipts, skillRuntimeEntry, mediaOrigins) {
   const cards = [];
-  for (const { relative, stamp } of files) {
-    let loaded, diagnostic;
+  const { isAuthored, assertCreatorDraft } = require('./runtime-artifacts.cjs');
+  for (const { relative, stamp, pendingPluginCheck } of files) {
+    let loaded, diagnostic, authoring;
     try {
       loaded = await load(root, relative, receipts, skillRuntimeEntry, undefined, mediaOrigins);
       if (!loaded) continue;
+      // Compare the revision computed from the recorded package and all
+      // dependencies. A changed resource creates a different revision.
+      if (isAuthored(pendingPluginCheck) && pendingPluginCheck.revision === loaded.revision) {
+        authoring = pendingPluginCheck.authoring;
+        assertCreatorDraft(authoring, loaded);
+      }
     } catch (error) {
-      if (path.basename(relative).toLowerCase() === 'plugin.json') continue;
+      if (!loaded && path.basename(relative).toLowerCase() === 'plugin.json') continue;
       diagnostic = require('../pi-session/plugin-generation-gate.cjs').diagnostic({ relative }, error);
     }
     const revision = loaded?.revision || drafts.revisionOf(stamp);
@@ -142,7 +149,8 @@ async function inspect(root, files, receipts, skillRuntimeEntry, mediaOrigins) {
       pluginVersion: loaded?.body.version || '', pluginRevision: revision, pluginManifestDigest: loaded?.digest,
       dependencies, looseResources: loaded?.looseResources, pluginDeliveryPaths: (loaded?.body.resources || []).map(row => path.join(path.dirname(relative), row.path)),
       pluginRevisionAt: Math.round(revisionAt), pluginValidation: { state: diagnostic ? 'invalid' : 'ready',
-        revision, relative, attempt: 0, ...(loaded?.checksum ? { checksum: loaded.checksum } : {}),
+        revision, relative, attempt: 0, ...(authoring ? { authoring } : {}),
+        ...(!diagnostic && loaded?.checksum ? { checksum: loaded.checksum } : {}),
         ...(diagnostic ? { diagnostic } : {}) } });
   }
   return cards;
