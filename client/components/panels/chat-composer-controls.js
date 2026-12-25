@@ -32,7 +32,7 @@
     // an account-mode runtime read locally (cloud handoff keeps fail-closed).
     let catalogNativeScope = '';
     let historyReadScope = '';
-    const savedChoice = state => Boolean(state.devicePreview && state.archivedModelName && state.selection?.name);
+    const savedChoice = state => Boolean(state.devicePreview && (state.archivedModelName || state.deviceModelSelected) && state.selection?.name);
     const localChoice = state => {
       const name = state.selection?.name || '';
       return state.selection?.model?.localOnly || (global.SoduWorkModelChoice?.imageChoice(name)?.name || name).startsWith('local:');
@@ -58,8 +58,7 @@
         catalogFlight.wake();
       }
     }
-    const modelScope = () => {
-      const state = options.state();
+    const modelScope = (state = options.state()) => {
       return JSON.stringify([global.SoduWorkAPI?.taskStorageKey?.('ops') || '',
         state.ref || 'draft:' + state.draftId, state.adapterId || 'pi', state.cloudHandoff?.phase || '']);
     };
@@ -67,6 +66,7 @@
       const state = options.state(), selected = state.selection?.model || state.model;
       const name = state.selection?.name || selected?.id || '';
       const current = catalogState.scope === modelScope() ? catalogState : { status: 'idle', reason: '' };
+      if (missingChoice(state)) return { status: current.status, reason: tx('模型不存在'), blocked: true, missing: true };
       const accountDefault = catalogNativeScope === modelScope();
       return { status: current.status, reason: current.reason,
         blocked: state.adapterId !== 'codex' && !accountDefault && (!name || selected?.unavailable === true) &&
@@ -95,7 +95,13 @@
     let verifiedModel;
     const chosenName = state => state.selection?.name || state.selection?.model?.id || state.model?.id || '';
     const chosenProvider = state => state.selection?.providerId || (state.selection?.model || state.model)?.providerId || '';
-    const reusableModel = state => verifiedModel && !catalogLoads && verifiedModel.scope === modelScope() &&
+    const boundChoice = state => Boolean(chosenName(state) && (state.ref || state.devicePreview || state.deviceModelSelected));
+    // A late snapshot or reappearing directory row cannot implicitly confirm a replacement.
+    let missingKey = '';
+    const choiceKey = state => JSON.stringify([modelScope(state), chosenName(state), chosenProvider(state)]);
+    const missingChoice = state => (state.selection?.model || state.model)?.missing === true ||
+      Boolean(missingKey && missingKey === choiceKey(state));
+    const reusableModel = state => verifiedModel && !catalogLoads && !missingChoice(state) && verifiedModel.scope === modelScope() &&
       verifiedModel.name === chosenName(state) && verifiedModel.provider === chosenProvider(state) && !(state.selection?.model || state.model)?.unavailable &&
       Date.now() < verifiedModel.expiresAt;
     function hasLocalChoice(catalog, runtime, name, provider) {
@@ -106,13 +112,30 @@
         (!image || runtime.id === 'pi' && row.providerId === image.providerId) &&
         global.ComposeModelPicker?.eligibleManagedRow?.(runtime, row) !== false);
     }
+    // Missing credentials and runtime filters can hide configured models from
+    // usable rows. Check the definitions before concluding a binding is gone.
+    function configuredChoice(catalog, name, provider) {
+      const image = global.SoduWorkModelChoice?.imageChoice(name);
+      const target = image?.name || name, owner = image?.providerId || provider;
+      const local = target.startsWith('local:');
+      const normalize = value => local ? value?.replace(/^device:/, '') : value;
+      const matches = (row, fallback) => {
+        const id = row.providerId || fallback;
+        if (owner && id && normalize(id) !== normalize(owner)) return false;
+        return [row.id, row.name, row.selectionName].includes(target) ||
+          local && row.localOnly && id && row.name && target === 'local:' + normalize(id) + ':' + encodeURIComponent(row.name);
+      };
+      return [catalog.usable, catalog.mediaUsable?.image, catalog.myModels].some(items =>
+        items?.some(row => matches(row))) || catalog.providers?.some(source =>
+        source.modelDefs?.some(row => matches(row, source.id)));
+    }
     function admitOnCatalogTimeout(flight, requestedChoice) {
       const state = options.state(), selection = state.selection, model = selection?.model;
       if (flight !== catalogFlight || flight.invalidated || flight.scope !== modelScope() || lifecycle.signal.aborted ||
           flight.runtime?.modelMode !== 'managed' || flight.runtime.id !== state.adapterId ||
           !state.ref || state.draftOnly || state.devicePreview || state.devicePage || state.restoringHistory ||
           state.readOnlyHistory || state.cloudHandoff || state.runtimeSwitching || modelRequest || selecting || effortRequest ||
-          requestedChoice !== choiceVersion || !selection?.name || !model?.id || selection.pending || model.unavailable ||
+          requestedChoice !== choiceVersion || !selection?.name || !model?.id || selection.pending || model.unavailable || missingChoice(state) ||
           vendorRef(selection.name) || model.modelSource === 'vendor' ||
           selection.name !== flight.name || chosenProvider(state) !== flight.provider) return false;
       if (localChoice(state)) {
@@ -181,7 +204,7 @@
       const panel = pop.querySelector('.nmodel-thinking');
       if (!panel) return;
       const thinking = state && state.thinking || {};
-      const supported = Boolean(thinking.supported);
+      const supported = Boolean(thinking.supported && !missingChoice(state));
       const canDisable = supported && thinking.canDisable !== false;
       const enabled = Boolean(supported && thinking.enabled);
       const toggle = panel.querySelector('[data-thinking-toggle]');
@@ -203,13 +226,16 @@
         : (!canDisable ? '当前模型始终开启思考，不支持关闭'
           : '只对后续发送的消息生效，不会中断当前轮次');
     }
+    // Image rows encode their provider in the picker key. Live Pi snapshots
+    // also expose it on the model, while the picker sends only the key.
+    const rowProvider = row => row.providerId || global.SoduWorkModelChoice?.imageChoice(row.name)?.providerId;
     function pickedModelRow(selection, fallbackModel) {
       const model = selection.model || fallbackModel;
       const selected = model?.selectionName || selection.name || model?.id;
       if (!selected) return null;
       const provider = selection.providerId || model?.providerId;
       const candidates = rows.filter(row => (row.name === selected || row.rawName === selected || row.historyAlias === selected) &&
-        (!provider || row.providerId === provider));
+        (!provider || rowProvider(row) === provider));
       if (candidates.length === 1) return candidates[0];
       const labeled = candidates.filter(row => row.label === model?.label);
       return labeled.length === 1 ? labeled[0] : null;
@@ -233,21 +259,28 @@
       const selectedName = selection.name || selection.model?.id || state.model?.id || '';
       const updated = catalogScope === modelScope() && pickedModelRow(selection, state.model);
       const selectedModel = selection.model || (!selection.name || selection.name === state.model?.id ? state.model : null);
-      let label = nativeMode(state) && !selectedName && !state.restoringHistory ? (nativeDefaultAvailable ? 'Codex 默认' : '选择模型') :
-        (selectedModel?.unavailable ? selectedModel.label : updated?.label) || selectedModel?.label ||
-        selectedName || (state.restoringHistory ? '正在加载…' : '选择模型');
-      if (savedChoice(state) && selectedModel?.unavailable && !localChoice(state))
+      const missing = missingChoice(state);
+      if (missing) missingKey = choiceKey(state);
+      const deferName = state.deferHistoryModelName && !updated?.label && !state.historyModelLabel &&
+        !selectedModel?.unavailable && ['idle', 'loading'].includes(catalogState.status);
+      let label = selectedModel?.unavailable ? selectedModel.label : updated?.label || state.historyModelLabel;
+      label ||= selectedModel?.label || selectedName;
+      if (missing) label = tx('模型不存在');
+      else if (deferName || !label && (state.restoringHistory || state.historyModelPending)) label = tx('正在加载…');
+      else if (!label) label = nativeMode(state) && nativeDefaultAvailable ? 'Codex 默认' : tx('选择模型');
+      if (!missing && savedChoice(state) && selectedModel?.unavailable && !localChoice(state))
         label += global.SoduWorkI18n?.translateText?.('（已保存，当前不可用）') || '（已保存，当前不可用）';
       const account = vendorRef(label);
       if (account) label = account.id || tx('使用底座账号默认模型');
       button.querySelector('span').textContent = label;
-      button.title = nativeMode(state) && nativeReason || '模型：' + label + ' · 用于之后发送的消息';
+      button.classList?.toggle?.('is-restoring-choice', Boolean(state.restoringHistory));
+      button.title = missing ? label : nativeMode(state) && nativeReason || '模型：' + label + ' · 用于之后发送的消息';
       button.setAttribute('aria-label', button.title);
       // New drafts can choose a model immediately. History needs its own live handle first.
       button.disabled = Boolean(!state.ref && !state.draftOnly || state.runtimeSwitching || state.cloudHandoff && state.cloudHandoff.phase !== 'committed');
       if (state.cloudHandoff && state.cloudHandoff.phase !== 'committed') { button.title = '请先完成云端交接'; if (!pop.hidden) close(false); }
       if (thinkingDot) {
-        thinkingDot.hidden = !Boolean(state.thinking && state.thinking.enabled);
+        thinkingDot.hidden = missing || !Boolean(state.thinking && state.thinking.enabled);
         thinkingDot.title = thinkingDot.hidden ? '' : '思考模式已开启';
       }
       if (meta) meta.hidden = selection.model?.modality === 'image';
@@ -255,7 +288,7 @@
         if (usesCard(state) && nativeView === 'effort' && pop.querySelector('.cp-effort-card')) paintNativeEffort(state);
         else renderThinking(state);
       }
-      if (state.devicePage && pop.hidden) {
+      if ((state.devicePage || state.historyModelPending || missing) && pop.hidden) {
         // The saved badge needs no model list. Picker and send paths still
         // verify availability and the current account's selection.
         options.catalogChanged?.(modelCatalogState());
@@ -270,6 +303,7 @@
       options.catalogChanged?.(modelCatalogState());
     }
     function activeEffortModel(state = options.state()) {
+      if (missingChoice(state)) return null;
       if (nativeMode(state)) return nativeModels.find(row => row.id === chosenName(state));
       const model = pickedModelRow(state.selection || {}, state.model);
       if (model && !state.draftOnly && state.adapterId === 'pi' && state.thinking?.supported)
@@ -277,6 +311,7 @@
       return model;
     }
     function nativeSelection(state) {
+      if (missingChoice(state)) return { modelName: '', reasoningEffort: '' };
       const model = activeEffortModel(state);
       const effective = effortPreview?.epoch === effortEpoch ? effortPreview.level : state.thinking?.level;
       return { modelName: chosenName(state), reasoningEffort: effective && (!sharedMode(state) || effortView().levels(model).includes(effective))
@@ -295,11 +330,14 @@
     }
     function renderNativeEffort() {
       const state = options.state();
+      const missing = missingChoice(state);
+      if (missing) nativeView = 'models';
       pop.classList.add('cp-modelpop', 'show'); pop.dataset.modelView = nativeView;
       if (nativeView === 'models') {
-        pop.innerHTML = modelHeader(true) +
+        pop.innerHTML = modelHeader(!missing) +
           '<div class="nmodel-options" role="listbox" aria-label="可用模型"></div>';
         list();
+        if (missing) pop.querySelector('[data-model-search]')?.focus({ preventScroll: true });
         if (nativeReason && !nativeMode(state)) pop.querySelector('.nmodel-options')?.insertAdjacentHTML?.('afterend',
           '<p class="cp-native-note is-warning" role="status">' + esc(nativeReason) + '</p>');
       } else {
@@ -343,7 +381,7 @@
       const state = options.state(), selection = state.selection || {};
       // 唯一选中：与按钮标签同一匹配规则（name+providerId+label），保证任何数据/恢复场景下
       // 不会出现两个条目同时打钩，按钮标签与浮窗勾选也不会指向不同的行。
-      const pickedRow = pickedModelRow(selection, state.model);
+      const pickedRow = missingChoice(state) ? null : pickedModelRow(selection, state.model);
       const isPicked = row => row === pickedRow;
       const query = filter.trim().toLowerCase();
       const visible = rows.filter(row => [row.label, row.name, row.subtitle, row.details].join(' ').toLowerCase().includes(query));
@@ -415,7 +453,7 @@
     async function readModels(flight) {
       catalogLoads++;
       const current = options.state(), scope = flight.scope;
-      const selectedAtStart = chosenName(current), providerAtStart = chosenProvider(current);
+      const selectedAtStart = chosenName(current), providerAtStart = chosenProvider(current), versionAtStart = choiceVersion;
       flight.name = selectedAtStart;
       flight.provider = providerAtStart;
       const historyChoice = savedChoice(current);
@@ -429,7 +467,7 @@
       let managedChoiceBlocked = false;
       try {
         const adapter = current.adapterId || 'pi';
-        let native, response, catalog;
+        let native, response, catalog, accountConfirmed = false;
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
             // Only model ownership metadata is needed here, not every Agent's health probe.
@@ -437,6 +475,10 @@
             if (!valid()) return stale();
             const runtime = catalog?.ok && catalog.runtimes?.find(item => item.id === adapter);
             if (!runtime) throw new Error('Agent catalog unavailable');
+            if (current.devicePage && pop.hidden && runtime.modelMode === 'account') {
+              catalogChanged(flight, 'idle');
+              return stale();
+            }
             modelRuntime = runtime;
             flight.runtime = runtime;
             native = runtime.modelMode === 'account' && !(runtime.vendorModels === true && !current.cloudHandoff);
@@ -446,8 +488,14 @@
             // cloud handoff keeps the fail-closed behavior.
             if (native && !current.cloudHandoff) catalogNativeScope = scope;
             else if (!native && catalogNativeScope === scope) catalogNativeScope = '';
-            const readVendor = () => global.soduWorkAPI.conversationSession.runtimeModels(adapter,
-              current.devicePreview ? undefined : current.ref, adapter === 'codex', vendorRef(selectedAtStart)?.id);
+            let confirmed = false;
+            const readVendor = async () => {
+              const result = await global.soduWorkAPI.conversationSession.runtimeModels(adapter,
+                current.devicePreview || current.ownerModelRecovery ? undefined : current.ref, adapter === 'codex', vendorRef(selectedAtStart)?.id);
+              confirmed = result?.ok === true && result.catalogAvailable === true && Array.isArray(result.models) &&
+                !result.retryable && !result.upgradeState;
+              return result;
+            };
             const checkLocal = localChoice(current) && !current.draftOnly && !current.devicePage && !current.cloudHandoff;
             const readManaged = () => global.SoduWorkAPI.myModels({
               forSelection: true, allowStale: true,
@@ -473,6 +521,7 @@
             }
             else if (runtime.modelMode === 'account') response = { usable: [] };
             else response = await read(readManaged());
+            accountConfirmed = confirmed;
             break;
           } catch (error) {
             // Retry only our bounded read timeout. Storage/auth failures and model mutations
@@ -519,20 +568,44 @@
             name: SoduWorkModelChoice.imageKey(row), label: '生成图片 · ' + (row.label || row.name), ...presentation(row), localOnly: deviceLocal(row),
           })));
         }
-        if (!native || adapter === 'codex' && !current.cloudHandoff && !selectedAtStart && rows.length) {
-          const latest = options.state(), selection = latest.selection || {}, selected = chosenName(latest);
-          const localReference = selected.startsWith('local:') ? selected : global.SoduWorkModelChoice?.imageChoice(selected)?.name;
-          const selectedProvider = chosenProvider(latest);
-          const named = rows.some(row => row.name === selected || row.rawName === selected);
-          const availableRow = pickedModelRow(selection, latest.model) || rows.find(row => (historyLocal ? row.name === response.historyChoiceName :
-            !selected.startsWith('local:') && localReference?.startsWith('local:') && global.SoduWorkModelChoice?.imageChoice(row.name)?.name === localReference));
-          if (selected !== selectedAtStart || selectedProvider !== providerAtStart || selecting) {
-            catalogChanged(flight, rows.length ? 'ready' : 'empty', rows.length ? '' : '暂无可用模型，请检查模型服务授权。');
-            render(); if (!pop.hidden) list(pop.querySelector('input')?.value || ''); return stale();
-          }
+        const latest = options.state(), selection = latest.selection || {}, selected = chosenName(latest);
+        const selectedProvider = chosenProvider(latest);
+        const model = selection.model || latest.model || { id: selected };
+        const markMissing = () => {
+          managedChoiceBlocked = true;
+          flight.error = modelError('MODEL_UNAVAILABLE', '模型不存在');
+          if (missingChoice(latest)) return;
+          missingKey = choiceKey(latest);
+          options.modelAvailabilityChanged?.({ ...selection, name: selected, model: { ...model, unavailable: true, missing: true } });
+        };
+        if (selected !== selectedAtStart || selectedProvider !== providerAtStart || selecting || versionAtStart !== choiceVersion) {
+          catalogChanged(flight, rows.length ? 'ready' : 'empty', rows.length ? '' : '暂无可用模型，请检查模型服务授权。');
+          render(); if (!pop.hidden) list(pop.querySelector('input')?.value || ''); return stale();
+        }
+        if (missingChoice(latest) || native && adapter === 'codex' && accountConfirmed && boundChoice(latest) &&
+            !nativeModels.some(row => row.id === selected)) {
+          markMissing();
+        } else if (!native || adapter === 'codex' && !current.cloudHandoff && !selectedAtStart && rows.length) {
+          const image = global.SoduWorkModelChoice?.imageChoice(selected);
+          const localReference = image?.name || selected;
+          const named = rows.some(row => (row.name === selected || row.rawName === selected) &&
+            (!selectedProvider || rowProvider(row) === selectedProvider));
+          const availableRow = pickedModelRow(selection, latest.model) || rows.find(row => {
+            if (historyLocal) return row.name === response.historyChoiceName;
+            if (!image || !localReference.startsWith('local:')) return false;
+            const candidate = global.SoduWorkModelChoice?.imageChoice(row.name);
+            return candidate?.name === localReference &&
+              candidate.providerId.replace(/^device:/, '') === image.providerId.replace(/^device:/, '');
+          });
           if (historyLocal && availableRow && availableRow.name !== selected) availableRow.historyAlias = selected;
-          const selectedIsLocal = (selection.model || latest.model)?.localOnly || localReference?.startsWith('local:');
-          if (!availableRow && named) {
+          const selectedIsLocal = model.localOnly || localReference?.startsWith('local:');
+          let uncertain = response.managedCatalogUnavailable || response.managedCatalogStale || response.managedAuthorizationLost;
+          if (vendorRef(selected)) uncertain = !accountConfirmed || response.vendorCatalogUnavailable;
+          else if (selectedIsLocal) uncertain = response.localCatalogUnavailable;
+          if (!availableRow && selected && uncertain) {
+            // A failed read cannot establish that a model from that source was deleted.
+            managedChoiceBlocked = true; flight.error = catalogError();
+          } else if (!availableRow && named) {
             // The old account is gone or the archive cannot distinguish its namesakes.
             // Keep the menu usable until the user selects a known row.
             options.modelAvailabilityChanged?.({ ...selection, name: selected, model: {
@@ -540,22 +613,18 @@
             } });
             flight.error = modelError('MODEL_UNAVAILABLE', '请选择具体的模型账号后重试；输入已保留。');
             managedChoiceBlocked = true;
-          } else if (!availableRow && selected && (vendorRef(selected) ? response.vendorCatalogUnavailable : selectedIsLocal ? response.localCatalogUnavailable : response.managedCatalogUnavailable)) {
-            // A failed read cannot establish that a model from that source was deleted.
-            managedChoiceBlocked = true; flight.error = catalogError();
-          } else if (historyChoice || flight.admittedOnTimeout || !availableRow && selected && modelRuntime.vendorModels && !current.cloudHandoff) {
-            // History and late replies may update availability, but only the
-            // user can change the selection once a send has been admitted.
-            const model = selection.model || latest.model || { id: selected };
+          } else if (boundChoice(latest) || !availableRow && selected && modelRuntime.vendorModels && !current.cloudHandoff) {
+            // Catalog reads may change availability, never a conversation's binding.
             const savedHub = selected === latest.archivedModelName && !localChoice(latest);
-            if (!availableRow) {
-              managedChoiceBlocked = true; flight.error = modelError('MODEL_UNAVAILABLE', '原模型已不可用，请重新选择');
-              if (!model.unavailable) options.modelAvailabilityChanged?.({ ...selection, model: { ...model, unavailable: true,
-                ...(localChoice(latest) ? { label: '原本地模型已删除或不可用' } : {}) } }, savedHub);
-            } else if (savedHub || model.unavailable || model.label !== availableRow.label) {
-              options.modelAvailabilityChanged?.({ ...selection, model: { ...model, label: availableRow.label, unavailable: false } }, savedHub);
+            if (!availableRow && !configuredChoice(response, selected, selectedProvider)) {
+              markMissing();
+            } else if (!availableRow) {
+              managedChoiceBlocked = true; flight.error = modelError('MODEL_UNAVAILABLE', '当前模型不可用，请选择可用模型。');
+              if (!model.unavailable) options.modelAvailabilityChanged?.({ ...selection, name: selected, model: { ...model, unavailable: true } });
+            } else if (savedHub || model.unavailable || (historyChoice || flight.admittedOnTimeout) && model.label !== availableRow.label) {
+              options.modelAvailabilityChanged?.({ ...selection, name: selected, model: { ...model, label: availableRow.label, unavailable: false } }, savedHub);
             }
-          } else if (!availableRow || (selection.model || latest.model)?.unavailable) {
+          } else if (!latest.ownerModelRecovery && (!availableRow || (selection.model || latest.model)?.unavailable)) {
             if (!rows.length) {
               options.modelAvailabilityChanged?.({ ...selection, name: selected, model: {
                 ...(selection.model || latest.model || {}), unavailable: true,
@@ -566,14 +635,8 @@
               catalogChanged(flight, 'empty', flight.error.message);
               render(); return false;
             }
-            // A successful directory read proves the old choice is absent.
-            // Switch through the normal IPC so runtime state and persistence
-            // match the displayed replacement; never infer deletion on errors.
+            // Only an unbound conversation or new draft may acquire a default.
             const target = availableRow || (latest.devicePreview && rows.find(row => row.name === response.defaultModels?.[adapter])) || rows[0];
-            // Preserve authoritative removal even if the replacement fails.
-            if (!availableRow && selection.name && !latest.draftOnly && !selection.model?.unavailable) {
-              options.modelAvailabilityChanged?.({ ...selection, model: { ...(selection.model || latest.model), unavailable: true } });
-            }
             // The directory is already known while a separate selection acknowledgement waits.
             catalogChanged(flight, 'ready');
             if (!pop.hidden) list(pop.querySelector('input')?.value || '');
@@ -606,25 +669,28 @@
           }
         }
         catalogScope = scope;
-        catalogChanged(flight, rows.length ? 'ready' : managedChoiceBlocked ? 'error' : 'empty',
-          managedChoiceBlocked ? flight.error.message : native
-            ? (current.cloudHandoff ? '云端 Agent 暂未提供模型列表。' : '该 Agent 暂未提供可切换的模型。')
-            : nativeReason || '暂无可用模型，请检查模型服务授权。');
-        const selected = chosenName(options.state());
-        const known = rows.find(row => row.name === selected || row.historyAlias === selected);
-        if (catalog.cacheVerifiedModel !== false && !native && known && !vendorRef(selected) && !managedChoiceBlocked &&
+        const directoryError = managedChoiceBlocked && !missingChoice(latest);
+        if (rows.length) catalogChanged(flight, 'ready');
+        else if (directoryError) catalogChanged(flight, 'error', flight.error.message);
+        else if (native) catalogChanged(flight, 'empty', current.cloudHandoff ? '云端 Agent 暂未提供模型列表。' : '该 Agent 暂未提供可切换的模型。');
+        else catalogChanged(flight, 'empty', nativeReason || '暂无可用模型，请检查模型服务授权。');
+        const active = chosenName(options.state());
+        const known = rows.find(row => row.name === active || row.historyAlias === active);
+        if (catalog.cacheVerifiedModel !== false && !native && known && !vendorRef(active) && !managedChoiceBlocked &&
             (known.localOnly ? !response.localCatalogUnavailable && Number.isSafeInteger(response.localRevision)
               : !response.managedCatalogUnavailable && Boolean(response.revision)))
-          verifiedModel = { scope, name: selected, provider: chosenProvider(options.state()), expiresAt: Date.now() + 15000,
+          verifiedModel = { scope, name: active, provider: chosenProvider(options.state()), expiresAt: Date.now() + 15000,
             catalogComplete: !response.managedCatalogUnavailable && !response.localCatalogUnavailable,
             retryManaged: Boolean(response.managedCatalogUnavailable) };
         render();
         if (pop.hidden) return !managedChoiceBlocked;
-        if (usesCard(options.state()) && nativeView === 'effort' && (native || rows.length && !managedChoiceBlocked)) {
-          const selected = nativeSelection(options.state()).modelName;
+        const view = options.state(), missing = missingChoice(view);
+        if (missing && nativeView === 'models') pop.querySelector('[data-native-back]')?.remove();
+        if (usesCard(view) && nativeView === 'effort' && (native || rows.length && !managedChoiceBlocked || missing)) {
+          const selected = nativeSelection(view).modelName;
           const before = previousNativeModels.find(model => model.id === selected);
           const after = nativeModels.find(model => model.id === selected);
-          if (native && previousReason === nativeReason && pop.querySelector('.cp-effort-card') && JSON.stringify(before) === JSON.stringify(after)) {
+          if (native && !missing && previousReason === nativeReason && pop.querySelector('.cp-effort-card') && JSON.stringify(before) === JSON.stringify(after)) {
             paintNativeEffort();
           }
           else { renderNativeEffort(); pop.querySelector('[data-native-list]')?.focus({ preventScroll: true }); }
@@ -647,6 +713,7 @@
           nativeReason = '本机 Codex 模型目录暂时无法读取，请刷新重试。';
           nativeRetryable = true; nativeDefaultAvailable = false;
           nativeModels = []; rows = []; catalogScope = scope;
+          catalogChanged(flight, 'error', nativeReason);
           render();
           if (!pop.hidden) renderNativeEffort();
           return true;
@@ -656,14 +723,25 @@
         // A failure after the directory read must not blank the picker: the
         // selection-stage list stays painted for manual choice, while the
         // acknowledgement failure still blocks sending with its message.
-        if (flight.stage !== 'selection') catalogChanged(flight, 'error', flight.error.message);
+        if (flight.stage !== 'selection') {
+          catalogChanged(flight, 'error', flight.error.message);
+          if (valid() && options.state().deferHistoryModelName) render();
+        }
         return false;
       } finally { catalogLoads--; }
     }
-    const passiveLocalPreview = () => pop.hidden && (options.state().devicePage ||
+    const passiveLocalPreview = () => pop.hidden && (options.state().devicePage || options.state().historyModelPending ||
       savedChoice(options.state()) && localChoice(options.state()));
     const offModels = global.soduWorkAPI?.conversationSession?.onModelsChanged?.(() => {
-      if (options.state().devicePage && pop.hidden) { verifiedModel = null; supersedeCatalog(); return; }
+      const state = options.state();
+      // An explicit model settings change may remove a saved selection.
+      // Keep navigation passive and never start an account CLI in response.
+      const boundPage = savedChoice(state) || state.ownerHistory && state.selection?.name;
+      const checkSaved = state.devicePage && boundPage && !state.historyModelPending &&
+        state.adapterId !== 'codex' && !vendorRef(chosenName(state)) && !missingChoice(state);
+      if ((state.devicePage || state.historyModelPending) && pop.hidden && !checkSaved) {
+        verifiedModel = null; catalogScope = ''; supersedeCatalog(); return;
+      }
       void loadModels(true);
     });
     const refreshVisibleModels = () => {
@@ -695,7 +773,7 @@
       const thinkingToggle = event.target.closest('[data-thinking-toggle]');
       if (thinkingToggle) {
         const state = options.state(), thinking = state.thinking || {};
-        if (!state.ref || selecting || effortRequest || !thinking.supported || thinking.canDisable === false) return;
+        if (!state.ref || selecting || effortRequest || missingChoice(state) || !thinking.supported || thinking.canDisable === false) return;
         choiceVersion++;
         const epoch = effortEpoch, name = chosenName(state), provider = chosenProvider(state);
         const current = () => epoch === effortEpoch && name === chosenName(options.state()) && provider === chosenProvider(options.state());
@@ -726,6 +804,7 @@
       selecting = true; pop.setAttribute('aria-busy', 'true');
       const request = (async () => { try {
         if ((effortRequest && !await effortRequest) || !current()) return false;
+        if (options.state().ownerModelRecovery) return await options.recoverOwnerModel(name, providerId);
         const result = options.state().draftOnly
           ? await options.draft.selectModel(name, choice.querySelector?.('b')?.textContent, providerId)
           : await global.soduWorkAPI.conversationSession.selectModel(ref, name, providerId);
@@ -740,7 +819,8 @@
             row.defaultReasoning = result.thinking.defaultLevel || row.defaultReasoning;
           }
         }
-        options.modelSelected(result.selection);
+        missingKey = '';
+        options.modelSelected(result.selection, true);
         if (result.thinking) options.thinkingChanged?.(result.thinking);
         else if (options.state().draftOnly && usesCard(options.state())) {
           const model = activeEffortModel(), levels = effortView().levels(model);
@@ -767,7 +847,7 @@
     on(el, 'keydown', event => {
       if (pop.contains(event.target) && (event.isComposing || event.keyCode === 229)) { event.stopPropagation(); return; }
       if (event.key === 'Escape' && meta && meta.classList.contains('show-detail')) { event.stopPropagation(); closeContext(); }
-      if (event.key === 'Escape' && !pop.hidden && usesCard(options.state()) && nativeView === 'models') {
+      if (event.key === 'Escape' && !pop.hidden && usesCard(options.state()) && nativeView === 'models' && !missingChoice(options.state())) {
         event.preventDefault(); event.stopPropagation(); nativeView = 'effort'; renderNativeEffort(); pop.querySelector('[data-native-list]')?.focus(); return;
       }
       if (event.key === 'Escape' && !pop.hidden) { event.stopPropagation(); close(wrap.contains(event.target)); }
@@ -888,8 +968,9 @@
       }
       // A device page must settle pending picker clicks before its handle
       // changes. Only the subsequent account preview can confirm access.
-      if (selectionOnly) return true;
       const state = options.state();
+      if (missingChoice(state)) throw modelError('MODEL_UNAVAILABLE', '模型不存在');
+      if (selectionOnly) return true;
       if (state.adapterId === 'codex') {
         if (state.cloudHandoff) return true;
         const selected = nativeSelection(state).modelName;

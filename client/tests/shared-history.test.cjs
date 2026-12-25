@@ -34,6 +34,144 @@ function setup(t) {
     switch(value) { current = value; } };
 }
 
+for (const segmented of [false, true]) test('the owner’s Pi preview keeps the saved model provider ' +
+    (segmented ? 'from the active segment' : 'from the selected archive branch'), async t => {
+  const f = setup(t), cwd = fs.realpathSync(f.root), id = f.row.id, auth = identity();
+  const owner = require('../main/conversation/history-access').actor(f.app, auth);
+  const name = 'shared-name';
+  const file = path.join(path.dirname(f.file), 'fixture', id + '.jsonl');
+  fs.mkdirSync(path.dirname(file));
+  fs.unlinkSync(f.file);
+  f.session.historyEntry = require('../main/pi-session/session').historyEntry;
+  const selection = (key, providerId) => ({ type: 'custom', customType: 'soduwork.model.selection',
+    id: key, parentId: 'user', data: { name, providerId, thinkingLevel: 'high' } });
+  fs.writeFileSync(file, [
+    { type: 'session', id, cwd },
+    { type: 'message', id: 'user', parentId: null, message: { role: 'user', content: 'question' } },
+    selection('chosen', 'archive-provider'), selection('discarded', 'discarded-provider'),
+    { type: 'message', id: 'answer', parentId: 'chosen', message: { role: 'assistant', content: [{ type: 'text', text: 'answer' }] } },
+  ].map(entry => JSON.stringify(entry)).join('\n'));
+  Object.assign(f.row, { path: file, cwd, workOwner: owner.owner });
+  if (segmented) {
+    f.row.runtimeConversationId = id;
+    await require('../main/conversation/runtime-segments').save(f.app, {
+      version: 1, id, owner: owner.owner, hub: auth.hub, cwd, segments: [],
+      active: { adapterId: 'pi', sessionId: id, path: file, modelName: name, modelProviderId: 'segment-provider' },
+    });
+  }
+  await f.history.register([f.row]);
+  const preview = async () => {
+    const view = await f.history.open(id, { historyPreview: true, allowContinuation: true });
+    try { return view.snapshot(); } finally { await view.close(); }
+  };
+  const own = await preview();
+  assert.equal(own.execution.canContinueOnDevice, true);
+  assert.equal(own.modelSelection.name, name);
+  assert.equal(own.modelSelection.providerId, segmented ? 'segment-provider' : 'archive-provider');
+  assert.equal(own.thinking, undefined);
+  f.switch(identity('two'));
+  const shared = await preview();
+  assert.equal(shared.modelSelection.providerId, undefined);
+  assert.equal(shared.modelSelection.name, undefined);
+});
+
+test('bound display labels survive a restart without exposing policies or crossing local viewers', async t => {
+  const f = setup(t), auth = identity(), access = require('../main/conversation/history-access');
+  const cwd = fs.realpathSync(f.root), owner = access.actor(f.app, auth);
+  const reader = require('../main/conversation/desktop-history-reader.cjs');
+  const binding = require('../main/conversation/workspace-binding.cjs').capture(cwd);
+  const policy = require('../main/access-control/policy').create('standard', cwd);
+  const snapshot = {
+    adapterId: 'pi', messages: [{ role: 'user', text: 'saved by Alice' }], tools: [],
+    modelSelection: { name: 'chosen', providerId: 'provider', model: { label: 'Selected', key: 'private-key' } },
+    accessPolicy: policy, nextAccessPolicy: { ...policy, revision: 2, mode: 'readonly' },
+    execution: { continuationAccess: { mode: 'full' } }, grants: ['never-publish'],
+  };
+  const handle = { sessionId: f.row.id, adapterId: 'pi', cwd, workspaceBinding: binding,
+    usageIdentity: { accountScope: owner.owner, hub: auth.hub, clientId: auth.clientId },
+    snapshot: () => snapshot, historyRow: () => ({ ...f.row, cwd }) };
+  await f.history.capture(handle, auth);
+  assert.equal((await f.store.get(f.row.id)).historyBadge, undefined);
+  await f.history.close();
+  const store = require('../main/conversation/replica-store.cjs').createWorker(path.join(f.root, 'replicas.sqlite'));
+  t.after(() => store.close());
+  let actor = owner;
+  const second = access.actor(f.app, identity('two'));
+  t.mock.method(access, 'actor', () => actor);
+  const desktop = reader.create({ app: f.app, session: {}, store, trusted: () => true });
+  const list = async (user = 'one') => (await desktop.list({}, { viewer: { hub: auth.hub, user } })).chats[0];
+  const row = await list();
+  assert.deepEqual(row.historyBadge, { adapterId: 'pi', previewAccessMode: 'readonly',
+    modelSelection: { name: 'chosen', providerId: 'provider', model: { id: 'chosen', label: 'Selected' } } });
+  assert.doesNotMatch(JSON.stringify(row), /private-key|never-publish|continuationAccess|accessPolicy|workspaceRoot|accountScope|cwd/);
+  assert.equal((await list('')).historyBadge, undefined);
+  assert.equal((await list('two')).historyBadge, undefined);
+  actor = second;
+  assert.equal((await list('two')).historyBadge, undefined);
+  actor = owner;
+  await store.register([{ id: f.row.id, title: 'A metadata-only refresh' }]);
+  assert.deepEqual((await list()).historyBadge, row.historyBadge);
+  await store.register([{ id: f.row.id, adapterId: 'codex' }]);
+  assert.equal((await list()).historyBadge, undefined);
+  await store.register([{ id: f.row.id, adapterId: 'pi', cwd: path.join(cwd, 'replacement') }]);
+  assert.equal((await list()).historyBadge, undefined);
+  await store.close();
+});
+
+test('display changes do not require a new turn and never store a private model ID or a stale segment', async t => {
+  const f = setup(t), auth = identity(), cwd = fs.realpathSync(f.root);
+  const owner = require('../main/conversation/history-access').actor(f.app, auth);
+  const policy = require('../main/access-control/policy').create('full', cwd);
+  const snapshot = { adapterId: 'pi', messages: [{ role: 'user', text: 'saved by Alice' }], tools: [],
+    modelSelection: { name: 'local:private-wire', model: { localOnly: true, label: 'private-wire' } },
+    accessPolicy: policy };
+  const handle = { sessionId: f.row.id, nativeSessionId: f.row.id, adapterId: 'pi', cwd,
+    workspaceBinding: require('../main/conversation/workspace-binding.cjs').capture(cwd),
+    usageIdentity: { accountScope: owner.owner, hub: auth.hub, clientId: auth.clientId },
+    snapshot: () => snapshot, historyRow: () => ({ ...f.row, cwd }) };
+  const capture = async () => {
+    await f.history.capture(handle, auth);
+    return f.store.localHistoryPage({ badgeScope: owner.readScope }).chats[0].historyBadge;
+  };
+  assert.deepEqual(await capture(), { previewAccessMode: 'full', missing: false });
+  const ref = 'local:model-' + 'a'.repeat(32);
+  snapshot.modelSelection = { name: ref, providerId: 'private-provider', model: { localOnly: true, label: 'private-wire' } };
+  snapshot.accessPolicy = { ...policy, mode: 'standard', revision: 2 };
+  const updated = await capture();
+  assert.equal(updated.modelName, ref);
+  assert.equal(updated.previewAccessMode, 'standard');
+  assert.doesNotMatch(JSON.stringify(updated), /private/);
+  handle.nativeSessionId = 'unverified-segment';
+  assert.equal(await capture(), undefined);
+  handle.nativeSessionId = f.row.id;
+  handle.usageIdentity.accountScope = 'another-account';
+  assert.equal(await capture(), undefined);
+});
+
+test('the active Runner segment owns the badge until its native path changes', async t => {
+  const f = setup(t), auth = identity(), cwd = fs.realpathSync(f.root);
+  const access = require('../main/conversation/history-access'), owner = access.actor(f.app, auth);
+  const id = f.row.id, adapterId = 'codex', nativeSessionId = 'runner-two';
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async () => ({ ok: false }));
+  await require('../main/conversation/runtime-segments').save(f.app, {
+    version: 1, id, owner: owner.owner, hub: auth.hub, cwd, segments: [{ adapterId: 'pi', sessionId: id }],
+    active: { adapterId, sessionId: nativeSessionId, path: nativeSessionId },
+  });
+  const handle = { sessionId: id, nativeSessionId, adapterId, cwd,
+    workspaceBinding: require('../main/conversation/workspace-binding.cjs').capture(cwd),
+    usageIdentity: { accountScope: owner.owner, hub: auth.hub, clientId: auth.clientId },
+    historyRow: () => ({ ...f.row, adapterId, runtimeConversationId: id, path: nativeSessionId, cwd }),
+    snapshot: () => ({ adapterId, messages: [{ role: 'user', text: 'saved by Alice' }], tools: [],
+      accessPolicy: require('../main/access-control/policy').create('standard', cwd),
+      modelSelection: { name: 'former-model', model: { label: 'Previous choice', unavailable: true, missing: true } } }) };
+  await f.history.capture(handle, auth);
+  const read = () => f.store.localHistoryPage({ badgeScope: owner.readScope }).chats[0].historyBadge;
+  assert.equal(read().modelName, 'former-model');
+  assert.equal(read().missing, true);
+  await f.store.register([{ id, path: 'runner-three' }]);
+  assert.equal(read(), undefined);
+});
+
 test('reopened Pi inputs use the indexed original ref without a provenance receipt', async t => {
   const f = setup(t), work = path.join(f.root, 'work');
   const original = 'chat-old-ref', other = 'chat-sibling';

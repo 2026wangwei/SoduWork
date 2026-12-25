@@ -6,6 +6,7 @@
     get _openingEpoch() { return _openingEpoch; }, set _openingEpoch(value) { _openingEpoch = value; },
     get _busy() { return _busy; }, set _busy(value) { _busy = value; },
     get _isEmptyStalledSnapshot() { return _isEmptyStalledSnapshot; },
+    get _choices() { return _choices; },
     get _rememberConversationSnapshot() { return _rememberConversationSnapshot; },
     get _wd() { return _wd; }, set _wd(value) { _wd = value; },
     get _sessionCaps() { return _sessionCaps; }, set _sessionCaps(value) { _sessionCaps = value; },
@@ -217,6 +218,7 @@
   let _submitTail = Promise.resolve();
   let _model = null;
   let _composerControls = null;
+  const _choices = global.ChatSessionChoices?.create(context);
   let _sessionOptions = {};  // Session capabilities are fixed; model and permission changes apply only to later turns.
   let _pending = '';
   let _pendingSentAt = 0;
@@ -264,19 +266,22 @@
       if (hubLabel && (!selection.model?.label || selection.model.label === selection.name))
         snapshot.modelSelection = { ...selection, model: { ...selection.model, label: hubLabel } };
     }
+    // The first text page can lack both fields. Do not evict a more
+    // complete badge while the same archive is being resolved.
+    if (snapshot.devicePage && !selection?.name && previous?.owner === owner &&
+        previous?.adapterId === snapshot.adapterId && previous.snapshot?.modelSelection) return;
     _conversationSnapshots.delete(key);
-    // A passive history must be admitted again before showing its transcript
-    // or enabling its controls. Only its badge is needed for that first paint.
     const preview = snapshot.localReplica && snapshot.execution?.readOnly;
-    const saved = snapshot.execution?.continuationAccess || (snapshot.devicePage &&
-      { adapterId: snapshot.adapterId, mode: snapshot.previewAccessMode });
-    const previewAccessMode = saved && saved.adapterId === snapshot.adapterId &&
-      ['standard', 'readonly', 'full'].includes(saved.mode) ? saved.mode : undefined;
+    const access = snapshot.execution?.continuationAccess;
+    let previewAccessMode;
+    if (access && access.adapterId === snapshot.adapterId) previewAccessMode = access.mode;
+    else if (snapshot.devicePage && selection?.name) previewAccessMode = snapshot.previewAccessMode;
+    if (!['readonly', 'standard', 'full'].includes(previewAccessMode)) previewAccessMode = undefined;
     const badge = preview && owner && snapshot.execution.canContinueOnDevice && (selection?.name || previewAccessMode) ? {
-      // Display only. Never copy a grant, a policy or a continuation handle into the opening state.
       adapterId: snapshot.adapterId, previewAccessMode,
-      modelSelection: selection?.name ? { name: selection.name,
-        model: { id: selection.name, label: selection.model?.label || selection.name } } : null,
+      modelSelection: selection?.name ? { name: selection.name, providerId,
+        model: { id: selection.name, label: selection.model?.label || selection.name,
+          ...(selection.model?.missing ? { unavailable: true, missing: true } : {}) } } : null,
       messages: [], tools: []
     } : null;
     _conversationSnapshots.set(key, { owner, adapterId: snapshot.adapterId, modelName: selection?.name, providerId,
@@ -652,11 +657,14 @@
     if (global.ChatTools && typeof ChatTools.paintSendButton === 'function') {
       ChatTools.paintSendButton(root, _runtimeBusy(), _messageAttachments, _stopState, _stopCapable(), sendState);
     }
-    if ((_snap?.modelSelection?.model || _model)?.unavailable && !_stopCapable() && !global.PluginDebugCard?.canContinue?.(_ref)) {
+    const model = _snap?.modelSelection?.model || _model;
+    if (model?.unavailable && !_stopCapable() && !global.PluginDebugCard?.canContinue?.(_ref) &&
+        !global.ChatStatus?.canSendHistoryDraft?.(_snap) && !global.ChatStatus?.needsWorkspaceRelocation?.(_snap)) {
       const send = root.querySelector('#nchatSend');
       if (send) {
         send.disabled = true;
-        send.title = '暂无可用模型，请检查模型配置后重试';
+        const reason = model.missing ? '模型不存在' : '暂无可用模型，请检查模型配置后重试';
+        send.title = global.SoduWorkI18n?.translateText?.(reason) || reason;
         send.setAttribute('aria-label', send.title);
       }
     }
@@ -866,6 +874,8 @@
     const openingHistory = !first && chatId && (!_ref || String(chatId) !== _sessionId);
     if (openingHistory) global.ConversationAttachments?.closeMessagePreview?.();
     const launchOptions = { ...(options || {}) };
+    const historyBadge = launchOptions.historyBadge;
+    delete launchOptions.historyBadge;
     const restoreReading = launchOptions.restoreReadingPosition !== false;
     delete launchOptions.restoreReadingPosition;
     const requestedAt = launchOptions.requestedAt;
@@ -940,6 +950,17 @@
       _sessionInputs = _sessionOptions.attachments || [];
     }
     _pendingAttachmentNames = _sessionInputs.map((item) => item && (item.name || item.filename)).filter(Boolean);
+    if (openingHistory && typeof _choices !== 'undefined') {
+      const indexed = deviceRoute && historyBadge;
+      // A sidebar refresh can lag behind a change in the active chat.
+      const recent = !indexed || indexed.adapterId === cachedSnapshot?.adapterId ? cachedSnapshot : null;
+      _choices?.open(String(chatId), recent ? {
+        adapterId: recent.adapterId,
+        modelSelection: recent.modelSelection || indexed?.modelSelection,
+        previewAccessMode: recent.previewAccessMode || recent.nextAccessPolicy?.mode ||
+          recent.accessPolicy?.mode || indexed?.previewAccessMode,
+      } : indexed);
+    }
     if (showCached && !_ref) _snap = cachedSnapshot;
     if (first && !global.ChatSessionController?.ordinaryFirstSend?.(context)) _clearConversationDraft(_draftKey);
     const chatRoot = _mount({ sendingStarter: Boolean(first && homeDraft) });
@@ -1001,6 +1022,7 @@
         _draftKey = _sessionId;
         _ref = localRead.ref;
         _snap = localRead.snapshot;
+        global.ChatComposerBindings.beginDeviceAccess(context);
         if (!_snap.workOnly) _rememberConversationSnapshot(_sessionId, _snap);
         _sessionOptions = { passiveHistory: true, adapterId: _snap.adapterId,
           archivedModelName: _snap.modelSelection?.name || '',
@@ -1008,6 +1030,10 @@
           modelName: _snap.modelSelection?.name || '', modelProviderId: _snap.modelSelection?.providerId || '' };
         const cards = localRead.workCards;
         const sameOwner = readScope === _draftScopeEpoch && readOwner === _draftOwnerScope();
+        if (sameOwner) {
+          _choices?.observe(_snap);
+          _choices?.restore();
+        }
         if (cards?.draftSelection && !sameOwner) {
           delete cards.draftSelection;
           delete cards.draftSelectionRevision;
@@ -1016,22 +1042,22 @@
         global.ChatChrome?.resume?.(localRead.title || launchOptions.chatTitle);
         global.ChatChrome?.identify?.(_sessionId);
         const target = _ref;
-        if (localRead.labelsPending && target) {
-          const cachedMode = showCached && sameOwner && cachedSnapshot.adapterId === _snap.adapterId
-            ? cachedSnapshot.previewAccessMode : undefined;
-          void global.ChatComposerBindings.refreshDeviceLabels(context, cachedMode);
-        }
+        if (localRead.labelsPending && target) void global.ChatComposerBindings.refreshDeviceLabels(context);
         _paintBar();
         _render();
         const painted = () => {
-          if (_ref !== target || _entryRequest !== entryRequest) return;
+          if (_ref !== target || _entryRequest !== entryRequest) {
+            // A repeat click can supersede the callback without replacing the page.
+            if (localRead.live) global.ChatComposerBindings.finishDeviceAccess(context, target);
+            return;
+          }
           const timing = localRead.timing;
           global.performance?.measure?.('soduwork.local-history.readable', {
             start: began, detail: timing && { ...timing, messages: _snap?.messages?.length || 0 },
           });
           // Only an already running turn needs a live subscription while reading.
           if (localRead.live && target && _snap?.devicePage && _snap.execution?.canContinueOnDevice)
-            void _ensure(_sessionId, target);
+            void _ensure(_sessionId, target).finally(() => global.ChatComposerBindings.finishDeviceAccess(context, target));
         };
         global.requestAnimationFrame(() => global.requestAnimationFrame(painted));
       } else if (!localRead?.fallback) {
@@ -1323,7 +1349,7 @@
   if (global.addEventListener) {
     global.addEventListener('soduwork-data-scope-changed', _dismissHistoryWait);
     global.addEventListener('soduwork-data-scope-changed', _clearConversationDraftScope);
-    global.addEventListener('soduwork-data-scope-changed', () => _conversationSnapshots.clear());
+    global.addEventListener('soduwork-data-scope-changed', () => { _conversationSnapshots.clear(); _choices?.reset(); });
     global.addEventListener('soduwork-data-scope-changed', () => _workCards?.clearScope());
     global.addEventListener('beforeunload', () => { _workCards?.capture(); void _workCards?.flush(); });
     global.addEventListener('pagehide', _flushConversationDrafts);

@@ -262,7 +262,7 @@ function createPiSessionBridge(options) {
   }
   async function openRegisteredSession(openOptions) {
     let record = null, workId = '', workCommitted = false;
-    let legacyOptions = { ...openOptions, app: openOptions?.app || opts.app }, restored;
+    let legacyOptions = { ...openOptions, app: openOptions?.app || opts.app }, restored, replaceModel;
     try {
       await Promise.allSettled([...pendingDisposals]);
       // A process exit leaves a readable projection, not a reusable runtime.
@@ -277,7 +277,7 @@ function createPiSessionBridge(options) {
         if (indexed) legacyOptions.retainedExecutionFailure =
           (require('../conversation/execution-outcome.cjs').recover(indexed) || indexed).state === 'failed';
       }
-      ({ options: legacyOptions, row: restored } = switchable.resumeOptions(legacyOptions));
+      ({ options: legacyOptions, row: restored, replaceModel } = switchable.resumeOptions(legacyOptions));
       if (legacyOptions.workConversation || legacyOptions.workConversationId) {
         workId = legacyOptions.workConversation?.id || legacyOptions.workConversationId;
         if (restored || workOpenings.has(workId) || bySessionId.has(workId)) { workId = ''; throw Error('此工作表单会话正在接入执行底座，请稍候'); }
@@ -417,11 +417,19 @@ function createPiSessionBridge(options) {
         await runtimeSegments.save(legacyOptions.app, restored); workCommitted = true;
         await legacyOptions.validateWorkConversation();
       }
-      // Runner archives may have been opened with a retired model and then
-      // recovered to the current default. Keep the public manifest aligned
-      // with the live native segment so the next reopen does not keep offering
-      // the dead model name.
-      if (restored && raw.adapterId !== 'pi' && typeof raw.snapshot === 'function') {
+      // Commit a verified replacement before exposing either native runtime.
+      // Keep the same segment and its permissions, and discard the old effort.
+      if (replaceModel) {
+        const selection = raw.snapshot()?.modelSelection;
+        if (!selection?.name || selection.model?.unavailable) throw Error('所选模型不可用，请重新选择模型');
+        const active = { ...restored.active, ...runtimeSegments.modelChoice(selection, legacyOptions) };
+        delete active.reasoningEffort;
+        restored = { ...restored, active };
+        await runtimeSegments.save(legacyOptions.app, restored, undefined, current => {
+          if (current?.owner !== restored.owner || current.deviceShared || current.active.sessionId !== active.sessionId)
+            throw Error('会话的执行段已变化，请重新打开');
+        });
+      } else if (restored && raw.adapterId !== 'pi' && typeof raw.snapshot === 'function') {
         const selected = runtimeSegments.modelChoice(raw.snapshot()?.modelSelection, restored.active);
         if (selected.modelName !== restored.active?.modelName || selected.modelProviderId !== restored.active?.modelProviderId) {
           restored = { ...restored, active: { ...restored.active, ...selected } };

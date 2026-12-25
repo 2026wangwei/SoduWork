@@ -83,14 +83,15 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
   const refs = [...new Set(segments.filter(part => part?.adapterId && part.adapterId !== 'pi').map(part => part.sessionId))];
   const generationOf = () => store.previewGeneration(row.id, profile, refs);
   let firstVersion = hostHistory ? null : await generationOf();
-  let unavailable = false;
+  let unavailableCode;
   if (!hostHistory && !firstVersion && materialize) {
     // Older sessions can have just their original journal. Materialization is
     // needed only once and cannot start a model or acquire business authority.
     try { await materialize(row.id); }
     catch (error) {
-      if (!['NATIVE_HISTORY_MISSING', 'NATIVE_HISTORY_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(error.code)) throw error;
-      unavailable = true;
+      if (error.historyAccessFailure ||
+          !['NATIVE_HISTORY_MISSING', 'NATIVE_HISTORY_UNAVAILABLE', 'RUNNER_HISTORY_BUSY'].includes(error.code)) throw error;
+      unavailableCode = error.code;
     }
     row = await store.get(row.id);
     if (!eligible(row)) throw Error('会话归属已变化，请重新打开');
@@ -292,7 +293,8 @@ async function create({ app, row, captured, currentActor, store, cache, workRoot
       if (key === 'historyRow') return value;
       return { ...value, requirementDeliveryReceipts: displayReceipts,
         ...(!name && snapshotModel ? { modelSelection: { name: snapshotModel, model: { id: snapshotModel, label: snapshotModel } } } : {}),
-        ...(bodyMissing && unavailable ? { historyRecovery: { mode: 'metadata-only', incomplete: true,
+        ...(bodyMissing && unavailableCode ? { historyRecovery: { mode: 'metadata-only', incomplete: true,
+          ...(unavailableCode === 'RUNNER_HISTORY_BUSY' ? { retryable: true } : {}),
           reason: '暂时无法读取这条需求会话的本地正文，可以查看已保存的需求卡片' } } : {}),
         ...(partial ? { historyRecovery: { mode: 'device-history', incomplete: true, reason: '已显示这台电脑上保存的部分记录' } } : {}) };
     };

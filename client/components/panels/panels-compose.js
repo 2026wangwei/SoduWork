@@ -1103,6 +1103,7 @@
         // A sidebar project or task badge describes the row. The archive supplies
         // the actual bindings when it opens; business entries carry an explicit task.
         passiveHistory: !q.taskId && !q.taskRef,
+        ...(q.historyBadge && q.applicationRoute?.deviceHistory && !q.taskId && !q.taskRef ? { historyBadge: q.historyBadge } : {}),
         ...(q.restoreRef ? { restoreRef: q.restoreRef } : {}),
         ...(q.applicationRoute ? { applicationRoute: q.applicationRoute } : {}),
         taskSession, chatTitle: q.chatTitle || '', projectId: q.projectId || '', repoId: q.repoId || '',

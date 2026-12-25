@@ -28,6 +28,12 @@ const external = [
 // native save, never a desktop-wide migration or a write from the read path.
 // A join retires a segment without deleting its native snapshot.
 const schema = `
+  CREATE TABLE IF NOT EXISTS local_history_badge(
+    replica TEXT PRIMARY KEY REFERENCES replicas(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL, adapterId TEXT NOT NULL, cwd TEXT NOT NULL, activePath TEXT NOT NULL, missing INTEGER NOT NULL,
+    modelName TEXT, modelLabel TEXT, modelProviderId TEXT, previewAccessMode TEXT);
+  CREATE TRIGGER IF NOT EXISTS retire_local_badge AFTER UPDATE OF deleted ON replicas WHEN NEW.deleted=1
+    BEGIN DELETE FROM local_history_badge WHERE replica=NEW.id; END;
   CREATE TABLE IF NOT EXISTS local_history_version(
     replica TEXT PRIMARY KEY REFERENCES device_history(replica) ON DELETE CASCADE,
     digest TEXT NOT NULL, checkpoint TEXT, total INTEGER NOT NULL, partial INTEGER NOT NULL,
@@ -150,6 +156,22 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
   const tip = db.prepare('SELECT position,digest,presentation FROM conversation_transcript WHERE replica=? ORDER BY position DESC LIMIT 1');
   const snapshotSize = db.prepare('SELECT octet_length(data) AS bytes FROM device_history WHERE replica=?');
   const version = db.prepare('SELECT * FROM local_history_version WHERE replica=?');
+  // A display choice can change without changing the transcript digest. Keep
+  // it out of replica metadata, portable snapshots and the execution path.
+  const badge = db.prepare(`SELECT modelName,modelLabel,modelProviderId,previewAccessMode,missing FROM local_history_badge
+    WHERE replica=? AND scope=? AND adapterId=? AND cwd=? AND activePath=?`);
+  const putBadge = db.prepare('INSERT OR REPLACE INTO local_history_badge VALUES(?,?,?,?,?,?,?,?,?,?)');
+  const dropBadge = db.prepare('DELETE FROM local_history_badge WHERE replica=?');
+  function saveBadge(row, value) {
+    if (!value || !isLocalHistoryRow(row)) return dropBadge.run(row.id);
+    const model = modelFields(value);
+    const key = [row.id, value.scope, row.adapterId, row.cwd, value.activePath];
+    const previous = badge.get(...key);
+    const missing = Number(value.missing === true);
+    if (previous?.missing === missing && JSON.stringify(modelFields(previous)) === JSON.stringify(model)) return;
+    putBadge.run(...key, missing, model.modelName || null, model.modelLabel || null, model.modelProviderId || null,
+      model.previewAccessMode || null);
+  }
   const plain = db.prepare('SELECT digest FROM local_history_plain WHERE replica=?');
   const externalVersion = db.prepare('PRAGMA data_version');
   const workspace = db.prepare("SELECT value FROM metadata WHERE key='workspace'");
@@ -255,7 +277,16 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
         localCatalog.items = localCatalog.items.filter(item => !excluded.has(item.id));
       }
       const { items: chats, next } = listPage(options, true);
-      for (const row of chats) restoreAutomationTitle(row);
+      for (const row of chats) {
+        restoreAutomationTitle(row);
+        delete row.historyBadge;
+        if (!options.badgeScope || typeof row.adapterId !== 'string' || typeof row.cwd !== 'string' || row.workOnly ||
+            require('./requirement-history-preview.cjs').eligible(row)) continue;
+        const activePath = row.runtimeConversationId ? row.path : '';
+        if (typeof activePath !== 'string' || row.runtimeConversationId && !activePath) continue;
+        const saved = badge.get(row.id, options.badgeScope, row.adapterId, row.cwd, activePath);
+        if (saved) row.historyBadge = { ...modelFields(saved), missing: saved.missing === 1 };
+      }
       return { ok: true, chats, next, localCatalog, accountRows };
     }, false);
   }
@@ -355,7 +386,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
     }, false);
     return expand && page?.end !== before ? null : page;
   }
-  return { localHistoryPage, localHistoryWindow, indexSnapshot };
+  return { localHistoryPage, localHistoryWindow, indexSnapshot, saveBadge };
 }
 
 module.exports = { create, external, schema, isLocalHistoryRow, pageOf };

@@ -149,13 +149,16 @@ async function readLabels(app, row, page = {}, onPending) {
     const archive = mode && basic.modelSelection ? {} : await archiveLabels(root, row).catch(() => ({}));
     const result = labels(row, indexed, mode, archive);
     const model = result.modelSelection?.model;
-    if (!expired && model?.label === '本地模型' && OPAQUE_REFERENCE.test(model.id)) {
+    if (!expired && model && OPAQUE_REFERENCE.test(model.id)) {
       // historyModel reads the presentation label from the profile's device
       // catalog, without migration, model resolution or a Hub request.
       try {
         if (await smallFile(root, path.join(root, 'local-models.secure.json')) && !expired &&
-            path.resolve(app.getPath('userData')) === root)
-          model.label = text(require('../local-model-store.cjs').historyModel(model.id)?.label) || model.label;
+            path.resolve(app.getPath('userData')) === root) {
+          const info = require('../local-model-store.cjs').historyModel(model.id, model.label);
+          model.label = text(info?.label) || model.label;
+          if (info?.missing) Object.assign(model, { unavailable: true, missing: true });
+        }
       } catch { /* An unavailable local catalog never prevents reading. */ }
     }
     return result;

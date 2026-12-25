@@ -333,7 +333,7 @@ test('a cold Runner segment restores the picked provider only for its saved mode
   const routes = [];
   const f = fixture(t, { modelConfig: { async fetchModel(_identity, name, _timeout, _fetch, _force, adapter, config) {
     routes.push({ name, adapter, provider: config.providerId });
-    return { ok: true, model: { id: name, key: 'fixture-secret', baseUrl: 'http://fixture.invalid' } };
+    return { ok: true, model: { id: name, quotaProvider: config.providerId, key: 'fixture-secret', baseUrl: 'http://fixture.invalid' } };
   } } });
   const id = 'original-provider-conversation';
   const opened = await f.bridge.open({ ...options(f), adapterId: 'qwen', modelName: 'shared-model', modelProviderId: 'first',
@@ -358,6 +358,52 @@ test('a cold Runner segment restores the picked provider only for its saved mode
     await f.restart();
   }
 });
+for (const adapterId of ['pi', 'qwen']) test('only a verified owner can replace a retired model on a cold ' + adapterId + ' segment', async t => {
+  const f = fixture(t, { modelConfig: { async fetchModel(_identity, name, _timeout, _fetch, _force, _agent, config) {
+    if (name === 'retired') return { ok: false, reason: 'Retired model' };
+    return { ok: true, model: { id: name, quotaProvider: config.providerId, key: 'fixture-secret', baseUrl: 'http://fixture.invalid' } };
+  } } });
+  const accessPolicy = require('../main/access-control/policy').create('readonly', f.root);
+  const first = await f.bridge.open({ ...options(f), adapterId: adapterId === 'pi' ? 'qwen' : 'pi', accessPolicy });
+  const id = first.session.sessionId;
+  await send(first.session, 'Before switching');
+  const switched = await first.session.selectAgent(adapterId, { modelName: 'old' });
+  assert.equal(switched.ok, true, switched.reason);
+  await send(first.session, 'After switching');
+  await f.restart();
+  const before = segments.read(f.app, id);
+  const saved = { ...before, active: { ...before.active, modelName: 'retired', modelProviderId: 'old-service', reasoningEffort: 'old-effort' } };
+  await segments.save(f.app, saved);
+  const request = { ...options(f), runtimeConversationId: id, modelName: 'replacement', modelProviderId: 'new-service',
+    reasoningEffort: 'stale', thinkingLevel: 'stale', accessPolicy: require('../main/access-control/policy').create('full', f.root) };
+  assert.equal((await f.bridge.open(request)).ok, false, 'ordinary restores ignore the composer picker');
+  assert.equal((await f.bridge.open({ ...request, ownerModelReplacement: true, identity: identity('bob') })).ok, false);
+  assert.equal(segments.read(f.app, id).active.modelName, 'retired');
+  const reopened = await f.bridge.open({ ...request, ownerModelReplacement: true });
+  assert.equal(reopened.ok, true, reopened.reason);
+  assert.equal(reopened.session.sessionId, id);
+  assert.equal(reopened.session.snapshot().modelSelection.name, 'replacement');
+  const updated = segments.read(f.app, id);
+  assert.deepEqual(updated.segments, before.segments);
+  assert.deepEqual(updated.accessPolicy, before.accessPolicy);
+  assert.equal(updated.active.sessionId, saved.active.sessionId);
+  assert.equal(updated.active.modelName, 'replacement');
+  assert.equal(updated.active.modelProviderId, 'new-service');
+  assert.equal(updated.active.reasoningEffort, undefined);
+  if (adapterId === 'pi') {
+    assert.equal(f.openings.at(-1).thinkingLevel, '');
+    assert.equal(f.openings.at(-1).ownerModelReplacement, undefined);
+  }
+  await f.restart();
+  const again = await f.bridge.open({ ...options(f), runtimeConversationId: id });
+  assert.equal(again.ok, true, again.reason);
+  assert.equal(again.session.snapshot().modelSelection.name, 'replacement');
+  await f.restart();
+  await segments.save(f.app, { ...saved, deviceShared: true, executionOwner: segments.scope(request.identity), executionHub: request.identity.hub });
+  assert.equal((await f.bridge.open({ ...request, ownerModelReplacement: true })).ok, false);
+  assert.equal(segments.read(f.app, id).active.modelName, 'retired');
+});
+
 test('retiring a recovered segment waits for its actual user receipt before freezing the changed prompt', async t => {
   const f = fixture(t);
   const prefix = { messages: [{ role: 'user', text: 'earlier' }, { role: 'assistant', text: 'done' }], tools: [] };
@@ -1606,7 +1652,7 @@ test('Runner 旧会话凭证失效时在首个恢复探针同步暴露可恢复�
   assert.deepEqual(calls, ['job.session']);
 });
 
-test('Runner 历史会话的失效模型回退到当前默认并同步清理选择', async t => {
+test('Runner preserves a retired historical model without retrying the current default', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-runner-model-recovery-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   const names = [];
@@ -1626,12 +1672,13 @@ test('Runner 历史会话的失效模型回退到当前默认并同步清理选�
       return { ok: true, model: { id: 'current-default', name: 'current-default', key: 'fixture-key', baseUrl: 'http://fixture.invalid' } };
     } },
   });
-  const session = await adapter.createSession({ consumer: 'chat', identity: identity('alice'), native: {
-    runner: { openOptions: { app: { getPath: () => root }, cwd: root, resumePath: 'runner-stale', modelName: 'retired-model' } },
-  } });
-  assert.deepEqual(names, ['retired-model', '']);
-  assert.equal(session.snapshot().modelSelection.name, 'current-default');
-  await session.dispose();
+  const preference = require('../main/conversation/model-selection').preference({ getPath: () => root }, 'runner-stale');
+  preference.write('retired-model', 'high');
+  await assert.rejects(adapter.createSession({ consumer: 'chat', identity: identity('alice'), native: {
+    runner: { openOptions: { app: { getPath: () => root }, cwd: root, resumePath: 'runner-stale' } },
+  } }), error => error.code === 'RUNNER_MODEL_UNAVAILABLE');
+  assert.deepEqual(names, ['retired-model']);
+  assert.deepEqual(preference.readSelection(), { name: 'retired-model', reasoningEffort: 'high' });
 });
 
 for (const [legacy, mode] of [['full', 'standard'], ['readonly', 'readonly']]) {

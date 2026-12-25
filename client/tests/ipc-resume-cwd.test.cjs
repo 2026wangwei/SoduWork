@@ -123,6 +123,134 @@ test('macOS resumes its own scratch allocation after a device renumber without p
     assert.equal(fs.readFileSync(file, 'utf8'), JSON.stringify(record));
   }
 });
+function simulateRemount(app, id, cwd, recordedRef) {
+  const binding = workspaces.write(app, id, { ...workspaces.capture(cwd),
+    ...(recordedRef ? { automationRef: path.basename(cwd) } : {}) }, null);
+  const dir = path.join(app.getPath('userData'), 'conversation-workspaces'), record = path.join(dir, fs.readdirSync(dir)[0]);
+  const [dev, ino, time] = binding.identity.split(':').map(BigInt);
+  const prior = { ...binding, identity: [dev + 1n, ino, time].join(':') };
+  fs.writeFileSync(record, JSON.stringify(prior));
+  return { binding, prior, record };
+}
+function piAutomation(t, { recordedRef = false, offset = 0 } = {}) {
+  const { app, root } = fixture(t);
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+  t.after(() => Object.defineProperty(process, 'platform', platform));
+  const id = 'pi-legacy', workRoot = path.join(root, 'workspaces'), pending = path.join(workRoot, 'temp', 'pending');
+  fs.mkdirSync(pending, { recursive: true });
+  const birth = Number(fs.statSync(pending, { bigint: true }).birthtimeNs / 1000000n);
+  const cwd = path.join(workRoot, 'temp', 'chat-' + (birth + offset).toString(36) + '-abcd');
+  fs.renameSync(pending, cwd);
+  const file = path.join(root, 'pi-agent', 'sessions', 'original', id + '.jsonl');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const header = { type: 'session', id, cwd, timestamp: new Date(birth + 86).toISOString() };
+  const turn = { type: 'message', message: { role: 'user', submissionId: 'automation-original' } };
+  const archive = (...entries) => fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry) + '\n').join(''));
+  archive(header, { type: 'custom', customType: 'soduwork.access.policy' }, turn);
+  const identity = require('./helpers/platform-session-fixture.cjs').identity();
+  const actor = require('../main/conversation/history-access').actor(app, identity);
+  const row = { id, cwd, path: file, adapterId: 'pi', ref: 'later-open', localReplica: true,
+    creator: { account: 'one', hub: identity.hub } };
+  const { binding, prior, record } = simulateRemount(app, id, cwd, recordedRef);
+  const memory = path.join(root, 'session-memory-bindings', path.basename(record));
+  fs.mkdirSync(path.dirname(memory));
+  fs.writeFileSync(memory, JSON.stringify({ ids: [], historyProtection: 'account', hub: identity.hub, owner: actor.owner }));
+  const automation = { row, actor, session: { indexedHistoryRow: async () => ({ ...row }) } };
+  const open = options => workspaces.resolve(app, id, cwd, { workRoot, automation, validate() {}, ...options });
+  return { app, id, workRoot, cwd, file, record, memory, row, automation, birth, binding, prior, header, turn, archive, open };
+}
+for (const switched of [false, true]) test('macOS recovers only the directory identity of an older Pi automation' +
+    (switched ? ' after switching adapters' : ''), async t => {
+  const { app, id, cwd, file, row, automation, binding, open } = piAutomation(t);
+  fs.appendFileSync(file, JSON.stringify({ type: 'message', message: { role: 'assistant', content: 'x'.repeat(300000) } }) + '\n');
+  if (switched) {
+    row.runtimeConversationId = id;
+    row.adapterId = 'dsh';
+    row.path = 'later-segment';
+    await require('../main/conversation/runtime-segments').save(app, { version: 1, id, cwd,
+      owner: automation.actor.owner, originAdapter: 'pi', segments: [{ adapterId: 'pi', sessionId: id, path: file }],
+      active: { adapterId: 'dsh', sessionId: 'later-segment', path: row.path } });
+  }
+  const validate = t.mock.fn();
+  assert.deepEqual(await open({ validate, choose: assert.fail }), binding);
+  assert.equal(validate.mock.callCount(), 1);
+  assert.deepEqual(workspaces.read(app, id), binding);
+  assert.equal(workspaces.read(app, id).scratchRef, undefined);
+  workspaces.check(binding, cwd);
+});
+test('an automation allocation receipt is bound to its owner and cannot grant artifact access', async t => {
+  const { app, id, cwd, workRoot, file, row, automation, binding, prior, open } = piAutomation(t, { recordedRef: true });
+  fs.unlinkSync(file);
+  const other = require('../main/conversation/history-access').actor(app, require('./helpers/platform-session-fixture.cjs').identity('two'));
+  await assert.rejects(open({ automation: { ...automation, actor: other } }), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
+  assert.deepEqual(workspaces.read(app, id), prior);
+  assert.deepEqual(await open({ choose: assert.fail }), binding);
+  assert.equal(workspaces.ownsScratch(binding, workRoot, cwd), false);
+  assert.equal(workspaces.ownsBoundScratch(binding, workRoot, cwd), false);
+  for (const patch of [{ automationRef: 'chat-other-abcd' }, { scratchRef: path.basename(cwd) }])
+    assert.throws(() => workspaces.write(app, id, { ...binding, ...patch }, binding), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
+  const now = Date.now();
+  workspaces.recoverScratch(app, row, workRoot, { id, cwd, taskId: path.basename(cwd),
+    started: now - 1000, firstTurnAt: now, ended: now }, 'pi');
+  assert.deepEqual(workspaces.read(app, id), binding);
+});
+test('an older automation can create its directory just after assigning its reference', async t => {
+  const { binding, open } = piAutomation(t, { offset: -1 });
+  assert.deepEqual(await open({ choose: assert.fail }), binding);
+});
+test('an unmarked temp project created outside the original allocation cannot inherit the automation binding', async t => {
+  const { app, id, prior, open } = piAutomation(t, { offset: -60000 });
+  await assert.rejects(open(), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
+  assert.deepEqual(workspaces.read(app, id), prior);
+});
+test('a Pi automation needs matching original account, workspace and native first-turn evidence', async t => {
+  const { app, id, cwd, file, memory, row, automation, prior, record, header, turn, archive, birth, open } = piAutomation(t);
+  const refuse = async options => {
+    await assert.rejects(open(options), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
+    assert.deepEqual(workspaces.read(app, id), prior);
+  };
+  await refuse({ automation: undefined });
+  await refuse({ validate: undefined });
+  await refuse({ workRoot: path.dirname(cwd) });
+  await refuse({ automation: { ...automation, actor: require('../main/conversation/history-access').actor(app,
+    require('./helpers/platform-session-fixture.cjs').identity('two')) } });
+  for (const change of [{ adapterId: 'dsh' }, { cwd: path.dirname(cwd) }, { deliveryWorkspaceKey: 'a'.repeat(32) },
+    { deviceTransferId: 'transfer' }, { importedHistory: true }, { deleted: true }, { creator: { ...row.creator, account: 'two' } }]) {
+    await refuse({ automation: { ...automation, session: { indexedHistoryRow: async () => ({ ...row, ...change }) } } });
+  }
+  await assert.rejects(open({ validate() { throw Error('account switched'); } }), /account switched/);
+  for (const change of [{ id: 'another' }, { cwd: path.dirname(cwd) }, { parentSession: 'fork' },
+    { timestamp: new Date(birth + 86400000).toISOString() }]) {
+    archive({ ...header, ...change }, turn);
+    await refuse();
+  }
+  archive(header, { type: 'message', message: { role: 'user', content: '自动化' } }, turn);
+  await refuse();
+  archive(header, { ...turn, soduworkInherited: true });
+  await refuse();
+  archive(header, turn);
+  for (const linked of [record, memory, file]) {
+    fs.linkSync(linked, linked + '.second');
+    await refuse();
+    fs.unlinkSync(linked + '.second');
+  }
+  fs.renameSync(file, file + '.moved');
+  if (path.sep !== '\\') fs.symlinkSync(file + '.moved', file);
+  await refuse();
+  fs.writeFileSync(memory, JSON.stringify({ ids: [], historyProtection: 'account', owner: 'b'.repeat(32), hub: row.creator.hub }));
+  fs.renameSync(file + '.moved', file);
+  await refuse();
+});
+
+test('a replacement at the same path cannot inherit a legacy Pi workspace', async t => {
+  const { app, id, cwd, prior, open } = piAutomation(t);
+  await assert.rejects(open({ validate() {
+    fs.renameSync(cwd, path.join(path.dirname(cwd), 'moved'));
+    fs.mkdirSync(cwd);
+  } }), { code: 'WORKSPACE_RELOCATION_REQUIRED' });
+  assert.deepEqual(workspaces.read(app, id), prior);
+});
 test('manual relocation verifies the selected directory and awaiting it cannot bypass the account guard', async t => {
   const { app, root, original } = fixture(t), container = path.join(root, 'elsewhere'), moved = path.join(container, 'project');
   fs.mkdirSync(container);
@@ -220,3 +348,65 @@ test('Windows path semantics keep drive boundaries and compare case-insensitive 
   assert.equal(windows.rebasePolicy(policy,binding).workspaceRoot, after);
   assert.equal(windows.rebasePolicy({...policy, workspaceRoot:'D:\\Projects\\Research'},binding).workspaceRoot, 'D:\\Projects\\Research');
 });
+
+test('the real owner preview admits an explicit replacement on its original session without a turn', async t => {
+  const { f, id, close } = await require('./fixture/archived-pi-chat.cjs').archivedPiChat(t);
+  const memory = require('../main/conversation/session-memory'), identity = await f.identity();
+  memory.bind(f.app, id, identity, [], true);
+  memory.protectHistory(f.app, id, identity, { prompt: 'fixture context' });
+  const view = await f.handlers.get('pi-session-open')(f.event, { chatId:id, historyIntent:'view', previewOnly:true });
+  assert.equal(view.ok, true, view.reason);
+  assert.equal(view.snapshot.execution.ownerHistoryPreview, true);
+  const resumed = await f.openInstalled({ chatId:id, historyIntent:'view', ownerModelRef:view.ref,
+    modelName:'fixture-model', modelProviderId:'selected-provider' });
+  assert.equal(resumed.ok, true, resumed.reason);
+  assert.equal(resumed.sessionId, id);
+  const options = f.engine.open.mock.calls.at(-1).arguments[0];
+  assert.equal(options.modelName, 'fixture-model');
+  assert.equal(options.modelProviderId, 'selected-provider');
+  assert.deepEqual(f.turns, []);
+  await close(view.ref);
+  await close(resumed.ref);
+});
+
+test('macOS IPC previews a private Pi automation without writing and restores its remounted directory on resume',
+  { skip: process.platform !== 'darwin' }, async t => {
+    const { f, id, row, file, openView, close } = await require('./fixture/archived-pi-chat.cjs').archivedPiChat(t);
+    const workRoot = path.join(fs.realpathSync.native(f.root), 'SoduWork');
+    const birth = Number(fs.statSync(row.cwd, { bigint: true }).birthtimeNs / 1000000n);
+    const cwd = path.join(workRoot, 'temp', 'chat-' + (birth - 20).toString(36) + '-abcd');
+    fs.mkdirSync(path.dirname(cwd), { recursive: true });
+    fs.renameSync(row.cwd, cwd);
+    fs.writeFileSync(path.join(f.root, 'chat-config.json'), JSON.stringify({ workDir: workRoot }));
+    const entries = fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    Object.assign(entries[0], { cwd, timestamp: new Date(birth + 50).toISOString() });
+    entries.find(entry => entry.message?.role === 'user').message.submissionId = 'automation-test';
+    const archive = entries.map(entry => JSON.stringify(entry) + '\n').join('');
+    fs.writeFileSync(file, archive);
+    await f.installed.deviceHistory.register([{ ...row, cwd }]);
+    const memory = require('../main/conversation/session-memory'), identity = await f.identity();
+    memory.bind(f.app, id, identity, [], true);
+    memory.protectHistory(f.app, id, identity, { prompt: 'fixture context' });
+    const { binding, prior } = simulateRemount(f.app, id, cwd);
+    const picker = t.mock.method(workspaces, 'pick', assert.fail);
+    const preview = await f.handlers.get('pi-session-open')(f.event, { chatId: id, historyIntent: 'view', previewOnly: true });
+    assert.equal(preview.ok, true, preview.reason);
+    assert.equal(preview.snapshot.execution.ownerHistoryPreview, true);
+    assert.equal(preview.snapshot.execution.canContinueOnDevice, true);
+    assert.equal(preview.snapshot.execution.legacyAccess, true);
+    assert.equal(preview.snapshot.accessPolicy, undefined);
+    assert.ok(preview.snapshot.tools.length);
+    assert.equal(f.engine.open.mock.callCount(), 0);
+    assert.deepEqual(workspaces.read(f.app, id), prior);
+    const resumed = await openView();
+    assert.equal(resumed.ok, true, resumed.reason);
+    assert.equal(resumed.cwd, cwd);
+    assert.equal(resumed.sessionId, id);
+    assert.equal(picker.mock.callCount(), 0);
+    assert.equal(f.engine.open.mock.callCount(), 1);
+    assert.deepEqual(workspaces.read(f.app, id), binding);
+    assert.equal(fs.readFileSync(file, 'utf8'), archive);
+    assert.deepEqual(f.turns, []);
+    await close(preview.ref);
+    await close(resumed.ref);
+  });

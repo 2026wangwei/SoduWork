@@ -122,7 +122,12 @@ test('automation and UI really call the same chat open/send pipeline; internal c
     ? { id, path: archivePath, cwd: directory, adapterId: 'pi', at: 42 }
     : id.startsWith('archived-agent:')
       ? { id, path: 'verified.jsonl', cwd: directory, adapterId: id.slice('archived-agent:'.length), at: 42 } : null };
+  let memories;
   const mocks = {
+    '../conversation/session-memory': { install(options) {
+      memories = realRequire('../conversation/session-memory').install(options);
+      return memories;
+    } },
     '../conversation/account-sync-store': { createWorker() {
       assert.fail('Opening local chats must not open or replay the legacy account outbox');
     } },
@@ -186,12 +191,23 @@ test('automation and UI really call the same chat open/send pipeline; internal c
     const scheduled = await service.open({ adapterId: 'pi', intent: 'chat' }, identity);
     assert.equal(scheduled.ok, true, scheduled.reason);
     assert.equal(opens.at(-1).workspaceBinding.scratchRef, scheduled.ref);
+    assert.equal(opens.at(-1).workspaceBinding.automationRef, undefined);
+    const context = t.mock.method(memories, 'context', async () => ({ ids: [], items: [], prompt: 'Synthetic context', scopes: [] }));
+    const privateRun = await service.open({ adapterId: 'pi', intent: 'chat' }, identity);
+    assert.equal(privateRun.ok, true, privateRun.reason);
+    assert.equal(opens.at(-1).workspaceBinding.automationRef, privateRun.ref);
+    assert.equal(opens.at(-1).workspaceBinding.scratchRef, undefined);
     const folder = path.join(directory, 'automation-project');
     fs.mkdirSync(folder);
+    const privateProject = await service.open({ adapterId: 'pi', intent: 'chat', cwd: folder }, identity);
+    assert.equal(privateProject.ok, true, privateProject.reason);
+    assert.equal(opens.at(-1).workspaceBinding.automationRef, undefined);
+    context.mock.restore();
     const projectRun = await service.open({ adapterId: 'pi', intent: 'chat', cwd: folder }, identity);
     assert.equal(projectRun.ok, true, projectRun.reason);
     assert.ok(opens.at(-1).deliveryWorkspace.key, 'a shared project needs a per-chat directory to archive results');
     assert.equal(opens.at(-1).workspaceBinding.scratchRef, undefined);
+    assert.equal(opens.at(-1).workspaceBinding.automationRef, undefined);
     assert.ok(opens.every(x => !x.taskRef && !x.intent));
     assert.ok(submits.every(x => !x.opts.taskId && !x.opts.controlled));
     assert.equal((await service.open({}, { ...identity, clientId: 'wrong' })).ok, false);

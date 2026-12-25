@@ -72,7 +72,7 @@ function fixture(options = {}) {
         const actual = require(path.join(__dirname, '../main/pi-session', name));
         return { ...actual, bind(...args) { rendererGrants++; return actual.bind(...args); } };
       }
-      if (['../work-preview', '../conversation/app-surfaces.cjs', '../agent-runtime/retired-runtimes.cjs'].includes(name)) {
+      if (['../work-preview', '../conversation/app-surfaces.cjs', '../conversation/app-origin.cjs', '../agent-runtime/retired-runtimes.cjs'].includes(name)) {
         return require(path.join(__dirname, '../main/pi-session', name));
       }
       if (name === '../conversation/history-access') {
@@ -284,6 +284,19 @@ test('opening a saved Codex task on the desktop uses the ordinary composer and a
   assert.ok(!opened.taskRef && !opened.requireTaskBinding && !opened.resumePath && !opened.runtimeConversationId);
 });
 
+test('background history reads preserve retryable storage failures without retrying denied reads', async () => {
+  for (const [code, denied] of [['SQLITE_BUSY', false], ['RUNNER_HISTORY_BUSY', false],
+    ['HISTORY_PREVIEW_VERSION_CHANGED', false], ['EAGAIN', true], ['EACCES', false]]) {
+    const f = fixture({ sharedHistory: { resolve: async () => {
+      throw Object.assign(Error('Archive unavailable'), { code, historyAccessFailure: denied });
+    } } });
+    const result = await f.open({ chatId: 'saved', historyIntent: 'view', previewOnly: true });
+    assert.equal(result.ok, false);
+    assert.equal(result.retryable === true, !denied && code !== 'EACCES', code);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
 test('history navigation reads the authorized transcript before credentials and an explicit continuation honors a new runtime', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-device-preview-'));
   const app = { getPath: () => root }, a = automationIdentity(), b = automationIdentity('second');
@@ -433,12 +446,21 @@ test('sidebar previews restore the owner’s model from the selected Pi branch a
     assert.deepEqual(result.snapshot.modelSelection.model, { id: name, label });
     assert.equal(result.snapshot.adapterId, 'pi');
   }
+  const warmSelection = { name: 'warm-model', model: { label: 'Warm model' } };
   live = { sessionId: 'chat-a', adapterId: 'qwen', usageIdentity: { accountScope: rows[0].workOwner },
-    snapshot: () => ({ status: 'idle', modelSelection: { name: 'warm-model', model: { label: 'Warm model' } } }) };
+    snapshot: () => ({ status: 'idle', modelSelection: warmSelection }) };
   const warm = await f.open({ chatId: live.sessionId, historyIntent: 'view' });
   assert.equal(warm.ok, true, warm.reason);
   assert.equal(warm.snapshot.adapterId, 'qwen');
   assert.equal(warm.snapshot.modelSelection.model.label, 'Warm model');
+  for (const status of [{ unavailable: true }, { unavailable: true, missing: true }]) {
+    warmSelection.model = { label: 'Warm model', ...status };
+    const preview = await f.open({ chatId: live.sessionId, historyIntent: 'view' });
+    assert.equal(preview.ok, true, preview.reason);
+    assert.deepEqual(preview.snapshot.modelSelection.model, { id: 'warm-model', ...warmSelection.model });
+    assert.equal(preview.snapshot.execution.readOnly, true);
+  }
+  warmSelection.model = { label: 'Warm model' };
   Object.assign(live, { ref: 'running-ref', uiSnapshot: () => ({ status: 'idle', adapterId: 'qwen' }) });
   Object.assign(live.usageIdentity, { clientId: owner.clientId, hub: owner.hub });
   const restore = ref => f.open({ chatId: live.sessionId, historyIntent: 'view', restoreRef: ref });
@@ -461,7 +483,7 @@ test('sidebar previews restore the owner’s model from the selected Pi branch a
   const reopened = async () => (await f.open({ chatId: 'chat-a', historyIntent: 'view' })).snapshot.modelSelection;
   assert.equal((await reopened()).model.label, 'GLM Renamed');
   localModels.save({ models: [] });
-  assert.deepEqual((await reopened()).model, { id: glm, label: '原本地模型已删除或不可用', unavailable: true });
+  assert.deepEqual((await reopened()).model, { id: glm, label: '原本地模型已删除或不可用', unavailable: true, missing: true });
   locked = true;
   assert.deepEqual((await reopened()).model, { id: glm, label: '本地模型配置无法读取' });
   viewer = automationIdentity('second');
@@ -734,7 +756,37 @@ test('only a confirmed model or adapter failure can fall back to the owner’s p
       } } });
     const result = await f.open({ chatId: row.id, historyIntent: 'view' });
     assert.equal(result.ok, code !== 'TASK_BINDING_MISMATCH');
+    assert.equal(result.modelUnavailable === true, ['LOCAL_HISTORY_MODEL_UNAVAILABLE', 'RUNNER_MODEL_UNAVAILABLE'].includes(code));
     assert.equal(reads, result.ok ? 1 : 0);
+  }
+});
+
+test('a private owner can replace an unavailable model only from the matching preview', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-private-model-pick-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, identity = automationIdentity();
+  const row = { id: 'private-chat', adapterId: 'pi', cwd: root, creator: { account: 'owner', hub: identity.hub } };
+  require('../main/conversation/session-memory').bind(app, row.id, identity, ['private-selection'], true);
+  const picks = [];
+  const live = { sessionId: row.id, ref: 'existing', adapterId: 'pi', cwd: root,
+    snapshot: () => ({ status:'idle' }), selectModel: async (...args) => { picks.push(args); return { ok:true }; } };
+  const preview = { sessionId: row.id, ref: 'owner-preview', localReplica: true,
+    snapshot: () => ({ execution: { ownerHistoryPreview: true, canContinueOnDevice: true } }) };
+  const request = { chatId:row.id, historyIntent:'view', ownerModelRef:preview.ref, modelName:'replacement', modelProviderId:'original' };
+  for (const attached of [false, true]) {
+    const f = fixture({ app, identity, archive: row, sharedHistory:{ resolve:async () => row },
+      live: attached ? live : null, session: { get: ref => ref === preview.ref ? preview : live } });
+    preview.attachedWindow = { webContents: {} };
+    assert.equal((await f.open(request)).ok, false);
+    preview.attachedWindow.webContents = f.event.sender;
+    const result = await f.open(request);
+    assert.equal(result.ok, true, result.reason);
+    if (attached) assert.deepEqual(picks, [['replacement', 'original']]);
+    else {
+      assert.equal(f.calls[0].ownerModelReplacement, true);
+      assert.equal(f.calls[0].modelName, 'replacement');
+      assert.equal(f.calls[0].modelProviderId, 'original');
+    }
   }
 });
 
@@ -1811,8 +1863,12 @@ test('owner sidebar opens the saved requirement page without Hub or Runner and r
     session, sharedHistory: history, attachView: projection => { previews++; return projection; },
     openReply: handle => ({ ok: true, handle, ...(handle.requirementPreview || {}), snapshot: handle.uiSnapshot() }) });
   require('../main/conversation/requirement-delivery-index.cjs').save(app, owner.hub, row.workOwner, id, privateTask, [], true);
+  const draft = { ...row, id: 'unstarted-form', taskId: 'separate-task', activeTaskId: 'separate-task' };
+  await history.register([draft]);
+  assert.equal((await f.open({ chatId: draft.id, historyIntent: 'view', previewOnly: true })).ok, false);
+  assert.equal(previews, 0, 'a form without native execution or messages stays a draft');
   const start = performance.now();
-  const cold = await f.open({ chatId: id, historyIntent: 'view' });
+  const cold = await f.open({ chatId: id, historyIntent: 'view', previewOnly: true });
   const coldMs = performance.now() - start;
   assert.equal(cold.ok, true, cold.reason);
   assert.equal(cold.snapshot.execution.requirementPreview, true);
@@ -1840,6 +1896,7 @@ test('owner sidebar opens the saved requirement page without Hub or Runner and r
   assert.equal(previews, 2);
   live = { sessionId: id, adapterId: 'qwen', snapshot: () => ({ status: 'streaming' }),
     uiSnapshot: () => ({ status: 'streaming', messages: [{ text: 'Current turn' }] }) };
+  assert.equal((await f.open({ chatId: id, historyIntent: 'view', previewOnly: true })).ok, false);
   const running = await f.open({ chatId: id, historyIntent: 'view' });
   assert.equal(running.ok, true, running.reason);
   assert.equal(running.handle, live);
