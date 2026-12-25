@@ -323,6 +323,32 @@ async function run() {
   assert.deepEqual(await js(recentIds), []);
   report.cases.push('User sends move existing chats within their own section and survive renderer reloads');
 
+  rows.splice(0, rows.length, ...Array.from('ABCDE', (id, i) => pinHistory(id, i * 1000)));
+  await js('localStorage.clear()'); await reload();
+  await until('document.querySelectorAll("#wsChats .ws-chat").length===5');
+  await js('document.querySelector("#wsProjectAdd").click()');
+  await until('!!document.querySelector("#wsProjectName")');
+  await js('document.querySelector("#wsProjectName").value="Moves";document.querySelector(".ws-project-save").click()');
+  await until('!!document.querySelector(".ws-project")');
+  const destinationId = await js('projectId()');
+  for (const [id, destination] of [['C', destinationId], ['D', destinationId], ['A', destinationId], ['A', 'recent']]) {
+    await js(`row("${id}").querySelector(".ws-chat-more").click();row("${id}").querySelector(".ws-chat-move").click()`);
+    await until('!!document.querySelector(".ws-project-move-dialog[open]")');
+    await js(`document.querySelector('[data-move-to="${destination}"]').click()`);
+  }
+  await reload(); await until('document.querySelectorAll(".ws-project .ws-chat").length===2');
+  assert.deepEqual(await js(recentIds), ['A', 'E', 'B']);
+  assert.deepEqual(await js(activityProject), ['C', 'D']);
+  await js(`WorkspaceShell.captureChatSend("B", ${pinTime + 5000})()`);
+  assert.deepEqual(await js(recentIds), ['B', 'E', 'A']);
+  assert.deepEqual(await js(activityProject), ['C', 'D']);
+  await js(`WorkspaceShell.captureChatSend("D", ${pinTime + 6000})()`);
+  assert.deepEqual(await js(activityProject), ['D', 'C']);
+  await reload(); await until('document.querySelectorAll(".ws-project .ws-chat").length===2');
+  assert.deepEqual(await js(recentIds), ['B', 'E', 'A']);
+  assert.deepEqual(await js(activityProject), ['D', 'C']);
+  report.cases.push('Menu positions last until the next send in each group, then time order survives reload');
+
   rows.splice(0, rows.length, pinHistory('pin-old-1', -10000), pinHistory('pin-old-2', -9000));
   await js('localStorage.clear();fixtureAccount="employee"'); await reload();
   await until('document.querySelectorAll("#wsChats .ws-chat").length===2');

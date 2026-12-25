@@ -571,7 +571,7 @@
     let raw = null, state = normalized({ pins: legacyPins }), initialized = false, readError = null;
     let accountState = state;
     const device = createDevicePartition(deviceStorage, key);
-    let visibleRows = [], sourceRows = [];
+    let visibleRows = [], sourceRows = [], displayReferences;
     // Shared project entries can retain task identities for desktop cloud projections.
     // Resolve only an unambiguous projection, never titles or unrelated native chats.
     function referenceMap(rows, includeSource = true) {
@@ -663,7 +663,41 @@
         if (value !== raw) storage.setItem(key, value); // Failure leaves the previous state intact.
         state = accountState = normalizedNext; raw = value;
       }
-      onChange?.();
+      if (!options?.activityOrder) onChange?.();
+    }
+    // A drop sets the position until the next accepted turn in that section.
+    // Clear the persisted flag once, including legacy account/device layouts.
+    // No project membership changed, so this must not trigger a Hub sync.
+    function resumeActivityOrder(target, firstProject) {
+      const manual = state.manualOrder;
+      if (!manual.recent && !Object.keys(manual.projects).length) return false;
+      // Reuse the display aliases, including cloud-task references, on repeated sends.
+      const byId = displayReferences || referenceMap(state.rows);
+      const current = byId.get(target)?.id || target;
+      const contains = id => id === current || byId.get(id)?.id === current;
+      let projectId = state.projects.find(p => p.chatIds.some(contains))?.id;
+      if (!projectId) {
+        if (state.pins.some(contains) || state.archivedProjects.some(p => p.chatIds.some(contains))) return false;
+        // First-send acceptance can arrive before the sidebar files the chat.
+        if (firstProject && !placementReferences(state).has(current)) projectId = firstProject;
+      }
+      if (!(projectId ? manual.projects[projectId] : manual.recent)) return false;
+      commit(next => {
+        if (projectId) {
+          delete next.manualOrder.projects[projectId];
+          return;
+        }
+        next.manualOrder.recent = false;
+        // Retire the old drop anchors before a future drag captures the list.
+        // Keep explicit membership so late project filing cannot reclaim a chat.
+        const recent = references(next.recent, next.rows);
+        for (const row of next.rows) if (recent.has(row.id) && !row.sidebarOrderOnly) {
+          row.sidebarOrderOnly = true;
+          row.sidebarPlacementExplicit = true;
+          delete row.sidebarOrderAt;
+        }
+      }, { activityOrder: true });
+      return true;
     }
     function recentOrder(rows, previous) {
       const ids = unique(rows.filter(row => row.id && !row.pending).map(row => String(row.id)));
@@ -782,6 +816,7 @@
         !current.has(row.id) && visibleSavedRow(row))];
       visibleRows = rows;
       const byId = referenceMap(rows);
+      displayReferences = byId;
       rows = [...new Map(rows.map(row => byId.get(String(row.id))).filter(Boolean).map(row => [row.id, row])).values()];
       const resolve = ids => [...new Map(ids.map(id => byId.get(id)).filter(Boolean).map(row => [row.id, row])).values()];
       const projectOwners = new Map();
@@ -823,18 +858,16 @@
       },
       view, get: () => { refresh(); return copy(state); },
       flushSends: sends.flush,
-      recordSend(id, at, onRecorded) {
+      recordSend(id, at, onRecorded, firstProject) {
         if (!writable || !id) return false;
         refresh();
         const target = localHistoryId(id) || id;
-        // A manual Recent list still sorts its untouched neighbors. Keep their
-        // existing timestamps so a send cannot move them past a dragged row.
-        if (state.manualOrder.recent && !state.projects.some(p => p.chatIds.includes(target))) return false;
         const change = sends.record(target, at);
         if (!change) return false;
-        // A late or tied receipt can belong in the middle. Let the stable sort
-        // resolve it, as well as evictions and changes from another window.
-        const newest = change.single && at > newestAt;
+        // Resuming time order can move several rows. Late or tied receipts,
+        // evictions and changes from another window also need the full sort.
+        const resumed = resumeActivityOrder(target, firstProject);
+        const newest = !resumed && change.single && at > newestAt;
         newestAt = Math.max(newestAt, at);
         onRecorded?.(newest ? target : null);
         return true;

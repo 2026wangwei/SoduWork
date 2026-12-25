@@ -435,23 +435,87 @@ test('a legacy transcript timestamp cannot overwrite a send on reload and deleti
   assert.deepEqual(ids(f.create().view(rows).recent), ['A','B']);
 });
 
-test('manual groups, project order and pins stay fixed while automatic groups still promote sends', () => {
+test('the next send releases only its own manual group, keeping pins and project order', () => {
   const f = fixture(), s = f.create();
-  const rows = ['a','b','c','d','e','f'].map((id, i) => ({ id, createdAt: 100 + i }));
-  const first = s.saveProject({ name: 'Manual' }), second = s.saveProject({ name: 'Auto' });
-  for (const [i, row] of rows.entries()) if (i < 4) s.fileChat(row.id, i < 2 ? first : second, row);
-  s.move(rows[0], first, 'b', rows);
-  s.move(rows[4], 'recent', 'f', rows);
-  s.togglePin('c', rows[2], rows);
+  const rows = Array.from('abcdefghi', (id, i) => ({ id, createdAt: 100 + i }));
+  const first = s.saveProject({ name: 'First' }), second = s.saveProject({ name: 'Second' });
+  s.reorderProjects([second, first]);
+  for (const [i, row] of rows.entries()) if (i < 6) s.fileChat(row.id, i < 3 ? first : second, row);
   s.togglePin('d', rows[3], rows);
-  const before = s.view(rows);
-  for (const id of ['b','c','f']) s.recordSend(id, 300);
+  s.togglePin('e', rows[4], rows);
+  s.move(rows[0], first, 'c', rows);
+  s.move(rows[3], second, 'f', rows);
+  s.togglePin('d', rows[3], rows);
+  s.move(rows[6], 'recent', 'i', rows);
+  const check = (store, recent, one, two) => {
+    const view = store.view(rows);
+    assert.deepEqual(ids(view.projects), [second, first]);
+    assert.deepEqual(ids(view.pinned), ['e', 'd']);
+    assert.deepEqual(ids(view.recent), [...recent]);
+    assert.deepEqual(ids(view.projects[1].items), [...one]);
+    assert.deepEqual(ids(view.projects[0].items), [...two]);
+  };
+  const reopened = f.create(), moves = [];
+  const send = (id, at) => reopened.recordSend(id, at, target => moves.push(target));
+  check(reopened, 'gih', 'acb', 'dfe');
+  send('h', 300);
+  check(reopened, 'hig', 'acb', 'dfe');
+  send('b', 310);
+  check(reopened, 'hig', 'bca', 'dfe');
+  send('e', 320);
+  check(f.create(), 'hig', 'bca', 'efd');
+  send('a', 330);
+  send('i', 340);
+  check(f.create(), 'ihg', 'abc', 'efd');
+  assert.deepEqual(moves, [null, null, null, 'a', 'i']);
+  reopened.move(rows[8], first, '', rows);
+  check(reopened, 'hg', 'abci', 'efd');
+  assert.equal(send('i', 200), false);
+  check(reopened, 'hg', 'abci', 'efd');
+  send('c', 350);
+  check(f.create(), 'hg', 'ciab', 'efd');
+  reopened.move(rows[2], 'recent', '', rows);
+  check(reopened, 'hgc', 'iab', 'efd');
+  send('g', 360);
+  check(f.create(), 'gch', 'iab', 'efd');
+});
+
+test('project admission before filing releases its own group without syncing layout or disturbing recent', () => {
+  const f = fixture(), s = f.create(), project = s.saveProject({ name: 'Work' });
+  const rows = Array.from('abcd', (id, i) => ({ id, createdAt: 100 + i }));
+  s.move(rows[0], project, '', rows);
+  s.move(rows[1], project, '', rows);
+  s.move(rows[2], 'recent', 'd', rows);
+  let syncs = 0;
+  const composer = f.api.create({ storage: f.storage, key: 'one', onChange: () => syncs++ });
+  composer.recordSend('new', 300, null, project);
+  assert.equal(syncs, 0);
+  const added = { id: 'new', createdAt: 200 };
+  s.fileChat('new', project, added, { ifUnassigned: true });
+  const view = f.create().view([...rows, added]);
+  assert.deepEqual(ids(view.recent), ['c', 'd']);
+  assert.deepEqual(ids(view.projects[0].items), ['new', 'b', 'a']);
+  s.move(rows[0], project, 'new', rows);
+  composer.recordSend('c', 400, null, project);
+  const after = f.create().view([...rows, added]);
+  assert.deepEqual(ids(after.projects[0].items), ['a', 'new', 'b']);
+  assert.equal(after.manualOrder.recent, false, 'an explicit move takes precedence over the original project hint');
+});
+
+test('a second drop starts from the latest send order without reviving a previous drop', () => {
+  const f = fixture(), s = f.create();
+  const rows = Array.from('abcd', (id, i) => ({ id, createdAt: 100 + i }));
+  s.move(rows[0], 'recent', 'b', rows);
+  assert.deepEqual(ids(s.view(rows).recent), ['d', 'c', 'a', 'b']);
+  s.recordSend('b', 200);
+  s.recordSend('a', 300);
+  const reopened = f.create();
+  assert.deepEqual(ids(reopened.view(rows).recent), ['a', 'b', 'd', 'c']);
+  reopened.move(rows[2], 'recent', 'a', rows);
   const after = f.create().view(rows);
-  assert.deepEqual(ids(after.projects), ids(before.projects));
-  assert.deepEqual(ids(after.pinned), ids(before.pinned));
-  assert.deepEqual(ids(after.recent), ['e','f']);
-  assert.deepEqual(ids(after.projects.find(p => p.id === first).items), ['a','b']);
-  assert.deepEqual(ids(after.projects.find(p => p.id === second).items), ['c','d']);
+  assert.deepEqual(ids(after.recent), ['c', 'a', 'b', 'd']);
+  assert.equal(after.hasPlacement('a'), true, 'the explicit move still prevents delayed project filing');
+  assert.equal(after.hasPlacement('b'), false);
 });
 
 test('first project drag preserves the visible order of the other conversations', () => {

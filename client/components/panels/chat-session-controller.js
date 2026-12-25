@@ -1571,7 +1571,7 @@
           throw Error(result?.row?.reason || result?.reason || '请在侧栏查看首条消息的状态');
         if (!currentSendScope()) return false;
         if (result.row.sessionId) {
-          if (result.row.status === 'accepted') markSent?.(result.row.sessionId);
+          if (result.row.status === 'accepted') markSent?.(result.row.sessionId, open.sidebarProjectId);
           ctx._moveConversationDraft(intentId, result.row.sessionId);
           if (currentSendView() && ctx._draftKey === intentId) {
             ctx._draftKey = result.row.sessionId;
