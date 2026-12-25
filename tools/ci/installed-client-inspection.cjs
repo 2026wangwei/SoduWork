@@ -40,4 +40,19 @@ async function waitForRenderer(call, { timeoutMs = 30000, pollMs = 250 } = {}) {
   throw Error('Installed renderer did not finish loading within ' + timeoutMs + 'ms; last state: ' + lastState);
 }
 
-module.exports = { hasStartupPages, waitForRenderer };
+async function shouldCapturePage(dom, evaluateMain) {
+  if (dom.overlayReady !== true || !dom.url.startsWith('file:') ||
+      !new URL(dom.url).pathname.endsWith('/index.html')) return true;
+  // backgroundThrottling is disabled for the overlay, so document.hidden can
+  // be false even when Electron has unmapped the native window. Windows cannot
+  // supply a compositor frame for that surface. Require a live, unique window.
+  const visible = await evaluateMain(`(() => {
+    const windows = process.mainModule.require('electron').BrowserWindow.getAllWindows()
+      .filter(win => !win.isDestroyed() && win.webContents.getURL() === ${JSON.stringify(dom.url)});
+    return windows.length === 1 ? windows[0].isVisible() : null;
+  })()`);
+  assert.equal(typeof visible, 'boolean', 'Could not identify the desktop overlay window');
+  return visible;
+}
+
+module.exports = { hasStartupPages, waitForRenderer, shouldCapturePage };

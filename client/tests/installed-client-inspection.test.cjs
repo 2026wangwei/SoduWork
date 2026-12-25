@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
 const vm = require('node:vm');
-const { hasStartupPages, waitForRenderer } = require('../../tools/ci/installed-client-inspection.cjs');
+const { hasStartupPages, waitForRenderer, shouldCapturePage } = require('../../tools/ci/installed-client-inspection.cjs');
 
 const overlay = 'file:///app/index.html';
 const workspace = 'file:///app/desk.html?panel=workspace&view=create';
@@ -30,6 +30,23 @@ test('a hidden pet and dock need no speech bubble after the desktop renderer has
   const dom = await waitForRenderer(renderer());
   assert.equal(dom.overlayReady, true);
   assert.equal(dom.body, '');
+});
+
+test('only a painted overlay confirmed hidden by Electron can omit a screenshot', async () => {
+  const dom = await waitForRenderer(renderer());
+  const main = (...windows) => expression => vm.runInNewContext(expression, {
+    process: { mainModule: { require: () => ({ BrowserWindow: { getAllWindows: () => windows } }) } },
+  });
+  const windowFor = (url, visible) => ({
+    isDestroyed: () => false, webContents: { getURL: () => url }, isVisible: () => visible,
+  });
+  const hidden = windowFor(overlay, false);
+  assert.equal(await shouldCapturePage(dom, main(hidden, windowFor(workspace, true))), false);
+  assert.equal(await shouldCapturePage(dom, main(windowFor(overlay, true))), true);
+  assert.equal(await shouldCapturePage({ ...dom, url: workspace }, main(hidden)), true);
+  assert.equal(await shouldCapturePage({ ...dom, overlayReady: false }, main(hidden)), true);
+  await assert.rejects(shouldCapturePage(dom, main()), /identify the desktop overlay/);
+  await assert.rejects(shouldCapturePage(dom, main(hidden, hidden)), /identify the desktop overlay/);
 });
 
 test('an incomplete overlay or empty workspace cannot pass installed acceptance', async () => {
