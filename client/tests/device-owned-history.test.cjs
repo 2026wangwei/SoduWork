@@ -105,6 +105,85 @@ test('Pi stops retrying an unchanged torn tail after the stable-read limit', asy
   assert.equal(lookups, 3, 'unchanged torn tails do not consume the full retry budget');
 });
 
+test('Pi rechecks a stable-looking tail if the writer finished after the third read', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  const original = fs.readFileSync(f.file);
+  fs.truncateSync(f.file, original.length - 5);
+  const lookup = t.mock.method(f.session, 'historyEntry');
+  let completed = false;
+  const guard = entry => {
+    if (!entry && !completed && lookup.mock.callCount() === 3) {
+      fs.appendFileSync(f.file, original.subarray(-5));
+      completed = true;
+    }
+  };
+  const result = await readPiArchive(f.app, f.session, 'one', guard, undefined, undefined, { retryDelays: [0, 0, 0, 0] });
+  assert.equal(lookup.mock.callCount(), 4);
+  assert.equal(result.entries.at(-1).message.role, 'toolResult');
+  assert.deepEqual(fs.readFileSync(f.file), original);
+});
+
+test('a Pi tail removed during validation is resolved by a fresh authorized lookup', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  fs.appendFileSync(f.file, '{"type":');
+  const lookup = t.mock.method(f.session, 'historyEntry');
+  const guard = entry => { if (!entry && fs.existsSync(f.file)) fs.unlinkSync(f.file); };
+  await assert.rejects(readPiArchive(f.app, f.session, 'one', guard, undefined, undefined,
+    { retryDelays: [0, 0] }), { code: 'NATIVE_HISTORY_MISSING' });
+  assert.equal(lookup.mock.callCount(), 2);
+});
+
+test('Pi bounds retries even when every snapshot changes and extra delays are supplied', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  fs.appendFileSync(f.file, '{"type":"');
+  const lookup = f.session.historyEntry;
+  const attempts = t.mock.method(f.session, 'historyEntry', (...args) => {
+    fs.appendFileSync(f.file, 'a');
+    return lookup(...args);
+  });
+  await assert.rejects(readPiArchive(f.app, f.session, 'one', () => {}, undefined, undefined,
+    { retryDelays: Array(10).fill(0) }), { code: 'NATIVE_HISTORY_UNAVAILABLE', incompletePiTail: true });
+  assert.equal(attempts.mock.callCount(), 5);
+});
+
+test('valid Pi records can finish mid-string, escape, keyword, number or nested value', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  const prefix = fs.readFileSync(f.file, 'utf8');
+  const record = '{"type":"custom","data":["中文","\\u4e2d",true,null,1e+2,{}]}';
+  for (const part of ['中', '\\u4e', 'tru', 'nu', '1e+', '{}']) {
+    const offset = record.indexOf(part) + part.length;
+    fs.writeFileSync(f.file, prefix + record.slice(0, offset));
+    let appended = false;
+    const guard = entry => {
+      if (!entry && !appended) {
+        fs.appendFileSync(f.file, record.slice(offset));
+        appended = true;
+      }
+    };
+    const archive = await readPiArchive(f.app, f.session, 'one', guard, undefined, undefined, { retryDelays: [0] });
+    assert.deepEqual(archive.entries.at(-1), JSON.parse(record), part);
+  }
+});
+
+test('a malformed final Pi record offers recovery without retrying a syntax error', async t => {
+  const f = fixture(t);
+  f.write(2);
+  const { readPiArchive } = require('../main/conversation/device-history-native.cjs');
+  fs.appendFileSync(f.file, '{"type":}');
+  const lookup = t.mock.method(f.session, 'historyEntry');
+  await assert.rejects(readPiArchive(f.app, f.session, 'one', () => {}, undefined, undefined,
+    { retryDelays: [0, 0, 0] }), { code: 'NATIVE_HISTORY_UNAVAILABLE', incompletePiTail: true });
+  assert.equal(lookup.mock.callCount(), 1);
+});
+
 test('a torn Pi archive without a backup offers a separate device chat without replaying a prefix', async t => {
   const f = fixture(t);
   f.write(2);
