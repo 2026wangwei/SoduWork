@@ -9,7 +9,7 @@ function fixture() {
   const storage = { getItem: key => values.get(key) || null, setItem: (key, value) => {
     if (blocked) throw Error('quota exceeded'); values.set(key, value);
   } };
-  return { api: window.WorkspaceSidebarState, values, storage, block: () => { blocked = true; },
+  return { window, api: window.WorkspaceSidebarState, values, storage, block: () => { blocked = true; },
     create: key => window.WorkspaceSidebarState.create({ storage, key: key || 'one' }) };
 }
 const ids = rows => Array.from(rows, row => row.id);
@@ -354,6 +354,77 @@ for (const section of ['recent', 'project']) {
     assert.deepEqual(order(s), ['B', 'A']);
   });
 }
+
+function deferredSidebar(f) {
+  const timers = new Map(), writes = [];
+  let sequence = 0;
+  f.window.setTimeout = fn => { timers.set(++sequence, fn); return sequence; };
+  f.window.clearTimeout = id => timers.delete(id);
+  const storage = { ...f.storage, setItem(key, value) {
+    if (key === f.api.sendTimesKey('one')) writes.push(JSON.parse(value));
+    f.storage.setItem(key, value);
+  } };
+  const store = f.api.create({ storage, key: 'one', deferSendWrites: true });
+  return { store, timers, writes, tick() { for (const fn of [...timers.values()]) fn(); } };
+}
+
+test('a burst updates the current view immediately and saves the latest timestamps once', () => {
+  const f = fixture(), { store, timers, writes, tick } = deferredSidebar(f);
+  const rows = [{ id: 'a', createdAt: 10 }, { id: 'b', createdAt: 20 }];
+  store.view(rows);
+  for (let at = 30; at < 80; at++) store.recordSend('a', at);
+  assert.deepEqual(ids(store.view(rows).recent), ['a', 'b']);
+  assert.equal(timers.size, 1);
+  assert.equal(writes.length, 0);
+  tick();
+  assert.deepEqual(writes, [[['a', 79]]]);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(ids(f.create().view(rows).recent), ['a', 'b']);
+  store.recordSend('b', 80);
+  store.flushSends();
+  tick();
+  assert.equal(writes.length, 2);
+  assert.deepEqual(ids(f.create().view(rows).recent), ['b', 'a']);
+});
+
+test('a deferred write merges another window and cannot roll back a newer receipt or restore a forgotten row', () => {
+  const f = fixture(), { store, tick } = deferredSidebar(f);
+  store.recordSend('a', 10);
+  store.recordSend('b', 20);
+  const other = f.create();
+  other.recordSend('a', 30);
+  other.recordSend('c', 40);
+  tick();
+  const saved = () => Object.fromEntries(JSON.parse(f.values.get(f.api.sendTimesKey('one'))));
+  assert.deepEqual(saved(), { a: 30, b: 20, c: 40 });
+  store.recordSend('b', 50);
+  store.forget('b');
+  tick();
+  assert.deepEqual(saved(), { a: 30, c: 40 });
+});
+
+test('only a strictly newest single change can bypass the full sidebar sort', () => {
+  const f = fixture(), s = f.create(), moves = [];
+  const rows = [{id: 'a', createdAt: 100}, {id: 'b', createdAt: 200}, {id: 'c', createdAt: 300}];
+  const send = (id, at) => s.recordSend(id, at, target => moves.push(target));
+  s.view(rows);
+  send('a', 500);
+  send('b', 400);
+  assert.deepEqual(ids(s.view(rows).recent), ['a', 'b', 'c']);
+  send('c', 500);
+  f.create().recordSend('b', 550);
+  send('a', 600);
+  assert.deepEqual(moves, ['a', null, null, null]);
+  assert.deepEqual(ids(s.view(rows).recent), ['a', 'b', 'c']);
+  const entries = Array.from({length: 4096}, (_, i) => ['chat-' + i, i + 1]);
+  f.values.set(f.api.sendTimesKey('one'), JSON.stringify(entries));
+  s.view(rows);
+  send('b', 5000);
+  assert.equal(moves.at(-1), null);
+  const saved = new Map(JSON.parse(f.values.get(f.api.sendTimesKey('one'))));
+  assert.equal(saved.size, 4096);
+  assert.equal(saved.has('chat-0'), false);
+});
 
 test('a legacy transcript timestamp cannot overwrite a send on reload and deletion removes the receipt', () => {
   const f = fixture(), s = f.create();

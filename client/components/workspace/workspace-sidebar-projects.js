@@ -45,6 +45,7 @@
     const archivingProjects = new Set();
     const expandedProjects = new Set();
     let lastSync = 0, lastOrder = '';
+    const sendRows = new Map();
     function publishOrder(view) {
       const api = global.SoduWorkAPI;
       const auth = api?.clientAuthSnapshot?.();
@@ -71,8 +72,10 @@
     function state() {
       const options = global.WorkspaceSidebarState.accountOptions({ storage: localStorage, api: global.SoduWorkAPI });
       if (options.key !== scope) {
+        store?.flushSends();
+        sendRows.clear();
         expandedProjects.clear();
-        store = global.WorkspaceSidebarState.create({...options, onChange: () => { void sync?.run(); }});
+        store = global.WorkspaceSidebarState.create({...options, deferSendWrites: true, onChange: () => { void sync?.run(); }});
         scope = options.key;
         const ownScope = scope;
         sync = options.writable === false ? null : global.WorkspaceSidebarState.projectSync({store, api: global.SoduWorkAPI,
@@ -336,9 +339,20 @@
     }
     toggle.onclick = () => safe(() => { state().collapse(); render(); });
     add.onclick = () => safe(() => { state(); openDialog(); });
+    global.addEventListener('pagehide', () => store?.flushSends());
     global.addEventListener('storage', event => {
       if (event.key === scope || event.key === global.WorkspaceSidebarState.sendTimesKey(scope)) render();
     });
+    // A send only changes order. Keep the existing row, menu, and selection.
+    // Off-page previews and synthetic rows need the full placement rules.
+    function promote(id) {
+      const row = id && sendRows.get(id);
+      if (!row?.isConnected) return render();
+      const target = row.parentElement;
+      if (target.firstElementChild === row) return;
+      if (target.moveBefore) target.moveBefore(row, target.firstElementChild);
+      else target.insertBefore(row, target.firstElementChild);
+    }
     const refreshAccount = () => { if (root.isConnected) render(); };
     global.addEventListener('soduwork-device-auth', refreshAccount);
     global.addEventListener('soduwork-data-scope-changed', refreshAccount);
@@ -395,7 +409,7 @@
       }),
       file: (id, projectId, row) => file(id, projectId, row),
       remember: items => safe(() => state().remember(items)),
-      recordSend(id, at) { if (state().recordSend(id, at)) render(); },
+      recordSend(id, at) { state().recordSend(id, at, promote); },
       enhanceRow(row, item) {
         row.draggable = !!item.id && !item.pending;
         const action = row.querySelector('.ws-chat-move');
@@ -473,6 +487,8 @@
           });
         }
         const data = state().view(items);
+        sendRows.clear();
+        data.sendRows = sendRows;
         publishOrder(data);
         list.hidden = data.collapsed; toggle.setAttribute('aria-expanded', String(!data.collapsed));
         toggle.title = (data.collapsed ? '展开' : '收起') + '项目';

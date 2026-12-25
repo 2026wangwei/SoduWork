@@ -293,7 +293,18 @@ async function run() {
   await js('localStorage.clear()'); await reload();
   await until('document.querySelectorAll("#wsChats .ws-chat").length===2');
   assert.deepEqual(await js(recentIds), ['chat-B','chat-A']);
-  await js(`WorkspaceShell.captureChatSend('chat-A', ${pinTime + 900000})()`);
+  const fastSend = await js(`(() => {
+    const original = row('chat-A'), observer = new MutationObserver(() => {});
+    observer.observe(document.querySelector('#wsProjectsToggle'), { attributes: true });
+    WorkspaceShell.captureChatSend('chat-A', ${pinTime + 900000})();
+    const moved = document.querySelector('#wsChats').firstElementChild === original;
+    observer.observe(document.querySelector('#wsChats'), { childList: true });
+    WorkspaceShell.captureChatSend('chat-A', ${pinTime + 900001})();
+    const mutations = observer.takeRecords().length;
+    observer.disconnect();
+    return { moved, mutations };
+  })()`);
+  assert.deepEqual(fastSend, { moved: true, mutations: 0 }, 'reuse the row without repainting unrelated groups or moving it twice');
   assert.deepEqual(await js(recentIds), ['chat-A','chat-B']);
   rows[1].at = pinTime + 1200000;
   await reload(); await until('document.querySelectorAll("#wsChats .ws-chat").length===2');

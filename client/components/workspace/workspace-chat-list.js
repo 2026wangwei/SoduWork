@@ -1233,6 +1233,9 @@ function _paintChatRow(row, c, isPinned, selectedCloudCache = cloudSelection()) 
   }
 
 function _syncChatList(target, items, isPinned, pool, emptyText) {
+    // Index only automatic lists with ordinary rows. Pending and fork entries
+    // have their own insertion rules and need a full render after a send.
+    const indexSends = pool.sendRows && !items.some(item => item.pending || item.firstSend || item.forkId);
     // Replacing an empty drop target during history refresh cancels native drops.
     if (items.length || !emptyText) target.querySelectorAll('.ws-list-empty').forEach((node) => node.remove());
     const wanted = new Set();
@@ -1243,6 +1246,7 @@ function _syncChatList(target, items, isPinned, pool, emptyText) {
       /* A conversation may appear in pinned and project sections. Reuse each pooled node once and create additional rows for other placements. */
       const row = pool.rows.get(key)?.shift() || _newChatRow();
       _paintChatRow(row, item, isPinned, pool.selectedCloudCache);
+      if (indexSends) pool.sendRows.set(item.displaySlotId || item.id, row);
       const current = target.children[index];
       if (current !== row) target.insertBefore(row, current || null);
     });
@@ -1361,7 +1365,8 @@ function renderChats() {
     pinnedBox.classList.toggle('is-empty', !pinned.length);
     ctx.root.querySelector('#wsChatsBox').classList.toggle('is-empty', !recent.length);
     _syncChatList(ctx.pinnedChats, pinned, true, pool);
-    _syncChatList(ctx.chats, recent, false, pool);
+    const automaticPool = { ...pool, sendRows: groups?.sendRows };
+    _syncChatList(ctx.chats, recent, false, groups?.manualOrder?.recent ? pool : automaticPool);
     if (supportsLocalHistory() || localError || accountError || localSlow || accountSlow || accountNext) {
       let accountStatus = ctx.root.querySelector('#wsAccountHistoryStatus');
       if (!accountStatus) {
@@ -1411,7 +1416,8 @@ function renderChats() {
     }
     for (const project of groups?.projects || []) {
       const items = projects.get(project.id);
-      _syncChatList(project.target, ctx.sidebarProjects.previewItems(project, items), false, pool, '拖入会话，开始整理');
+      const rows = groups.manualOrder?.projects?.[project.id] ? pool : automaticPool;
+      _syncChatList(project.target, ctx.sidebarProjects.previewItems(project, items), false, rows, '拖入会话，开始整理');
     }
     if (!recent.length && initialHistoryLoading()) ctx._historyLoading?.(ctx.chats, historyText('workspace.history.loading', '正在加载聊天…'));
     else if (!recent.length && !localError && !accountError) ctx._empty(ctx.chats, list.length ? '没有更多聊天' : '还没有聊天');
