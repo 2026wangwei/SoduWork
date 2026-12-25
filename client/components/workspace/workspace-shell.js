@@ -891,14 +891,14 @@
     if (!api) return;
     let owner;
     try { owner = api.storageKey(global.SoduWorkAPI); } catch (_) { return; }
-    return (allocatedId = id) => {
+    return (allocatedId = id, firstProject) => {
       try {
         if (!allocatedId || api.storageKey(global.SoduWorkAPI) !== owner) return;
-        if (sidebarProjects) sidebarProjects.recordSend(allocatedId, at);
+        if (sidebarProjects) sidebarProjects.recordSend(allocatedId, at, firstProject);
         else {
           // The embedded composer shares storage with the desktop sidebar.
           const options = api.accountOptions({ storage: localStorage, api: global.SoduWorkAPI });
-          api.create(options).recordSend(allocatedId, at);
+          api.create(options).recordSend(allocatedId, at, null, firstProject);
         }
       } catch (_) { /* A sidebar failure cannot turn an accepted send into a retry. */ }
     };

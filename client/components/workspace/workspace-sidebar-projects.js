@@ -409,7 +409,7 @@
       }),
       file: (id, projectId, row) => file(id, projectId, row),
       remember: items => safe(() => state().remember(items)),
-      recordSend(id, at) { state().recordSend(id, at, promote); },
+      recordSend(id, at, firstProject) { state().recordSend(id, at, promote, firstProject); },
       enhanceRow(row, item) {
         row.draggable = !!item.id && !item.pending;
         const action = row.querySelector('.ws-chat-move');
