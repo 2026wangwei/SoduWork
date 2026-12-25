@@ -85,7 +85,9 @@
       return;
     }
     var account = loginAccount(value);
-    if (account && (remember === true || storedLoginAccount() !== '')) writeLocal(loginAccountKey(), account);
+    // A successful sign-in replaces the old checkbox preference. Passive
+    // registration only calls this helper for profiles with no stored key.
+    if (account) writeLocal(loginAccountKey(), account);
   }
   function normalizeHub(raw) {
     var value = String(raw || '').trim();
@@ -4119,8 +4121,7 @@
       return loginAccount(storedLoginAccount());
     },
     loginPreferences() {
-      // A manual sign-in requires fresh consent to restore this account on restart.
-      return { rememberAccount: !!SoduWorkAPI.rememberedLoginAccount(), autoLogin: false };
+      return { rememberAccount: !!SoduWorkAPI.rememberedLoginAccount(), autoLogin: true };
     },
     im: {
       catalog: opts => jfetch('/im', Object.assign({cache: 'no-store'}, opts)),
