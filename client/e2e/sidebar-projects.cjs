@@ -289,6 +289,29 @@ async function run() {
   const pinHistory = (id, offset) => ({ id, title: id, createdAt: pinTime + offset,
     at: pinTime + offset, adapterId: 'pi', state: 'completed', accountProjection: true });
   localRows = []; localRevision++;
+  rows.splice(0, rows.length, pinHistory('chat-A', 0), pinHistory('chat-B', 300000));
+  await js('localStorage.clear()'); await reload();
+  await until('document.querySelectorAll("#wsChats .ws-chat").length===2');
+  assert.deepEqual(await js(recentIds), ['chat-B','chat-A']);
+  await js(`WorkspaceShell.captureChatSend('chat-A', ${pinTime + 900000})()`);
+  assert.deepEqual(await js(recentIds), ['chat-A','chat-B']);
+  rows[1].at = pinTime + 1200000;
+  await reload(); await until('document.querySelectorAll("#wsChats .ws-chat").length===2');
+  assert.deepEqual(await js(recentIds), ['chat-A','chat-B'], 'a newer background update cannot win after reload');
+  await js('document.querySelector("#wsProjectAdd").click()');
+  await until('!!document.querySelector(".ws-project-dialog[open]")');
+  await js('document.querySelector("#wsProjectName").value="Activity";document.querySelector(".ws-project-save").click()');
+  await until('!!document.querySelector(".ws-project")');
+  await js('for (const chat of WorkspaceShell.searchChats()) WorkspaceShell.fileChatInProject(chat.id,projectId(),chat)');
+  const activityProject = '[...document.querySelectorAll(".ws-project .ws-chat")].map(el=>el.dataset.chatId)';
+  assert.deepEqual(await js(activityProject), ['chat-A','chat-B']);
+  await js(`WorkspaceShell.captureChatSend('chat-B', ${pinTime + 1500000})()`);
+  assert.deepEqual(await js(activityProject), ['chat-B','chat-A']);
+  await reload(); await until('document.querySelectorAll(".ws-project .ws-chat").length===2');
+  assert.deepEqual(await js(activityProject), ['chat-B','chat-A']);
+  assert.deepEqual(await js(recentIds), []);
+  report.cases.push('User sends move existing chats within their own section and survive renderer reloads');
+
   rows.splice(0, rows.length, pinHistory('pin-old-1', -10000), pinHistory('pin-old-2', -9000));
   await js('localStorage.clear();fixtureAccount="employee"'); await reload();
   await until('document.querySelectorAll("#wsChats .ws-chat").length===2');

@@ -340,7 +340,9 @@
     if (verification) { verifying = verification; _renderQueue(ctx._mount()); }
     const value = action === 'save-edit' ? document.getElementById('nqueueEditText')?.value || '' : '';
     try {
+      const markSent = action === 'retry-model' && global.WorkspaceShell?.captureChatSend?.(ctx._sessionId);
       const result = await api.updateQueue(ref, id, action === 'save-edit' ? 'edit' : action, value);
+      if (result?.ok && markSent) markSent();
       if (ctx._ref !== ref || ctx._viewEpoch !== epoch) return;
       if (result?.snapshot && ctx._snap === snapshot && (result.ok || verify)) ctx._snap = result.snapshot;
       if (!result || !result.ok) { global.petSay?.(result?.reason || '队列调整失败'); return; }

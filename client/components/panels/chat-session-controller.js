@@ -958,9 +958,11 @@
       owner === ctx._draftOwnerScope();
     const token = ctx._beginSendState?.();
     try {
+      const markSent = global.WorkspaceShell?.captureChatSend?.(ctx._sessionId);
       const result = await api.retryTaskPluginGate(recovery.runId, recovery.nodeKey, undefined,
         { sourceRef: recovery.ref, instruction });
       if (result?.ok !== true) throw Error(result?.reason || '未能重试远程执行，请重试');
+      markSent?.();
       if (current()) {
         if (input && input.value === text && input.dataset?.editRevision === revision) {
           input.value = '';
@@ -1003,7 +1005,9 @@
     const submissionId = 'ui-' + Date.now().toString(36) + '-' + (++ctx._submissionSeq).toString(36);
     const token = ctx._beginSendState?.();
     try {
+      const markSent = global.WorkspaceShell?.captureChatSend?.(ctx._sessionId);
       const result = await api.send(ref, text, [], { submissionId, workflowContinuation: true });
+      if (result?.ok && result.workflowContinuation) markSent?.();
       if (!current()) return result?.ok === true && Boolean(result.workflowContinuation);
       if (!result?.ok || !result.workflowContinuation) {
         say(result?.reason || '当前工作流暂时无法继续，请重试');
@@ -1476,6 +1480,7 @@
     }
     const text = typed.trim() ? typed : '请查看并处理我附上的文件。';
     const sentAt = Date.now();
+    const markSent = global.WorkspaceShell?.captureChatSend?.(ctx._sessionId, sentAt);
     const draftText = annotations.length || composerText.trim() ? composerText : text;
     const retrySource = useComposer && !sendTaskId && ctx._conversationDrafts?.get(sendDraftKey)?.firstSendRetry;
     const sentFiles = fromComposer ? ctx._messageAttachments.files() : []; const attachmentRefsPromise = fromComposer ? ctx._messageAttachments.refs(retainedApi || ctx._api()) : Promise.resolve(appAttachments);
@@ -1564,6 +1569,7 @@
           throw Error(result?.row?.reason || result?.reason || '请在侧栏查看首条消息的状态');
         if (!currentSendScope()) return false;
         if (result.row.sessionId) {
+          if (result.row.status === 'accepted') markSent?.(result.row.sessionId);
           ctx._moveConversationDraft(intentId, result.row.sessionId);
           if (currentSendView() && ctx._draftKey === intentId) {
             ctx._draftKey = result.row.sessionId;
@@ -1674,6 +1680,7 @@
       if (!currentSendScope()) return false;
       if (!retainedRef && !currentSendView()) { retainFailure('会话已切换，这一轮尚未发送'); return false; }
       const ready = retainedRef ? true : await _ensure(); if (ready && !retainedRef && ctx._ref) { retainedRef = String(ctx._ref).trim(); retainedApi = ctx._api(); }
+      const allocatedId = currentSendView() ? ctx._sessionId : undefined;
       if (currentSendView()) sendDraftKey = ctx._draftKeyForCurrentSession();
       if (!ready || (localQueue && localQueue.cancelled)) {
         if (!ready && ctx._snap?.sessionNotFound === true) sendOptions?.onAdmission?.({ notSent: true, code: 'SESSION_NOT_FOUND' });
@@ -1747,6 +1754,7 @@
       }
       if (failedDraft.requirement && r) failedDraft.requirement.deliveryState = r.ok ? 'accepted' : 'rejected';
       if (!currentSendScope()) return false;
+      if (r?.ok && !localQueue?.cancelled) markSent?.(allocatedId);
       if (r?.ok === false) sendOptions?.onRefusal?.(r.reason);
       if (r?.ok && currentSendView()) creators?.sent?.(ctx, creation || homeDraft?.creation);
       if (r?.ok && priorFailure?.draft.text === draftText &&

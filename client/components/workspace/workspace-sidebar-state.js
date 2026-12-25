@@ -146,6 +146,48 @@
   function createdAt(row) {
     return timestamp(row && (row.createdAt ?? row.created ?? row.at ?? row.updatedAt));
   }
+  // A transcript update may be an assistant token, a title change or a timer.
+  // Only explicit desktop submissions can advance the sidebar's activity clock.
+  const sendTimesKey = key => 'soduwork_chat_sends_v1:' + key;
+  function sendTimes(storage, key) {
+    const storageId = sendTimesKey(key);
+    let raw, times = new Map();
+    function refresh() {
+      try {
+        const value = storage.getItem(storageId);
+        if (value === raw) return;
+        raw = value;
+        const entries = JSON.parse(value || '[]');
+        times = new Map(entries.filter(pair => Array.isArray(pair) && typeof pair[0] === 'string' &&
+          Number.isSafeInteger(pair[1]) && pair[1] > 0));
+      } catch (_) { /* Storage errors must not interrupt sending or rendering. */ }
+    }
+    function save() {
+      try {
+        const value = JSON.stringify([...times]);
+        storage.setItem(storageId, value);
+        raw = value;
+      } catch (_) { /* Keep the in-memory order if the profile is full. */ }
+    }
+    function record(id, at) {
+      refresh();
+      if (typeof id !== 'string' || !id || id.length >= 512 || !Number.isSafeInteger(at) ||
+          at <= (times.get(id) || 0)) return false;
+      times.delete(id);
+      times.set(id, at);
+      // Keep the local index bounded independently of the number of history pages.
+      if (times.size > 4096) times.delete(times.keys().next().value);
+      save();
+      return true;
+    }
+    function forget(ids) {
+      refresh();
+      const size = times.size;
+      for (const id of ids) times.delete(id);
+      if (times.size !== size) save();
+    }
+    return { refresh, record, forget, get: id => times.get(id) || 0 };
+  }
   function applicationFields(value) {
     if (typeof value?.appId !== 'string' || !value.appId.trim()) return {};
     const appIcon = applicationIcon(value.appIcon);
@@ -533,11 +575,13 @@
       for (const [id, row] of map) if (resolved.has(row.id)) result.add(id);
       return result;
     }
-    const observedTimes = new Map();
+    const observedTimes = new Map(), sends = sendTimes(storage, key);
     function observedAt(row) {
       const key = row._uiKey || row.id || row.localId, value = createdAt(row);
       if (!observedTimes.has(key) && value > 0) observedTimes.set(key, value);
-      return observedTimes.get(key) || 0;
+      // A legacy row may expose only a mutable transcript time. Once we
+      // have a user send, that receipt takes priority even after reload.
+      return sends.get(row.id) || observedTimes.get(key) || 0;
     }
     function stableNewestFirst(rows) {
       // Capture before sorting: comparator invocation order must not determine
@@ -700,10 +744,12 @@
           project.chatIds = project.chatIds.filter(id => !removed.has(id));
         }
       });
+      if (!preserveArchivedProjects && writable) sends.forget(removed);
       return true;
     }
     function view(items) {
       refresh();
+      sends.refresh();
       items = (items || []).filter(row => row && !retiredRequirementView(row.id));
       sourceRows = items;
       const current = new Map((items || []).filter(row => row?.id).map(row => [String(row.id), row]));
@@ -751,6 +797,15 @@
         } finally { onChange = callback; }
       },
       view, get: () => { refresh(); return copy(state); },
+      recordSend(id, at) {
+        if (!writable || !id) return false;
+        refresh();
+        const target = localHistoryId(id) || id;
+        // A manual Recent list still sorts its untouched neighbors. Keep their
+        // existing timestamps so a send cannot move them past a dragged row.
+        if (state.manualOrder.recent && !state.projects.some(p => p.chatIds.includes(target))) return false;
+        return sends.record(target, at);
+      },
       getAccount: () => { refresh(); return copy(device.accountState(accountState)); },
       cloudProjectMembers(ids, confirmed = []) {
         refresh();
@@ -944,7 +999,7 @@
           if (target !== 'pinned') next.recent = next.recent.filter(v => !same.has(v));
           next.projects.forEach(p => { p.chatIds = p.chatIds.filter(v => !same.has(v)); });
           const p = next.projects.find(p => p.id === target);
-          // The first drag starts from the creation-sorted view, not the older
+          // The first drag starts from the activity-sorted view, not the older
           // membership insertion order. Preserve hidden references at the end.
           if (p) p.chatIds = unique([...storedOrder(projectIds, p.chatIds), ...p.chatIds]).filter(v => !same.has(v));
           const list = p ? p.chatIds : target === 'pinned' ? next.pins : next.recent;
@@ -1077,6 +1132,6 @@
   }
   const localHistoryId = id => localHistory?.aliases.get(String(id || '')) || '';
   const localHistoryRevision = workspace => localHistory?.workspace === workspace ? localHistory.revision : -1;
-  global.WorkspaceSidebarState = { create, normalized, storageKey, accountOptions, projectSync, setLocalHistory,
+  global.WorkspaceSidebarState = { create, normalized, storageKey, sendTimesKey, accountOptions, projectSync, setLocalHistory,
     clearLocalHistory() { localHistory = null; }, localHistoryId, localHistoryRevision };
 })(window);
