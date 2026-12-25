@@ -253,9 +253,11 @@ async function verifyFlowRelogin() {
   });
   win.webContents.on('did-finish-load', () => motion(true));
   async function navigate(action) {
+    const prior = await js('performance.timeOrigin');
     const loaded = new Promise(resolve => win.webContents.once('did-finish-load', resolve));
     await js(action);
     await loaded;
+    await until(() => js(`performance.timeOrigin !== ${prior} && document.readyState === 'complete'`), 'new account document');
   }
   async function login() {
     await until(() => js("SoduWorkAPI.clientAuthSnapshot().state === 'pending'"), 'sign-in form');
@@ -267,17 +269,33 @@ async function verifyFlowRelogin() {
   await login();
   const wizard = "!!document.querySelector('#soduworkFirstRun[open]')";
   await until(() => js(wizard), 'first signed-in onboarding preview');
+  // The native window is shown inactive. Establish foreground state in the
+  // authenticated document before testing the handoff between both guides.
+  const tools = win.webContents.debugger;
+  await tools.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await until(() => js('document.hasFocus() && !document.hidden'), 'foreground after sign-in');
+  motion(true);
   await delay(1100);
   assert.equal(await js("!!document.querySelector('.skin-flow-guide')"), false);
   await js("document.querySelector('#soduworkFirstRun .sw-intro-top .sw-intro-quiet').click()");
-  await until(() => js("!!document.querySelector('.skin-flow-guide')"), 'first signed-in preview');
+  await until(() => js(`!(${wizard})`), 'onboarding dismissed');
+  try {
+    await until(() => js("!!document.querySelector('.skin-flow-guide')"), 'first signed-in preview');
+  } catch (error) {
+    const state = await js(`({
+      focused: document.hasFocus(), hidden: document.hidden, view: document.documentElement.dataset.workspaceView,
+      paused: document.documentElement.hasAttribute('data-flow-paused'),
+      reserved: !!sessionStorage.getItem('soduwork.skin-flow.previewed'),
+      dialogs: Array.from(document.querySelectorAll('dialog[open]'), dialog => dialog.id)
+    })`);
+    throw Error(error.message + ' ' + JSON.stringify(state));
+  }
   await js(`WorkspaceHost.open('skin');renderSkinGrid();
     document.querySelector('.skin-card[data-id="jade-orb"]').click();
     document.querySelector('#visualStyleSeg [data-style=minimal]').click();`);
   assert.deepEqual(await js('[currentSkinId(),currentVisualStyle()]'), ['jade-orb','minimal']);
   // Observe both navigations from their first paint. A final-state check alone
   // misses a temporary switch to Flow.
-  const tools = win.webContents.debugger;
   await tools.sendCommand('Page.enable');
   await tools.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: `
     new MutationObserver(records => {
