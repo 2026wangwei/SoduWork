@@ -24,6 +24,9 @@ function arm(parent, side, { form, loft }) {
         48*r*cos(a)*(1 - .1*notch), 1 - .095*notch - .1*end]
     }
   })
+  // A matching sweatband marks the hinge between the forearm and the feather fan.
+  form(lower, blue, [[1,49,40], [-1,58,50], [-6,60,52],
+    [-28,63,53], [-32,60,50], [-33,54,44]], { steps: 7, segments: 16 })
   const shoulder = upper.position, elbow = lower.position, wrist = palm.position
   const delta = new Vector3(), previous = new Vector3()
   let posed = false, reach = 0
@@ -57,7 +60,7 @@ function arm(parent, side, { form, loft }) {
     const greet = max(wave, sign)
     const rest = side > 0 ? sit * (1 - max(dribble, defend, grip)) : 0
     shoulder.set(side * (151 + 18*reach) - 18*rest*sleep,
-      250 + 45*reach + rest * (12 - 32*sleep), 64 + 31*reach).applyMatrix4(body.matrix)
+      250 + 76*reach + rest * (12 - 32*sleep), 64 + 72*reach).applyMatrix4(body.matrix)
     wrist.set(side * (208 + 4 * sin(time*2.1)), 143, 119)
     // As the knees bend, the free hand drapes over the raised knee.
     if (side < 0) {
@@ -86,9 +89,9 @@ function arm(parent, side, { form, loft }) {
     // In a dribble, release the ball on its way down, then match the height
     // and velocity of the returning ball before it reaches the top of its arc.
     if (catching > 0) {
-      wrist.x = lerp(wrist.x, ball.x - side * (38 + 8 * (1 - motion.bounce)), catching)
+      wrist.x = lerp(wrist.x, ball.x - side * (16 + 6 * (1 - motion.bounce)), catching)
       wrist.y = lerp(wrist.y, catchHeight, catching)
-      wrist.z = lerp(wrist.z, ball.z + 109, catching)
+      wrist.z = lerp(wrist.z, ball.z + 114, catching)
     }
     if (cradle > 0) {
       // Scoop from the inside of the ball to the underside before release.
@@ -140,13 +143,21 @@ function arm(parent, side, { form, loft }) {
     // folded tightly or reaches the apex of a bounce.
     const raised = max(greet, shoot, spread, lift)
     elbow.lerpVectors(shoulder, wrist, .47)
-    elbow.x += side * (19 - 12*raised - 31*rest - 23*reach - 16*cradle)
-    elbow.y += 1 - 21*raised - 14*rest - 60*cradle + 42*reach + 12*balance
-    elbow.z += 75*reach + 24*rest + 68*cradle - 12
+    elbow.x += side * (19 - 12*raised - 31*rest - 4*reach - 16*cradle)
+    elbow.y += 1 - 21*raised - 14*rest - 60*cradle + 26*reach + 12*balance
+    elbow.z += 72*reach + 24*rest + 68*cradle - 12
     delta.subVectors(elbow, ball)
     if (delta.lengthSq() < elbowRadius**2) elbow.copy(ball).addScaledVector(delta.normalize(), elbowRadius)
     segment(upper, elbow, 111)
     segment(lower, wrist, 106)
+    upper.scale.y *= 1 - .17*reach
+    // Roll the feather fan flat over the ball, then follow through at the wrist.
+    if (reach > 0) {
+      lower.rotateZ(-side * reach * (.07 + .19*motion.press))
+      lower.rotateY(side * 1.28*reach)
+      lower.scale.y *= 1 + .14*reach
+    }
+    lower.scale.z = 1 - .13*reach
   }
   return { upper, lower, palm, pose }
 }

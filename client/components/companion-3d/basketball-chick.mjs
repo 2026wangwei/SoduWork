@@ -190,10 +190,14 @@ export class BasketballChick {
     // Reserve the crouch for actual play.
     const bend = this.work * (1 - bounce * 0.76) + crouch
     const dribble = active * max(this.work, smoothstep(bounce, 0, 0.52)) * visible
-    const contact = ball.y + 139
-    const free = 322 + 32*bounce + 14*sin(2*PI*u)
+    // Cushion the rising ball, then curl the tips on the downstroke.
+    // Lift the hinge as the fan bends to keep the feathers on the surface.
+    const stroke = sin(2*PI*u)
+    const press = .5 - .5*stroke
+    const contact = ball.y + 141 + 14*press
+    const free = 353 + 6*bounce + 8*stroke
     const catchHeight = lerp(free, contact, smoothstep(bounce, 0.42, 0.88))
-    return { jump, toss, grip, victory, shootSide, bend, baseX, defend: stance, dribble, catchHeight,
+    return { press, jump, toss, grip, victory, shootSide, bend, baseX, defend: stance, dribble, catchHeight,
       lane, bounce, lift, sit, sleep, time: t, dt, hello: this.shot ? 0 : tap * (1 - cheer) }
   }
 

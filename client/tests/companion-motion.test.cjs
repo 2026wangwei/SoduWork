@@ -417,6 +417,11 @@ test('the chick reaches over the top of the bounce with either wing', async () =
         if (Math.abs(bird.phase - .5) > .07) return;
         const ball = bird.ball.position;
         assert.ok(side * ball.x > 0);
+        // Test the rotated feather fan, not just the invisible wrist target.
+        const tip = lower.position.clone().set(0, -1, 0).applyQuaternion(lower.quaternion);
+        const span = lower.position.clone().set(1, 0, 0).applyQuaternion(lower.quaternion);
+        assert.ok(side * tip.x > .8 && tip.y < -.08, 'tips curl down over the ball');
+        assert.ok(Math.abs(span.z) > .8, 'the broad side faces the court');
         assert.ok(palm.position.y - ball.y > 120 && Math.abs(palm.position.x - ball.x) < 60,
           'the wrist presses down from above the ball');
         assert.ok(side * (palm.position.x - lower.position.x) > 70 &&
