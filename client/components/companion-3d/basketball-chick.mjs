@@ -1,5 +1,5 @@
 import * as T from './vendor/three.module.min.mjs'
-import { group, kit, shapes } from './chick-shapes.mjs'
+import { ballRadius, group, kit, shapes } from './chick-shapes.mjs'
 import { createRig } from './chick-rig.mjs'
 import { chickHead } from './chick-head.mjs'
 import { pointerPitch } from './tianqing/PetMotion.mjs'
@@ -7,7 +7,6 @@ import { pointerPitch } from './tianqing/PetMotion.mjs'
 const { PI, cos, sin, abs, max } = Math
 const { damp, clamp, lerp, smoothstep } = T.MathUtils
 const { navy, blue, cream, orange, down } = kit
-const ballRadius = 129
 
 function uniform(parent, { form, line, print }) {
   // A round crop and a short, pear-shaped bib keep the cheeks nestled
@@ -92,7 +91,9 @@ export class BasketballChick {
     this.time = this.roll = this.listen = this.work = 0
     this.blinkIn = 2.4
     this.lane = 1
+    this.settled = 1
     this.bouncing = false
+    this.tapped = false
     this.phase = 0
     this.shot = null
     this.celebrating = false
@@ -118,13 +119,20 @@ export class BasketballChick {
     this.listen = damp(this.listen, defend ? visible : 0, 9, dt)
     this.work = damp(this.work, working ? 1 : 0, 6, dt)
     const target = this.shot?.side ?? (working ? -1 : 1)
-    if (!this.bouncing) {
+    if (!this.bouncing && (this.lane !== 1 || !sit)) {
       this.lane += clamp(target - this.lane, -dt*4, dt*4)
     }
     const lane = 2*smoothstep(this.lane, -1, 1) - 1
-    const play = working || (tap > 0.19 && !this.shot && !this.celebrating && visible > 0.84)
+    // Roll the ball across the court before stretching the feet forward.
+    this.settled = this.lane === 1 ? Math.min(1, this.settled + dt * 1.3) : 0
+    sit = Math.min(sit, smoothstep(this.settled, 0, 1))
+    // One tap starts one bounce. The eased tap can outlast the ball flight
+    // by a few frames, just as a seated chick starts sitting back down.
+    if (tap <= 0.19) this.tapped = false
+    const play = working || (tap > 0.19 && !this.tapped && !this.shot && !this.celebrating && visible > 0.84)
     if (play && !this.bouncing && this.lane === target) {
       this.bouncing = true
+      this.tapped = tap > 0.19
       this.phase = 0
     }
     if (this.bouncing) {
@@ -140,10 +148,12 @@ export class BasketballChick {
     // Ready changes the stance, never the ball's height. Its contact point
     // stays on the court through breathing, looking around and sitting down.
     const stance = this.listen * active * (1 - bounce)
-    const height = 108 + 7 * sin(this.roll * 0.39)
-    const courtX = lane * 310
-    const courtZ = 173 + 194*(1 - lane*lane)
-    ball.set(courtX + lane * 30*bounce, floor + height*bounce, courtZ + 51*bounce)
+    const height = 70 + 4 * sin(this.roll * 0.39)
+    const courtX = lane * 240
+    const courtZ = 210 + 137*(1 - lane*lane)
+    // Dribble vertically by the shoe so the chick needn't chase the ball
+    // out past its shoulder on every bounce.
+    ball.set(courtX, floor + height*bounce, courtZ)
     this.roll += dt * (2.15 * bounce + 3 * (1 - lane*lane))
     let jump = 0, toss = 0, grip = 0, victory = 0, crouch = 0
     const shootSide = this.shot?.side ?? 1
@@ -194,9 +204,8 @@ export class BasketballChick {
     // Lift the hinge as the fan bends to keep the feathers on the surface.
     const stroke = sin(2*PI*u)
     const press = .5 - .5*stroke
-    const contact = ball.y + 141 + 14*press
-    const free = 353 + 6*bounce + 8*stroke
-    const catchHeight = lerp(free, contact, smoothstep(bounce, 0.42, 0.88))
+    const contact = ball.y + ballRadius + 42 + 12*press
+    const catchHeight = contact + 13 * (1 - smoothstep(bounce, 0, 0.84))
     return { press, jump, toss, grip, victory, shootSide, bend, baseX, defend: stance, dribble, catchHeight,
       lane, bounce, lift, sit, sleep, time: t, dt, hello: this.shot ? 0 : tap * (1 - cheer) }
   }
@@ -206,6 +215,7 @@ export class BasketballChick {
     this.time += dt
     const t = this.time, breath = sin(t * 2.1)
     const motion = this.playBall(dt, { state, tap, cheer, wave, lift, sit, sleep })
+    sit = motion.sit
     const { bend, baseX, defend, jump, toss, victory, hello, bounce } = motion
     const cheerUp = max(cheer, victory)
     const ballLookX = 0.45 + 0.16*bounce, ballLookY = -0.68 + 0.23*bounce
@@ -224,7 +234,7 @@ export class BasketballChick {
     // Keep the hips planted as the shoulders tip farther during a nap.
     const landing = sin(PI*sit)
     const lean = sit * (0.077 + 0.012*breath + sleep*0.108)
-    this.body.position.set(baseX + 10 * this.work * bounce - 156*lean,
+    this.body.position.set(baseX - 156*lean,
       6 - 76*sit + 42*lift + 48*jump - 22*bend + 21*sleep, -18*sit)
     this.body.rotation.set(0.047*bend + 0.12*landing + 0.06*sit, 0.03*sin(t*0.94)*this.work + 0.025*x - 0.16*sit,
       -lean + this.work * (0.054 - 0.035*bounce) + 0.083*jump*motion.shootSide)

@@ -94,7 +94,7 @@ export class Hamster {
     const ease=fold*(.93+.07*breath)
     // Once seated, the hamster props a cheek on one paw. Let the paw
     // relax back into the lap on sleep or when following a wide gaze.
-    const cradle=sitPose*sitPose*(1-sleep)*(1-.46*abs(x))
+    const cradle=sitPose*sitPose*(1-sleep)*(1-.46*abs(x)-.12*max(0,y))
     const turn=-.18*fold-.35*work
     // Lower the pelvis first, shift weight and soften the shoulders as the
     // paws come to rest. The lower belly keeps contact with the floor.
@@ -119,31 +119,35 @@ export class Hamster {
     for(const {side,hand,leg,hip,bend} of this.limbs) {
       const left=side<0
       const greeting=left?smile:cheer
-      const salute=ready*(left?.5+.5*sin(t*3.1):0)*(1-smile)
+      const salute=ready*(left?.5+.5*sin(t*3.1):0)*(1-smile)*(1-lift)
       const sign=left?wave:0
       const liftHand=max(.76*lift,greeting)
       const raise=liftHand*(1-work)
       const beat=sin(t*13)*greeting
       const baseX=126+4*breath
-      const prop=left?cradle:0
-      const elbowX=lerp(214,193,sitPose)+prop*48
-      const handX=lerp(baseX,left?62:78,sitPose)+prop*162
-      const handY=lerp(205,left?180:159,sitPose)+5*breath+prop*(317+6*breath)
+      const prop=left?cradle*(1-raise):0
+      const elbowX=lerp(214,193,sitPose)+prop*32
+      const handX=lerp(baseX,left?62:78,sitPose)+prop*148
+      const handY=lerp(205,left?180:159,sitPose)+5*breath+prop*(190+6*breath)
 
       const workElbow=234
       const workHeight=263+side*10*type
       const tipX=119+11*sin(6*t+side)
       const tipY=149+27*(1+side*type)
       const tipZ=327+11*cos(4*t+side)
+      // Turn the fingers up and wave from the wrist, keeping the elbow beside the bib.
+      const raisedX=lerp(223,203,cheer)+13*beat
+      const raisedY=lerp(357,338,cheer)-72*lift+12*beat
       bend(
-        side*lerp(elbowX+raise*(84+15*beat)+12*salute,workElbow,work),
-        lerp(245+3*breath-25*sitPose+prop*149+104*raise+34*salute,workHeight,work),
-        lerp(168+12*sitPose+prop*70+102*raise+14*salute,183,work),
-        side*lerp(lerp(handX,352+19*beat,raise)+22*salute,tipX,work),
-        lerp(lerp(handY,471-84*lift+17*beat,raise)+79*salute,tipY,work),
-        lerp(lerp(212,234,sitPose)+prop*66+39*raise+16*salute,tipZ,work))
+        side*lerp(elbowX+raise*(14+6*beat)+12*salute,workElbow,work),
+        lerp(245+3*breath-25*sitPose+prop*48+39*raise+34*salute,workHeight,work),
+        lerp(168+12*sitPose+prop*33+28*raise+14*salute,183,work),
+        side*lerp(lerp(handX,raisedX,raise)+22*salute,tipX,work),
+        lerp(lerp(handY,raisedY,raise)+79*salute,tipY,work),
+        lerp(lerp(212,234,sitPose)+prop*48+35*raise+16*salute,tipZ,work))
+      // Rotate in the same direction as the cheek prop to avoid a full spin on wake.
       hand.rotation.set(lerp(-.34*sitPose,-.35,work), -side*.27*sitPose,
-        side*lerp(-.96-.22*sitPose-1.75*prop+1.55*raise+beat*.16,-.06,work))
+        side*lerp(-.96-.22*sitPose-1.75*prop-2.78*raise+beat*.24,-.06,work))
       hip.visible=sitPose>.01
       hip.scale.setScalar(max(.01,sitPose))
       hip.position.set(side*149,107,94)
@@ -153,9 +157,10 @@ export class Hamster {
         this.page.visible=sign>.035
         this.page.scale.setScalar(max(.001,.86*sign))
         this.page.position.copy(hand.position)
-        this.page.position.x-=10
-        this.page.position.y+=62
-        this.page.position.z+=56
+        // Anchor the back of the report to the palm as the paper unfolds.
+        this.page.position.x-=10*sign
+        this.page.position.y+=62*sign
+        this.page.position.z+=44+6*this.page.scale.z
         this.page.rotation.z=.22+.08*sin(t*4)
       }
     }
