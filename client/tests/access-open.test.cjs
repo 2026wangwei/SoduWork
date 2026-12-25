@@ -433,12 +433,21 @@ test('sidebar previews restore the owner’s model from the selected Pi branch a
     assert.deepEqual(result.snapshot.modelSelection.model, { id: name, label });
     assert.equal(result.snapshot.adapterId, 'pi');
   }
+  const warmSelection = { name: 'warm-model', model: { label: 'Warm model' } };
   live = { sessionId: 'chat-a', adapterId: 'qwen', usageIdentity: { accountScope: rows[0].workOwner },
-    snapshot: () => ({ status: 'idle', modelSelection: { name: 'warm-model', model: { label: 'Warm model' } } }) };
+    snapshot: () => ({ status: 'idle', modelSelection: warmSelection }) };
   const warm = await f.open({ chatId: live.sessionId, historyIntent: 'view' });
   assert.equal(warm.ok, true, warm.reason);
   assert.equal(warm.snapshot.adapterId, 'qwen');
   assert.equal(warm.snapshot.modelSelection.model.label, 'Warm model');
+  for (const status of [{ unavailable: true }, { unavailable: true, missing: true }]) {
+    warmSelection.model = { label: 'Warm model', ...status };
+    const preview = await f.open({ chatId: live.sessionId, historyIntent: 'view' });
+    assert.equal(preview.ok, true, preview.reason);
+    assert.deepEqual(preview.snapshot.modelSelection.model, { id: 'warm-model', ...warmSelection.model });
+    assert.equal(preview.snapshot.execution.readOnly, true);
+  }
+  warmSelection.model = { label: 'Warm model' };
   Object.assign(live, { ref: 'running-ref', uiSnapshot: () => ({ status: 'idle', adapterId: 'qwen' }) });
   Object.assign(live.usageIdentity, { clientId: owner.clientId, hub: owner.hub });
   const restore = ref => f.open({ chatId: live.sessionId, historyIntent: 'view', restoreRef: ref });
@@ -461,7 +470,7 @@ test('sidebar previews restore the owner’s model from the selected Pi branch a
   const reopened = async () => (await f.open({ chatId: 'chat-a', historyIntent: 'view' })).snapshot.modelSelection;
   assert.equal((await reopened()).model.label, 'GLM Renamed');
   localModels.save({ models: [] });
-  assert.deepEqual((await reopened()).model, { id: glm, label: '原本地模型已删除或不可用', unavailable: true });
+  assert.deepEqual((await reopened()).model, { id: glm, label: '原本地模型已删除或不可用', unavailable: true, missing: true });
   locked = true;
   assert.deepEqual((await reopened()).model, { id: glm, label: '本地模型配置无法读取' });
   viewer = automationIdentity('second');
@@ -734,7 +743,37 @@ test('only a confirmed model or adapter failure can fall back to the owner’s p
       } } });
     const result = await f.open({ chatId: row.id, historyIntent: 'view' });
     assert.equal(result.ok, code !== 'TASK_BINDING_MISMATCH');
+    assert.equal(result.modelUnavailable === true, ['LOCAL_HISTORY_MODEL_UNAVAILABLE', 'RUNNER_MODEL_UNAVAILABLE'].includes(code));
     assert.equal(reads, result.ok ? 1 : 0);
+  }
+});
+
+test('a private owner can replace an unavailable model only from the matching preview', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-private-model-pick-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = { getPath: () => root }, identity = automationIdentity();
+  const row = { id: 'private-chat', adapterId: 'pi', cwd: root, creator: { account: 'owner', hub: identity.hub } };
+  require('../main/conversation/session-memory').bind(app, row.id, identity, ['private-selection'], true);
+  const picks = [];
+  const live = { sessionId: row.id, ref: 'existing', adapterId: 'pi', cwd: root,
+    snapshot: () => ({ status:'idle' }), selectModel: async (...args) => { picks.push(args); return { ok:true }; } };
+  const preview = { sessionId: row.id, ref: 'owner-preview', localReplica: true,
+    snapshot: () => ({ execution: { ownerHistoryPreview: true, canContinueOnDevice: true } }) };
+  const request = { chatId:row.id, historyIntent:'view', ownerModelRef:preview.ref, modelName:'replacement', modelProviderId:'original' };
+  for (const attached of [false, true]) {
+    const f = fixture({ app, identity, archive: row, sharedHistory:{ resolve:async () => row },
+      live: attached ? live : null, session: { get: ref => ref === preview.ref ? preview : live } });
+    preview.attachedWindow = { webContents: {} };
+    assert.equal((await f.open(request)).ok, false);
+    preview.attachedWindow.webContents = f.event.sender;
+    const result = await f.open(request);
+    assert.equal(result.ok, true, result.reason);
+    if (attached) assert.deepEqual(picks, [['replacement', 'original']]);
+    else {
+      assert.equal(f.calls[0].ownerModelReplacement, true);
+      assert.equal(f.calls[0].modelName, 'replacement');
+      assert.equal(f.calls[0].modelProviderId, 'original');
+    }
   }
 });
 

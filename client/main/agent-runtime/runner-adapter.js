@@ -509,7 +509,7 @@ function detectAccessControl(runtime, adapterId, waitForDiscovery) {
     reply => new RuntimeContractError(reply.code, reply.error || '执行底座检测没有成功'), waitForDiscovery);
 }
 
-async function createRunnerHandle(request, defaults, initialSession) {
+async function createRunnerHandle(request, defaults, initialSession, pendingSession) {
   const opts = _legacyOptions(request);
   const runtime = defaults.runnerRuntime || runnerRuntime;
   const models = defaults.modelConfig || modelConfig;
@@ -547,25 +547,48 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const selectionModule = require('../conversation/model-selection');
   const modelPreference = selectionModule.preference(app, runnerRef);
   const savedSelection = modelPreference.readSelection();
+  const allowHistoricalModel = !opts.startDeviceSegment && Boolean(resumedRef || opts.resumedConversation);
   const explicitModel = typeof opts.modelName === 'string';
   let modelName = explicitModel ? opts.modelName : savedSelection.name || '';
+  let archivedProviderId = '';
   if (resumeNative && !explicitModel && !modelName && (adapterId !== 'codex' || savedSelection.name === undefined)) {
-    // Older chats may only name their model in the Runner journal. When its first
-    // page is still polling, the same Runner exposes that metadata in its inventory.
-    const history = initialSession?.data;
-    const row = history?.ref === resumedRef ? history : (await _runnerInventory(runtime).catch(() => []))
-      .find(item => item.ref === resumedRef && item.cli === adapterId);
-    if (row?._modelMetadataPrivate === false) {
+    // Only job.session carries the picker alias, provider and vendor source.
+    // The inventory's wire id alone cannot identify the original picker row.
+    const unavailable = () => new RuntimeContractError('RUNNER_MODEL_UNAVAILABLE',
+      '历史会话的原模型无法确认，请重新选择模型后发送');
+    const readPage = async request => {
+      let timer;
+      try {
+        const reply = await Promise.race([request, new Promise(resolve => { timer = setTimeout(resolve, 1500); })]);
+        if (!reply?.ok || reply.data?.ok === false || reply.data?.ref !== resumedRef) throw unavailable();
+        if (Array.isArray(reply.data.items)) initialSession = reply;
+        return reply.data;
+      } catch (_) { throw unavailable(); }
+      finally { clearTimeout(timer); }
+    };
+    let row = pendingSession ? await readPage(pendingSession) : initialSession?.data;
+    if (row?._modelMetadataPrivate === false && !row.activeExecutionSelection && !(accountModel && row.model)) {
+      row = await readPage(runtime.rpc('job.session', { ref: resumedRef, since: 0, limit: 1, historyRead: true }, 1500));
+    }
+    if (row?._modelMetadataPrivate === true) throw unavailable();
+    if (row?._modelMetadataPrivate === false || row?.model || row?.activeExecutionSelection?.modelName) {
       const choice = row.activeExecutionSelection;
-      modelName = (choice?.agentId === adapterId ? restoredModelName(adapterId, choice) : row.model) || '';
+      if (row.ref !== resumedRef || row.cli && row.cli !== adapterId || row._modelMetadataPrivate !== false ||
+          (choice ? choice.agentId !== adapterId || typeof choice.modelName !== 'string' : !(accountModel && row.model)))
+        throw unavailable();
+      modelName = choice ? restoredModelName(adapterId, choice) : row.model;
+      if (!modelName && row.model) throw unavailable();
+      if (choice && choice.agentModelSource !== 'vendor' && !accountModel)
+        archivedProviderId = String(choice.providerId || '').trim();
     }
   }
   // The queued name alone cannot pick a catalog row: two rows can share a name
   // while pointing at different provider credentials. Carry the explicit turn's
   // provider id, or the saved picker choice, into the Hub resolution.
-  const restoreNativeProvider = opts.runtimeConversationId && opts.modelProviderId === undefined && savedSelection.name === modelName;
+  const restoreNativeProvider = (allowHistoricalModel || opts.runtimeConversationId) &&
+    opts.modelProviderId === undefined && savedSelection.name === modelName;
   const selectionProviderId = explicitModel && !restoreNativeProvider ? String(opts.modelProviderId || '').trim()
-    : String(savedSelection.providerId || '').trim();
+    : archivedProviderId || (modelName === savedSelection.name ? String(savedSelection.providerId || '').trim() : '');
   if (accountModel && (String(modelName).startsWith('local:') ||
       require('../../core/model-choice').imageChoice(modelName)?.name.startsWith('local:'))) {
     throw new RuntimeContractError('RUNNER_MODEL_UNAVAILABLE', '账号型底座不能使用本地模型，请选择账号模型');
@@ -596,7 +619,9 @@ async function createRunnerHandle(request, defaults, initialSession) {
   if (typeof previousRejection === 'string') rejectedModels.add(previousRejection);
   const initialCatalog = adapterId === 'codex' ? await accountCatalog(true) : null;
   if (!modelName && nativeModels.length) modelName = nativeModels[0].id;
-  const absentAccountModel = modelName && (rejectedModels.has(modelName) || initialCatalog?.catalogAvailable === true && !nativeModels.some(row => row.id === modelName));
+  const absentAccountModel = modelName && (rejectedModels.has(modelName) ||
+    initialCatalog?.ok && initialCatalog.catalogAvailable === true && !initialCatalog.retryable &&
+    Array.isArray(initialCatalog.models) && !nativeModels.some(row => row.id === modelName));
   const accountThinking = (name, effort) => require('./codex-thinking').profile(name, effort, nativeModels);
   if (opts.taskRef) {
     const bound = taskBindings.bind(opts.taskRef, opts.taskTitle);
@@ -651,7 +676,6 @@ async function createRunnerHandle(request, defaults, initialSession) {
     return capability;
   }
   if (initialPolicy || requestOnly && !resumeNative) accessControl = await checkAccess(initialPolicy);
-  const allowHistoricalModel = !opts.startDeviceSegment && Boolean(resumedRef || opts.resumedConversation);
   // A bare wire id in an account-only archive belongs to the same CLI account.
   // An empty legacy choice stays unselected until the catalog confirms a model.
   if (allowHistoricalModel && modelName && accountModel && runtimeSpec.vendorModels && !selectionProviderId &&
@@ -665,7 +689,8 @@ async function createRunnerHandle(request, defaults, initialSession) {
     const catalog = await accountCatalog(false, ref.id);
     const row = ref.id ? catalog.models?.find(item => item.id === ref.id) : catalog.defaultModel;
     if (!catalog.ok || (ref.id ? !row : !catalog.nativeDefaultAvailable))
-      return { ok: false, reason: catalog.reason || '此账号模型当前不可用，请重新选择' };
+      return { ok: false, missing: Boolean(ref.id && catalog.ok && catalog.catalogAvailable && !catalog.retryable && Array.isArray(catalog.models) && !row),
+        reason: catalog.reason || '此账号模型当前不可用，请重新选择' };
     return { ok: true, model: { id: name, label: row?.label || '厂商账号默认模型', vendorAccount: true,
       reasoningLevels: row?.reasoningLevels || [], defaultReasoning: row?.defaultReasoning || '',
       ...(row?.levelsKnown === false || !Array.isArray(row?.reasoningLevels) ? { levelsKnown: false } : {}) } };
@@ -690,32 +715,22 @@ async function createRunnerHandle(request, defaults, initialSession) {
   const historicalVendor = modelChoice.parseVendorModelRef(modelName);
   if (!prepared?.ok && allowHistoricalModel && historicalVendor?.agent === adapterId && !selectionProviderId) {
     prepared = { ok: true, model: { id: modelName, label: historicalVendor.id || '厂商账号默认模型',
-      vendorAccount: true, unavailable: true } };
+      vendorAccount: true, unavailable: true, ...(prepared?.missing ? { missing: true } : {}) } };
   }
-  // A Runner archive can outlive the model catalog just like a native Pi archive.
-  // Historical model names are hints, not a reason to make the whole conversation
-  // unreadable. Retry only resumed conversations with the current default; new
-  // chats keep an explicit model failure visible so a typo is not silently changed.
-  const canRecoverStaleModel = allowHistoricalModel && !modelName.startsWith('local:') && !modelName.startsWith(modelChoice.VENDOR_PREFIX) &&
-    !selectionProviderId && !prepared?.providerPinned && prepared?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
-  const returnedModel = String(prepared?.model?.selectionName || prepared?.model?.id || '').trim();
-  const returnedDifferentModel = Boolean(prepared?.ok && modelName && returnedModel && returnedModel !== modelName);
-  if (opts.startDeviceSegment && returnedDifferentModel && !prepared.model.localOnly &&
-      !require('../../core/model-choice').imageChoice(modelName)) {
+  // Keep the unavailable account choice visible until an explicit replacement.
+  // An unavailable catalog alone does not establish that a model was removed.
+  if (allowHistoricalModel && adapterId === 'codex' && absentAccountModel) {
+    prepared = { ok: true, model: { id: modelName, label: modelName, unavailable: true, missing: true } };
+  }
+  if (allowHistoricalModel && !modelName && !accountModel && !selectionProviderId && !prepared?.ok &&
+      !prepared?.providerPinned && prepared?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE') {
+    const fallback = await models.fetchModel(identity, '', undefined, undefined, false, adapterId,
+      { app, allowLocal: true, ignoreAgentPreference: true, allowHistorical: true });
+    if (fallback?.ok && fallback.model) prepared = fallback;
+  }
+  if (prepared?.ok && (allowHistoricalModel || opts.startDeviceSegment) &&
+      !selectionModule.matchesRestoredModel(modelName, selectionProviderId, prepared.model)) {
     throw new RuntimeContractError('RUNNER_MODEL_UNAVAILABLE', '当前账号无法使用所选模型，请重新选择模型后发送');
-  }
-  let resetSavedModel = false;
-  if (canRecoverStaleModel && (!prepared?.ok || returnedDifferentModel)) {
-    const fallback = accountModel
-      ? { ok: true, model: { id: nativeModels[0]?.id || '', name: nativeModels[0]?.label || displayName, baseUrl: '', key: '' } }
-      : await models.fetchModel(identity, '', undefined, undefined, false, adapterId,
-        { app, allowLocal: true, ignoreAgentPreference: true,
-          allowHistorical: allowHistoricalModel });
-    if (fallback?.ok && fallback.model) {
-      modelName = '';
-      prepared = fallback;
-      resetSavedModel = true;
-    }
   }
   if (!prepared || !prepared.ok || !prepared.model) {
     throw new RuntimeContractError('RUNNER_MODEL_UNAVAILABLE',
@@ -725,19 +740,14 @@ async function createRunnerHandle(request, defaults, initialSession) {
   if (prepared.model.localOnly) modelName = require('../pi-session/local-model-runtime-privacy.cjs').reference(prepared.model);
   else if (!modelName) modelName = prepared.model.id;
   let selectedThinkingModel = prepared.model;
-  const initialThinking = thinkingFor(modelName,
-    resumedRef && savedSelection.name === modelName && typeof savedSelection.reasoningEffort === 'string' ? savedSelection.reasoningEffort
-      : opts.reasoningEffort || opts.thinkingLevel || (savedSelection.name === modelName ? savedSelection.reasoningEffort : ''), prepared.model);
-  if (explicitModel || resetSavedModel || modelName && savedSelection.name !== modelName) {
-    const keepSavedEffort = modelName && savedSelection.name === modelName &&
+  const sameRoute = savedSelection.name === modelName && (savedSelection.providerId || '') === selectionProviderId;
+  const savedEffort = sameRoute ? savedSelection.reasoningEffort : undefined;
+  const initialThinking = thinkingFor(modelName, resumedRef && typeof savedEffort === 'string'
+    ? savedEffort : opts.reasoningEffort || opts.thinkingLevel || savedEffort || '', prepared.model);
+  if (!prepared.model.unavailable && (explicitModel || modelName && !sameRoute)) {
+    const keepSavedEffort = modelName && sameRoute &&
       (initialCatalog?.ok === false || initialCatalog?.catalogAvailable === false);
-    try { modelPreference.write(modelName, keepSavedEffort ? savedSelection.reasoningEffort : initialThinking?.level, selectionProviderId); }
-    catch (error) {
-      // Clearing a retired historical choice is a best-effort repair. A
-      // filesystem/AV lock must not turn a recoverable conversation into an
-      // open failure; new explicit choices still retain their strict error.
-      if (!resetSavedModel) throw error;
-    }
+    modelPreference.write(modelName, keepSavedEffort ? savedSelection.reasoningEffort : initialThinking?.level, selectionProviderId);
   }
 
   const listeners = new Set();
@@ -2490,7 +2500,7 @@ async function createRunnerHandle(request, defaults, initialSession) {
         const taskModelOverride = options?.taskId && !options.controlled && typeof options.modelName === 'string';
         const modelName = taskModelOverride ? options.modelName : state.modelSelection.capture();
         if (selectedThinkingModel.unavailable && modelName === selectedThinkingModel.id && !options?.controlled)
-          return { accepted: false, result: { ok: false, reason: '此账号模型当前不可用，请登录后重新选择模型' } };
+          return { accepted: false, result: { ok: false, reason: adapterId === 'codex' ? ACCOUNT_MODEL_UNAVAILABLE : '此账号模型当前不可用，请登录后重新选择模型' } };
         if (adapterId === 'codex' && !modelName && !nativeDefaultAvailable && !options?.controlled) return { accepted: false, result: { ok: false,
           reason: initialCatalog?.reason || '请选择可用的 Codex 模型后再发送。' } };
         if (rejectedModels.has(modelName)) return { accepted: false, result: { ok: false, reason: ACCOUNT_MODEL_UNAVAILABLE } };
@@ -2921,7 +2931,7 @@ function createRunnerRuntimeAdapter(options) {
     async resumeSession(request) {
       let options = _legacyOptions(request);
       const resumePath = String(options.resumePath || '');
-      let initialSession = null;
+      let initialSession = null, pendingSession = null;
       if (resumePath && (options.verifyLegacySegment || options.nativeSessionStarted === false)) {
         // Controlled task output does not prove that this native segment was
         // dispatched. Verify both the archive and durable admission journal;
@@ -2960,16 +2970,16 @@ function createRunnerRuntimeAdapter(options) {
         if (probe?.ok && probe.data?.ok !== false && Array.isArray(probe.data?.items)) initialSession = probe;
       }
       if (resumePath && !initialSession) {
-        // Check immediately available credential errors, but never wait for a
-        // long-polling job.session response before creating the handle. The
-        // normal polling loop remains authoritative for delayed responses.
+        // Chats with a picker choice need not wait for a history poll. Reuse
+        // the pending probe only when the journal must supply the choice.
         const probe = Promise.resolve().then(() => runtime.rpc('job.session',
           { ref: resumePath, since: 0, limit: 1 }, 15000));
         const result = await Promise.race([
           probe.then(value => ({ settled: true, value }), error => ({ settled: true, error })),
           new Promise(resolve => setTimeout(() => resolve({ settled: false }), 0)),
         ]);
-        if (result.settled) {
+        if (!result.settled) pendingSession = probe;
+        else {
           // A credential probe can return only status/authorization metadata.
           // Reuse it as a history page only when it actually contains items;
           // otherwise the normal full poll must still restore the conversation.
@@ -2982,7 +2992,7 @@ function createRunnerRuntimeAdapter(options) {
           }
         }
       }
-      const handle = await createRunnerHandle(request, defaults, initialSession);
+      const handle = await createRunnerHandle(request, defaults, initialSession, pendingSession);
       return wrapRunnerSession(handle, request, { ok: true, resumed: true }, runtimeSpec);
     },
     async historyEntry(id, { strict = false, metadataOnly = false } = {}) {

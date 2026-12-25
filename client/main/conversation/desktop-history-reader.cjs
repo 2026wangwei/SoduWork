@@ -28,6 +28,13 @@ async function summary(app, row, isApp) {
     const value = row[key];
     if (['string', 'number', 'boolean'].includes(typeof value)) entry[key] = value;
   }
+  if (entry.deviceHistory && row.historyBadge) {
+    const { modelName: name, modelLabel, modelProviderId: providerId, previewAccessMode } = row.historyBadge;
+    const model = { id: name, label: modelLabel, ...(row.historyBadge.missing ? { unavailable: true, missing: true } : {}) };
+    entry.historyBadge = { adapterId: row.adapterId,
+      ...(name ? { modelSelection: { name, ...(providerId ? { providerId } : {}), model } } : {}),
+      ...(previewAccessMode ? { previewAccessMode } : {}) };
+  }
   const { merge } = require('./used-harnesses');
   if (Array.isArray(row.usedHarnesses)) entry.usedHarnesses = merge(row.usedHarnesses);
   if (entry.deviceHistory && row.workOnly && !row.live && !row.nativeSessionStarted && !(row.count > 0)) {
@@ -135,10 +142,16 @@ function create({ app, session, store, trusted = require('../access-control/pref
     // suffix before querying SQLite, then restore it on the public catalog.
     const workspaceKey = typeof workspace === 'string'
       ? workspace.replace(/:(?:[a-f0-9]{64}|signed-out)$/, '') : workspace;
-    const result = await store.localHistoryPage({ limit, after, archived, workspace: workspaceKey, catalogRevision, refresh: options.refresh === true });
+    const access = require('./history-access'), viewer = access.actor(app);
+    let badgeScope;
+    if (viewer.authenticated && options.viewer?.user) {
+      try { access.assertHistoryViewer(viewer, options.viewer); badgeScope = viewer.readScope; }
+      catch { /* The device transcript may still be listed during a profile switch. */ }
+    }
+    const result = await store.localHistoryPage({ limit, after, archived, workspace: workspaceKey, catalogRevision,
+      badgeScope, refresh: options.refresh === true });
     check(event);
-    const access = require('./history-access');
-    const readScope = access.actor(app).readScope || 'signed-out';
+    const readScope = viewer.readScope || 'signed-out';
     const visible = row => visibleDeviceBranch(app, row.id);
     const catalog = result.localCatalog;
     catalog.workspace = catalog.workspace + ':' + readScope;
@@ -148,7 +161,7 @@ function create({ app, session, store, trusted = require('../access-control/pref
     // batches so a run of old seeds cannot force a request per hidden row.
     while (rows.length < size && result.next) {
       const more = await store.localHistoryPage({ limit: 200, after: result.next, archived,
-        workspace: workspaceKey, catalogRevision: catalog.revision });
+        workspace: workspaceKey, catalogRevision: catalog.revision, badgeScope });
       check(event);
       if (more.localCatalog.revision !== catalog.revision) throw Error('Local history changed during pagination');
       rows.push(...more.chats.filter(visible));
@@ -165,6 +178,10 @@ function create({ app, session, store, trusted = require('../access-control/pref
     for (const item of catalog.items || []) item.deviceHistory = !isApp(item.id);
     result.chats = await Promise.all(rows.map(row => summary(app, row, isApp)));
     check(event);
+    if (badgeScope) {
+      try { access.assertSameActor(viewer, access.actor(app)); }
+      catch { for (const row of result.chats) delete row.historyBadge; }
+    }
     if (refreshError) result.refreshError = refreshError;
     return addCopies(app, result, options);
   }

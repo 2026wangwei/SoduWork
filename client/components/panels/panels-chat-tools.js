@@ -574,6 +574,7 @@
     // settling, so busy alone must not clear this state.
     const stopping = state === 'requested';
     const chat = root.closest?.('.nchat') || root;
+    const relocating = chat.dataset?.workspaceRelocation === 'true';
     const textContinuation = root.dataset?.historyContinuation === 'true' ||
       root.dataset?.remoteWorkflow === 'true' || chat.dataset?.workflowContinuation === 'true';
     const canStop = !textContinuation && (stoppable === undefined ? Boolean(busy) : Boolean(stoppable));
@@ -588,13 +589,14 @@
     const showStop = Boolean(canStop || stopping);
     const transient = Boolean(sending || stopping || waiting);
     const modelBlocked = !showStop && !textContinuation && root.dataset?.modelCatalogBlocked === 'true';
-    const title = stopping ? '\u505c\u6b62\u4e2d\u2026' : sending ? '\u53d1\u9001\u4e2d\u2026' :
+    const title = relocating ? global.SoduWorkI18n?.translateText?.('请先重新定位工作目录') || '请先重新定位工作目录' :
+      stopping ? '\u505c\u6b62\u4e2d\u2026' : sending ? '\u53d1\u9001\u4e2d\u2026' :
       showStop ? '\u505c\u6b62\u751f\u6210' : modelBlocked ? root.dataset.modelCatalogReason :
       waiting ? '等待首条消息，编辑可取消排队' : submission === 'follow-up' ? '排队发送' : '\u53d1\u9001';
     send.classList.toggle('stop', showStop && !transient);
     send.classList.toggle('stop-pending', transient);
     const input = root.querySelector('#nchatInput');
-    send.disabled = transient || modelBlocked || input?.disabled === true ||
+    send.disabled = relocating || transient || modelBlocked || input?.disabled === true ||
       (textContinuation && !String(input?.value || '').trim());
     send.setAttribute('aria-busy', String(transient));
     send.title = title;

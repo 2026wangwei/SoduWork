@@ -8,7 +8,7 @@ const inputAttachments = require('./presented-input-attachments.cjs');
 
 // Passive history never constructs a runtime or imports source credentials.
 // Retain only indexes, cursors and fixed-size attachment reference digests between window reads.
-async function create({ row, read, readWindow, initialLimit, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, previewReason = '', previewReasonCode, choice,
+async function create({ row, read, readWindow, initialLimit, historyPreview = false, deriveInputRefs = false, allowContinuation = false, requirementPreview = false, ownerHistoryPreview = false, previewReason = '', previewReasonCode, choice,
   pendingUserTail, canForkOnDevice = false, unconfirmedUserTail = false, retiredTools = false, historyOutputTaskIds = [] }) {
   const MAX_BYTES = 8 * 1024 * 1024;
   let closed = false, pending, indexed = false;
@@ -19,12 +19,13 @@ async function create({ row, read, readWindow, initialLimit, historyPreview = fa
     displayName: (adapterId === row.adapterId && row.displayName) ||
       require('../agent-runtime/runtime-catalog').runtime(adapterId)?.displayName || adapterId,
     modelSelection: choice?.name ? { name: choice.name, ...(choice.providerId ? { providerId: choice.providerId } : {}), model: { id: choice.name, label: choice.label,
-      ...(choice.unavailable ? { unavailable: true } : {}) } } : {},
+      ...(choice.unavailable ? { unavailable: true } : {}), ...(choice.missing ? { missing: true } : {}) } } : {},
     ...(choice?.reasoningEffort ? { thinking: { level: choice.reasoningEffort } } : {}),
     accessControl: { mode: 'readonly', capabilities: [] },
     execution: { readOnly: true, localReplica: true,
       ...(canForkOnDevice ? { canForkOnDevice: true } : {}), ...(historyPreview ? {
       ...(requirementPreview ? { requirementPreview: true } : {}),
+      ...(ownerHistoryPreview ? { ownerHistoryPreview: true, ...(choice?.legacyAccess ? { legacyAccess: true } : {}) } : {}),
       ...(choice?.accessMode ? { continuationAccess: { adapterId, mode: choice.accessMode } } : {}),
       canContinueOnDevice: allowContinuation && row.historyContentState === 'available' } : {}) }, localReplica: true };
   if (historyPreview && previewReasonCode) value.historyRecovery = {

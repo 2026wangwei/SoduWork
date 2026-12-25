@@ -745,6 +745,40 @@ test('read-only history hides an empty composer and keeps an existing draft visi
   assert.equal(input.disabled, false, 'A read-only tool permission still allows chatting');
 });
 
+test('a relocated archive retains an editable text draft and the original retry action without enabling send or fork', () => {
+  const { ctx, renderer, list, sandbox } = setupRender();
+  sandbox.ChatStatus = require('../components/panels/panels-chat-status.js');
+  const controls = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat-tools.js'), 'utf8'), { window: controls });
+  sandbox.ChatTools.paintSendButton = controls.ChatTools.paintSendButton;
+  const el = ctx._mount(), query = el.querySelector.bind(el);
+  const input = { value: '', disabled: true }, send = { classList: { toggle() {} }, setAttribute() {} };
+  el.dataset = {};
+  el.querySelector = selector => selector === '#nchatInput' ? input : selector === '#nchatSend' ? send : query(selector);
+  ctx._pending = '';
+  ctx._snap = { status: 'idle', messages: [], tools: [], localReplica: true,
+    historyRecovery: { reason: 'Folder moved', reasonCode: 'WORKSPACE_RELOCATION_REQUIRED' },
+    execution: { readOnly: true, canContinueOnDevice: false, canForkOnDevice: true } };
+  ctx._thinkingStatusHtml = sandbox.ChatStatus.createThinking(() => ({ snap: ctx._snap, ref: ctx._ref, sessionId: 'saved' })).statusHtml;
+  renderer._render();
+  assert.equal(el.dataset.emptyHistoryComposer, 'false');
+  assert.equal(el.dataset.historyContinuation, 'true');
+  assert.equal(input.disabled, false);
+  assert.match(input.placeholder, /草稿.*重新定位/);
+  assert.match(list.innerHTML, /Folder moved.*data-session-retry>重新定位工作目录/);
+  assert.equal(sandbox.ChatStatus.canSendHistoryDraft(ctx._snap), false);
+  assert.equal(send.disabled, true);
+  input.value = 'Draft retained while picking the original workspace';
+  controls.ChatTools.paintSendButton(el, false, null);
+  assert.equal(send.disabled, true, 'typing must not re-enable send');
+  assert.match(send.title, /重新定位/);
+  ctx._snap = { status: 'idle', messages: [], tools: [], execution: {} };
+  renderer._render();
+  assert.equal(el.dataset.historyContinuation, 'false');
+  assert.equal(send.disabled, false);
+  assert.equal(input.value, 'Draft retained while picking the original workspace');
+});
+
 test('an owned requirement execution copy offers text send with an explicit new-chat hint', () => {
   const { ctx, renderer, sandbox } = setupRender();
   sandbox.ChatStatus = require('../components/panels/panels-chat-status.js');
@@ -1364,6 +1398,116 @@ test('device details load once after text paints, with manual retry only on fail
   renderer._render();
   assert.match(list.innerHTML, /data-device-details>加载原始记录/);
   assert.equal(frames.length, 0);
+});
+
+function deviceDetailFixture() {
+  const f = setupRender(), { ctx, sandbox } = f;
+  const frames = [], timers = new Set(), finished = [];
+  const el = ctx._mount(), query = el.querySelector.bind(el);
+  const scroll = { __soduworkScrollFollow: { follow: true } };
+  el.querySelector = selector => selector === '#nchatScroll' ? scroll : query(selector);
+  sandbox.document.documentElement = { classList: { contains: () => false } };
+  sandbox.requestAnimationFrame = callback => frames.push(callback);
+  sandbox.setTimeout = callback => { timers.add(callback); return callback; };
+  sandbox.clearTimeout = callback => timers.delete(callback);
+  sandbox.ChatComposerBindings = { finishDeviceAccess: (_, ref) => finished.push(ref) };
+  ctx._pending = ''; ctx._sessionOptions = {}; ctx._sessionId = 'saved';
+  ctx._snap = { localReplica: true, devicePage: true, hasDeviceDetails: true, status: 'idle', tools: [],
+    messages: [{ role: 'user', text: 'Saved' }], execution: { canContinueOnDevice: true } };
+  const expire = async () => {
+    const [callback] = timers;
+    assert.equal(timers.delete(callback), true);
+    await callback();
+  };
+  return { ...f, frames, timers, finished, expire, scroll };
+}
+
+test('a temporary detail failure retries once and releases the permission label only on a final result', async () => {
+  const { renderer, ctx, list, frames, timers, finished, expire } = deviceDetailFixture();
+  let attempts = 0;
+  ctx._ensure = async (_id, _ref, _intent, _attempt, options) => {
+    attempts++;
+    assert.equal(options.previewOnly, true);
+    options.onPreviewDeferred('retry');
+    return false;
+  };
+  renderer._render();
+  await frames.shift()();
+  renderer._render();
+  assert.equal(timers.size, 1);
+  assert.deepEqual(finished, []);
+  assert.doesNotMatch(list.innerHTML, /data-device-details/);
+  await expire();
+  renderer._render();
+  assert.deepEqual(finished, [ctx._ref]);
+  assert.match(list.innerHTML, /data-device-details/);
+  assert.equal(attempts, 2);
+  assert.equal(frames.length + timers.size, 0);
+  ctx._ref = 'another-ref';
+  renderer._render();
+  await frames.shift()();
+  renderer.reset();
+  assert.equal(timers.size, 0, 'navigation cancels the pending retry');
+});
+
+test('a deferred detail read resumes after an editor closes and the reader returns to the latest turn', async () => {
+  const { renderer, ctx, list, sandbox, frames, scroll, finished, timers } = deviceDetailFixture();
+  let attempts = 0, observer;
+  const editor = { isConnected: false, parentElement: {} };
+  sandbox.document.querySelector = () => editor;
+  sandbox.WorkEntrySheet = { active: () => editor.isConnected };
+  sandbox.MutationObserver = class {
+    constructor(callback) { this.callback = callback; observer = this; }
+    observe() {}
+    disconnect() { this.closed = true; }
+  };
+  ctx._ensure = async (_id, _ref, _intent, _attempt, options) => {
+    attempts++;
+    if (attempts === 1) {
+      editor.isConnected = true;
+      options.onPreviewDeferred();
+      return false;
+    }
+    ctx._ref = 'verified'; ctx._snap.devicePage = false;
+    return true;
+  };
+  renderer._render();
+  await frames.shift()();
+  assert.equal(attempts, 1);
+  assert.deepEqual(finished, []);
+  scroll.__soduworkScrollFollow.follow = false;
+  editor.isConnected = false;
+  observer.callback();
+  renderer._render();
+  assert.equal(frames.length + timers.size, 0);
+  assert.doesNotMatch(list.innerHTML, /data-device-details/);
+  scroll.__soduworkScrollFollow.follow = true;
+  observer.callback();
+  assert.equal(observer.closed, true);
+  await frames.shift()();
+  assert.equal(attempts, 2);
+  assert.equal(ctx._ref, 'verified');
+  assert.deepEqual(finished, [], 'a new handle owns its own permission state');
+});
+
+test('no details and a superseded preview both finish the initial permission check without a retry button', async () => {
+  const { renderer, ctx, list, frames, timers, finished } = deviceDetailFixture();
+  ctx._ensure = async (_id, _ref, _intent, _attempt, options) => {
+    ctx._sessionOptions.deviceModelSelected = true;
+    options.onPreviewDeferred();
+    return false;
+  };
+  ctx._snap.hasDeviceDetails = false;
+  renderer._render();
+  assert.deepEqual(finished, [ctx._ref]);
+  ctx._ref = 'selection';
+  ctx._snap.hasDeviceDetails = true;
+  renderer._render();
+  await frames.shift()();
+  renderer._render();
+  assert.deepEqual(finished, ['render-test', 'selection']);
+  assert.doesNotMatch(list.innerHTML, /data-device-details/);
+  assert.equal(frames.length + timers.size, 0);
 });
 
 test('a device page painted behind login requests details only under the newly signed-in owner', async () => {

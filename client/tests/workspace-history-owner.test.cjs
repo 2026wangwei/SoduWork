@@ -531,7 +531,9 @@ test('same-PC ordinary history reloads from each current account catalog and ope
   let owner = 'user-a', gate = null;
   const remote = [], opens = [];
   const ordinary = { id: 'ordinary-on-this-pc', title: 'Shared local conversation', adapterId: 'pi', at: 100 };
-  const localRows = () => [ordinary,
+  const historyBadge = { adapterId: 'pi', previewAccessMode: 'readonly',
+    modelSelection: { name: 'private-choice', model: { id: 'private-choice', label: 'Saved choice' } } };
+  const localRows = () => [{ ...ordinary, deviceHistory: true, ...(owner === 'user-a' ? { historyBadge } : {}) },
     { id: 'task-' + owner, title: 'Private task ' + owner, taskId: 'requirement-' + owner, at: 90 },
     { id: 'cache-' + owner, title: 'Private cloud download ' + owner, cached: true, localReplica: true, at: 80 }];
   const page = () => { const rows = localRows(); return { ok: true, chats: rows, next: null,
@@ -573,6 +575,12 @@ test('same-PC ordinary history reloads from each current account catalog and ope
   assert.deepEqual(ids(), new Set([ordinary.id, 'task-user-a', 'cache-user-a', 'cloud-user-a']));
   assert.equal(f.window.WorkspaceSidebarState.localHistoryRevision('local-view-user-a'), 1);
   assert.equal(f.window.WorkspaceSidebarState.localHistoryId('task-user-b'), '');
+  // A pooled button should always use the current local page's display metadata.
+  row.querySelector('.ws-chat').handlers.click({ stopPropagation() {} });
+  assert.deepEqual(opens.at(-1)[1].historyBadge, historyBadge);
+  f.window.SoduWorkAPI.clientAuthSnapshot = () => ({ user: { id: 'user-b' } });
+  row.querySelector('.ws-chat').handlers.click({ stopPropagation() {} });
+  assert.equal(opens.at(-1)[1].historyBadge, undefined);
 });
 
 test('an offline shell can load main-authorized local pages without a remote read and resets them on account change', async () => {

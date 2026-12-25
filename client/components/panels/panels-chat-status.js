@@ -12,8 +12,13 @@
     return i18n.translateText(value);
   }
 
+  function needsWorkspaceRelocation(snapshot) {
+    return snapshot?.localReplica === true && !snapshot.cloudHandoff &&
+      snapshot.historyRecovery?.reasonCode === 'WORKSPACE_RELOCATION_REQUIRED';
+  }
+
   function canSendHistoryDraft(snapshot) {
-    if (!snapshot || snapshot.openBlocked) return false;
+    if (!snapshot || snapshot.openBlocked || needsWorkspaceRelocation(snapshot)) return false;
     if (snapshot.localReplica && !snapshot.cloudHandoff && snapshot.execution?.canForkOnDevice === true &&
         !snapshot.execution.canContinueOnDevice) return true;
     if (snapshot.historyRecovery?.bodyMissing) return false;
@@ -692,7 +697,8 @@
     };
   }
 
-  const api = { notice, longWork, rotating, work, runtimeBusy, canStopGeneration, canSendHistoryDraft, canReopenHistory, createThinking,
+  const api = { notice, longWork, rotating, work, runtimeBusy, canStopGeneration, needsWorkspaceRelocation,
+    canSendHistoryDraft, canReopenHistory, createThinking,
     outputTokens: usageValue, estimateOutput };
   global.ChatStatus = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -1,5 +1,6 @@
 (function (global) {
   const messages = {
+    "模型不存在": "Model not found",
     "这条问题已失效，请使用当前会话中的问题。": "This question has expired. Use the current question in this chat.",
     "每个回答最多 5000 个字符。": "Each answer can contain up to 5,000 characters.",
     "请勿在回答中输入密码、令牌或密钥。": "Do not enter passwords, tokens, or secret keys in your answer.",
@@ -16,6 +17,8 @@
     "请填写有效数字。": "Enter a valid number.",
     "此项需要选择“是”才能继续。": "Select Yes to continue.",
     "提交回答失败，请重试": "Couldn’t submit your answer. Try again.",
+    "可先编辑草稿，重新定位工作目录后再发送…": "You can draft a message now. Locate the workspace folder before sending…",
+    "请先重新定位工作目录": "Locate the workspace folder before sending",
     "暂时无法读取历史正文。发送后将在新对话中继续，仅使用当前输入。": "The transcript is unavailable. Sending will start a new chat with only your current message.",
     "原记录已保留。发送后将在新对话中继续，不会自动重试之前的操作。": "Your history is saved. Sending will start a new chat without automatically retrying previous actions.",
     "【需求】：": "Issue · ",

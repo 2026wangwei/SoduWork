@@ -137,6 +137,70 @@ test('a background preview replaces the text view with a read-only handle, witho
   assert.equal(f.input.value, 'Retained review draft');
 });
 
+test('private details do not grant access and reattach the original before model and permission checks', async () => {
+  const f = deviceDetails();
+  Object.assign(f.preview.snapshot.execution, { ownerHistoryPreview: true, continuationAccess: { adapterId: 'qwen', mode: 'readonly' } });
+  f.request.resolve(f.preview);
+  assert.equal(await f.pending, true);
+  assert.equal(f.ctx._sessionOptions.accessMode, undefined);
+  const checks = [];
+  f.ctx._composerControls = { waitForAccess: async () => { checks.push(f.ctx._ref); return false; } };
+  f.native.open = async options => {
+    f.opens.push({...options});
+    const reply = opened('original');
+    reply.snapshot.accessPolicy = { mode: 'readonly' };
+    return reply;
+  };
+  assert.equal(await f.controller._send(), false);
+  assert.deepEqual(f.opens[1], { chatId: 'original', historyIntent: 'view' });
+  assert.deepEqual(checks, ['ref-original']);
+  assert.deepEqual(f.released, ['device-page', 'details']);
+  assert.equal(f.input.value, 'Retained review draft');
+  assert.deepEqual(f.sends, []);
+});
+
+test('private activation stops on changed access or a relocation notice and retains the edited draft', async () => {
+  for (const relocate of [true, false]) {
+    const reply = opened('original');
+    if (relocate) {
+      reply.localReplica = reply.snapshot.localReplica = true;
+      reply.snapshot.execution = { readOnly: true, canContinueOnDevice: false };
+      reply.snapshot.historyRecovery = { reasonCode: 'WORKSPACE_RELOCATION_REQUIRED' };
+    } else reply.snapshot.accessPolicy = { mode: 'full' };
+    const f = fixture(() => reply);
+    f.window.ChatStatus = require('../components/panels/panels-chat-status.js');
+    Object.assign(f.ctx, { _ref: 'preview', _sessionId: 'original', _snap: { localReplica: true,
+      execution: { readOnly: true, canContinueOnDevice: true, ownerHistoryPreview: true,
+        continuationAccess: { adapterId: 'qwen', mode: 'readonly' } } } });
+    assert.equal(await f.controller._send(), false);
+    if (relocate) {
+      assert.equal(f.window.ChatStatus.needsWorkspaceRelocation(f.ctx._snap), true);
+      assert.equal(await f.controller._send(), false);
+    }
+    assert.deepEqual(f.opens, [{ chatId: 'original', historyIntent: 'view' }]);
+    assert.deepEqual(f.sends, []);
+    assert.equal(f.input.value, 'Retained review draft');
+  }
+});
+
+test('temporary failures are retryable while explicit settings supersede private details', async () => {
+  const deferredReasons = [];
+  const f = fixture((_, n) => n === 1 ? { ok: false, code: 'HISTORY_CONCURRENT_UPDATE' } : {
+    ...opened('original'), localReplica: true, snapshot: { ...opened('original').snapshot,
+      execution: { readOnly: true, canContinueOnDevice: true, ownerHistoryPreview: true } } });
+  Object.assign(f.ctx, { _sessionId: 'original', _ref: 'device', _snap: { devicePage: true, messages: [],
+    execution: { readOnly: true, canContinueOnDevice: true } } });
+  const load = () => f.controller._ensure('original', 'device', '', '', {
+    previewOnly: true, onPreviewDeferred: reason => deferredReasons.push(reason) });
+  assert.equal(await load(), false);
+  f.ctx._sessionOptions.accessMode = 'readonly';
+  assert.equal(await load(), false);
+  assert.deepEqual(deferredReasons, ['retry', undefined]);
+  assert.equal(f.ctx._sessionOptions.accessMode, 'readonly');
+  assert.equal(f.ctx._ref, 'device');
+  assert.deepEqual(f.released, ['ref-original']);
+});
+
 test('a failed or timed out preview retains the page and draft, allowing explicit retry', async () => {
   for (const timeout of [false, true]) {
     let expire;

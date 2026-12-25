@@ -59,26 +59,51 @@ function guard(handle, identity, options = {}) {
   assert(token, value.app, identity, handle.sessionId); assertSelections(options);
   return true;
 }
-// A portable transcript carries content only. Restore permissions exclusively from
-// this account's original native runtime, for the same adapter and workspace.
-async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd, { preview = false } = {}) {
-  if (!cwd || !access.usesDeviceChatContext(app, { chatId: row.id }, row) ||
-      access.assertDeviceReadable(app, row.id, actor, row)?.sharedOnDevice) return null;
+async function nativePolicySource(app, row, actor, session, adapterId, cwd, display) {
   const record = segments.read(app, row.id);
   if (record?.deviceShared) return null;
   const rules = require('../access-control/policy');
   const workspaces = require('./workspace-binding.cjs');
-  const stored = workspaces.read(app, row.id);
-  const binding = stored && workspaces.at(stored, cwd) ? stored : null;
-  if (stored && !binding) return null;
+  let recorded;
+  const stored = workspaces.read(app, row.id, stat => { recorded = stat; });
+  let binding = stored;
+  if (stored && !workspaces.at(stored, cwd)) {
+    if (!display) return null;
+    binding = await workspaces.previewRemount(app, row, stored, recorded, { ...display, actor, session });
+    if (!binding || !workspaces.at(binding, cwd)) return null;
+  }
   const live = session.findBySessionId(row.id);
   if (live && !live.localReplica) {
     const owner = live.usageIdentity;
     if (live.adapterId !== adapterId || !owner || owner.accountScope !== actor.owner ||
         owner.clientId !== actor.identity?.clientId || owner.hub !== actor.identity?.hub) return null;
     const snap = live.snapshot();
-    return rules.normalize(workspaces.rebasePolicy(snap.nextAccessPolicy || snap.accessPolicy, binding), cwd);
+    return { record, binding, live: true,
+      policy: rules.normalize(workspaces.rebasePolicy(snap.nextAccessPolicy || snap.accessPolicy, binding), cwd) };
   }
+  return { record, binding };
+}
+// A protected preview can only display a label. Its native runtime must be
+// reopened separately and cannot accept a portable grant from this view.
+async function ownerAccessLabel(app, row, actor, session, adapterId, display) {
+  if (!actor.authenticated || !row.cwd) return {};
+  access.assertOwner(app, row.id, actor, row);
+  const source = await nativePolicySource(app, row, actor, session, adapterId, row.cwd, display);
+  if (!source || (source.record?.active.adapterId || row.adapterId || 'pi') !== adapterId) return {};
+  if (source.live && !source.policy && adapterId === 'pi') return { legacyAccess: true };
+  if (!source.live && adapterId === 'pi')
+    return require('../pi-session/session').archivedAccessLabel(app, source.record?.active.sessionId || row.id, row.cwd, source.binding);
+  const policy = source.live ? source.policy : await runnerPolicy(app, row, adapterId, row.cwd, source, true);
+  return policy ? { accessMode: policy.mode } : {};
+}
+// A portable transcript carries content only. Restore permissions exclusively from
+// this account's original native runtime, for the same adapter and workspace.
+async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd, { preview = false } = {}) {
+  if (!cwd || !access.usesDeviceChatContext(app, { chatId: row.id }, row) ||
+      access.assertDeviceReadable(app, row.id, actor, row)?.sharedOnDevice) return null;
+  const source = await nativePolicySource(app, row, actor, session, adapterId, cwd);
+  if (!source || source.live) return source?.policy || null;
+  const { record, binding } = source;
   // A new fork has a local archive before its selected Runner's first dispatch.
   if (!record && (row.adapterId || 'pi') === 'pi' && adapterId !== 'pi') {
     const archive = require('../pi-session/session');
@@ -88,6 +113,11 @@ async function nativeAccessPolicy(app, row, actor, session, adapterId, cwd, { pr
   }
   if ((record?.active.adapterId || row.adapterId || 'pi') !== adapterId) return null;
   if (adapterId === 'pi') return require('../pi-session/session').archivedAccessPolicy(app, record?.active.sessionId || row.id, cwd, binding);
+  return runnerPolicy(app, row, adapterId, cwd, source, preview);
+}
+async function runnerPolicy(app, row, adapterId, cwd, { record, binding }, preview) {
+  const rules = require('../access-control/policy');
+  const workspaces = require('./workspace-binding.cjs');
   if (record?.accessPolicy) return rules.normalize(workspaces.rebasePolicy(record.accessPolicy, binding), cwd);
   // Older Runner chats have no switch manifest. Use their original local
   // archive for display. The Runner revalidates the policy before execution.
@@ -147,4 +177,4 @@ async function prepare(token, history, identity, session) {
   return { ...recovery, historyRecovery: { ...recovery.historyRecovery,
     mode: 'device-account-continuation', nativeArchiveMissing } };
 }
-module.exports = { sharedContext, grant, assert, bind, tokenOf, guard, prepare, assertSelections, nativeAccessPolicy, matchesLiveSelection };
+module.exports = { sharedContext, grant, assert, bind, tokenOf, guard, prepare, assertSelections, nativeAccessPolicy, ownerAccessLabel, matchesLiveSelection };

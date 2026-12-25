@@ -103,14 +103,16 @@
         if (name && name.textContent !== title) name.textContent = title;
         if (brand && lastAgent !== id) { lastAgent = id; brand.innerHTML = global.AgentBrand?.html(taskRuntime && !global.AgentBrand?.LABELS[id] ? 'custom' : id, { className: 'runtime-brand' }) || ''; }
       }
-      const mode = state.accessPolicy?.mode || state.previewAccessMode;
+      const mode = state.accessPolicy?.mode || state.previewAccessMode || state.displayAccessMode;
+      button.classList.toggle('is-restoring-choice', !!state.restoringHistory);
       const selectedMode = state.nextAccessPolicy?.mode || mode;
       const canSelect = supported(state);
       // Reserve the label's space until this conversation has a verdict.
       // Never show a previous conversation's mode or a transient failure.
       const pending = !mode && !state.cloudHandoff && Boolean(state.restoringHistory || state.accessPending);
-      const info = !mode && global.WorkComposer.permissionInfo?.(state.accessControl,
-        pending || !state.ref && !state.draftOnly ? 'checking' : '');
+      const info = !mode && (state.legacyAccess
+        ? { label: '旧版权限', detail: '此会话尚未启用统一权限。' }
+        : global.WorkComposer.permissionInfo?.(state.accessControl, pending || !state.ref && !state.draftOnly ? 'checking' : ''));
       const titleText = info?.label || global.WorkComposer.permissionLabel(mode);
       const visibleText = pending ? '' : titleText;
       button.classList.toggle('is-loading-access', pending);
@@ -131,7 +133,7 @@
         button.title += ' · ' + notice + '：' + global.WorkComposer.permissionLabel(selectedMode);
         button.setAttribute('aria-label', button.title);
       }
-      button.setAttribute('aria-busy', String(Boolean(saving || state.restoringHistory || pending)));
+      button.setAttribute('aria-busy', String(Boolean(saving || state.restoringHistory || state.displayAccessMode || pending)));
       button.disabled = Boolean(state.cloudHandoff || state.restoringHistory);
       if (state.restoringHistory && !pop.hidden) close();
       if (state.cloudHandoff) {

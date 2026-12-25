@@ -386,7 +386,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   });
   if (app.isReady?.()) _cloudHandoff.synchronization.start();
   else app.on('ready', () => _cloudHandoff.synchronization.start());
-  _sharedHistory = require('../conversation/shared-history.cjs').create({ app, session, workRoot: () => workDir(app),
+  _sharedHistory = require('../conversation/shared-history.cjs').create({ app, session, workRoot: options => workDir(app, options),
     replayTaskCopy: _cloudHandoff.replayTaskCopy });
   session.setReplicaHistory?.(_sharedHistory);
   // Native conversations stay on this device, including their directory metadata.
@@ -671,6 +671,22 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const deviceHistoryIntent = (savedCopy || deviceHistory) && !sharedImport && !historyAccess.requestsAccountContext(opts) &&
         ['view', 'continue'].includes(opts.historyIntent)
         ? opts.historyIntent : '';
+      // Only a still-attached private preview can request a replacement for
+      // a saved segment. Ordinary restores ignore stale composer options.
+      const ownerModelReplacement = Object.hasOwn(raw || {}, 'ownerModelRef');
+      const checkOwnerModel = () => {
+        if (!ownerModelReplacement) return;
+        const view = typeof raw.ownerModelRef === 'string' && session.get(raw.ownerModelRef);
+        const execution = view?.localReplica && view.snapshot()?.execution;
+        if (!desktopContinuation || !requestActor.authenticated || !local || local.id !== opts.chatId ||
+            opts.historyIntent !== 'view' || deviceHistoryIntent || ownerRequirementView || local.deleted || local.cached ||
+            view?.attachedWindow?.webContents !== event.sender || view.sessionId !== local.id ||
+            !execution?.ownerHistoryPreview || !execution.canContinueOnDevice ||
+            typeof opts.modelName !== 'string' || !opts.modelName.trim() || historyAccess.requestsAccountContext(opts))
+          throw Error('会话或模型选择已变化，请重新打开历史');
+        historyAccess.assertOwner(app, local.id, requestActor, local);
+      };
+      checkOwnerModel();
       // Native execution retains its authenticated scope. Only the explicit device
       // history actions may create a clean continuation under a different subject.
       if (sharedOnDevice && !sharedImport && !deviceHistoryIntent && local.creator?.hub &&
@@ -789,7 +805,17 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
               (!switching.busy(live) && !switching.goalSwitchBlocked(live.snapshot())))
             return await openLocalHistory(true, executable && !blocked);
         }
-        if (opts.previewOnly) return { ok: false };
+        if (opts.previewOnly) {
+          // Viewing private local history must not start a runtime. A later
+          // explicit action uses the normal account-owned native open below.
+          const requirements = require('../conversation/requirement-history-preview.cjs');
+          const classification = historyAccess.classifyLocal(app, local.id, local);
+          if (!requestActor.authenticated || sharedOnDevice || ownerRequirementView || deviceHistoryIntent ||
+              !requirements.localRow(local) || classification.kind !== 'protected' ||
+              !historyAccess.isDeviceChat(local, classification)) return { ok: false };
+          historyAccess.assertOwner(app, local.id, requestActor, local);
+          return await openLocalHistory(true, false, { ownerHistoryPreview: true });
+        }
         if (local.deleted || (local.cached && !startSavedCopy) || !executable || blocked ||
             (!startDeviceSegment && Object.hasOwn(require('../agent-runtime/retired-runtimes.cjs'), local.adapterId))) return await openLocalHistory();
         // Canonical local identity wins over stale renderer projection flags.
@@ -1046,6 +1072,15 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           ].map((item) => String(item || '').trim()).filter(Boolean));
           if (!opts.requireTaskBinding || !requestedTaskId || boundTaskIds.has(requestedTaskId)) {
             await assertHistoryCurrent();
+            if (ownerModelReplacement) {
+              checkOwnerModel();
+              require('../conversation/requirement-context').identityMatches(live, identity);
+              if (session.get(live.ref) !== live || live.adapterId !== local.adapterId || _cloudHandoff.guard?.(live) ||
+                  typeof live.selectModel !== 'function') throw Error('会话或模型选择已变化，请重新打开历史');
+              const result = await live.selectModel(opts.modelName, String(opts.modelProviderId || '').trim());
+              if (!result?.ok) return result || { ok: false, reason: '当前模型不可用，请选择可用模型。' };
+              await assertHistoryCurrent();
+            }
             bindArchive(live, verifiedArtifacts);
             if (preview.appConversationOrigin?.(event?.sender)) await applicationEntries.remember(live, event?.sender, identity);
             require('./app-mcp-grant.cjs').bind(live, event?.sender, appPluginId, app, { identityOf: sendIdentityOf || identityOf });
@@ -1196,6 +1231,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const workspaceBinding = resume && !startSavedCopy
         ? await workspaces.resolve(app, opts.chatId, resume.cwd, {
           workRoot: workDir(app, { create: false }),
+          automation: desktopContinuation && local && !continuationGrant && !work.first && !historyAccess.requestsAccountContext(opts)
+            ? { row: local, actor: historyActor, session } : undefined,
           fallback: opts.nativeRelay ? null : () => _defaultCwd(app),
           choose: desktopContinuation && !viewingHistory ? (old, known) => workspaces.pick(
             BrowserWindow.fromWebContents(event.sender), old, known) : null,
@@ -1348,6 +1385,11 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const scratchWorkRoot = localChat && !explicitProject ? workDir(app) : undefined;
       if (scratchWorkRoot && !resume && workspaces.ownsScratch({ ...workspaceBinding, scratchRef: ref }, scratchWorkRoot, cwd))
         workspaceBinding.scratchRef = ref;
+      // Private automation workspaces need remount evidence too. Keep this
+      // separate from the ordinary chat's artifact collection authority.
+      if (newAutomation && !opts.cwd && !scratchWorkRoot && !explicitProject &&
+          workspaces.ownsScratch({ ...workspaceBinding, scratchRef: ref }, workDir(app), cwd))
+        workspaceBinding.automationRef = ref;
       let openingTimedOut = false;
       const openingPromise = Promise.resolve().then(async () => {
         await assertHistoryCurrent();
@@ -1357,7 +1399,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         if (!startSavedCopy && startDeviceSegment && opts.accessPolicy?.mode === 'full') await savedFullAccess(cwd);
         accessConsent?.assertValid();
         workspaces.check(workspaceBinding, cwd);
+        checkOwnerModel();
         return session.open({
+        ...(ownerModelReplacement ? { ownerModelReplacement: true } : {}),
         workspaceBinding, scratchWorkRoot, accessConversationId: opts.chatId,
         ...(requirementBot ? { botModelPreflight: true } : {}),
         ...(fork ? { forkReference: fork.turns } : {}),
@@ -1484,7 +1528,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
             !historyAccess.requestsAccountContext(opts) && unavailable.includes(opened.runtimeError || opened.code)) {
           await assertHistoryCurrent();
           historyAccess.assertOwner(app, local.id, historyActor, local);
-          return await openLocalHistory(true, false, { previewReason: '原执行底座或模型不可用，可查看此账号已保存的历史' });
+          const history = await openLocalHistory(true, false, { previewReason: '原执行底座或模型不可用，可查看此账号已保存的历史' });
+          if (history.ok && (opened.runtimeError || opened.code) !== 'ADAPTER_NOT_FOUND') history.modelUnavailable = true;
+          return history;
         }
         return opened;
       }

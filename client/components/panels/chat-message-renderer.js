@@ -136,40 +136,93 @@
     }
     return false;
   }
-  function requestDeviceDetails(list) {
+  function clearDetailRequest() {
+    detailRequest?.observer?.disconnect();
+    if (detailRequest?.timer) global.clearTimeout(detailRequest.timer);
+    detailRequest = null;
+  }
+  function requestDeviceDetails(list, scroll, historyIndexLoading) {
     const ref = ctx._ref, chatId = ctx._sessionId;
-    if (!ref || !chatId || detailRequest?.ref === ref || ctx._snap.deviceLive || ctx._snap.historyRecovery?.bodyMissing ||
-        !ctx._snap.execution?.canContinueOnDevice || !ctx._ensure ||
-        !(ctx._snap.hasDeviceDetails || hasDeviceImage(list))) return;
-    detailRequest?.auth?.disconnect();
+    if (!ref || ctx._snap.deviceLive || detailRequest?.ref === ref) return;
+    clearDetailRequest();
+    const finish = () => global.ChatComposerBindings?.finishDeviceAccess?.(ctx, ref);
+    if (!chatId || ctx._snap.historyRecovery?.bodyMissing || !ctx._snap.execution?.canContinueOnDevice ||
+        !ctx._ensure || !(ctx._snap.hasDeviceDetails || historyIndexLoading && hasDeviceImage(list))) return finish();
     const request = detailRequest = { ref };
     const owner = ctx._draftOwnerScope?.(), epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch;
     const samePage = () => detailRequest === request && ctx._ref === ref && ctx._sessionId === chatId && ctx._snap?.devicePage;
     const current = () => samePage() && ctx._viewEpoch === epoch &&
       ctx._draftScopeEpoch === scope && ctx._draftOwnerScope?.() === owner;
-    global.requestAnimationFrame(async () => {
+    function stop(failed) {
+      // A superseded read also ends pending media placeholders. Only an
+      // actual read failure should offer manual recovery.
+      request.done = true;
+      request.failed = failed;
+      finish();
+      if (samePage() && (failed || historyIndexLoading)) _render();
+    }
+    // Preserve older pages and in-progress edits. Resume after the user
+    // returns to the latest turn and closes any active work card.
+    function waitForReader() {
+      const paused = scroll?.__soduworkScrollFollow?.follow === false;
+      const editor = global.WorkEntrySheet?.active?.() &&
+        document.querySelector('[data-plugin-surface="work-entry"],[data-plugin-surface="work-automation"]');
+      if (!paused && !editor?.parentElement) return false;
+      request.observer = new MutationObserver(() => {
+        if (current() && (scroll?.__soduworkScrollFollow?.follow === false ||
+            editor?.isConnected && global.WorkEntrySheet?.active?.())) return;
+        request.observer.disconnect();
+        if (samePage()) global.requestAnimationFrame(load);
+      });
+      if (scroll) request.observer.observe(scroll, { attributes: true, attributeFilter: ['data-scroll-follow'] });
+      if (editor?.parentElement) request.observer.observe(editor.parentElement, { childList: true });
+      return true;
+    }
+    async function load() {
       if (!samePage()) return;
       const root = document.documentElement;
       if (root.classList.contains('soduwork-auth-pending')) {
         // Startup may paint the saved text behind the login screen. Wait for
         // the gate to close and capture the signed-in owner on a fresh render.
-        request.auth = new MutationObserver(() => {
+        request.observer = new MutationObserver(() => {
           if (root.classList.contains('soduwork-auth-pending')) return;
-          request.auth.disconnect();
+          request.observer.disconnect();
           if (samePage()) {
             detailRequest = null;
             _render();
           }
         });
-        request.auth.observe(root, { attributes: true, attributeFilter: ['class'] });
+        request.observer.observe(root, { attributes: true, attributeFilter: ['class'] });
         return;
       }
-      if (!current()) return;
+      if (!current()) return finish();
+      if (waitForReader()) return;
+      let outcome;
       try {
-        if (await ctx._ensure(chatId, ref, '', '', { previewOnly: true })) return;
+        if (await ctx._ensure(chatId, ref, '', '', {
+          previewOnly: true, onPreviewDeferred: (reason = 'deferred') => { outcome = reason; },
+        })) {
+          if (samePage()) finish();
+          return;
+        }
       } catch { /* The page remains readable. Offer an explicit retry. */ }
-      if (current()) { request.failed = true; _render(); }
-    });
+      if (!samePage()) return;
+      if (!current()) return finish();
+      if (outcome === 'deferred') {
+        const selected = ctx._sessionOptions;
+        if (selected.deviceModelSelected || selected.deviceRuntimeSelected || selected.accessMode) return stop(false);
+        if (waitForReader()) return;
+      }
+      // Allow one fresh attempt after a temporary failure or a superseded
+      // preview. A refusal must never fall through to a native open.
+      if (outcome && !request.retried) {
+        request.retried = true;
+        request.timer = global.setTimeout(load, 250);
+        return;
+      }
+      stop(outcome !== 'deferred');
+    }
+    global.requestAnimationFrame(load);
   }
   // A runtime question belongs to a live request, not to a message node.
   // Repainting or leaving the view must never answer it on the user's behalf.
@@ -234,8 +287,7 @@
   }
   function reset() {
     releaseQuestion();
-    detailRequest?.auth?.disconnect();
-    detailRequest = null;
+    clearDetailRequest();
     global.SoduWorkReadAloud?.stop();
     global.ChatToolDetails?.reset(ctx);
     global.ChatCrew?.close?.();
@@ -803,15 +855,19 @@
     }
     const input = el.querySelector('#nchatInput');
     const viewOnly = ctx._snap?.localReplica === true && ctx._snap.execution?.canContinueOnDevice !== true;
+    const relocating = global.ChatStatus?.needsWorkspaceRelocation?.(ctx._snap) === true;
     const historyContinuation = global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) === true;
     const remoteWorkflow = !historyContinuation && ctx._snap?.cloudHandoff?.workflow === true;
     const remoteReadOnly = !historyContinuation && ctx._snap?.cloudHandoff?.canSend === false;
     const localWorkflowContinuation = !viewOnly && !remoteWorkflow && !remoteReadOnly &&
       global.PluginDebugCard?.canContinue?.(ctx._ref) === true;
     const remoteRetry = ctx._snap?.cloudHandoff?.workflowRecovery?.canRetry === true;
-    const archiveReadOnly = viewOnly && !historyContinuation && !remoteWorkflow && !remoteReadOnly;
+    const archiveReadOnly = viewOnly && !historyContinuation && !relocating && !remoteWorkflow && !remoteReadOnly;
     if (el.dataset) {
-      el.dataset.historyContinuation = String(historyContinuation);
+      // Keep a text-only draft while the user finds the original folder.
+      // Only a subsequent explicit send may submit it after relocation.
+      el.dataset.historyContinuation = String(historyContinuation || relocating);
+      el.dataset.workspaceRelocation = String(relocating);
       el.dataset.emptyHistoryComposer = String(archiveReadOnly && !input?.value && !ctx._messageAttachments?.names?.()?.length);
       el.dataset.remoteWorkflow = String(Boolean(remoteWorkflow));
       el.dataset.workflowContinuation = String(localWorkflowContinuation);
@@ -819,10 +875,10 @@
         historyContinuation || remoteWorkflow || remoteReadOnly || localWorkflowContinuation));
     }
     if (input) {
-      const disabled = remoteWorkflow ? !remoteRetry : remoteReadOnly || (viewOnly && !historyContinuation);
+      const disabled = remoteWorkflow ? !remoteRetry : remoteReadOnly || archiveReadOnly;
       const source = remoteWorkflow || remoteReadOnly
         ? remoteRetry ? '补充说明后重试远程执行…' : '可在需求详情查看远程执行状态'
-        : disabled ? '' : historyContinuation
+        : disabled ? '' : relocating ? '可先编辑草稿，重新定位工作目录后再发送…' : historyContinuation
           ? ctx._snap.historyRecovery?.reasonCode === 'HISTORY_CACHED_TASK_COPY' ? '发送后将新建对话…' : '发送后将在新对话中继续…'
           : localWorkflowContinuation ? '发送「继续」接着执行…' : '接着说…';
       const placeholder = uiText(source);
@@ -1351,7 +1407,7 @@
       .map(node => [node.closest('[data-task-stream]').dataset.taskStream, node.dataset.dksNode,
         node.classList.contains('open'), node.classList.contains('is-live')]);
     const historyIndexLoading = ctx._snap.localReplica === true && ctx._outAt === '' && typeof ctx._api?.()?.outputs === 'function' &&
-      (!ctx._snap.devicePage || (ctx._snap.execution?.canContinueOnDevice && !(detailRequest?.ref === ctx._ref && detailRequest?.failed)));
+      (!ctx._snap.devicePage || (ctx._snap.execution?.canContinueOnDevice && !(detailRequest?.done && detailRequest.ref === ctx._ref)));
     if (historyIndexLoading && ctx._snap.hasArchivedOutputs && !ctx._outs?.length)
       parts.push('<div class="nhistory-outputs-loading" data-chat-node="history-outputs-loading" role="status" aria-label="' +
         ctx.esc(uiText('正在读取成果…')) + '"><span aria-hidden="true"></span></div>');
@@ -1434,7 +1490,8 @@
       ConversationAttachments.hydrateMessageImages(list, { ref: ctx._ref, api: ctx._api() });
     }
     global.ChatMedia?.hydrate(list);
-    if (ctx._snap.devicePage && (ctx._snap.hasDeviceDetails || historyIndexLoading)) requestDeviceDetails(list);
+    if (ctx._snap.devicePage) requestDeviceDetails(list, scroll, historyIndexLoading);
+    else if (detailRequest) clearDetailRequest();
     if (global.ChatOutputLinks) {
       ChatOutputLinks.hydrateImages(list, ctx._outs || [], { ref: ctx._ref, api: ctx._api() });
       ChatOutputLinks.hydrateVideos(list, ctx._outs || [], { ref: ctx._ref, api: ctx._api() });
