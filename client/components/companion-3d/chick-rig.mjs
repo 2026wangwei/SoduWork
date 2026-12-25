@@ -1,10 +1,11 @@
 import { Vector3, MathUtils } from './vendor/three.module.min.mjs'
-import { group, kit } from './chick-shapes.mjs'
+import { ballRadius, group, kit } from './chick-shapes.mjs'
 
 const { cos, sin, hypot, sqrt, min, max, PI } = Math
 const { lerp, smoothstep, clamp } = MathUtils
 const { down, cream, orange, navy, blue } = kit
-const freeRadius = 196, dribbleRadius = 184, scoopRadius = 178, elbowRadius = 209
+const freeRadius = ballRadius + 67, dribbleRadius = ballRadius + 45
+const scoopRadius = ballRadius + 49, elbowRadius = ballRadius + 68
 
 // The longer coverts and the scalloped tips share a single surface. Orient
 // the broad side towards the camera even when the wing points up to wave.
@@ -47,7 +48,7 @@ function arm(parent, side, { form, loft }) {
 
   function pose(body, ball, motion) {
     const { sit, sleep, defend, dribble, lift, hello, victory, toss, grip, catchHeight, time } = motion
-    const wave = side < 0 ? hello : 0
+    const wave = side < 0 && motion.lane > 0 ? hello : 0
     const sign = side > 0 ? victory : 0
     const catching = side * motion.lane > 0 ? dribble : 0
     // A second tap can interrupt a full reach. Fold the shoulder and elbow
@@ -59,8 +60,11 @@ function arm(parent, side, { form, loft }) {
     const spread = side !== motion.shootSide ? toss : 0
     const greet = max(wave, sign)
     const rest = side > 0 ? sit * (1 - max(dribble, defend, grip)) : 0
-    shoulder.set(side * (151 + 18*reach) - 18*rest*sleep,
-      250 + 76*reach + rest * (12 - 32*sleep), 64 + 72*reach).applyMatrix4(body.matrix)
+    const raisedForShot = max(cradle, shoot)
+    // Anchor the shoulder in the jersey, even when the wing reaches forward.
+    shoulder.set(side * (151 + 14*reach) - 18*rest*sleep,
+      250 + 23*reach + 28*shoot + rest * (12 - 32*sleep),
+      64 - 18*reach + 38*raisedForShot + 46*rest).applyMatrix4(body.matrix)
     wrist.set(side * (208 + 4 * sin(time*2.1)), 143, 119)
     // As the knees bend, the free hand drapes over the raised knee.
     if (side < 0) {
@@ -68,7 +72,7 @@ function arm(parent, side, { form, loft }) {
       wrist.y = lerp(wrist.y, 215 - 16*sleep + 4*sin(time*2.1), sit)
       wrist.z = lerp(wrist.z, 201, sit)
     }
-    wrist.x = lerp(wrist.x, side * 307, lift)
+    wrist.x = lerp(wrist.x, side * 258, lift)
     wrist.y = lerp(wrist.y, 176, lift)
     wrist.x = lerp(wrist.x, side * (230 + 20*motion.bounce), balance)
     wrist.y = lerp(wrist.y, 158 + 32*motion.bounce, balance)
@@ -81,42 +85,42 @@ function arm(parent, side, { form, loft }) {
     // The wing drapes over the near side of the ball as the chick settles.
     if (side > 0) {
       const stroke = 14*sin(time*1.86)*(1-sleep)
-      wrist.x = lerp(wrist.x, ball.x - 108 + 17*sleep + stroke, rest)
-      wrist.y = lerp(wrist.y, ball.y + 74 - 22*sleep, rest)
-      wrist.z = lerp(wrist.z, ball.z + 131 + 18*sleep + 0.57*stroke, rest)
+      wrist.x = lerp(wrist.x, ball.x - 100 + 17*sleep + stroke, rest)
+      wrist.y = lerp(wrist.y, ball.y + 63 - 22*sleep, rest)
+      wrist.z = lerp(wrist.z, ball.z + 94 + 18*sleep + 0.57*stroke, rest)
     }
 
     // In a dribble, release the ball on its way down, then match the height
     // and velocity of the returning ball before it reaches the top of its arc.
     if (catching > 0) {
-      wrist.x = lerp(wrist.x, ball.x - side * (16 + 6 * (1 - motion.bounce)), catching)
+      wrist.x = lerp(wrist.x, ball.x + side * (14 * motion.bounce - 2), catching)
       wrist.y = lerp(wrist.y, catchHeight, catching)
-      wrist.z = lerp(wrist.z, ball.z + 114, catching)
+      wrist.z = lerp(wrist.z, ball.z - 18, catching)
     }
     if (cradle > 0) {
       // Scoop from the inside of the ball to the underside before release.
       const under = smoothstep(ball.y, 163, 390)
-      const height = lerp(22, -159, under)
-      const radius = lerp(190, scoopRadius, under)
+      const height = lerp(22, -ballRadius - 30, under)
+      const radius = lerp(ballRadius + 61, scoopRadius, under)
       wrist.x = lerp(wrist.x, ball.x - side * sqrt(radius**2 - height**2), cradle)
       wrist.y = lerp(wrist.y, min(340, ball.y + height), cradle)
-      wrist.z = lerp(wrist.z, ball.z + 12, cradle)
+      wrist.z = lerp(wrist.z, ball.z - 18, cradle)
     }
     if (shoot > 0) {
-      wrist.x = lerp(wrist.x, side * 281, shoot)
-      wrist.y = lerp(wrist.y, 452, shoot)
-      wrist.z = lerp(wrist.z, 342, shoot)
+      wrist.x = lerp(wrist.x, shoulder.x + side * 124, shoot)
+      wrist.y = lerp(wrist.y, shoulder.y + 82, shoot)
+      wrist.z = lerp(wrist.z, 260, shoot)
     }
     if (spread > 0) {
-      wrist.x = lerp(wrist.x, shoulder.x + side * 158, spread)
+      wrist.x = lerp(wrist.x, shoulder.x + side * 116, spread)
       wrist.y = lerp(wrist.y, shoulder.y + 24, spread)
       wrist.z = lerp(wrist.z, 125, spread)
     }
     if (greet > 0) {
       const sway = wave * sin(14*time)
-      wrist.x = lerp(wrist.x, shoulder.x + side * (152 + 28*sway), greet)
-      wrist.y = lerp(wrist.y, shoulder.y + 76 + 19*sign, greet)
-      wrist.z = lerp(wrist.z, 221, greet)
+      wrist.x = lerp(wrist.x, shoulder.x + side * (108 + 20*sway), greet)
+      wrist.y = lerp(wrist.y, shoulder.y + 62 + 12*sign, greet)
+      wrist.z = lerp(wrist.z, 201, greet)
     }
 
     // Reverse a wave into a throw without snapping the elbow between poses.
@@ -143,19 +147,19 @@ function arm(parent, side, { form, loft }) {
     // folded tightly or reaches the apex of a bounce.
     const raised = max(greet, shoot, spread, lift)
     elbow.lerpVectors(shoulder, wrist, .47)
-    elbow.x += side * (19 - 12*raised - 31*rest - 4*reach - 16*cradle)
-    elbow.y += 1 - 21*raised - 14*rest - 60*cradle + 26*reach + 12*balance
-    elbow.z += 72*reach + 24*rest + 68*cradle - 12
+    elbow.x += side * (19 - 12*raised - 31*rest - (24 + 8*motion.bounce)*reach - 16*cradle)
+    elbow.y += 1 - 21*raised - 14*rest - 40*cradle + 12*balance
+    elbow.y = lerp(elbow.y, wrist.y + 17 - 15*motion.bounce, reach)
+    elbow.z += 55*reach + 24*rest + 38*cradle - 12
     delta.subVectors(elbow, ball)
     if (delta.lengthSq() < elbowRadius**2) elbow.copy(ball).addScaledVector(delta.normalize(), elbowRadius)
     segment(upper, elbow, 111)
     segment(lower, wrist, 106)
-    upper.scale.y *= 1 - .17*reach
+    upper.scale.y *= 1 - .12*reach
     // Roll the feather fan flat over the ball, then follow through at the wrist.
     if (reach > 0) {
       lower.rotateZ(-side * reach * (.07 + .19*motion.press))
       lower.rotateY(side * 1.28*reach)
-      lower.scale.y *= 1 + .14*reach
     }
     lower.scale.z = 1 - .13*reach
   }
@@ -198,7 +202,7 @@ function leg(parent, side, shapes) {
     const hip = thigh.position
     const tuck = side < 0 ? 76 : 65 + 40*(1-sit)
     hip.set(side * 76, 112 + tuck*sit, 0).applyMatrix4(body.matrix)
-    foot.position.set(motion.baseX + side * (86 + stance + (side < 0 ? 41 : 19)*sit + 14*jump + 20*lift),
+    foot.position.set(motion.baseX + side * (86 + stance + (side < 0 ? 41 : 5)*sit + 14*jump + 20*lift),
       contact + 42*lift + jump * (side < 0 ? 63 : 46) + stride*8, 24 + sit*(side < 0 ? 202 : 192) + bend*24 - lift*42)
     foot.rotation.set(footPitch, side * (0.1 + 0.08*dribble + 0.59*sit), side*0.14*lift)
     calf.position.lerpVectors(hip, foot.position, 0.66)

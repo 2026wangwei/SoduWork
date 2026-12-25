@@ -127,32 +127,96 @@ test('compact animals reuse their meshes and keep finite geometry across pose tr
   }
 });
 
-test('a second tap brings both paws in below the cheeks without shortening the single-paw greeting', async t => {
+test('plush pets keep short forelegs through waves, cheers, completion and dragging', async t => {
   installFaceCanvas(t);
   const { loadModel, disposeScene } = await import('../components/companion-3d/scene.mjs');
+  const { Vector3 } = await import('../components/companion-3d/vendor/three.module.min.mjs');
+  const point = new Vector3();
   for (const id of ['office-hamster', 'soduwork-signature', 'red-panda']) {
     const { Model } = await loadModel(id);
     for (const compact of [true, false]) {
       const pet = new Model({ compact });
       const host = await clock();
-      const update = pose => pet.update(1 / 60, pose);
-      host.advance(12, host.tap(), update);
       const [left, right] = pet.limbs;
-      assert.ok(left.hand.position.y > 440 && right.hand.position.y < 230, id + ' waves one paw');
+      const forelegs = [];
+      for (const { arm, hand } of pet.limbs) {
+        arm.traverseVisible(mesh => {
+          if (mesh.isMesh) forelegs.push({ mesh, wrist: hand.position });
+        });
+      }
+      assert.ok(forelegs.length >= 2);
+      const update = pose => {
+        pet.update(1 / 60, pose);
+        pet.object3D.updateMatrixWorld(true);
+        const inverse = pet.body.matrixWorld.clone().invert();
+        // The cheeks extend roughly 300 units from the centre. Keep each
+        // sleeve within that width, including the curved elbow and shoulder
+        // cap. A wrist-only check misses an elbow bowing out mid-gesture.
+        for (const { mesh, wrist } of forelegs) {
+          const relative = inverse.clone().multiply(mesh.matrixWorld);
+          const vertices = mesh.geometry.attributes.position;
+          let span = 0, width = 0;
+          for (let i = 0; i < vertices.count; i++) {
+            point.fromBufferAttribute(vertices, i).applyMatrix4(relative);
+            span = Math.max(span, point.distanceToSquared(wrist));
+            width = Math.max(width, Math.abs(point.x));
+          }
+          assert.ok(width < 300 && span < 300 ** 2, id + ' keeps the foreleg tucked');
+        }
+      };
+      const raised = ({ hand, side }) => {
+        const { x, y, z } = hand.position;
+        assert.ok(y > 300 && y < 380, id + ' lifts to the lower cheek');
+        assert.ok(side*x > 150 && side*x < 250 && z < 280, id + ' keeps the wrist close');
+      };
+      const tap = host.tap();
+      host.advance(12, tap, update);
+      raised(left);
+      assert.ok(right.hand.position.y < 230, id + ' waves one paw');
+      host.advance(54, tap, update);
+      host.advance(12, host.tap(), update);
       let raisedFrames = 0;
       host.advance(96, host.tap(true), pose => {
         update(pose);
-        if (pose.cheer < .8) return;
+        if (pose.cheer < .95) return;
         raisedFrames++;
-        // Measure in torso space so the jump itself cannot hide stretched arms.
-        for (const { hand, side } of pet.limbs) {
-          const { x, y, z } = hand.position;
-          assert.ok(y > 320 && y < 430, id + ' lifts both wrists to the lower cheeks');
-          assert.ok(side*x > 150 && side*x < 285 && z < 335, id + ' keeps the paws close to the body');
-        }
+        pet.limbs.forEach(raised);
       });
       assert.ok(raisedFrames > 20, id + ' holds the cheer');
       assert.ok(pet.limbs.every(({ hand }) => hand.position.y < 230), id + ' relaxes both paws');
+      host.setState('complete');
+      host.advance(45, {}, update);
+      raised(left);
+      if (id === 'red-panda') raised(right);
+      if (pet.page) {
+        assert.ok(pet.page.visible);
+        const inverse = pet.page.matrixWorld.clone().invert();
+        let front = -Infinity;
+        left.hand.traverseVisible(mesh => {
+          if (!mesh.isMesh) return;
+          const relative = inverse.clone().multiply(mesh.matrixWorld);
+          const vertices = mesh.geometry.attributes.position;
+          for (let i = 0; i < vertices.count; i++) {
+            point.fromBufferAttribute(vertices, i).applyMatrix4(relative);
+            if (Math.abs(point.x) < 71 && Math.abs(point.y) < 90) front = Math.max(front, point.z);
+          }
+        });
+        assert.ok(Math.abs(front + 6) < 2, 'report rests against the palm');
+      }
+      host.advance(90, {}, update);
+      host.setState('ready');
+      host.advance(42, { dragging: true }, update);
+      host.advance(42, {}, update);
+      host.setState('resting');
+      host.advance(60, {}, update);
+      host.setState('ready');
+      const seated = left.hand.quaternion.clone();
+      const wake = host.tap();
+      host.advance(6, wake, update);
+      if (id === 'office-hamster') {
+        assert.ok(seated.angleTo(left.hand.quaternion) < 1, 'the supporting paw rolls into a wave without spinning');
+      }
+      host.advance(54, wake, update);
       disposeScene(pet.object3D);
     }
   }
@@ -252,9 +316,10 @@ test('ready chick and kitten face forward with level heads above their feet, inc
         verifyStance();
       }
       if (pet.rig) {
+        const { ballRadius } = await import('../components/companion-3d/chick-shapes.mjs');
         const gap = pet.ball.position.x - feet[1].position.x;
-        assert.ok(gap > 200 && gap < 280, 'ball sits just outside the shoe');
-        assert.ok(pet.rig.arms.every(({ palm }) => palm.position.distanceTo(pet.ball.position) > 200),
+        assert.ok(gap - ballRadius > 75 && gap - ballRadius < 105, 'ball sits just outside the shoe');
+        assert.ok(pet.rig.arms.every(({ palm }) => palm.position.distanceTo(pet.ball.position) > ballRadius + 64),
           'neither hand holds the ball');
       } else {
         const [a, b] = pet.limbs.map(({ hand }) => world(hand));
@@ -321,7 +386,8 @@ test('Pudding Tabby waves without clipping its cheeks, including while looking a
       const input = { x, y: x * -.8 };
       host.setState('complete');
       advance(50, input, 'idle');
-      assert.ok(pet.limbs.every(({ hand }) => hand.position.y > 490));
+      assert.ok(pet.limbs.every(({ hand }) => hand.position.y > 340 && hand.position.y < 380),
+        'both mittens celebrate under the cheeks');
       advance(100, input, 'idle');
       host.setState('ready');
       advance(90, input, 'listening');
@@ -439,6 +505,7 @@ test('ready chick looks around without lifting the ball or clipping a wing or sh
 
 test('the chick reaches over the top of the bounce with either wing', async () => {
   const { BasketballChick } = await import('../components/companion-3d/basketball-chick.mjs');
+  const { ballRadius } = await import('../components/companion-3d/chick-shapes.mjs');
   for (const compact of [true, false]) {
     for (const side of [-1, 1]) {
       const bird = new BasketballChick({ compact });
@@ -446,24 +513,42 @@ test('the chick reaches over the top of the bounce with either wing', async () =
       const working = side < 0;
       host.setState(working ? 'working' : 'ready');
       const { lower, palm } = bird.rig.arms[working ? 0 : 1];
-      let contacts = 0;
+      const { foot } = bird.rig.legs[working ? 0 : 1];
+      let contacts = 0, peak = 0, press = 0;
       host.advance(90, working ? {} : host.tap(), pose => {
         bird.update(1 / 60, { ...pose, state: working ? 'thinking' : 'listening' });
+        if (bird.phase > .9) press = Math.max(press, peak - palm.position.y);
         if (Math.abs(bird.phase - .5) > .07) return;
         const ball = bird.ball.position;
-        assert.ok(side * ball.x > 0);
+        peak = Math.max(peak, palm.position.y);
+        const gap = side * (ball.x - foot.position.x) - ballRadius;
+        assert.ok(gap > 50 && gap < 90 && ball.z > foot.position.z + 140, 'bounce beside and just ahead of the shoe');
         // Test the rotated feather fan, not just the invisible wrist target.
         const tip = lower.position.clone().set(0, -1, 0).applyQuaternion(lower.quaternion);
         const span = lower.position.clone().set(1, 0, 0).applyQuaternion(lower.quaternion);
         assert.ok(side * tip.x > .8 && tip.y < -.08, 'tips curl down over the ball');
         assert.ok(Math.abs(span.z) > .8, 'the broad side faces the court');
-        assert.ok(palm.position.y - ball.y > 120 && Math.abs(palm.position.x - ball.x) < 60,
+        assert.ok(palm.position.y < 344 && palm.position.y - ball.y > ballRadius + 40 &&
+          Math.abs(palm.position.x - ball.x) < 20,
           'the wrist presses down from above the ball');
         assert.ok(side * (palm.position.x - lower.position.x) > 70 &&
           Math.abs(palm.position.y - lower.position.y) < 24, 'the wing extends outward, not upright');
+        bird.object3D.updateMatrixWorld(true);
+        const center = bird.ball.getWorldPosition(ball.clone()), point = ball.clone();
+        let clearance = Infinity;
+        for (const mesh of lower.children) {
+          const vertices = mesh.geometry.attributes.position;
+          for (let i = 0; i < vertices.count; i++) {
+            point.fromBufferAttribute(vertices, i).applyMatrix4(mesh.matrixWorld);
+            clearance = Math.min(clearance, point.distanceTo(center) / bird.object3D.scale.x - ballRadius);
+          }
+        }
+        assert.ok(clearance > -1 && clearance < 4, 'visible feathers touch the leather at the apex');
         contacts++;
       });
       assert.ok(contacts >= 4, 'maintain contact across the apex');
+      assert.ok(press > 40, 'follow the ball down with the wrist');
+      if (!working) assert.ok(contacts < 10, 'one tap triggers a single bounce');
     }
   }
 });
@@ -505,17 +590,20 @@ test('a repeat tap followed by dragging keeps the chick elbows moving continuous
 
 test('chick wings clear the cheeks and basketball through dribbles, a shot and a nap', async () => {
   const { BasketballChick } = await import('../components/companion-3d/basketball-chick.mjs');
+  const { ballRadius } = await import('../components/companion-3d/chick-shapes.mjs');
   const { Vector3 } = await import('../components/companion-3d/vendor/three.module.min.mjs');
   for (const compact of [true, false]) {
     const bird = new BasketballChick({ compact });
     const host = await clock();
     const elbows = bird.rig.arms.map(arm => arm.lower.position.clone());
-    const wings = bird.rig.arms.flatMap(({ upper, lower, palm }) =>
+    const limbs = bird.rig.arms.flatMap(({ upper, lower, palm }) =>
       [...upper.children, ...lower.children, ...palm.children]);
+    for (const { foot } of bird.rig.legs) limbs.push(...foot.children);
     const point = new Vector3(), ball = new Vector3();
-    const inverse = bird.head.matrixWorld.clone();
+    const inverse = bird.head.matrixWorld.clone(), torso = bird.body.matrixWorld.clone();
     for (const [state, frames, sleeping = false] of [
       ['ready', 60], ['working', 151], ['complete', 141], ['resting', 90], ['resting', 90, true],
+      ['ready', 60], ['working', 70], ['resting', 150],
     ]) {
       host.setState(state);
       host.advance(frames, { sleeping }, pose => {
@@ -523,13 +611,23 @@ test('chick wings clear the cheeks and basketball through dribbles, a shot and a
         bird.update(1 / 60, { ...pose, state: action });
         bird.object3D.updateMatrixWorld(true);
         inverse.copy(bird.head.matrixWorld).invert();
+        torso.copy(bird.body.matrixWorld).invert();
         bird.ball.getWorldPosition(ball);
-        for (const [i, { lower }] of bird.rig.arms.entries()) {
+        for (const [i, { upper, lower, palm }] of bird.rig.arms.entries()) {
           assert.ok(lower.position.distanceTo(elbows[i]) < 40, state + ' elbow moves smoothly at 60 Hz');
           elbows[i].copy(lower.position);
+          assert.ok(upper.position.distanceTo(palm.position) < 260, state + ' wing stays compact');
+          // Verify actual upper-arm vertices overlap the solid core of the jersey.
+          const mesh = upper.children[0], vertices = mesh.geometry.attributes.position;
+          let attached = false;
+          for (let j = 0; j < vertices.count && !attached; j++) {
+            point.fromBufferAttribute(vertices, j).applyMatrix4(mesh.matrixWorld).applyMatrix4(torso);
+            attached = point.y > 147 && point.y < 315 && (point.x/170)**2 + (point.z/150)**2 < 1;
+          }
+          assert.ok(attached, state + ' wing connects to the jersey');
         }
         let cheek = Infinity, leather = Infinity;
-        for (const mesh of wings) {
+        for (const mesh of limbs) {
           const vertices = mesh.geometry.attributes.position;
           for (let i = 0; i < vertices.count; i++) {
             point.fromBufferAttribute(vertices, i).applyMatrix4(mesh.matrixWorld);
@@ -540,8 +638,8 @@ test('chick wings clear the cheeks and basketball through dribbles, a shot and a
           }
         }
         assert.ok(cheek > 1, state + ' wing entered the face');
-        // Ball radius is 129. Allow one model unit for contact at a feather tip.
-        assert.ok(leather >= (128 * bird.object3D.scale.x)**2, state + ' wing entered the ball');
+        // Allow one model unit for contact at a feather tip.
+        assert.ok(leather >= ((ballRadius - 1) * bird.object3D.scale.x)**2, state + ' limb entered the ball');
       });
     }
   }
@@ -549,6 +647,7 @@ test('chick wings clear the cheeks and basketball through dribbles, a shot and a
 
 async function player(compact) {
   const { loadModel } = await import('../components/companion-3d/scene.mjs');
+  const { ballRadius } = await import('../components/companion-3d/chick-shapes.mjs');
   const { Model, canSit } = await loadModel('basketball-chick');
   const bird = new Model({ compact });
   const host = await clock(canSit);
@@ -564,7 +663,7 @@ async function player(compact) {
         assert.ok(ball.y >= start.y, 'ball stays above the court');
         assert.ok(ball.distanceTo(previous) < 60, 'no jump between consecutive 60 Hz frames');
         for (const arm of bird.rig.arms) {
-          assert.ok(arm.palm.position.distanceTo(ball) >= 171, 'the palm stays outside the ball');
+          assert.ok(arm.palm.position.distanceTo(ball) >= ballRadius + 42, 'the palm stays outside the ball');
         }
         previous.copy(ball);
         peak = Math.max(peak, ball.y);
@@ -579,7 +678,7 @@ test('completing work mid-dribble throws once and returns the ball to the origin
     const { host, advance, ball, start } = await player(compact);
     host.setState('working');
     const peak = advance(90, {}, 'thinking');
-    assert.ok(peak > start.y + 100 && ball.x < 0 && ball.y > start.y);
+    assert.ok(peak > start.y + 64 && peak < start.y + 76 && ball.x < 0 && ball.y > start.y, 'a low dribble');
     host.setState('complete');
     assert.ok(advance(60) > peak + 300, 'the completion gesture launches a jump shot');
     advance(24);
@@ -623,7 +722,8 @@ test('office animals settle onto their haunches, with a separate dozing posture'
         assert.ok(leg.rotation.x > -.6 && leg.position.z > 110, id + ' brings paws forward without upturned soles');
       }
       if (id === 'office-hamster') {
-        assert.ok(left.hand.position.y > 475 && right.hand.position.y < 190, 'one paw supports the cheek');
+        assert.ok(left.hand.position.y > 350 && left.hand.position.y < 390 && right.hand.position.y < 190,
+          'one paw supports the lower cheek while the other stays in the lap');
         assert.ok(left.hip.visible && right.hip.visible);
       } else {
         assert.ok(left.hand.position.distanceTo(right.hand.position) < 115, 'otter folds paws on belly');

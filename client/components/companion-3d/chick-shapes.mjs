@@ -5,6 +5,7 @@ import { profile } from './tianqing/Surface.mjs'
 import { plush } from './plush-coat.mjs'
 
 const { PI, sin, cos, sign, abs } = Math
+export const ballRadius = 104
 // Character colors stay consistent across desktop themes and exported cards.
 export const kit = {
   cream: 0xfff6e1, orange: 0xff6222, navy: 0x152d59, blue: 0x2462cb,
