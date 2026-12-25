@@ -61,6 +61,20 @@ if (typeof electron === 'string') {
     assert.ok(await js('wsSidebarApps.scrollTop>0&&!wsSidebarApps.lastChild.inert'));
     await js('document.querySelector(".ws-rec-more").click()');
     assert.ok(await js('!wsSidebarApps.scrollTop&&wsSidebarApps.lastChild.inert'));
+    await js(`document.body.style.cssText='margin:0;display:grid;height:186px';
+      document.querySelector('.ws-rail').style.height='auto'`);
+    await until(() => js('wsSidebarApps.clientHeight===36'));
+    assert.ok(await js(`(() => {
+      const rail = document.querySelector('.ws-rail');
+      const bottom = rail.querySelector('.ws-rail-bottom').getBoundingClientRect();
+      const top = rail.querySelector('.ws-rail-top');
+      top.scrollTop = top.scrollHeight;
+      return bottom.height === 60 && bottom.bottom <= rail.getBoundingClientRect().bottom &&
+        rail.querySelector('.ws-rec-more').getBoundingClientRect().bottom <= bottom.top;
+    })()`), 'short rail keeps account controls and the expansion button reachable');
+    await js(`document.body.style.cssText='margin:0';
+      document.querySelector('.ws-rail').style.height='540px'`);
+    await until(() => js('document.querySelectorAll("[data-sidebar-app]:not([inert])").length===5'));
     await js('window.SoduWorkAPI=originalAPI;await WorkspaceSidebarApps.refresh()');
     await js('placed=false;window.dispatchEvent(new Event("soduwork-recommendations-changed"));void 0');
     await until(() => js('!document.querySelector("[data-sidebar-app]")'));

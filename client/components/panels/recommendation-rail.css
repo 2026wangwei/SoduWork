@@ -87,8 +87,14 @@
 @media(hover:none){.sw-rec .sw-rec-arrow,.sw-rec-manual .sw-rec-bar{opacity:.75}}
 @media(prefers-reduced-motion:reduce){.sw-rec .sw-rec-arrow,.sw-rec button.sw-rec-dot,.sw-rec-manual .sw-rec-bar{transition:none}}
 
-/* Measure the free space below the editor, including when a notice is visible. */
-#cpTask .cp-starter-extras:has(.cp-recs-module){min-height:clamp(100px,19vh,170px)}
+/* Reserve a compact row and its pager before letting a long draft grow. */
+@media(max-height:600px){
+  #cpTask .cp-mid:has(.cp-recs-module){padding-block:8px 28px;gap:6px}
+}
+#cpTask .cp-mid:has(.cp-recs-module) .cp-box>.wc-input{max-height:min(624px,40dvh,max(82px,100dvh - 460px))}
+#cpTask .cp-mid .cp-starter-extras:has(.cp-recs .cp-recs-module){min-height:72px}
+#cpTask .cp-starter-extras:has(.cp-first-chat-notice:not([hidden])):has(.cp-recs-module){flex-basis:auto}
+#cpTask .cp-recs:has(.cp-recs-module){flex-basis:70px}
 #cpTask .cp-recs{container:starter / size;width:100%;flex:1;min-height:0;min-width:0;margin-top:clamp(0px,2vh - 12px,10px)}
 .cp-recs-module{
   --heading:32px;--pager:clamp(22px,14cqh,36px);

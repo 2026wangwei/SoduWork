@@ -30,13 +30,14 @@ html[data-desk-panel="workspace"] body{
 .workspace-shell[data-layout="utility"] .ws-side{display:none}
 html[data-desk-panel="workspace"][data-workspace-layout="utility"]{--ws-main-left:var(--ws-rail-w,48px)!important}
 html[data-desk-panel="workspace"][data-workspace-layout="utility"] .ws-resizer{display:none}
-.ws-rail{position:relative;z-index:100;min-width:0;display:flex;flex-direction:column;align-items:center;padding:18px 4px 10px;
+.ws-rail{position:relative;z-index:100;min-width:0;min-height:0;display:flex;flex-direction:column;align-items:center;padding:18px 4px 10px;
   --ws-rail-face-hi:color-mix(in srgb,var(--box-card-hi,var(--bg-0)) 60%,var(--bg-0));
   --ws-rail-face-lo:color-mix(in srgb,var(--box-card-lo,var(--bg-0)) 60%,var(--bg-2));
   --ws-rail-edge:color-mix(in srgb,var(--box-edge,var(--line)) 65%,var(--line));
   background:var(--ws-side);border-right:0;overflow:visible}
 .ws-rail-top,.ws-rail-bottom{--ws-rail-gap:6px;display:flex;flex-direction:column;align-items:center;gap:var(--ws-rail-gap);width:100%}
-.ws-rail-bottom{margin-top:auto}
+.ws-rail-bottom{margin-top:auto;flex:none}
+.ws-rail-top.short-rail{overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}
 .ws-sidebar-apps{display:flex;flex-direction:column;align-items:center;gap:var(--ws-rail-gap,6px);width:calc(100% + 6px);flex:none;overflow:clip;scroll-snap-type:y proximity}
 .ws-sidebar-apps:empty,.ws-rec-more[hidden]{display:none}
 .ws-rail-top:has(.ws-sidebar-apps:not(:empty))>.ws-rail-button:has(+.ws-sidebar-apps){margin-bottom:15px}
@@ -244,7 +245,7 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
 @keyframes ws-chat-pulse-amber{0%,45%{box-shadow:0 0 0 3px rgba(214,138,0,.16)}100%{box-shadow:0 0 0 7px transparent}}
 @media(prefers-reduced-motion:reduce){:is(.ws-task,.app-chat-history-row) i:is(.st-chat-starting,.st-chat-running,.st-chat-waiting){animation:none}}
 .ws-chat{position:relative;border:1px solid transparent;transition:background-color .14s ease,border-color .14s ease,color .14s ease}
-.ws-chat-row .ws-chat{color:var(--ws-list-ink)}
+.ws-chat-row .ws-chat{color:var(--ws-list-ink);cursor:default}
 .ws-chat-row{position:relative;height:var(--chat-row-height,32px);flex:none}
 .ws-chat-row .ws-chat{height:100%;min-height:0;max-height:none;padding:0 10px;
   display:flex;align-items:center;gap:8px}

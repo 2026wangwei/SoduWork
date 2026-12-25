@@ -133,16 +133,22 @@ function inspect(bytes, app, owner) {
   return result;
 }
 
-// A catalog refresh can visit every installed package. Cache only digests
-// and always reread explicitly requested skills and Windows files, where the
-// filesystem can report equal stamps on consecutive same-sized writes.
+// A catalog refresh can visit every installed package. Only cache a digest
+// computed after the file's timestamp tick has passed. Linux can report the
+// same ctime for consecutive writes even with nanosecond stats. Allow two
+// seconds for coarse clocks, and keep rereading Windows files unconditionally.
 const catalogDigests = new Map();
+const digestQuietMs = 2000;
 function runtimeDigest(root, file, remaining, cached) {
   const stat = fs.lstatSync(file, { bigint: true });
   if (!stat.isFile() || stat.nlink !== 1n || stat.size > remaining) throw Error('技能包文件无效');
+  if (process.platform === 'win32' || !stat.ino || Date.now() - Number(stat.ctimeMs) <= digestQuietMs) {
+    catalogDigests.delete(file);
+    return snapshot.digest(root, file, remaining);
+  }
   const key = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
   const old = catalogDigests.get(file);
-  if (cached && process.platform !== 'win32' && stat.ino && old?.key === key) return old;
+  if (cached && old?.key === key) return old;
   const { revision, byteLength } = snapshot.digest(root, file, remaining);
   const value = { key, revision, byteLength };
   catalogDigests.set(file, value);
