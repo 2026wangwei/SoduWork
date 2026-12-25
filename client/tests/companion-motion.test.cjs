@@ -313,6 +313,10 @@ test('Pudding Tabby waves without clipping its cheeks, including while looking a
     advance(120, {}, 'listening');
     advance(65, host.tap(), 'listening');
     advance(95, host.tap(true), 'listening');
+    // Looking down and right brings the left cheek closest to the raised forearm.
+    const downRight = { x: .875, y: -.5 };
+    advance(12, { ...downRight, ...host.tap() }, 'listening');
+    advance(95, { ...downRight, ...host.tap(true) }, 'listening');
     for (const x of [-1, 1]) {
       const input = { x, y: x * -.8 };
       host.setState('complete');

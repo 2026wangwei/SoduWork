@@ -247,8 +247,6 @@ export class PuddingTabby {
       // Start with both mittens folded over the white bib. A tap opens one
       // paw, completion opens both. Typing alternates at seven cycles per clip.
       const wrist = 191+4*breath
-      // Raise the shoulders with both paws during a cheer instead of stretching
-      // the forelegs from the lower bib to the tips of the cheeks.
       const px = 82 + raise*(lerp(252,142,cheer)+14*swing+116*(1-raise)) + 175*lift + 65*sleep + work*21
       const py = wrist + (lerp(510,396,cheer)-wrist+15*swing)*raise - 25*lift - 37*curled - 52*sleep
         + (111.2-wrist+70*typing)*work
@@ -257,7 +255,8 @@ export class PuddingTabby {
       hand.position.set(side*px, py, pz)
       hand.rotation.set(.18-.19*rest-.18*raise-.18*lift, side*(-3.09+3.09*raise+2.85*lift),
         side*(-.42+.42*rest+(2.97+.24*swing)*raise+1.42*lift+.42*work), 'ZXY')
-      arm.position.set(side*(132+16*raise-8*sleep), 253 - 37*work - 36*curled - 63*sleep + lerp(-34,20,cheer)*raise,
+      // Keep the shoulders at bib height during a cheer so a head turn clears the forearms.
+      arm.position.set(side*(132+16*raise-8*sleep), 253 - 37*work - 36*curled - 63*sleep - 34*raise*(1-cheer),
         113 + 29*curled + 53*sleep + 21*work + 21*raise)
       reach.subVectors(hand.position,arm.position)
       arm.scale.y = reach.length()/180
