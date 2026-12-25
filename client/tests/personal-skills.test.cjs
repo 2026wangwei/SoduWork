@@ -252,6 +252,42 @@ test('review rejects malformed archives before extracting anything', t => {
   assert.deepEqual(fs.readdirSync(profile), []);
 });
 
+test('catalog refresh rechecks same-tick writes even when the next lookup comes much later', t => {
+  const { store } = fixture(t);
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const data = zip({ 'scripts/task.py': 'original' });
+  store.install(data, checksum(store, data));
+  const file = path.join(store.runtime()[0].path, 'scripts', 'task.py');
+  const first = fs.lstatSync(file, { bigint: true });
+  // Model two writes in a single filesystem tick. Keep actual file reads intact.
+  for (const method of ['lstatSync', 'fstatSync']) {
+    const original = fs[method];
+    t.mock.method(fs, method, (...args) => {
+      const stat = original(...args);
+      return stat.dev === first.dev && stat.ino === first.ino ? first : stat;
+    });
+  }
+  fs.writeFileSync(file, 'modified');
+  now = Number(first.ctimeMs) + 60000;
+  assert.equal(store.runtime([name], { cached: true })[0].installed, false);
+  assert.equal(store.runtime()[0].path, '');
+});
+
+test('stable catalog entries still reuse digests while explicit requests reread files', t => {
+  const { store } = fixture(t);
+  const data = zip();
+  store.install(data, checksum(store, data));
+  const later = Date.now() + 60000;
+  t.mock.method(Date, 'now', () => later);
+  const digest = t.mock.method(require('../main/conversation/metadata-snapshot.cjs'), 'digest');
+  assert.equal(store.runtime()[0].installed, true);
+  assert.equal(store.runtime()[0].installed, true);
+  assert.equal(digest.mock.callCount(), process.platform === 'win32' ? 2 : 1);
+  assert.equal(store.runtime([name])[0].installed, true);
+  assert.equal(digest.mock.callCount(), process.platform === 'win32' ? 3 : 2);
+});
+
 test('a changed file cannot enter the runtime or be previewed as the reviewed version', t => {
   const { store } = fixture(t);
   const data = zip({ 'scripts/task.py': 'original' }), hash = checksum(store, data);
