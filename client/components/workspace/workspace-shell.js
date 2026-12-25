@@ -884,7 +884,27 @@
     if (btn) global.ClientUpdateView?.present(status, btn);
   }
 
-  global.WorkspaceShell = { mount, isDeviceHistory, prefetchLocalHistory, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, chatRuntimes, renameChat,
+  // Capture before IPC. A delayed receipt belongs to the original conversation
+  // even if the user has since navigated elsewhere. Never cross account scopes.
+  function captureChatSend(id, at = Date.now()) {
+    const api = global.WorkspaceSidebarState;
+    if (!api) return;
+    let owner;
+    try { owner = api.storageKey(global.SoduWorkAPI); } catch (_) { return; }
+    return (allocatedId = id) => {
+      try {
+        if (!allocatedId || api.storageKey(global.SoduWorkAPI) !== owner) return;
+        if (sidebarProjects) sidebarProjects.recordSend(allocatedId, at);
+        else {
+          // The embedded composer shares storage with the desktop sidebar.
+          const options = api.accountOptions({ storage: localStorage, api: global.SoduWorkAPI });
+          api.create(options).recordSend(allocatedId, at);
+        }
+      } catch (_) { /* A sidebar failure cannot turn an accepted send into a retry. */ }
+    };
+  }
+
+  global.WorkspaceShell = { mount, isDeviceHistory, prefetchLocalHistory, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, chatRuntimes, renameChat, captureChatSend,
                             searchChats: () => chatItems.filter(row => !row.pending).map(row => ({ ...row })),
                             searchProjects: () => sidebarProjects?.searchProjects() || [],
                             openSearchProject: id => sidebarProjects?.openSearchProject(id),

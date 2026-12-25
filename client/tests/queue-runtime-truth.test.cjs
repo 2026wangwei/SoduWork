@@ -6,8 +6,21 @@ function fixture(confirmedTask){
  const host={dataset:{},classList:{add(){},toggle(){}}};
  const ctx={_sessionId:'chat',_snap:{status:'idle',execution:{running:false,queue:[],turnQueue:{activeTaskId:'',tasks:[]}}},_localQueue:[],
   _collabEntries:()=>entries,_collabEntryStatus:e=>e.queueState,_collabTasks:new Map(entries.map(e=>[e.taskId,e])),esc:String};
- const queue=sandbox.window.ChatSendQueue.create(ctx);return{ctx,entries,queue,render:()=>{queue._renderQueue({querySelector:()=>host});return host.innerHTML;}};
+ const queue=sandbox.window.ChatSendQueue.create(ctx);return{ctx,entries,queue,window:sandbox.window,render:()=>{queue._renderQueue({querySelector:()=>host});return host.innerHTML;}};
 }
+test('only an accepted model retry records new sidebar activity',async()=>{
+ const f=fixture(), recorded=[];
+ f.window.WorkspaceShell={captureChatSend:id=>()=>recorded.push(id)};
+ let ok=false;
+ f.ctx._api=()=>({updateQueue:async()=>({ok})});
+ f.ctx._render=()=>{};
+ await f.queue._queueAction('retry-model','retry-1');
+ ok=true;
+ await f.queue._queueAction('resume','');
+ assert.deepEqual(recorded,[]);
+ await f.queue._queueAction('retry-model','retry-1');
+ assert.deepEqual(recorded,['chat']);
+});
 test('four associated business tasks do not become pending turns when runtime is idle',()=>{
  const f=fixture(),html=f.render();assert.doesNotMatch(html,/nqueue-progress|执行中|data-queue-action="start"/);
  assert.doesNotMatch(html,/等待确认|data-queue-row=/);

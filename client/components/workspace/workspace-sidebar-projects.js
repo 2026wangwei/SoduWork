@@ -336,7 +336,9 @@
     }
     toggle.onclick = () => safe(() => { state().collapse(); render(); });
     add.onclick = () => safe(() => { state(); openDialog(); });
-    global.addEventListener('storage', event => { if (event.key === scope) render(); });
+    global.addEventListener('storage', event => {
+      if (event.key === scope || event.key === global.WorkspaceSidebarState.sendTimesKey(scope)) render();
+    });
     const refreshAccount = () => { if (root.isConnected) render(); };
     global.addEventListener('soduwork-device-auth', refreshAccount);
     global.addEventListener('soduwork-data-scope-changed', refreshAccount);
@@ -393,6 +395,7 @@
       }),
       file: (id, projectId, row) => file(id, projectId, row),
       remember: items => safe(() => state().remember(items)),
+      recordSend(id, at) { if (state().recordSend(id, at)) render(); },
       enhanceRow(row, item) {
         row.draggable = !!item.id && !item.pending;
         const action = row.querySelector('.ws-chat-move');

@@ -75,6 +75,24 @@ function fixture({ fresh = false, attachments, send, files: initialFiles } = {})
   return { ctx, input, bridge, requests, notices, added, plugins, switchTo, paints: () => paints };
 }
 
+test('sidebar activity follows the admitted conversation across navigation, never a refusal or owner change', async () => {
+  for (const outcome of ['accepted', 'queued', 'refused', 'signed-out']) {
+    const receipt = deferred(), recorded = [];
+    const f = fixture({ send: () => receipt.promise });
+    f.ctx.global.WorkspaceShell = { captureChatSend: (id, at) => (target = id) => recorded.push([target, at]) };
+    f.input.value = 'Continue A';
+    const pending = f.ctx._sendCore();
+    await flush();
+    assert.equal(f.requests.length, 1);
+    assert.deepEqual(recorded, []);
+    f.switchTo('b');
+    if (outcome === 'signed-out') f.ctx._draftScopeEpoch++;
+    receipt.resolve({ ok: outcome !== 'refused', queued: outcome === 'queued' });
+    await pending;
+    assert.deepEqual(recorded, ['accepted', 'queued'].includes(outcome) ? [['archive-a', f.requests[0][3].sentAt]] : []);
+  }
+});
+
 for (const updated of ['Newer draft', 'First prompt']) test('edits during preflight stay unsent: ' + updated, async () => {
   const f = fixture(), check = deferred();
   f.ctx._composerControls = { waitForAccess: () => check.promise };

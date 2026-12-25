@@ -309,7 +309,7 @@ test('one conversation belongs to exactly one group, pin and recent moves are re
   assert.equal(s.view([a, b]).pinned.length, 0);
   assert.deepEqual(ids(s.view([a, b]).recent), ['a', 'b']);
 });
-test('recent and project conversations default to creation-time descending, then keep a manual drag order', () => {
+test('recent and project conversations without send receipts use creation time, then keep a manual drag order', () => {
   const f = fixture(), s = f.create();
   const older = { id: 'older', title: '较早', createdAt: 100 };
   const newer = { id: 'newer', title: '较新', createdAt: 300 };
@@ -323,6 +323,64 @@ test('recent and project conversations default to creation-time descending, then
   assert.deepEqual(ids(s.view([older, newer]).projects[0].items), ['older', 'newer']);
   const reloaded = f.create();
   assert.deepEqual(ids(reloaded.view([older, newer]).projects[0].items), ['older', 'newer']);
+});
+
+for (const section of ['recent', 'project']) {
+  test(section + ' promotes only accepted user turns and retains their order after reload', () => {
+    const f = fixture(), s = f.create();
+    const time = minute => Date.UTC(2026, 11, 25, 9, minute);
+    const a = { id: 'A', title: 'First', createdAt: time(0), at: time(0) };
+    const b = { id: 'B', title: 'Second', createdAt: time(5), at: time(5) };
+    const rows = [a, b];
+    if (section === 'project') {
+      const id = s.saveProject({ name: 'Example' });
+      for (const row of rows) s.fileChat(row.id, id, row);
+    }
+    const order = store => {
+      const view = store.view(rows);
+      return ids(section === 'project' ? view.projects[0].items : view.recent);
+    };
+    assert.deepEqual(order(s), ['B', 'A']);
+    assert.equal(s.recordSend('A', time(15)), true);
+    assert.deepEqual(order(s), ['A', 'B']);
+    Object.assign(b, { title: 'Renamed', state: 'completed', at: time(17), updatedAt: time(17) });
+    assert.deepEqual(order(s), ['A', 'B']);
+    assert.deepEqual(order(f.create()), ['A', 'B']);
+    assert.deepEqual(ids(f.create('other').view(rows).recent), ['B', 'A']);
+    assert.equal(s.recordSend('A', time(8)), false, 'late acknowledgement cannot roll back a newer send');
+    s.recordSend('B', time(11));
+    assert.deepEqual(order(s), ['A', 'B']);
+    s.recordSend('B', time(18));
+    assert.deepEqual(order(s), ['B', 'A']);
+  });
+}
+
+test('a legacy transcript timestamp cannot overwrite a send on reload and deletion removes the receipt', () => {
+  const f = fixture(), s = f.create();
+  const rows = [{ id: 'A', at: 600 }, { id: 'B', createdAt: 500 }];
+  s.recordSend('A', 400);
+  assert.deepEqual(ids(f.create().view(rows).recent), ['B','A']);
+  s.forget('A');
+  assert.deepEqual(ids(f.create().view(rows).recent), ['A','B']);
+});
+
+test('manual groups, project order and pins stay fixed while automatic groups still promote sends', () => {
+  const f = fixture(), s = f.create();
+  const rows = ['a','b','c','d','e','f'].map((id, i) => ({ id, createdAt: 100 + i }));
+  const first = s.saveProject({ name: 'Manual' }), second = s.saveProject({ name: 'Auto' });
+  for (const [i, row] of rows.entries()) if (i < 4) s.fileChat(row.id, i < 2 ? first : second, row);
+  s.move(rows[0], first, 'b', rows);
+  s.move(rows[4], 'recent', 'f', rows);
+  s.togglePin('c', rows[2], rows);
+  s.togglePin('d', rows[3], rows);
+  const before = s.view(rows);
+  for (const id of ['b','c','f']) s.recordSend(id, 300);
+  const after = f.create().view(rows);
+  assert.deepEqual(ids(after.projects), ids(before.projects));
+  assert.deepEqual(ids(after.pinned), ids(before.pinned));
+  assert.deepEqual(ids(after.recent), ['e','f']);
+  assert.deepEqual(ids(after.projects.find(p => p.id === first).items), ['a','b']);
+  assert.deepEqual(ids(after.projects.find(p => p.id === second).items), ['c','d']);
 });
 
 test('first project drag preserves the visible order of the other conversations', () => {

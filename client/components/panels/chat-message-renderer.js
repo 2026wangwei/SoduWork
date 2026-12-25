@@ -1348,7 +1348,9 @@
           const live = ctx._collabTasks.get(id), execution = live && live.controlledExecution || {};
           const nodes = (execution.run || {}).nodes || [];
           const node = nodes.find(x => x.canRetry || x.can_retry);
-          await SoduWorkAPI.retryTaskPluginGate(execution.runId, node && (node.key || node.nodeKey));
+          const markSent = global.WorkspaceShell?.captureChatSend?.(ctx._sessionId);
+          const result = await SoduWorkAPI.retryTaskPluginGate(execution.runId, node && (node.key || node.nodeKey));
+          if (result?.ok) markSent?.();
           await ctx._loadCollabTask(id);
         } catch (error) { if (typeof petSay === 'function') petSay(String(error.message || error)); }
         finally { retry.disabled = false; }
