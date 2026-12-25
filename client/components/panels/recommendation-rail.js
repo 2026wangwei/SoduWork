@@ -244,5 +244,5 @@
     resize(); mark();
     return dispose;
   }
-  global.SoduRecommendationRail = { mount };
+  global.SoduWorkRecommendationRail = { mount };
 })(window);

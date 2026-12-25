@@ -281,7 +281,7 @@
     paint(content);
     const carousel = content.querySelector?.('.cap-market-carousel');
     disposeMarketRail?.();
-    disposeMarketRail = carousel && global.SoduRecommendationRail?.mount(carousel.querySelector('.cap-market-slide'), {
+    disposeMarketRail = carousel && global.SoduWorkRecommendationRail?.mount(carousel.querySelector('.cap-market-slide'), {
       paused: carouselPaused, onPause(value) { carouselPaused = value; }
     });
   }

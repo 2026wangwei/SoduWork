@@ -557,7 +557,7 @@ function _renderMorePlugins() {
     });
     module.appendChild(list);
     host.appendChild(module);
-    host.disposeRail = global.SoduRecommendationRail?.mount(list, { manual: true });
+    host.disposeRail = global.SoduWorkRecommendationRail?.mount(list, { manual: true });
   }
 
 function _paintSetup() {

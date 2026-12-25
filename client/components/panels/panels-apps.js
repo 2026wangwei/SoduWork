@@ -342,7 +342,7 @@ function mountAppsRail(body) {
   const section = body.querySelector('[data-apps-section="recommended"]');
   const grid = section?.querySelector('.appsx-grid');
   if (!grid || grid.children.length <= 3) return;
-  disposeAppsRail = window.SoduRecommendationRail?.mount(grid);
+  disposeAppsRail = window.SoduWorkRecommendationRail?.mount(grid);
 }
 
 function renderAppsInto(body, all) {

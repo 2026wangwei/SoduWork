@@ -217,6 +217,8 @@ if (typeof electron === 'string') {
     await win.loadFile(desk, { query: { panel: 'workspace', view: 'create' } });
     await until('window.fixtureReady');
     win.webContents.debugger.attach('1.3');
+    // Keep the offscreen document focused when another desktop window is active.
+    await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
     await motion('reduce');
     // Suppress only the transient "Skin changed" toast in the offscreen fixture.
     await js('window.petSay = () => {}; void 0');
@@ -386,6 +388,7 @@ if (typeof electron === 'string') {
         await click('.sw-rec-play');
         await until(progress + '?.playState === "running"');
         await js('document.querySelector(".cap-market-hero.sw-rec-current button").focus()');
+        assert.ok(await js('document.activeElement.matches(".cap-market-hero.sw-rec-current button")'));
         await until(progress + '?.playState === "paused"');
         await js('document.activeElement.blur()');
         await until(hero + ' === "example-1"', 225);
@@ -421,6 +424,7 @@ if (typeof electron === 'string') {
         await until('document.querySelector(".sw-rec-current .cap-market-art img")?.naturalWidth === 1200');
         await until(progress + '?.playState === "paused"');
         await click('.sw-rec-play');
+        await until(progress + '?.playState === "running"');
         await until(hero + ' === "example-1"', 225);
         await click('[data-market-available]');
         assert.equal(await js(hero), 'example-1');
