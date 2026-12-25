@@ -86,8 +86,12 @@
     else saveCfg();
   }
 
+  function consumePreview(key) {
+    try { global.sessionStorage.setItem(previewKey, key); } catch { /* Keep the in-memory guard. */ }
+  }
+
   function markSeen(key) {
-    if (key === previewOwner) return;
+    if (key === previewOwner) return consumePreview(key);
     try { localStorage.setItem(key, '1'); } catch { /* Keep the local preview usable. */ }
   }
 
@@ -97,6 +101,7 @@
   }
 
   function present(key) {
+    if (key === previewOwner) consumePreview(key);
     cancelLeave();
     const notice = document.createElement('aside');
     notice.className = 'skin-flow-guide';
@@ -160,12 +165,11 @@
     if (!ready || intro || !foreground()) return;
     const key = ownerKey();
     if (!key || done === key) return;
-    // Motion IPC repeats on focus and every login reload. Reserve the source
-    // preview for the first authenticated document, even if a dialog delays it.
+    // Sign-in can replace this document before the guide starts. Keep the
+    // reservation local until presentation, navigation or an explicit choice.
     if (previewRequested && previewOwner === undefined) {
       try {
         const previous = global.sessionStorage.getItem(previewKey);
-        if (!previous) global.sessionStorage.setItem(previewKey, key);
         previewOwner = previous ? null : key;
         if (previous === key) { done = key; return; }
       } catch { previewOwner = null; }
@@ -203,6 +207,7 @@
     if (key) {
       done = key;
       // A preview choice persists across login reloads without consuming the first look.
+      if (key === previewOwner) consumePreview(key);
       try { (key === previewOwner ? global.sessionStorage : localStorage).setItem(key, '1'); }
       catch { /* Keep the session choice. */ }
     }
