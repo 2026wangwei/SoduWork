@@ -910,6 +910,9 @@ html[data-flow-visible] .nqueue-toolbar button[data-queue-action="add"]{box-shad
 /* Active conversation composer: compact, elevated and visually detached from the transcript. */
 .nchat-foot{position:relative;z-index:5;flex:none;display:flex;min-height:0;max-height:75%;box-sizing:border-box;padding:10px var(--nchat-column-gutter) 20px;
   background:transparent;pointer-events:none;cursor:default}
+/* The runtime picker shares the footer's stacking context with the composer.
+   Raise it above .nchat-jump-latest (31) only while the picker is open. */
+.nchat-foot:has(.nchat-runtime-pop:not([hidden])){z-index:32}
 /* The execution switch adds another action; reclaim gutters on narrow splits. */
 @container chat-column (max-width:380px){.nchat-inner,.nchat-foot{--nchat-column-gutter:10px}}
 .nchat-footin{width:min(var(--nchat-column-max),100%);margin:0 auto;display:flex;flex-direction:column;min-height:0}
