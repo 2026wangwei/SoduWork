@@ -584,6 +584,165 @@ test('a confirmed managed selection can send when catalog discovery times out', 
   f.controls.destroy();
 });
 
+test('only an unchanged live managed selection can outlast a directory timeout', async () => {
+  for (const [label, patch, runtime = { modelMode: 'managed' }] of [
+    ['draft', { ref: '', draftOnly: true }],
+    ['preview without a saved model', { draftOnly: true, devicePreview: true }],
+    ['device page', { devicePage: true }],
+    ['restoring history', { restoringHistory: true }],
+    ['unknown model mode', {}, {}],
+    ['account runtime', {}, { modelMode: 'account' }],
+    ['pending selection', { selection: { name: 'selected', pending: true, model: { id: 'selected' } } }],
+    ['unavailable model', { selection: { name: 'selected', model: { id: 'selected', unavailable: true } } }],
+    ['vendor model', { selection: { name: 'selected', model: { id: 'selected', modelSource: 'vendor' } } }],
+    ['local model', { selection: { name: 'local:private', model: { id: 'private', localOnly: true } } }],
+    ['placeholder', { selection: { name: 'selected', model: { id: '' } } }],
+  ]) {
+    const time = timeline(), f = fixture({ clock: time, runtimeModels: () => new Promise(() => {}),
+      runtimes: () => ({ ok: true, runtimes: [{ id: 'qwen', ...runtime }] }) });
+    Object.assign(f.state, { selection: { name: 'selected', model: f.state.model } }, patch);
+    const result = f.controls.waitForAccess().catch(error => error.code);
+    await tick(); await time.advance(12000);
+    assert.equal(await result, 'MODEL_CATALOG_TIMEOUT', label);
+    assert.deepEqual(f.selections, []);
+    f.controls.destroy();
+  }
+});
+
+test('a slow Hub cannot block a confirmed local model or admit a missing device choice', async () => {
+  for (const image of [false, true]) for (const status of ['present', 'missing', 'unreadable', 'different provider', 'different model']) {
+    const time = timeline(), f = fixture({ clock: time });
+    const row = { name: 'local:model-' + 'b'.repeat(32), providerId: 'device:one', localOnly: true };
+    const name = image ? require('../core/model-choice').imageKey(row) : row.name;
+    f.state.adapterId = 'pi';
+    f.state.selection = { name, providerId: row.providerId, model: {
+      id: status === 'different model' ? 'local:other' : row.name, localOnly: true,
+    } };
+    const send = f.controls.waitForAccess().catch(error => error.code);
+    await tick();
+    const rows = status === 'missing' ? [] : [{ ...row, providerId: status === 'different provider' ? 'device:two' : row.providerId }];
+    f.requests[0].options.onLocalCatalog?.(status === 'unreadable' ? null :
+      { usable: image ? [] : rows, mediaUsable: { image: image ? rows : [] } });
+    await time.advance(12000);
+    assert.equal(await send, status === 'present' ? true : 'MODEL_CATALOG_TIMEOUT', status);
+    assert.deepEqual(f.selections, []);
+    f.controls.destroy();
+  }
+});
+
+test('a late first local read cannot undo the retry that found the selected model missing', async () => {
+  const time = timeline(), f = fixture({ clock: time });
+  const row = { name: 'local:model-' + 'b'.repeat(32), providerId: 'device:one', localOnly: true };
+  f.state.selection = { name: row.name, model: { id: row.name, localOnly: true } };
+  f.changed(); await tick(); await time.advance(13000);
+  const send = f.controls.waitForAccess().catch(error => error.code);
+  await tick();
+  f.requests[1].options.onLocalCatalog({ usable: [] });
+  f.requests[0].options.onLocalCatalog({ usable: [row] });
+  await time.advance(11000);
+  assert.equal(await send, 'MODEL_CATALOG_TIMEOUT');
+  f.controls.destroy();
+});
+
+test('a failed picker change during preflight cannot fall back to sending on the previous model', async () => {
+  const time = timeline(), f = fixture({ clock: time, selectModel: () => ({ ok: false }) });
+  f.state.selection = { name: 'selected', model: f.state.model };
+  const send = f.controls.waitForAccess().catch(error => error.code);
+  await tick();
+  await f.pop.handlers.get('click')({ target: { closest: selector => selector === '[data-model-name]'
+    ? { dataset: { modelName: 'next' } } : null }, preventDefault() {}, stopPropagation() {} });
+  assert.equal(f.selections.length, 1);
+  await time.advance(12000);
+  assert.equal(await send, 'MODEL_CATALOG_TIMEOUT');
+  f.controls.destroy();
+});
+
+test('a providerless selection does not inherit the previous active model provider while reading the catalog', async () => {
+  const f = fixture({ clock: timeline() });
+  f.state.model = { id: 'previous', providerId: 'old-provider' };
+  f.state.selection = { name: 'local:private', model: { id: 'local:private', localOnly: true } };
+  const send = f.controls.waitForAccess(); await tick();
+  f.requests[0].resolve(catalog); await tick();
+  assert.equal(f.requests.length, 1);
+  assert.equal(await send, true);
+  assert.deepEqual(f.selections, []);
+  f.controls.destroy();
+});
+
+test('an earlier runtime lookup cannot authorize a new timed-out lookup', async () => {
+  let first = true;
+  const time = timeline(), f = fixture({ clock: time, runtimes: () => first
+    ? { ok: true, runtimes: [{ id: 'qwen', modelMode: 'managed' }] } : new Promise(() => {}) });
+  f.state.selection = { name: 'selected', model: f.state.model };
+  const initial = f.controls.waitForAccess(); await tick();
+  f.requests[0].resolve({ usable: [{ name: 'selected' }] });
+  assert.equal(await initial, true);
+  first = false;
+  const refused = assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_CATALOG_TIMEOUT' });
+  await tick(); await time.advance(12000); await refused;
+  f.controls.destroy();
+});
+
+test('a late directory retry cannot change the model after a send was admitted on timeout', async () => {
+  const time = timeline(), f = fixture({ clock: time });
+  f.state.selection = { name: 'selected', model: f.state.model };
+  const send = f.controls.waitForAccess(); await tick(); await time.advance(12000);
+  assert.equal(await send, true);
+  f.requests[1].resolve({ usable: [{ name: 'replacement' }] }); await tick();
+  assert.deepEqual(f.selections, []);
+  assert.equal(f.state.selection.name, 'selected');
+  assert.equal(f.state.selection.model.unavailable, true);
+  f.controls.destroy();
+});
+
+test('a late catalog can refresh an admitted provider selection without switching it', async () => {
+  const time = timeline(), f = fixture({ clock: time });
+  f.state.selection = { name: 'selected', providerId: 'b', model: f.state.model };
+  const send = f.controls.waitForAccess(); await tick(); await time.advance(12000);
+  assert.equal(await send, true);
+  f.requests[1].resolve({ usable: [
+    { name: 'selected', providerId: 'a', label: 'Other account' },
+    { name: 'selected', providerId: 'b', label: 'Current account' },
+  ] });
+  await tick();
+  assert.deepEqual(f.selections, []);
+  assert.equal(f.state.selection.model.label, 'Current account');
+  assert.equal(f.state.selection.providerId, 'b');
+  f.controls.destroy();
+});
+
+test('a failed automatic switch cannot resurrect a confirmed deletion on the next timeout', async () => {
+  const time = timeline(), f = fixture({ clock: time, selectModel: () => ({ ok: false }) });
+  f.state.selection = { name: 'selected', model: f.state.model };
+  const failed = assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_SELECTION_FAILED' });
+  await tick(); f.requests[0].resolve({ usable: [{ name: 'replacement' }] }); await failed;
+  assert.equal(f.state.selection.model.unavailable, true);
+  const refused = assert.rejects(f.controls.waitForAccess(), { code: 'MODEL_CATALOG_TIMEOUT' });
+  await tick(); await time.advance(12000); await refused;
+  assert.equal(f.selections.length, 1);
+  f.controls.destroy();
+});
+
+test('a provider change or an unacknowledged picker click blocks the shared retry timeout', async () => {
+  for (const click of [false, true]) {
+    const time = timeline(), selected = deferred(), f = fixture({ clock: time, selectModel: () => selected.promise });
+    f.state.selection = { name: 'selected', providerId: 'a', model: f.state.model };
+    f.changed(); await tick(); await time.advance(13000);
+    const result = f.controls.waitForAccess().catch(error => error.code);
+    await tick();
+    if (click) {
+      void f.pop.handlers.get('click')({ target: { closest: selector => selector === '[data-model-name]'
+        ? { dataset: { modelName: 'next' } } : null }, preventDefault() {}, stopPropagation() {} });
+      await tick();
+      assert.equal(f.selections.length, 1);
+    } else f.state.selection.providerId = 'b';
+    await time.advance(11000);
+    assert.equal(await result, 'MODEL_CATALOG_TIMEOUT');
+    selected.resolve({ ok: false }); await tick();
+    f.controls.destroy();
+  }
+});
+
 test('selection timeout retains the in-flight mutation and requires its acknowledgement before retry admission', async () => {
   const time = clock(), selection = deferred(), f = fixture({ clock: time, selectModel: () => selection.promise });
   const pending = f.controls.waitForAccess();

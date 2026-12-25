@@ -14,7 +14,7 @@
     let nativeModels = [], nativeView = 'effort', effortEpoch = 0, pendingEffort = null, effortPreview = null, effortRequest = null, modelRequest = null;
     let nativeReason = '', nativeRetryable = false, nativeDefaultAvailable = false;
     const effortView = () => global.ComposeModelPicker?.nativeEffort;
-    let modelRuntime, modelRuntimeScope = '';
+    let modelRuntime, choiceVersion = 0;
     const vendorRef = name => global.SoduWorkModelChoice?.parseVendorModelRef?.(name);
     const sharedMode = state => modelRuntime?.id === state.adapterId && !state.cloudHandoff &&
       (modelRuntime.vendorModels === true || (Array.isArray(modelRuntime.managedReasoning) && modelRuntime.managedReasoning.length > 0) ||
@@ -98,18 +98,32 @@
     const reusableModel = state => verifiedModel && !catalogLoads && verifiedModel.scope === modelScope() &&
       verifiedModel.name === chosenName(state) && verifiedModel.provider === chosenProvider(state) && !(state.selection?.model || state.model)?.unavailable &&
       Date.now() < verifiedModel.expiresAt;
-    // A confirmed live conversation already has the model identity needed for
-    // dispatch. A catalog timeout is a discovery failure, not proof that this
-    // model was deleted. Keep history previews, pending selections, vendor
-    // account models and unknown runtimes fail-closed; an authoritative catalog
-    // response still gets to mark a removed model unavailable.
-    const canUseConfirmedSelectionAfterCatalogTimeout = state => {
-      const selection = state.selection, model = selection?.model || state.model, name = selection?.name || '';
-      return Boolean(selection && name && modelRuntimeScope === modelScope() && modelRuntime?.id === state.adapterId &&
-        modelRuntime?.modelMode !== 'account' && !state.cloudHandoff && !state.readOnlyHistory &&
-        !savedChoice(state) && !selection.pending && !model?.unavailable && !vendorRef(name) &&
-        model?.modelSource !== 'vendor');
-    };
+    function hasLocalChoice(catalog, runtime, name, provider) {
+      const image = global.SoduWorkModelChoice?.imageChoice(name);
+      const rows = image ? catalog?.mediaUsable?.image : catalog?.usable;
+      return rows?.some(row => row.localOnly === true && row.available !== false && !row.unavailable &&
+        row.name === (image?.name || name) && (!provider || row.providerId === provider) &&
+        (!image || runtime.id === 'pi' && row.providerId === image.providerId) &&
+        global.ComposeModelPicker?.eligibleManagedRow?.(runtime, row) !== false);
+    }
+    function admitOnCatalogTimeout(flight, requestedChoice) {
+      const state = options.state(), selection = state.selection, model = selection?.model;
+      if (flight !== catalogFlight || flight.invalidated || flight.scope !== modelScope() || lifecycle.signal.aborted ||
+          flight.runtime?.modelMode !== 'managed' || flight.runtime.id !== state.adapterId ||
+          !state.ref || state.draftOnly || state.devicePreview || state.devicePage || state.restoringHistory ||
+          state.readOnlyHistory || state.cloudHandoff || state.runtimeSwitching || modelRequest || selecting || effortRequest ||
+          requestedChoice !== choiceVersion || !selection?.name || !model?.id || selection.pending || model.unavailable ||
+          vendorRef(selection.name) || model.modelSource === 'vendor' ||
+          selection.name !== flight.name || chosenProvider(state) !== flight.provider) return false;
+      if (localChoice(state)) {
+        const reference = global.SoduWorkModelChoice?.imageChoice(selection.name)?.name || selection.name;
+        if (!flight.localConfirmed || !model.localOnly || model.historicalLocal || model.id !== reference) return false;
+      }
+      // Let an open picker finish loading, but never automatically switch the
+      // model underneath a send already admitted on this directory read.
+      flight.admittedOnTimeout = true;
+      return true;
+    }
     const meta = el.querySelector('#nchatMeta');
     let contextPinned = false;
     const sessionControls = global.ChatSessionControls?.create(el, options);
@@ -298,6 +312,7 @@
     function chooseNativeEffort(level) {
       const state = options.state(), model = activeEffortModel(state);
       if (!usesCard(state) || state.runtimeSwitching || selecting || !effortView().levels(model).includes(level)) return;
+      choiceVersion++;
       const epoch = effortEpoch, ref = state.ref, adapter = state.adapterId;
       pendingEffort = { level, ref, epoch }; effortPreview = { level, epoch }; paintNativeEffort(state);
       if (effortRequest) return;
@@ -400,8 +415,9 @@
     async function readModels(flight) {
       catalogLoads++;
       const current = options.state(), scope = flight.scope;
-      const selectedAtStart = current.selection?.name || current.selection?.model?.id || current.model?.id || '';
-      const providerAtStart = current.selection?.providerId || current.selection?.model?.providerId || current.model?.providerId || '';
+      const selectedAtStart = chosenName(current), providerAtStart = chosenProvider(current);
+      flight.name = selectedAtStart;
+      flight.provider = providerAtStart;
       const historyChoice = savedChoice(current);
       const historyLocal = historyChoice && localChoice(current);
       const valid = () => !lifecycle.signal.aborted && !flight.invalidated && flight.version === catalogVersion && scope === modelScope() &&
@@ -422,7 +438,7 @@
             const runtime = catalog?.ok && catalog.runtimes?.find(item => item.id === adapter);
             if (!runtime) throw new Error('Agent catalog unavailable');
             modelRuntime = runtime;
-            modelRuntimeScope = scope;
+            flight.runtime = runtime;
             native = runtime.modelMode === 'account' && !(runtime.vendorModels === true && !current.cloudHandoff);
             // An account-mode Agent answers with its own default model even when
             // the client cannot enumerate its list (custom ACP agents have no
@@ -432,8 +448,15 @@
             else if (!native && catalogNativeScope === scope) catalogNativeScope = '';
             const readVendor = () => global.soduWorkAPI.conversationSession.runtimeModels(adapter,
               current.devicePreview ? undefined : current.ref, adapter === 'codex', vendorRef(selectedAtStart)?.id);
+            const checkLocal = localChoice(current) && !current.draftOnly && !current.devicePage && !current.cloudHandoff;
             const readManaged = () => global.SoduWorkAPI.myModels({
               forSelection: true, allowStale: true,
+              ...(checkLocal ? { onLocalCatalog: catalog => {
+                // An earlier timed-out attempt may finish after the retry.
+                if (!valid() || flight.localAttempt > attempt) return;
+                flight.localAttempt = attempt;
+                flight.localConfirmed = hasLocalChoice(catalog, runtime, selectedAtStart, providerAtStart);
+              } } : {}),
               localDefaults: Boolean(current.devicePreview && !current.cloudHandoff && !historyChoice),
               ...(historyLocal ? { historyChoice: selectedAtStart } : historyChoice ? { refreshManaged: true } : {}),
               retryManagedRead: Boolean(current.ref && selectedAtStart && !current.cloudHandoff &&
@@ -497,9 +520,9 @@
           })));
         }
         if (!native || adapter === 'codex' && !current.cloudHandoff && !selectedAtStart && rows.length) {
-          const latest = options.state(), selection = latest.selection || {}, selected = selection.name || selection.model?.id || latest.model?.id || '';
+          const latest = options.state(), selection = latest.selection || {}, selected = chosenName(latest);
           const localReference = selected.startsWith('local:') ? selected : global.SoduWorkModelChoice?.imageChoice(selected)?.name;
-          const selectedProvider = selection.providerId || selection.model?.providerId || latest.model?.providerId || '';
+          const selectedProvider = chosenProvider(latest);
           const named = rows.some(row => row.name === selected || row.rawName === selected);
           const availableRow = pickedModelRow(selection, latest.model) || rows.find(row => (historyLocal ? row.name === response.historyChoiceName :
             !selected.startsWith('local:') && localReference?.startsWith('local:') && global.SoduWorkModelChoice?.imageChoice(row.name)?.name === localReference));
@@ -520,9 +543,9 @@
           } else if (!availableRow && selected && (vendorRef(selected) ? response.vendorCatalogUnavailable : selectedIsLocal ? response.localCatalogUnavailable : response.managedCatalogUnavailable)) {
             // A failed read cannot establish that a model from that source was deleted.
             managedChoiceBlocked = true; flight.error = catalogError();
-          } else if (historyChoice || !availableRow && selected && modelRuntime.vendorModels && !current.cloudHandoff) {
-            // A passive history preview may refresh metadata, but only the user
-            // can replace its selection before continuing the conversation.
+          } else if (historyChoice || flight.admittedOnTimeout || !availableRow && selected && modelRuntime.vendorModels && !current.cloudHandoff) {
+            // History and late replies may update availability, but only the
+            // user can change the selection once a send has been admitted.
             const model = selection.model || latest.model || { id: selected };
             const savedHub = selected === latest.archivedModelName && !localChoice(latest);
             if (!availableRow) {
@@ -547,6 +570,10 @@
             // Switch through the normal IPC so runtime state and persistence
             // match the displayed replacement; never infer deletion on errors.
             const target = availableRow || (latest.devicePreview && rows.find(row => row.name === response.defaultModels?.[adapter])) || rows[0];
+            // Preserve authoritative removal even if the replacement fails.
+            if (!availableRow && selection.name && !latest.draftOnly && !selection.model?.unavailable) {
+              options.modelAvailabilityChanged?.({ ...selection, model: { ...(selection.model || latest.model), unavailable: true } });
+            }
             // The directory is already known while a separate selection acknowledgement waits.
             catalogChanged(flight, 'ready');
             if (!pop.hidden) list(pop.querySelector('input')?.value || '');
@@ -555,8 +582,7 @@
                 ? await options.draft.selectModel(target.name, target.label, target.providerId)
                 : await global.soduWorkAPI.conversationSession.selectModel(latest.ref, target.name, target.providerId);
               if (lifecycle.signal.aborted || scope !== modelScope() || !result?.ok) return false;
-              const live = options.state(), liveName = live.selection?.name || live.selection?.model?.id || live.model?.id || '';
-              const liveProvider = live.selection?.providerId || live.selection?.model?.providerId || live.model?.providerId || '';
+              const live = options.state(), liveName = chosenName(live), liveProvider = chosenProvider(live);
               if ((liveName !== selected || liveProvider !== selectedProvider) &&
                   (liveName !== target.name || liveProvider !== target.providerId)) return false;
               options.modelSelected(result.selection);
@@ -670,6 +696,7 @@
       if (thinkingToggle) {
         const state = options.state(), thinking = state.thinking || {};
         if (!state.ref || selecting || effortRequest || !thinking.supported || thinking.canDisable === false) return;
+        choiceVersion++;
         const epoch = effortEpoch, name = chosenName(state), provider = chosenProvider(state);
         const current = () => epoch === effortEpoch && name === chosenName(options.state()) && provider === chosenProvider(options.state());
         const request = (async () => {
@@ -692,6 +719,7 @@
       }
       const choice = event.target.closest('[data-model-name]');
       if (!choice || selecting) return;
+      choiceVersion++;
       const ref = options.state().ref, adapterId = options.state().adapterId, name = choice.dataset.modelName, providerId = choice.dataset.modelProvider || '', epoch = effortEpoch;
       const current = () => epoch === effortEpoch && ref === options.state().ref && adapterId === options.state().adapterId;
       const viewGeneration = generation;
@@ -871,7 +899,7 @@
       }
       if (reusableModel(state)) return true;
       // A confirmed Agent switch may change the adapter while preserving the conversation.
-      const scope = modelScope();
+      const scope = modelScope(), requestedChoice = choiceVersion;
       // Recheck at send time and share an in-flight read. A model-change push
       // supersedes that read; follow the latest directory without releasing send admission.
       const catalogDeadline = vendorRef(chosenName(state)) ? Math.max(deadline, Date.now() + 35000) : deadline;
@@ -884,7 +912,7 @@
             return modelError('MODEL_CATALOG_TIMEOUT', '读取模型列表超时，请检查连接后重试；输入已保留。');
           });
         } catch (error) {
-          if (error?.code === 'MODEL_CATALOG_TIMEOUT' && canUseConfirmedSelectionAfterCatalogTimeout(options.state())) return true;
+          if (error?.code === 'MODEL_CATALOG_TIMEOUT' && admitOnCatalogTimeout(flight, requestedChoice)) return true;
           throw error;
         }
         if (scope !== modelScope() || lifecycle.signal.aborted) return false;
@@ -892,7 +920,7 @@
           flight = catalogFlight; promise = flight.promise; continue;
         }
         if (flight.error) {
-          if (flight.error.code === 'MODEL_CATALOG_TIMEOUT' && canUseConfirmedSelectionAfterCatalogTimeout(options.state())) return true;
+          if (flight.error.code === 'MODEL_CATALOG_TIMEOUT' && admitOnCatalogTimeout(flight, requestedChoice)) return true;
           throw flight.error;
         }
         if (result && !flight.invalidated) {
