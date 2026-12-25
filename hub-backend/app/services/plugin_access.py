@@ -193,9 +193,9 @@ async def assert_run_use(session, run):
     await assert_task_use(session, run.plugin_id, task)
 
 
-async def notify(session, plugin, updated_at):
+async def notify(session, plugin, updated_at, *, recommendations=False):
     try:
-        await _notify(session, plugin, updated_at)
+        await _notify(session, plugin, updated_at, recommendations=recommendations)
     except Exception as exc:
         # Persistence is already committed. A notification outage must not
         # report a failed save or invite the user to overwrite it again.
@@ -203,7 +203,7 @@ async def notify(session, plugin, updated_at):
             "插件权限已保存；设备通知暂不可用: %s", type(exc).__name__)
 
 
-async def _notify(session, plugin, updated_at):
+async def _notify(session, plugin, updated_at, *, recommendations=False):
     from ..realtime import hub
     online = hub.online_devices()
     if not online:
@@ -214,7 +214,8 @@ async def _notify(session, plugin, updated_at):
         scope = await rbac.company_org_ids_for_org(session, plugin.org_id)
         query = query.where(models.User.org_id.in_(scope))
     devices = (await session.execute(query)).scalars().all()
-    event = {"type": "plugins.policy", "pluginId": plugin.id, "updatedAt": updated_at}
+    event = ({"type": "plugins.recommendations"} if recommendations else
+             {"type": "plugins.policy", "pluginId": plugin.id, "updatedAt": updated_at})
     results = await asyncio.gather(*(hub.publish(device, event) for device in devices),
                                    return_exceptions=True)
     if any(isinstance(result, BaseException) for result in results):

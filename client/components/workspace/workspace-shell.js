@@ -239,6 +239,30 @@
   const menuIcon = (key) => SETTINGS_MENU_ICONS[key]
     ? '<svg class="ws-settings-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + SETTINGS_MENU_ICONS[key] + '</svg>'
     : icon(key);
+  const folderLayers =
+      '<path d="M2.5 10V6.25A2.5 2.5 0 0 1 5 3.75h3.5c2.25 0 2.5 2.75 4.75 2.75H18A2.5 2.5 0 0 1 20.5 9v1" fill="var(--nav-back)"/>' +
+      '<path d="M5.5 10V9.5a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v.5" fill="var(--nav-light)" stroke="none"/>' +
+      '<path d="M2.5 10h16.75a2.25 2.25 0 0 1 2.25 2.5l-.75 5.5a3 3 0 0 1-3 2.5H5.5a3 3 0 0 1-3-3Z"/>' +
+      glint('M3.9 14v-2.65h15') +
+      '<path d="M6.75 14h4.5" stroke="var(--nav-detail)" stroke-width="1.5"/>';
+  function libraryCreateArt(kind) {
+    const frame = '<rect x="2.75" y="3.75" width="18.5" height="16.5" rx="3"/>' +
+      glint('M4.1 9V6.75q0-1.65 1.65-1.65H17');
+    const layers = {
+      folder: folderLayers,
+      image: frame + '<circle cx="8" cy="9" r="1.6" fill="var(--nav-back)" stroke="var(--nav-detail)"/>' +
+        '<path d="m3.25 17 4.1-3.9q1.15-1.1 2.3 0l2.2 2 3.3-3.3q1.2-1.2 2.4 0l3.55 3.55" fill="var(--nav-back)"/>',
+      spreadsheet: frame + '<path d="M3 9h18V7q0-3-3-3H6Q3 4 3 7Z" fill="var(--nav-back)" stroke="none"/>' +
+        '<path d="M3 9h18M9 9v11M3 14.5h18" fill="none" stroke="var(--nav-detail)"/>',
+      presentation: '<path d="M4 4.25h16v10q0 2-2 2H6q-2 0-2-2Z"/>' + glint('M5.4 9V5.6h12') +
+        '<path d="M2.25 4h19.5M12 16.5v3m-4 1.75 4-1.75 4 1.75" fill="none"/>' +
+        '<path d="m7.5 12.25 3-3 2.25 1.75 3.75-3.5" fill="none" stroke="var(--nav-detail)" stroke-width="1.5"/>',
+      upload: '<path d="M3 13h4l1.5 2.5h7L17 13h4v4.5a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3Z"/>' +
+        glint('M4.4 17v-2.6H6') + '<path d="M12 12V3m-4 4 4-4 4 4" fill="none" stroke="var(--nav-detail)" stroke-width="1.6"/>',
+    };
+    return '<svg class="library-icon library-create-art" viewBox="0 0 24 24" aria-hidden="true">' +
+      navArt('create-' + kind, layers[kind]) + '</svg>';
+  }
   const RAIL_LINE_ICONS = {
     home: navArt('home',
       '<path d="M8 7a4.5 4.5 0 0 1 4.5-4.5h5A4.5 4.5 0 0 1 22 7v3.25a4.5 4.5 0 0 1-4.5 4.5V11.5A4.5 4.5 0 0 0 13 7Z" stroke="var(--nav-detail)" fill="var(--nav-back)"/>' +
@@ -262,13 +286,7 @@
       '<path d="M11.75 6.5v5.5l-3.5 2.5" fill="none"/>' +
       '<path stroke="none" fill="var(--nav-detail)" d="M15.2 14.6a.98.98 0 0 1 1.5-.84l4.82 2.97a1.04 1.04 0 0 1 0 1.8l-4.82 2.97a.98.98 0 0 1-1.5-.84Z"/>'
     ),
-    library: navArt('library',
-      '<path d="M2.5 10V6.25A2.5 2.5 0 0 1 5 3.75h3.5c2.25 0 2.5 2.75 4.75 2.75H18A2.5 2.5 0 0 1 20.5 9v1" fill="var(--nav-back)"/>' +
-      '<path d="M5.5 10V9.5a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1v.5" fill="var(--nav-light)" stroke="none"/>' +
-      '<path d="M2.5 10h16.75a2.25 2.25 0 0 1 2.25 2.5l-.75 5.5a3 3 0 0 1-3 2.5H5.5a3 3 0 0 1-3-3Z"/>' +
-      glint('M3.9 14v-2.65h15') +
-      '<path d="M6.75 14h4.5" stroke="var(--nav-detail)" stroke-width="1.5"/>'
-    ),
+    library: navArt('library', folderLayers),
   };
   const RAIL_COLOR_ICONS = new Set(['home', 'history', 'skills', 'schedules', 'library']);
   const railIcon = (key) => RAIL_COLOR_ICONS.has(key)
@@ -904,7 +922,7 @@
     };
   }
 
-  global.WorkspaceShell = { mount, isDeviceHistory, prefetchLocalHistory, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, chatRuntimes, renameChat, captureChatSend,
+  global.WorkspaceShell = { libraryCreateArt, mount, isDeviceHistory, prefetchLocalHistory, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, chatRuntimes, renameChat, captureChatSend,
                             searchChats: () => chatItems.filter(row => !row.pending).map(row => ({ ...row })),
                             searchProjects: () => sidebarProjects?.searchProjects() || [],
                             openSearchProject: id => sidebarProjects?.openSearchProject(id),

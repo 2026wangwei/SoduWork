@@ -24,8 +24,13 @@ function openSettings() {
    * Reset scroll after showing the panel and again on the next frame; asynchronous binding
    * text can otherwise shift the initial view through scroll anchoring.
    */
-  panel.scrollTop = 0;
-  requestAnimationFrame(() => { panel.scrollTop = 0; });
+  const resetScroll = () => {
+    panel.scrollTop = 0;
+    const body = panel.querySelector?.('.set-body');
+    if (body) body.scrollTop = 0;
+  };
+  resetScroll();
+  requestAnimationFrame(resetScroll);
   if (typeof placeDockPopup === 'function') placeDockPopup(panel);
   if (typeof expandForOverlay === 'function') expandForOverlay();
 }

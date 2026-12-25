@@ -168,49 +168,34 @@ async function open(opts) {
   if (require('./image-model').imageChoice(modelName) && ((goal.intent === 'goal' && restoredMode.visible) || opts.taskRef)) {
     return { ok: false, reason: '直接生图请使用普通对话；目标和需求可通过图片插件生成图片' };
   }
-  let resetSavedModel = false;
   const allowHistoricalModel = !opts.startDeviceSegment && Boolean(opts.resumePath || opts.resumedConversation);
   // Identical model names across providers are distinct picker rows. An explicit
   // composer pick carries the picked provider id; a resumed selection reuses its
   // persisted provider so the restore matches the same row instead of a
   // name-only lookup that can land on another provider's model.
-  const restoreNativeProvider = opts.runtimeConversationId && opts.modelProviderId === undefined && savedModel?.data?.name === modelName;
+  const restoreNativeProvider = (allowHistoricalModel || opts.runtimeConversationId) &&
+    opts.modelProviderId === undefined && savedModel?.data?.name === modelName;
   const prepProviderId = explicitModel && !restoreNativeProvider ? String(opts.modelProviderId || '').trim() : savedProviderId;
   let prep = await modelConfig.prepare(app, identity, modelName, {
     ...(opts.botModelPreflight ? { botModelPreflight: true } : {}),
     allowHistorical: allowHistoricalModel, providerId: prepProviderId, resumePath: opts.resumePath,
   });
   _openTiming('model-prepared', openStarted);
-  // A conversation can outlive a personal model.  Its historical selection
-  // must not make the whole conversation unopenable after that model is
-  // removed from the personal model catalog; retry once with the current default and clear
-  // the stale selection for future resumes.
-  const canRecoverStaleModel = allowHistoricalModel &&
-    !prepProviderId && !prep?.providerPinned && prep?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE';
-  // Some older Hub releases returned a successful default configuration even
-  // when the requested historical model had already been retired. Treat a
-  // different returned model as stale in a resumed conversation so the same
-  // recovery path is used instead of letting the SDK fail later with a vague
-  // "model unavailable" error.
-  const returnedModel = String(prep?.model?.selectionName || prep?.model?.id || '').trim();
-  const returnedDifferentModel = Boolean(prep.ok && !prep.model?.localOnly && modelName && returnedModel && returnedModel !== modelName);
-  if (opts.startDeviceSegment && returnedDifferentModel && !require('./image-model').imageChoice(modelName)) {
-    return { ok: false, reason: '当前账号无法使用所选模型，请重新选择模型后发送' };
-  }
-  // A historical archive may predate the durable model-selection entry. In
-  // that case `modelName` is empty, but the Hub can still reject its own stale
-  // Agent preference. Only a resumed conversation may bypass that preference;
-  // new chats keep the strict explicit/default selection behavior.
-  if (canRecoverStaleModel && !localChoice(modelName) && (!prep.ok || returnedDifferentModel)) {
+  // Only an unbound legacy chat can bypass a stale Agent default. A named
+  // historical choice belongs to this archive, even if its lookup fails.
+  if (allowHistoricalModel && !modelName && !prepProviderId && !prep?.ok &&
+      !prep?.providerPinned && prep?.code !== 'LOCAL_AGENT_DEFAULT_UNAVAILABLE') {
     const fallback = await modelConfig.prepare(app, identity, '', {
-      ignoreAgentPreference: true, allowHistorical: allowHistoricalModel, resumePath: opts.resumePath,
+      ignoreAgentPreference: true, allowHistorical: true, resumePath: opts.resumePath,
     });
-    if (fallback.ok) {
-      modelName = '';
-      prep = fallback;
-    }
+    if (fallback?.ok) prep = fallback;
   }
-  if (!prep.ok) return prep;
+  if (!prep?.ok && (!allowHistoricalModel || !modelName || prep?.code === 'LOCAL_MODEL_ARCHIVE_DAMAGED')) return prep;
+  if (!prep?.ok || (allowHistoricalModel || opts.startDeviceSegment) &&
+      !require('../conversation/model-selection').matchesRestoredModel(modelName, prepProviderId, prep.model)) {
+    return { ok: false, ...(allowHistoricalModel ? { code: 'LOCAL_HISTORY_MODEL_UNAVAILABLE' } : {}),
+      reason: prep?.reason || '当前账号无法使用所选模型，请重新选择模型后发送' };
+  }
   if (prep.model.localOnly) modelName = prep.model.modality === 'image'
     ? prep.model.imageChoice || modelName : require('./local-model-runtime-privacy.cjs').reference(prep.model);
   else if (!modelName) modelName = prep.model.id;
@@ -317,7 +302,7 @@ async function open(opts) {
      * execution.
      */
     if (opts.readOnly) args.tools = ['read', 'list', 'glob', 'grep', questions.definition.name];
-    const savedLevel = !resetSavedModel && savedModel?.data?.name === modelName && savedProviderId === prepProviderId
+    const savedLevel = savedModel?.data?.name === modelName && savedProviderId === prepProviderId
       ? savedModel.data.thinkingLevel : undefined;
     const initialThinkingLevel = opts.thinkingLevel || savedLevel || (goal.intent === 'goal' || opts.resumePath ? '' : 'off');
     if (initialThinkingLevel) args.thinkingLevel = initialThinkingLevel;
@@ -360,8 +345,8 @@ async function open(opts) {
   if (access && (!savedAccess || savedAccess.data?.mode !== access.policy.mode || savedAccess.data?.workspaceRoot !== access.policy.workspaceRoot)) {
     piSession.sessionManager.appendCustomEntry('soduwork.access.policy', access.policy);
   }
-  if (resetSavedModel || ((explicitModel || prep.model.localOnly) &&
-      (savedModel?.data?.name !== modelName || savedProviderId !== prepProviderId))) {
+  if ((explicitModel || prep.model.localOnly) &&
+      (savedModel?.data?.name !== modelName || savedProviderId !== prepProviderId)) {
     // An explicit picker pick persists its provider as a pair; identical model
     // names across providers would restore as name-only rows otherwise.
     piSession.sessionManager.appendCustomEntry('soduwork.model.selection', { name: modelName,

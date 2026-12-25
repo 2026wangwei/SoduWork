@@ -353,12 +353,28 @@ if (typeof electron === 'string') {
     report.cases.push('A Chinese-named Pi PNG retains its inline preview through a running or incomplete follow-up, chat switching and archive replay');
     const device = await js(`(async () => {
       renderer.reset(); nchatList.innerHTML = '';
-      const previous = ctx._api, requests = [];
+      const previous = ctx._api, requests = [], manual = [];
+      const observer = new MutationObserver(changes => {
+        for (const change of changes) for (const node of change.addedNodes) {
+          if (node.matches?.('[data-device-details]') || node.querySelector?.('[data-device-details]'))
+            manual.push(ctx._ref);
+        }
+      });
+      observer.observe(nchatList, { childList: true, subtree: true });
       ctx._sessionId = 'synthetic'; ctx._ref = 'device-page-photo'; ctx._outAt = ''; ctx._outs = [];
       ctx._api = () => ({ ...previous(), outputs: () => {} });
-      ctx._ensure = async (id, ref) => {
-        requests.push([id, ref]);
+      let retry = false;
+      ctx._ensure = async (id, ref, intent, attempt, options) => {
+        requests.push([id, ref, options?.previewOnly, intent, attempt]);
+        if (ref === 'device-page-unavailable') return false;
+        if (ref === 'device-page-retry' && !retry) {
+          retry = true; options.onPreviewDeferred('retry'); return false;
+        }
         ctx._ref = 'verified-preview'; ctx._snap = { ...ctx._snap, devicePage: false };
+        if (ctx._snap.historyRecovery?.bodyMissing) {
+          delete ctx._snap.historyRecovery;
+          ctx._snap.messages = [user('Original request'), answer('Original reply')];
+        }
         ctx._outAt = 'verified'; ctx._outs = [catVersion]; render(); return true;
       };
       ctx._snap = { localReplica:true, devicePage:true, status:'idle', tools:[],
@@ -385,24 +401,27 @@ if (typeof electron === 'string') {
       const beforeSignIn = requests.length;
       document.documentElement.classList.remove('soduwork-auth-pending');
       await paint();
-      ctx._snap.historyRecovery = { bodyMissing:true };
+      const messages = ctx._snap.messages;
+      ctx._snap.messages = []; ctx._snap.execution.canContinueOnDevice = false;
+      ctx._snap.historyRecovery = { bodyMissing:true, mode:'metadata-only' };
       page('device-page-missing');
       await paint();
-      const manual = nchatList.querySelector('[data-device-details]')?.textContent;
-      delete ctx._snap.historyRecovery;
-      ctx._ensure = async (id, ref) => { requests.push([id, ref]); return false; };
+      const recovered = nchatList.innerText.includes('Original reply') && ctx._snap.execution.readOnly;
+      ctx._snap.messages = messages; ctx._snap.execution.canContinueOnDevice = true;
+      page('device-page-retry');
+      for (let i = 0; i < 150 && ctx._snap.devicePage; i++) await new Promise(resolve => setTimeout(resolve, 20));
+      const restored = !ctx._snap.devicePage && !!nchatList.querySelector('[data-output-image] img');
       page('device-page-unavailable');
-      await paint();
-      const retry = !!nchatList.querySelector('[data-device-details]') &&
-        !nchatList.querySelector('[data-media-diagnostic="pending"]');
-      const state = [plain, waiting, beforeSignIn, requests, photo?.naturalWidth, manual, retry];
+      await paint(); await new Promise(resolve => setTimeout(resolve, 350));
+      const refused = ctx._snap.devicePage && !nchatList.querySelector('[data-media-diagnostic="pending"]');
+      observer.disconnect();
+      const state = [plain, waiting, beforeSignIn, requests, photo?.naturalWidth, recovered, restored, refused, manual];
       ctx._api = previous; delete ctx._ensure; delete ctx._sessionId; delete ctx._outAt;
       return state;
     })()`);
-    assert.deepEqual(device, [0, 1, 1, [
-      ['synthetic', 'device-page-photo'], ['synthetic', 'device-page-signed-out'], ['synthetic', 'device-page-unavailable'],
-    ], 1024, '加载原始记录', true]);
-    report.cases.push('Device previews wait for sign-in, skip plain text and missing bodies, and offer a manual retry on failure');
+    assert.deepEqual(device, [0, 1, 1, ['photo', 'signed-out', 'missing', 'retry', 'retry', 'unavailable']
+      .map(key => ['synthetic', 'device-page-' + key, true, '', '']), 1024, true, true, true, []]);
+    report.cases.push('Read-only previews restore title-only records, retry transient failures and stop on refusal without a manual action');
     const evidence = '.soduwork/evidence/tree.png';
     const deviceImage = async (text, relative = evidence) => js(`(async () => {
       renderer.reset(); nchatList.innerHTML = '';

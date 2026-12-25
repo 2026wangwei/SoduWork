@@ -28,6 +28,54 @@ test('automatic archive details can only open an authorized local view, never a 
   assert.deepEqual(f.turns, []);
 });
 
+for (const mode of [null, 'readonly', 'full']) test('account-protected Pi history loads tools without granting access: ' + (mode || 'legacy'), async t => {
+  const { f, id, row, original, admissions, close, openView } = await archivedPiChat(t);
+  const attachment = { name: 'report.txt', path: path.join(row.cwd, '.soduwork-inputs', 'report.txt'), size: 4 };
+  fs.mkdirSync(path.dirname(attachment.path));
+  fs.writeFileSync(attachment.path, 'test');
+  original.appendMessage({ role: 'user', timestamp: Date.now(),
+    content: require('../main/pi-session/attachment-contract').augment('Review the report.', [attachment]) });
+  original.appendMessage({ role: 'assistant', timestamp: Date.now(), content: [{ type: 'text', text: 'Reviewed.' }] });
+  if (mode) original.appendCustomEntry('soduwork.access.policy', require('../main/access-control/policy').create(mode, row.cwd));
+  await f.installed.deviceHistory.register([{ ...row, title: '自动化 · 示例', live: false, state: 'completed' }]);
+  require('../main/conversation/session-memory').protectHistory(f.app, id, await f.identity(), { ids: [], prompt: 'Synthetic context' });
+  const first = await f.handlers.get('pi-session-read-local')(f.event, id);
+  assert.equal(first.ok, true, first.reason);
+  assert.equal(first.snapshot.tools.length, 0);
+  assert.equal(first.snapshot.hasDeviceDetails, true);
+  const details = () => f.handlers.get('pi-session-open')(f.event, { chatId: id, historyIntent: 'view', previewOnly: true });
+  const view = await details();
+  assert.equal(view.ok, true, view.reason);
+  assert.equal(view.localReplica, true);
+  const { execution, tools, accessPolicy } = view.snapshot;
+  assert.equal(tools.length, 1);
+  assert.equal(view.snapshot.messages.at(-2).attachments[0].name, 'report.txt');
+  assert.equal(view.snapshot.messages.at(-2).attachments[0].previewRef,
+    require('../main/pi-session/attachment-contract').previewRef(attachment.path));
+  assert.equal(view.snapshot.messages.at(-2).attachments[0].path, undefined);
+  assert.equal(execution.readOnly, true);
+  assert.equal(execution.ownerHistoryPreview, true);
+  assert.equal(execution.canContinueOnDevice, true);
+  assert.equal(execution.legacyAccess, mode ? undefined : true);
+  assert.equal(execution.continuationAccess?.mode, mode || undefined);
+  assert.equal(accessPolicy, undefined);
+  assert.equal(f.engine.open.mock.callCount(), 0);
+  const native = await openView();
+  assert.equal(native.ok, true, native.reason);
+  assert.equal(native.sessionId, id);
+  assert.equal(f.engine.open.mock.callCount(), 1);
+  assert.deepEqual(admissions, []);
+  assert.deepEqual(f.turns, []);
+  await close(view.ref);
+  await close(native.ref);
+  f.switchAccount();
+  await f.identity();
+  const other = await details();
+  assert.equal(other.snapshot?.execution?.ownerHistoryPreview, undefined);
+  assert.equal(other.snapshot?.execution?.continuationAccess, undefined);
+  if (other.ref) await close(other.ref);
+});
+
 test('viewing an old automation whose folder moved keeps the transcript open until explicit relocation', async t => {
   const { f, id, row, file, archiveBytes, openView, close } = await archivedPiChat(t);
   const workspaces = require('../main/pi-session/resume-cwd');

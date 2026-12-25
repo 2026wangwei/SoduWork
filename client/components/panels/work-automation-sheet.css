@@ -178,6 +178,7 @@ html[data-window-titlebar="overlay"] .pui-layer.waz-plugin-surface{
 .waz-probe>div{display:flex;min-width:0;flex-direction:column;gap:2px}
 .waz-probe b{color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px);font-weight:590}
 .waz-probe small{overflow:hidden;text-overflow:ellipsis;color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px);white-space:nowrap}
+#wazProbe.ready{display:none}
 .waz-probe.ready>i{background:var(--s-done)}.waz-probe.ready b{color:var(--s-done)}
 .waz-probe.waiting>i{background:var(--s-warn)}.waz-probe.waiting b{color:var(--s-warn)}
 .waz-probe.blocked>i{background:var(--s-danger,#d94d5c)}.waz-probe.blocked b{color:var(--s-danger,#d94d5c)}

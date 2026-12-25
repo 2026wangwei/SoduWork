@@ -131,14 +131,7 @@ function skinScene(s, kind = 'card') {
      markup makes the artwork baseline independent from the intrinsic PNG
      dimensions and gives the alignment rules one stable target. */
   if (kind === 'card') {
-    let overlay = '';
-    /* The compact glass card benefits from the transparent render because its
-       refracted highlights are easy to lose when the scene is cover-cropped. */
-    if (s.id === 'bear-vivid' && typeof SkinArt.source === 'function') {
-      const ball = SkinArt.source(s.id, 'pet');
-      if (ball) overlay = '<img class="skin-glass-ball" src="' + esc(ball) + '" alt="" draggable="false">';
-    }
-    return '<span class="skin-scene-frame skin-scene-frame--' + esc(s.id) + '">' + scene + overlay + '</span>';
+    return '<span class="skin-scene-frame skin-scene-frame--' + esc(s.id) + '">' + scene + '</span>';
   }
   return scene;
 }

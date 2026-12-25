@@ -58,6 +58,40 @@ function savedCloudModelChoice(selection) {
   return { name, providerId: publicText(selection.providerId), label: publicText(selection.model?.label) };
 }
 
+// Capture the two labels from one real handle. The caller supplies no
+// execution options from this projection, even when the mode says "full".
+function localHistoryBadge(app, handle, row, snapshot, actor) {
+  const usage = handle.usageIdentity, requirements = require('./requirement-history-preview.cjs');
+  const workspace = require('./workspace-binding.cjs');
+  if (!actor.authenticated || !actor.readScope || usage?.accountScope !== actor.owner ||
+      usage.hub !== actor.identity.hub || usage.clientId !== actor.identity.clientId ||
+      !requirements.localRow(row) || requirements.eligible(row) || row.workOnly || row.continuedSavedCopy || row.savedCopyRunRef ||
+      row.id !== handle.sessionId || !row.adapterId || row.adapterId !== snapshot.adapterId || handle.adapterId !== row.adapterId ||
+      !workspace.at(handle.workspaceBinding, row.cwd) ||
+      access.assertDeviceReadable(app, row.id, actor, row)?.sharedOnDevice) return null;
+  const segment = require('./runtime-segments').read(app, row.id, true);
+  if (segment) {
+    if (segment.deviceShared || segment.savedCopy || segment.active.sessionId !== handle.nativeSessionId ||
+        segment.active.adapterId !== row.adapterId || typeof segment.active.path !== 'string' || !segment.active.path) return null;
+  } else if (row.runtimeConversationId || handle.nativeSessionId && handle.nativeSessionId !== row.id) return null;
+  const rules = require('../access-control/policy');
+  const { accessPolicy, nextAccessPolicy } = snapshot;
+  const policy = nextAccessPolicy?.revision > (accessPolicy?.revision || 0) ? nextAccessPolicy : accessPolicy;
+  const previewAccessMode = policy?.schema === rules.SCHEMA && rules.MODES.has(policy.mode) &&
+    Number.isSafeInteger(policy.revision) && policy.revision > 0 && workspace.samePath(policy.workspaceRoot, handle.workspaceBinding.cwd)
+    ? policy.mode : undefined;
+  const selection = snapshot.modelSelection;
+  let model = savedCloudModelChoice(selection);
+  // A private model's default label can be its wire ID. Only the opaque
+  // reference belongs in the index; the mounted view can consult the vault.
+  if (require('../pi-session/local-model-runtime-privacy.cjs').OPAQUE_REFERENCE.test(selection?.name))
+    model = { name: selection.name, label: '本地模型' };
+  if (!model && !previewAccessMode) return null;
+  return { scope: actor.readScope, activePath: segment?.active.path || '', previewAccessMode,
+    modelName: model?.name, modelLabel: model?.label, modelProviderId: model?.providerId,
+    missing: selection?.model?.missing === true };
+}
+
 function toolsForWindow(tools, start, end) {
   const groups = new Map();
   for (const tool of tools) {
@@ -466,21 +500,24 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     if (live && !live.localReplica && live.usageIdentity?.accountScope === actor.owner) {
       const snapshot = live.snapshot(), selection = snapshot.modelSelection;
       if (selection?.name) {
+        const missing = selection.model?.missing === true;
+        const status = missing || selection.model?.unavailable ? { unavailable: true } : historyModel(selection.name);
         return { adapterId: live.adapterId, name: selection.name, label: selection.model?.label || selection.name,
           providerId: selection.providerId, reasoningEffort: snapshot.thinking?.level,
-          ...(selection.model?.unavailable ? { unavailable: true } : historyModel(selection.name)) };
+          ...status, ...(missing ? { missing: true } : {}) };
       }
     }
     const active = record?.active;
     const adapterId = active?.adapterId || row.adapterId || 'pi';
     const nativeId = active?.sessionId || row.id;
     if (adapterId === 'pi') {
-      const choice = active?.modelName ? { name: active.modelName } :
-        await require('../pi-session/session').archivedModelSelection(app, nativeId, { preview: true });
+      const includeProvider = actor.authenticated && !shared;
+      const choice = active?.modelName ? { name: active.modelName, providerId: active.modelProviderId } :
+        await require('../pi-session/session').archivedModelSelection(app, nativeId, { preview: true, includeProvider });
       const name = choice?.name || '';
       return { adapterId: !shared && choice?.adapterId || adapterId, name, label: name, ...historyModel(name),
         ...(!shared && choice?.thinkingLevel ? { reasoningEffort: choice.thinkingLevel } : {}),
-        ...(!shared && choice?.providerId ? { providerId: choice.providerId } : {}) };
+        ...(includeProvider && choice?.providerId ? { providerId: choice.providerId } : {}) };
     }
     const selection = require('./model-selection').savedRunnerChoice(app, nativeId, active);
     return { adapterId, ...selection, label: selection.name, ...historyModel(selection.name) };
@@ -882,8 +919,9 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       return open(await resolve(row.id, captured));
     }
   }
-  async function open(id, { historyPreview = false, allowContinuation = false, previewReason = '', workspaceRelocationRequired = false } = {}, followReceipts = true) {
-    const captured = scoped.actor(), options = { historyPreview, allowContinuation, previewReason, workspaceRelocationRequired };
+  async function open(id, { historyPreview = false, allowContinuation = false, previewReason = '', workspaceRelocationRequired = false,
+    ownerHistoryPreview = false } = {}, followReceipts = true) {
+    const captured = scoped.actor(), options = { historyPreview, allowContinuation, previewReason, workspaceRelocationRequired, ownerHistoryPreview };
     try { return await prepareOpen(id, options, followReceipts, captured); }
     catch (error) {
       if (error.code !== 'HISTORY_PREVIEW_VERSION_CHANGED') throw error;
@@ -893,9 +931,15 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       return prepareOpen(id, options, followReceipts, captured);
     }
   }
-  async function prepareOpen(id, { historyPreview, allowContinuation, previewReason, workspaceRelocationRequired }, followReceipts, captured) {
+  async function prepareOpen(id, { historyPreview, allowContinuation, previewReason, workspaceRelocationRequired, ownerHistoryPreview }, followReceipts, captured) {
     const row = await resolve(id, captured);
     if (!row || row.deleted) return null;
+    const requirements = require('./requirement-history-preview.cjs');
+    if (ownerHistoryPreview) {
+      if (!historyPreview || allowContinuation || !captured.authenticated || !requirements.localRow(row) ||
+          requirements.eligible(row) || row.workOnly || row.continuedSavedCopy || row.savedCopyRunRef) return null;
+      access.assertReadable(app, row.id, currentActor(captured), row);
+    }
     if (replayTaskCopy && captured.authenticated && isCachedTaskHistory(row, captured.identity) &&
         !(await store.messages(row.id, { limit: 1 })).items.length) {
       const guard = () => access.assertReadable(app, row.id, currentActor(captured), row);
@@ -939,6 +983,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     const actor = currentActor(captured);
     const local = access.classifyLocal(app, row.id, row);
     const shared = access.assertDeviceReadable(app, row.id, actor, row, local)?.sharedOnDevice;
+    if (ownerHistoryPreview && (shared || local.kind !== 'protected' || !access.isDeviceChat(row, local))) return null;
     let openingBody = content && !row.cached && !content.historyProtection && !shared ? content : null;
     const localArtifacts = content?.localArtifactHistory;
     let retired, busyReason;
@@ -965,10 +1010,19 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       !row.cached && !nativeUnavailable && access.isDeviceChat(row, local) &&
       (shared || (!content?.historyProtection && ordinaryDeviceChat(row)) ||
         require('./runtime-segments').read(app, row.id, true)?.deviceShared === true);
+    const canResumeOwner = ownerHistoryPreview && actor.authenticated && previewRow.historyContentState === 'available' &&
+      !nativeUnavailable && !content?.imported && !content?.nativeConflict && !content?.pendingUserTail && !content?.unconfirmedUserTail &&
+      !Object.hasOwn(require('../agent-runtime/retired-runtimes.cjs'), row.adapterId);
     const choice = canContinueCopy ? { adapterId: row.adapterId, accessMode: 'standard',
       ...savedCloudModelChoice({ name: row.modelName, providerId: row.modelProviderId, model: { label: row.modelLabel } }) }
-      : historyPreview && canContinue ? await previewChoice(row, actor, shared) : null;
-    if (choice && !shared && !canContinueCopy) {
+      : historyPreview && (canContinue || canResumeOwner) ? await previewChoice(row, actor, shared) : null;
+    if (choice && canResumeOwner) {
+      const label = await require('./device-local-continuation.cjs')
+        .ownerAccessLabel(app, row, actor, session, choice.adapterId, {
+          workRoot, validate: () => currentActor(captured),
+        }).catch(() => ({}));
+      Object.assign(choice, label);
+    } else if (choice && !shared && !canContinueCopy) {
       // Failure to validate native permission metadata must not prevent browsing.
       const policy = await require('./device-local-continuation.cjs')
         .nativeAccessPolicy(app, row, actor, session, choice.adapterId, row.cwd, { preview: true }).catch(() => null);
@@ -977,7 +1031,6 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     // A materialized native snapshot already has final stream positions. Read a single
     // window from it. Unmaterialized event logs still use the delta-aware replay reader.
     const native = require('./device-history-native.cjs');
-    const requirements = require('./requirement-history-preview.cjs');
     const canRetryPreview = historyPreview && Boolean(captured.readScope) && !shared && row.adapterId === 'pi' &&
       requirements.localRow(row) && !requirements.eligible(row) && ordinaryDeviceChat(row) && !content?.imported;
     const reusable = body => store.deviceHistoryVersion && body?.digest && !body.historyProtection && !body.imported && !body.nativeReadError &&
@@ -1109,7 +1162,8 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
         reason = content.nativeReadError.reason;
       else if (nativeUnavailable) reason = '可查看已有本机记录。原始档案暂时无法核验，请恢复后再继续';
     }
-    const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue || canContinueCopy, choice,
+    const view = await require('./local-history-view.cjs').create({ historyPreview, allowContinuation: canContinue || canContinueCopy || canResumeOwner,
+      ownerHistoryPreview: canResumeOwner, choice,
       deriveInputRefs: historyPreview && !shared && !content?.historyProtection && require('./requirement-history-preview.cjs').localRow(row),
       historyOutputTaskIds,
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null,
@@ -1119,8 +1173,8 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       previewReasonCode, previewReason: reason,
       row: previewRow, readWindow,
       read: bodyMissing ? async () => ({ items: [], nextCursor: null }) :
-        (id, options) => read(id, options, captured, openingBody, historyPreview) });
-    if (canContinue && !shared && require('node:path').isAbsolute(row.cwd || ''))
+        (id, options) => read(id, ownerHistoryPreview ? { ...options, accountOnly: true } : options, captured, openingBody, historyPreview) });
+    if ((canContinue || canResumeOwner) && !shared && require('node:path').isAbsolute(row.cwd || ''))
       view.workspaceName = require('node:path').basename(row.cwd);
     if (oversizedReplica || unavailableSegment) require('./oversized-runner-history.cjs').bindDraft(view, app, row);
     if (unresolvedPiDraft) {
@@ -1147,7 +1201,10 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     const historyRecovery = emptyCopy
       ? { mode: 'metadata-only', bodyMissing: true, incomplete: true, reason: '这条历史副本没有保存正文。' }
       : independentDraft ? { mode: 'device-history', reasonCode: 'HISTORY_CACHED_TASK_COPY' } : null;
-    const present = snapshot => historyRecovery && snapshot ? { ...snapshot, historyRecovery } : snapshot;
+    const present = snapshot => {
+      if (ownerHistoryPreview) access.assertReadable(app, row.id, currentActor(captured), row);
+      return historyRecovery && snapshot ? { ...snapshot, historyRecovery } : snapshot;
+    };
     if (independentDraft) {
       // The owner may open a fresh chat from the saved transcript. The archived
       // task and its workspace remain governed by the separate Hub execution.
@@ -1384,6 +1441,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     if (closed || handle.localReplica || typeof handle.snapshot !== 'function') return;
     const snapshot = handle.snapshot(), original = handle.historyRow?.(snapshot);
     if (!original?.id) return;
+    const nativeId = handle.nativeSessionId;
     const previousImport = await store.get(original.id);
     if (previousImport?.deviceTransferId &&
         require('./runtime-segments').read(app, previousImport.id)?.deviceTransferId !== previousImport.deviceTransferId) return;
@@ -1452,7 +1510,15 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       metadata.modelProviderId = choice?.providerId || '';
       metadata.modelLabel = choice?.label || '';
     }
-    const [row] = await register([metadata]);
+    let localBadge;
+    if (!remote && handle.workspaceBinding && !snapshot.runtimeSwitching && !snapshot.executionSelectionPending &&
+        nativeId === handle.nativeSessionId) {
+      try {
+        const evidence = mergeNativeEvidence({ ...metadata, creator: previousImport?.creator || metadata.creator }, previousImport);
+        localBadge = localHistoryBadge(app, handle, evidence, snapshot, currentActor(openingActor));
+      } catch { localBadge = null; /* An unverifiable label must never block history capture. */ }
+    }
+    const [row] = await register([metadata], { localBadge });
     onRegistered?.(row);
     if (row.deleted || remote && !row.cached) return;
     if (!remote) {

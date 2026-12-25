@@ -57,6 +57,7 @@ async function run() {
       { artifactId: 'skill-package', name: 'demo.skill', relative: 'demo.skill', at: sentAt + 10000, size: 100,
         pluginDraft: true, skillPackage: true, pluginIdentity: 'demo', pluginName: 'Demo', pluginValidation: { state: 'ready' } },
     ] } }],
+    ['title-history', { snapshot: { messages: [{ ...question, text: 'Read the original record' }, answer], tools: [] } }],
   ]);
   const [, row, ordinary, ...detailRows] = await store.register([
     { ...common, id, title: 'Saved work form', workOnly: true, count: 0 },
@@ -65,6 +66,7 @@ async function run() {
     ...Array.from(archives, ([id, body]) => ({ id, adapterId: 'pi', title: id, count: body.snapshot.messages.length })),
   ]);
   for (const entry of detailRows) {
+    if (entry.id === 'title-history') continue; // Only the authorized preview has this transcript.
     const data = { ...archives.get(entry.id), coverage: { complete: true } };
     assert.ok((await store.saveDeviceHistory(entry.id, data, { expectedRevision: entry.replicaRevision })).ok);
   }
@@ -82,7 +84,7 @@ async function run() {
   ], { expectedRevision: ordinary.replicaRevision, expectedCatalogRevision: ordinary.revision, expectedTransferId: '' })).ok);
   const calls = [], actions = [], reads = [], previews = [], outputs = new Map();
   const unexpectedCalls = () => calls.filter(name => /^pi-session-(open|send|work-cards|save-work|reserve-work)/.test(name));
-  let releaseEdit, pendingBadge, authorizations = 0;
+  let releaseEdit, pendingBadge, pendingDetails, titlePage, authorizations = 0;
   const handlers = new Map();
   const ipc = { handle(name, fn) { handlers.set(name, fn); } };
   const session = { archivedConversation: (_app, key) => store.get(key), history: async () => ({ ok: true, chats: [] }) };
@@ -140,10 +142,23 @@ async function run() {
       if (name === 'pi-session-open' && archives.has(args[0]?.chatId)) {
         previews.push(args[0]);
         const sessionId = args[0].chatId, ref = 'preview-' + sessionId;
-        const body = await store.deviceHistory(sessionId);
+        const titleOnly = sessionId === 'title-history';
+        if (titleOnly && previews.filter(item => item.chatId === sessionId).length === 1)
+          return { ok: false, code: 'HISTORY_PREVIEW_VERSION_CHANGED', retryable: true };
+        const body = titleOnly ? archives.get(sessionId) : await store.deviceHistory(sessionId);
+        if (sessionId === 'tool-history' && !args[0].previewOnly) {
+          if (!args[0].modelName) return { ok: true, sessionId, ref: 'unavailable', localReplica: true,
+            modelUnavailable: true, snapshot: { localReplica: true, execution: { readOnly: true } } };
+          return { ok: true, sessionId, ref: 'owner-live', adapterId: 'pi',
+            snapshot: { ...body.snapshot, status: 'idle', localReplica: false, execution: {}, adapterId: 'pi',
+              modelSelection: { name: args[0].modelName, model: { id: args[0].modelName, label: 'DeepSeek V3' } } } };
+        }
         outputs.set(ref, body.localArtifactHistory?.artifacts || []);
+        if (sessionId === 'tool-history') await pendingDetails.promise;
         return { ok: true, sessionId, ref, localReplica: true, snapshot: { ...body.snapshot,
-          status: 'idle', adapterId: 'pi', localReplica: true, execution: { readOnly: true, canContinueOnDevice: true } } };
+          ...(sessionId === 'tool-history' ? { modelSelection: { name: 'former', model: { id: 'former', label: 'Former' } } } : {}),
+          status: 'idle', adapterId: 'pi', localReplica: true, execution: { readOnly: true, canContinueOnDevice: !titleOnly,
+            ...(sessionId === 'tool-history' ? { ownerHistoryPreview: true, legacyAccess: true } : {}) } } };
       }
       if (name === 'pi-session-outputs' && outputs.has(args[0])) return { ok: true, artifacts: outputs.get(args[0]) };
       if (!use.has(name)) return name.startsWith('pi-first-send-') ? [] : { ok: false };
@@ -151,10 +166,12 @@ async function run() {
       if (name === 'pi-session-read-local' && args[1]?.readLabels && args[0] === pendingBadge?.ref)
         return pendingBadge.promise;
       const reply = await handlers.get(name)(event, ...args);
+      if (name === 'pi-session-read-local' && args[0] === 'title-history' && reply.snapshot) titlePage = reply.snapshot;
       if (name === 'pi-session-read-local' && args[0] === ordinary.id && pendingBadge) {
         pendingBadge.ref = reply.ref;
         reply.labelsPending = true;
       }
+      if (name === 'pi-session-read-local' && args[0] === 'tool-history') reply.snapshot.previewAccessMode = 'full';
       if (name === 'pi-session-edit-work-card') {
         actions.push(reply);
         if (reply.ok) await new Promise(resolve => { releaseEdit = resolve; });
@@ -314,15 +331,26 @@ async function run() {
   }
   assert.deepEqual(unexpectedCalls(), []);
   assert.deepEqual(await receipt(), original);
-  // This renderer has already seen the ordinary conversation. Only that
-  // conversation's own label may be displayed during a slow second read.
+  // The previous visit's label may be stale even for the very same chat.
   pendingBadge = Promise.withResolvers();
   await js(`document.querySelector('[data-chat-id="${ordinary.id}"]').click()`);
   await until('document.querySelector("#nchatList")?.innerText.includes("Checking files")');
-  assert.equal(await js(permission), '只读');
+  assert.equal(await js(permission), '');
+  assert.equal(await js('document.querySelector("#nchatMode").getAttribute("aria-busy")'), 'true');
   pendingBadge.resolve({ ok:true, labels:{ previewAccessMode:'standard' } });
   await until(permission + ' === "默认权限"');
   pendingBadge = null;
+  pendingDetails = Promise.withResolvers();
+  await js(`(() => {
+    window.manualDetails = [];
+    window.detailObserver = new MutationObserver(changes => {
+      for (const change of changes) for (const node of change.addedNodes) {
+        if (node.matches?.('[data-device-details]') || node.querySelector?.('[data-device-details]'))
+          manualDetails.push(node.textContent);
+      }
+    });
+    detailObserver.observe(document.body, {childList:true, subtree:true});
+  })()`);
   // Selecting the chat is the only user gesture. Completed tool details stay folded by default.
   for (const [key, selector] of [
     ['tool-history', '.ntool'],
@@ -330,13 +358,28 @@ async function run() {
     ['skill-history', '[data-skill-package="true"] [data-install-plugin-draft="skill-package"]'],
   ]) {
     await js(`document.querySelector('[data-chat-id="${key}"]').click()`);
+    if (key === 'tool-history') {
+      await until(() => previews.some(item => item.chatId === key));
+      assert.equal(await js(permission), '', 'An unverified device label must not flash before the authorized details');
+      assert.equal(await js('document.querySelector("#nchatMode").getAttribute("aria-busy")'), 'true');
+      pendingDetails.resolve();
+      await until(permission + ' === "旧版权限"');
+      assert.equal(await js('document.querySelector("#nchatMode").getAttribute("aria-busy")'), 'false');
+    }
     const node = 'document.querySelector(' + JSON.stringify('#nchatList ' + selector) + ')';
     await until(node + (key === 'tool-history' ? '?.textContent.includes("SKILL.md")' : '?.checkVisibility({visibilityProperty:true})'));
     assert.equal(await js('document.querySelectorAll("#nchatList [data-device-details]").length'), 0);
     assert.equal(await js('document.querySelector("#nchatList").innerText.includes("Check completed")'), true);
   }
-  assert.deepEqual(previews, Array.from(archives.keys(), chatId => ({ chatId, historyIntent: 'view', previewOnly: true })));
-  assert.deepEqual(unexpectedCalls(), Array(archives.size).fill('pi-session-open'));
+  await js(`document.querySelector('[data-chat-id="title-history"]').click()`);
+  await until('document.querySelector("#nchatList").innerText.includes("Read the original record")');
+  assert.equal(titlePage.historyRecovery?.bodyMissing, true);
+  assert.equal(titlePage.execution.readOnly, true);
+  assert.notEqual(titlePage.execution.canContinueOnDevice, true);
+  assert.deepEqual(await js('detailObserver.disconnect(); manualDetails'), []);
+  const expectedPreviews = [...archives.keys(), 'title-history'].map(chatId => ({ chatId, historyIntent: 'view', previewOnly: true }));
+  assert.deepEqual(previews, expectedPreviews);
+  assert.deepEqual(unexpectedCalls(), Array(expectedPreviews.length).fill('pi-session-open'));
   // Follow an authorized receipt to its live details without changing the chat
   // or converting the saved timeline row into a creation or management form.
   await signIn('one');
@@ -387,9 +430,86 @@ async function run() {
   await until('!document.querySelector(".waz-detail")');
   assert.equal(await js('scheduleWrites'), 0);
   assert.equal(await js(trigger + '?.isConnected'), true);
-  assert.deepEqual(unexpectedCalls(), Array(archives.size).fill('pi-session-open'));
+  assert.deepEqual(unexpectedCalls(), Array(expectedPreviews.length).fill('pi-session-open'));
   assert.deepEqual(await receipt(), original);
-  console.log('PASS passive local history, automatic tool, file and skill previews, receipt layout and denied edits without mutations');
+  // Keep the badge IPC pending across a user choice, a navigation and a new
+  // renderer. Sample every animation frame, including the first visible one.
+  const badge = { ok:true, labels:{ previewAccessMode:'standard',
+    modelSelection:{ name:'glm-5', model:{ id:'glm-5', label:'GLM 5' } } } };
+  const openOrdinary = 'document.querySelector(\'[data-chat-id="ordinary"]\').click()';
+  const catalog = `SoduWorkAPI.myModels = async () => ({ usable:[
+    { name:'glm-5', label:'GLM 5' }, { name:'deepseek-chat', label:'DeepSeek V3' }
+  ] }); void 0`;
+  await js(catalog);
+  pendingBadge = Promise.withResolvers();
+  await js(openOrdinary);
+  await until(() => !!pendingBadge.ref);
+  pendingBadge.resolve(badge);
+  await until(model + ' === "GLM 5" && ' + permission + ' === "默认权限"');
+  for (const selector of ['#nchatModel .nmodel-button', '[data-model-name="deepseek-chat"]',
+    '#nchatMode', '[data-access-mode="readonly"]']) {
+    const node = 'document.querySelector(' + JSON.stringify(selector) + ')';
+    await until(node + '?.matches(":enabled")');
+    await js(node + '.click()');
+  }
+  const chosen = model + ' === "DeepSeek V3" && ' + permission + ' === "只读"';
+  await until(chosen);
+  pendingBadge = null;
+  for (const restart of [false, true]) {
+    if (restart) {
+      win.destroy();
+      await openWorkspace();
+      await signIn('two');
+      await js(catalog);
+    }
+    await js(`document.querySelector('[data-chat-id="${chat}"]').click()`);
+    await until('!!document.querySelector("[data-work-card-slot=requirement]")?.childElementCount');
+    pendingBadge = Promise.withResolvers();
+    await js(`(() => {
+      window.framesSeen = [];
+      function sample() {
+        const button = document.querySelector('#nchatModel .nmodel-button');
+        if (button?.checkVisibility() && document.querySelector('.ws-chat.is-active')?.dataset.chatId === 'ordinary')
+          framesSeen.push([${model}, ${permission}]);
+        window.nextSample = requestAnimationFrame(sample);
+      }
+      ${openOrdinary};
+      window.nextSample = requestAnimationFrame(sample);
+    })()`);
+    await until(() => !!pendingBadge.ref);
+    await until('framesSeen.length >= 2 && ' + chosen);
+    pendingBadge.resolve(badge);
+    await until('framesSeen.length >= 6');
+    const seen = await js('cancelAnimationFrame(nextSample); framesSeen');
+    assert.deepEqual([...new Set(seen.map(row => row.join('/')))], ['DeepSeek V3/只读']);
+    pendingBadge = null;
+  }
+  await signIn('one');
+  pendingBadge = Promise.withResolvers();
+  await js(`document.querySelector('[data-chat-id="${chat}"]').click()`);
+  await until('!!document.querySelector("[data-work-card-slot=requirement]")?.childElementCount');
+  await js(openOrdinary);
+  await until(() => !!pendingBadge.ref);
+  pendingBadge.resolve(badge);
+  await until(model + ' === "GLM 5" && ' + permission + ' === "默认权限"');
+  pendingBadge = null;
+  // A protected session may need a new model before its native runtime can
+  // start. Picking one may reopen it, but must never submit the user's text.
+  await js(`document.querySelector('[data-chat-id="tool-history"]').click()`);
+  await until(permission + ' === "旧版权限" && ' + model + ' === "Former"');
+  await js(`const draft = document.querySelector('#nchatInput'); draft.value = 'Unsent text';
+    draft.dispatchEvent(new Event('input', { bubbles:true }));
+    document.querySelector('#nchatModel .nmodel-button').click()`);
+  const replacement = `document.querySelector('[data-model-name="deepseek-chat"]')`;
+  await until(replacement + '?.matches(":enabled") && ' + model + ' === "模型不存在"');
+  assert.equal(await js('document.querySelector("#nchatSend").disabled'), true);
+  await js(replacement + '.click()');
+  await until(model + ' === "DeepSeek V3"');
+  assert.deepEqual(previews.at(-1), { chatId:'tool-history', historyIntent:'view', ownerModelRef:'preview-tool-history',
+    modelName:'deepseek-chat', modelProviderId:'' });
+  assert.equal(await js('document.querySelector("#nchatInput").value'), 'Unsent text');
+  assert.deepEqual(calls.filter(name => /^pi-session-(send|select-model|set-access)/.test(name)), []);
+  console.log('PASS passive history, automatic tool, file, skill and title-only previews, read-only retries and denied edits without mutations');
 }
 
 app.whenReady().then(run).then(() => finish(0), async error => {

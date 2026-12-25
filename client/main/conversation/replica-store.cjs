@@ -237,7 +237,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
     for (const position of positions) remove.run(id, position);
     db.prepare('INSERT OR REPLACE INTO history_turn_version VALUES(?,?)').run(id, digest);
   }
-  function register(rows, { expectedRevision, expectedAbsent = false, expectedHistoryDigest, continueSavedCopy = false, onlyIfMissing = false } = {}) {
+  function register(rows, { expectedRevision, expectedAbsent = false, expectedHistoryDigest, continueSavedCopy = false, onlyIfMissing = false, localBadge } = {}) {
     if (!Array.isArray(rows) || rows.length > 500) throw Error('Invalid local history batch');
     if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0))
       throw Error('Invalid local history revision');
@@ -304,6 +304,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
           db.prepare('DELETE FROM local_history_version WHERE replica=?').run(canonical);
       }
       for (const alias of ids) db.prepare('INSERT OR IGNORE INTO aliases VALUES(?,?)').run(alias, canonical);
+      if (localBadge !== undefined && rows.length === 1 && !old?.deleted) saveBadge(data, localBadge);
       return project(resolve(canonical));
     }));
   }
@@ -361,7 +362,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       throw Error('Device history checksum mismatch');
     return { ...JSON.parse(saved.data), digest: saved.digest, savedAt: saved.updated };
   }
-  const { localHistoryPage, localHistoryWindow, indexSnapshot } = localHistory.create({
+  const { localHistoryPage, localHistoryWindow, indexSnapshot, saveBadge } = localHistory.create({
     db, exact, transaction, bounded, project, projectPage, readCatalog, listPage, historyVersion, readDeviceHistory,
   });
   return {

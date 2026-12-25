@@ -39,6 +39,8 @@ if (typeof electron === 'string') {
       '<script src="' + asset('components/panels/plugin-publication-ux.js') + '"></script>' +
       '<script src="' + asset('components/panels/panels-capability-plugins.js') + '"></script>' +
       '<script src="' + asset('components/panels/panels-capabilities.js') + '"></script>' +
+      '<link rel="stylesheet" href="' + asset('components/panels/recommendation-rail.css') + '">' +
+      '<script src="' + asset('components/panels/recommendation-rail.js') + '"></script>' +
       '<script src="' + asset('components/panels/panels-apps.js') + '"></script></html>');
     win = new BrowserWindow({ show: false, width: 1180, height: 900, webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     await win.loadFile(path.join(temp, 'index.html'));
@@ -98,7 +100,7 @@ if (typeof electron === 'string') {
     await js(`window.layoutOriginals=[...document.querySelectorAll('.appsx-section .appsx-grid')].map(grid=>({grid,html:grid.innerHTML}));
       for(const {grid} of layoutOriginals){while(grid.children.length<5)grid.append(grid.firstElementChild.cloneNode(true));
         for(const card of grid.children){card.querySelector('small').textContent='超长应用详情ABCDEFGHIJKLMNOPQRSTUVWXYZ'.repeat(30);card.querySelector('b').textContent='超长应用名称'.repeat(20)}}`);
-    for (const [width, columns] of [[320,1],[680,1],[800,2],[1180,3],[1600,3],[2400,3]]) {
+    for (const [width, columns] of [[320,1],[680,1],[800,2],[1180,3],[1600,3],[2400,5]]) {
       win.setContentSize(width, 900);
       await until(()=>js('innerWidth==='+width),'window resize to '+width); await delay(70);
       const layouts = await js(`layoutOriginals.map(({grid})=>{const cards=[...grid.children],r=grid.getBoundingClientRect();return {
@@ -110,14 +112,17 @@ if (typeof electron === 'string') {
       const header = await js(`({title:document.querySelector('.appsx-title-wrap').getBoundingClientRect().left,content:document.querySelector('.appsx-section').getBoundingClientRect().left,tools:document.querySelector('.appsx-tools').getBoundingClientRect().right})`);
       assert.ok(Math.abs(header.title-header.content)<=9,'title aligns with centered content');
       const centered = await js(`(()=>{const parent=document.querySelector('.appsx-scroll').getBoundingClientRect();return [...document.querySelectorAll('.appsx-section')].map(s=>{const r=s.getBoundingClientRect();return {width:r.width,center:Math.abs((r.left+r.right)/2-(parent.left+parent.right)/2)}})})()`);
-      for (const section of centered) { assert.ok(section.width<=1440.1,'content width is capped at 1440'); assert.ok(section.center<=9,'all groups share the horizontal center including scroll gutter'); }
+      for (const section of centered) {
+        assert.ok(section.width<=3480.1 && section.width>=width-120,'content fills the panel up to five capped cards');
+        assert.ok(section.center<=9,'all groups share the horizontal center including scroll gutter');
+      }
       fs.writeFileSync(path.join(out,'list-layout-'+width+'.png'),(await win.webContents.capturePage()).toPNG());
     }
     await js(`appsPanel.style.width='620px'`); await delay(70);
     assert.equal(await js(`layoutOriginals.every(({grid})=>getComputedStyle(grid).gridTemplateColumns.split(' ').length===1)`),true,'a constrained panel follows its own width on a wide screen');
     await js(`appsPanel.style.width='';for(const {grid,html} of layoutOriginals)grid.innerHTML=html;delete window.layoutOriginals;SoduWorkApps.render()`);
     win.setContentSize(1180,900); await delay(70);
-    report.cases.push('Common/My list grids use one/two/three columns at 320–2400px and follow constrained panel width; cards stay at most 680px and long descriptions truncate without horizontal overflow.');
+    report.cases.push('Common/My list grids use one to five columns at 320–2400px and follow constrained panel width; cards stay at most 680px and long descriptions truncate without horizontal overflow.');
     await js('document.activeElement.blur()');win.webContents.sendInputEvent({type:'mouseMove',x:0,y:0});await delay(50);
     assert.equal(await js(`[...document.querySelectorAll('.appsx-card')].every(card=>{const star=card.querySelector('.appsx-fav');if(!star)return false;for(let el=star;el;el=el.parentElement){const style=getComputedStyle(el);if(style.display==='none'||style.visibility==='hidden'||Number(style.opacity)<.99)return false}return true})`),true,'all application stars are visible without hover or focus');
     const versionStyle = () => js(`(()=>{const tag=document.querySelector('.appsx-version-tag'),card=tag.closest('.appsx-card'),s=getComputedStyle(tag),r=card.getBoundingClientRect();return {visibility:s.visibility,border:s.borderTopWidth,fill:s.backgroundColor,background:getComputedStyle(card).backgroundColor,x:r.x,y:r.y,width:r.width,height:r.height}})()`);
@@ -129,14 +134,23 @@ if (typeof electron === 'string') {
     fs.writeFileSync(path.join(out,'version-resting.png'),(await win.webContents.capturePage()).toPNG());
     win.webContents.sendInputEvent({type:'mouseMove',x:Math.round(resting.x+80),y:Math.round(resting.y+resting.height/2)});
     await until(async () => (await versionStyle()).visibility === 'visible', 'hover reveals plain version');
-    assert.deepEqual({...await versionStyle(),visibility:'hidden'}, resting, 'hover preserves background and card geometry');
+    const tint = await js(`(()=>{
+      const probe = document.createElement('div');
+      probe.style.backgroundColor = 'color-mix(in srgb,var(--accent) 4%,var(--bg-0))';
+      document.querySelector('#appsPanel').append(probe);
+      const color = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return color;
+    })()`);
+    await until(async () => (await versionStyle()).background === tint, 'hover reaches theme tint');
+    assert.deepEqual({...await versionStyle(),visibility:'hidden'}, {...resting,background:tint}, 'hover uses theme tint and preserves card geometry');
     fs.writeFileSync(path.join(out,'version-hover.png'),(await win.webContents.capturePage()).toPNG());
     win.webContents.sendInputEvent({type:'mouseMove',x:0,y:0});
     await until(async () => (await versionStyle()).visibility === 'hidden', 'pointer leave hides version');
     await js(`document.querySelector('.appsx-version-tag').closest('.appsx-card').focus()`);
     assert.equal((await versionStyle()).visibility, 'visible', 'keyboard focus reveals version');
     await js('document.activeElement.blur()');
-    report.cases.push('Versions are plain text without border or fill, hidden at rest, shown on hover or keyboard focus; card background and geometry remain unchanged on hover.');
+    report.cases.push('Versions are plain text without border or fill, hidden at rest, shown on hover or keyboard focus; hover applies the theme tint without changing geometry.');
     await js(`window.cacheCalls=[];window.cacheFailure=false;window.cacheGate=null;
       window.savedSettings=[];window.soduWorkAPI={workPreview:{appCache:async input=>{cacheCalls.push(input);if(cacheGate)await cacheGate;if(cacheFailure)return {ok:false,reason:'缓存操作失败，请重试'};return {ok:true,bytes:input.action==='clear'?0:2097152,shared:false}}},appSettings:{
       get:async()=>({ok:true,revision:2,values:{theme:'dark'},secretKeys:['ukey'],secretMasks:{ukey:'ak-26****'},configuredKeys:['ukey','theme']}),
@@ -313,6 +327,17 @@ if (typeof electron === 'string') {
     })()`);
     assert.equal(await js('document.querySelector(".appsx-section").dataset.appsSection'),'recommended');
     assert.equal(await js('document.querySelectorAll(".appsx-cover-card").length'),3);
+    win.setContentSize(800,900);
+    await until(()=>js('innerWidth===800'),'narrow static recommendations');
+    assert.ok(await js('!document.querySelector(".sw-rec-bar") && document.querySelectorAll(".appsx-cover-card:not([inert])").length===3'));
+    await js(`(async()=>{fixtureItems.push(makeApp('recommended:fourth','Fourth',{marketPolicy:{featured:true}}));await SoduWorkApps.render(true)})()`);
+    await until(()=>js('!!document.querySelector(".sw-rec-next:not([disabled])") && innerWidth===800'),'carousel on a narrow panel');
+    await js('document.querySelector(".sw-rec-next").click()');
+    assert.equal(await js('document.querySelector(".sw-rec-dot:nth-child(2)").getAttribute("aria-current")'),'true');
+    await js('document.querySelector(".sw-rec-prev").click()');
+    win.setContentSize(2400,900);
+    await until(()=>js('document.querySelectorAll(".appsx-cover-card:not([inert])").length===3 && document.querySelectorAll(".sw-rec-dot").length===4'),'three visible cards and four destinations');
+    await js('(async()=>{fixtureItems.pop();await SoduWorkApps.render(true)})()');
     assert.equal(await js('getComputedStyle(document.querySelector(".appsx-cover-card .appsx-app-ico")).borderRadius'),'50%');
     const recommendationGroups = await js(`Object.fromEntries([...document.querySelectorAll('.appsx-section')].map(section=>[section.dataset.appsSection,[...section.querySelectorAll('.appsx-card-txt b')].map(node=>node.textContent)]))`);
     assert.ok(recommendationGroups.recommended.includes('示例资料库'));
@@ -486,6 +511,21 @@ if (typeof electron === 'string') {
     win.setContentSize(1180,900);
     await js(`window.developerCalls=[];window.WorkspaceHost={open:(route,payload)=>developerCalls.push({route,payload})};appsAdd.click()`);
     assert.equal(await js('appsCreateMask.classList.contains("show")'),true);
+    const dialogSizes = [];
+    for (const [width,height] of [[820,560],[1800,1060],[1180,900]]) {
+      win.setContentSize(width,height);
+      await until(()=>js('innerWidth===' + width),'resize open creation dialog');
+      const size = await js(`(()=>{
+        const box = document.querySelector('.appsx-create').getBoundingClientRect();
+        return { width:box.width, fits:box.top>=0 && box.bottom<=innerHeight && Math.abs(box.x*2+box.width-innerWidth)<2,
+          blur:getComputedStyle(appsCreateMask).backdropFilter };
+      })()`);
+      assert.ok(size.fits);
+      assert.match(size.blur,/blur/);
+      dialogSizes.push(size.width);
+    }
+    assert.ok(dialogSizes[0]<dialogSizes[2] && dialogSizes[2]<dialogSizes[1]);
+    report.dialogSizes = dialogSizes;
     assert.deepEqual(await js('[...document.querySelectorAll(".appsx-create-opt b")].map(o=>o.textContent)'), ['创建即用','WEB/H5接入']);
     assert.equal(await js('document.querySelector(".appsx-create-badge").textContent'),'轻量');
     assert.equal(await js(`!!document.querySelector('.appsx-create-opt[data-kind="desktop"]')`),false);

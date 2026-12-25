@@ -44,7 +44,7 @@
       keys.every(key => Object.hasOwn(options, key) && Object.is(snapshot[key], options[key]));
   }
 
-  function _openHistory(api, options, owner, current, previewRef) {
+  function _openHistory(api, options, owner, current, previewRef, onPreviewDeferred) {
     _dismissHistoryWait();
     return new Promise((resolve, reject) => {
       let generation = 0, timer, notice;
@@ -67,6 +67,7 @@
             global.petSay?.(global.SoduWorkI18n?.translateText?.(message) || message);
           }
         }
+        if (options.previewOnly) onPreviewDeferred?.();
         dismiss();
         return true;
       }
@@ -154,7 +155,7 @@
         clearTimeout(timer);
         timer = setTimeout(() => {
           if (!wait.pending) return;
-          if (options.previewOnly) dismiss();
+          if (options.previewOnly) { onPreviewDeferred?.('retry'); dismiss(); }
           else if (current()) show(false);
         }, ctx.OPEN_TIMEOUT_MS);
         Promise.resolve().then(() => api.open(options)).then(reply => {
@@ -173,15 +174,19 @@
     });
   }
 
-  async function _ensure(chatId, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId, { previewOnly = false } = {}) {
-    if (previewOnly && (!previewRef || !ctx._snap?.devicePage || ctx._snap.deviceLive || ctx._snap.workOnly ||
-        ctx._openingTask || ctx._busy || ctx._sendPreflight || ctx._taskOpenPending || global.WorkEntrySheet?.active?.())) return false;
+  async function _ensure(chatId, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId, { previewOnly = false, onPreviewDeferred } = {}) {
+    const detailsOnly = previewOnly && ctx._snap?.historyRecovery?.bodyMissing;
+    if (previewOnly && (!previewRef || firstIntentId || !ctx._snap?.devicePage || ctx._snap.workOnly ||
+        (ctx._snap.deviceLive && !detailsOnly))) return false;
+    if (previewOnly && (ctx._openingTask || ctx._busy || ctx._sendPreflight || ctx._taskOpenPending ||
+        global.WorkEntrySheet?.active?.())) {
+      onPreviewDeferred?.();
+      return false;
+    }
     // Form-only conversations have persistent archives; the first ordinary message continues that session.
     chatId = chatId || ctx._sessionId || undefined;
     if (previewRef) {
-      // A metadata-only page can request the original archive for viewing.
-      // This does not grant permission to continue or send a message.
-      const detailsOnly = ctx._snap?.devicePage && ctx._snap.historyRecovery?.bodyMissing;
+      // A title-only page may read the original archive, never activate it.
       const relocating = ctx._sessionOptions?.relocateWorkspace && ctx._snap?.historyRecovery?.reasonCode === 'WORKSPACE_RELOCATION_REQUIRED';
       if (previewRef !== ctx._ref || chatId !== ctx._sessionId ||
           (!detailsOnly && !relocating && ctx._snap?.execution?.canContinueOnDevice !== true)) return false;
@@ -226,7 +231,7 @@
         }
         if (!await ctx._workCards.ensureDraftSelectionSaved() || !current() || draftId !== ctx._sessionId) return false;
       }
-      return _ensureOnce(chatId, epoch, owner, current, previewRef, firstIntentId, firstAttemptId, previewOnly);
+      return _ensureOnce(chatId, epoch, owner, current, previewRef, firstIntentId, firstAttemptId, previewOnly, onPreviewDeferred);
     })();
     task.archiveTarget = chatId || ''; task.ownerScope = owner;
     task.previewRef = previewRef; task.firstIntentId = firstIntentId; task.firstAttemptId = firstAttemptId;
@@ -276,7 +281,7 @@
       execution: { ...ctx._snap?.execution, canContinueOnDevice: false } };
   }
 
-  async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() || '', isCurrent, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId, previewOnly = false) {
+  async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() || '', isCurrent, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId, previewOnly = false, onPreviewDeferred) {
     const current = () => epoch === ctx._viewEpoch && ownerScope === (ctx._draftOwnerScope?.() || '') && (!isCurrent || isCurrent());
     const previewSnapshot = previewRef && ctx._snap, previousListener = ctx._off;
     // A requirement editor can add a card without changing the conversation id.
@@ -292,7 +297,11 @@
         void Promise.resolve().then(() => api.release(failedRef)).catch(() => {});
       if (!current()) return false;
       if (previewRef) {
-        if (previewOnly && ctx._ref === previewRef) return false;
+        if (previewOnly && ctx._ref === previewRef) {
+          if (failure?.retryable === true || failure?.code === 'HISTORY_CONCURRENT_UPDATE')
+            onPreviewDeferred?.('retry');
+          return false;
+        }
         if (ctx._off !== previousListener) ctx._off?.();
         ctx._ref = previewRef; ctx._off = previousListener; ctx._snap = previewSnapshot;
         if (previewOnly) return false;
@@ -337,12 +346,18 @@
       const requirementActivation = previewRef && previewSnapshot.execution?.requirementPreview === true;
       const passiveOpen = chatId && !previewRef && selected.passiveHistory && !ctx._snap?.workOnly &&
         !selected.taskRef && !selected.attachTask && !selected.requireTaskBinding && !selected.relocateWorkspace;
-      const readingDevice = previewSnapshot?.devicePage === true;
-      const openOptions = previewRef && selected.relocateWorkspace
+      // A private preview has labels only. Reopen the original under the
+      // current account, never send its labels as portable session options.
+      const activatingOwner = previewSnapshot?.execution?.ownerHistoryPreview === true;
+      const readingDevice = previewSnapshot?.devicePage === true || activatingOwner;
+      const replacement = activatingOwner && selected.ownerModelPick;
+      const openOptions = previewOnly ? { chatId, historyIntent: 'view', previewOnly: true }
+        : previewRef && selected.relocateWorkspace
         ? { chatId, relocateWorkspace: true }
         : readingDevice
-        ? { chatId, historyIntent: 'view', ...(previewOnly ? { previewOnly: true } :
-          selected.restoreRef ? { restoreRef: selected.restoreRef } : {}) }
+        ? { chatId, historyIntent: 'view',
+          ...(replacement ? { ownerModelRef: previewRef, modelName: replacement.name, modelProviderId: replacement.providerId } : {}),
+          ...(selected.restoreRef ? { restoreRef: selected.restoreRef } : {}) }
         : requirementActivation
         ? { ...selected, chatId, taskSession: true, requireTaskBinding: Boolean(selected.taskRef) }
         : passiveOpen ? { chatId, historyIntent: 'view', ...(selected.restoreRef ? { restoreRef: selected.restoreRef } : {}) }
@@ -366,7 +381,7 @@
       }
       let got;
       if (chatId && !firstIntentId) {
-        got = await _openHistory(api, openOptions, ownerScope, current, previewRef);
+        got = await _openHistory(api, openOptions, ownerScope, current, previewRef, onPreviewDeferred);
         if (got === abandonedHistoryOpen) return false;
       } else {
         let openTimedOut = false;
@@ -414,19 +429,35 @@
       }
       const openedRef = String(got.ref || '').trim();
       const openedSessionId = String(got.sessionId || chatId || '').trim();
+      // Keep the authorized owner's preview when the saved model cannot
+      // start. A new picker choice can retry the native open without copying
+      // permissions from the preview or submitting the pending message.
+      if (activatingOwner && got.modelUnavailable && got.localReplica && openedSessionId === chatId) {
+        if (openedRef && openedRef !== previewRef) await api.release?.(openedRef);
+        if (!current() || ctx._ref !== previewRef) return false;
+        ctx._sessionOptions.ownerModelUnavailable = true;
+        ctx._render();
+        global.petSay?.(global.SoduWorkI18n?.translateText?.('当前模型不可用，请选择可用模型。') || '当前模型不可用，请选择可用模型。');
+        return false;
+      }
       // A failed or late preview must not erase the readable page, move the
       // user back to the latest turn, or take over an explicit send.
       const scroll = previewOnly && ctx._mount?.()?.querySelector?.('#nchatScroll');
-      if (previewOnly && (got.localReplica !== true || got.snapshot?.execution?.readOnly !== true ||
-          !got.snapshot?.messages?.length || got.snapshot.historyRecovery?.bodyMissing ||
-          scroll?.__soduworkScrollFollow?.follow === false || scroll?.querySelector?.('.nchat-archive') ||
+      const follow = scroll?.__soduworkScrollFollow?.follow;
+      const deferred = previewOnly && (follow === false || (follow !== true && scroll?.querySelector?.('.nchat-archive')) ||
           !ctx._snap?.devicePage || ctx._snap.messages !== previewSnapshot.messages || ctx._sessionId !== chatId ||
           ctx._sendPreflight || ctx._busy || ctx._taskOpenPending || global.WorkEntrySheet?.active?.() ||
-          ctx._taskOpenSeq !== taskSeq || ctx._taskSession !== taskSession || cardState() !== cards)) {
+          ctx._taskOpenSeq !== taskSeq || ctx._taskSession !== taskSession || cardState() !== cards);
+      if (previewOnly && (deferred || got.localReplica !== true || got.snapshot?.execution?.readOnly !== true ||
+          !got.snapshot?.messages?.length || got.snapshot.historyRecovery?.bodyMissing)) {
+        if (deferred) onPreviewDeferred?.();
+        else if (got.snapshot?.historyRecovery?.retryable === true) onPreviewDeferred?.('retry');
         if (openedRef && openedRef !== previewRef) await api.release?.(openedRef);
         return false;
       }
-      if (previewRef && (openedRef === previewRef || openedSessionId !== chatId || !got.sessionId || (!readingDevice && (got.localReplica || got.snapshot?.execution?.readOnly)))) {
+      if (previewRef && (openedRef === previewRef || openedSessionId !== chatId || !got.sessionId ||
+          (activatingOwner && got.snapshot?.execution?.canContinueOnDevice) ||
+          (!readingDevice && (got.localReplica || got.snapshot?.execution?.readOnly)))) {
         if (openedRef && openedRef !== previewRef) await api.release?.(openedRef);
         return failOpen('无法继续会话', got.snapshot?.historyRecovery?.reason || '这条历史当前仅可查看');
       }
@@ -541,7 +572,7 @@
       }
       const activatedPreview = readingDevice && openedSnapshot.execution?.canContinueOnDevice;
       const passiveDeviceSnapshot = activatedPreview && (openedSnapshot.devicePage === true || openedSnapshot.localReplica === true);
-      if (passiveDeviceSnapshot && !openedSnapshot.execution.requirementPreview) {
+      if (passiveDeviceSnapshot && !openedSnapshot.execution.requirementPreview && !openedSnapshot.execution.ownerHistoryPreview) {
         // Only carry choices made in this composer. A device badge can
         // preserve a restriction, never grant additional access.
         const draft = ctx._sessionOptions;
@@ -554,6 +585,7 @@
             ctx._snap = { ...ctx._snap, displayName: selected.displayName };
         }
         if (selected.adapterId === draft.adapterId) {
+          if (selected.deviceModelSelected) draft.deviceModelSelected = true;
           if (selected.deviceRuntimeSelected || selected.deviceModelSelected) {
             draft.modelName = selected.modelName || '';
             draft.modelLabel = selected.modelLabel || '';
@@ -568,13 +600,44 @@
             if (selected[name]) draft[name] = selected[name];
         }
         const permission = openedSnapshot.execution.continuationAccess;
-        if (selected.accessMode === 'readonly' || selected.accessMode === 'standard') draft.accessMode = selected.accessMode;
-        else if (previewSnapshot.previewAccessMode === 'readonly' ||
-            (permission?.adapterId === draft.adapterId && permission?.mode === 'readonly')) draft.accessMode = 'readonly';
+        if (selected.accessMode === 'readonly' ||
+            (permission?.adapterId === draft.adapterId && permission.mode === 'readonly')) draft.accessMode = 'readonly';
+        else if (selected.accessMode === 'standard') draft.accessMode = 'standard';
+        else if (previewSnapshot.previewAccessMode === 'readonly') draft.accessMode = 'readonly';
       } else if (readingDevice) {
+        // An owner preview can arrive after a picker change on the text page.
+        // Attach the verified details, but keep the draft separate from the
+        // archive's execution settings until a user action reopens the runtime.
+        if (previewOnly && openedSnapshot.execution?.ownerHistoryPreview &&
+            (selected.deviceModelSelected || selected.deviceRuntimeSelected || selected.accessMode)) {
+          ctx._sessionOptions.ownerPendingChoice = {
+            adapterId: selected.adapterId, displayName: selected.displayName,
+            deviceRuntimeSelected: selected.deviceRuntimeSelected,
+            deviceModelSelected: selected.deviceModelSelected,
+            modelName: selected.modelName, modelProviderId: selected.modelProviderId || '',
+            selection: previewSnapshot.modelSelection,
+            accessMode: ['readonly', 'standard'].includes(selected.accessMode) ? selected.accessMode : '',
+          };
+        } else {
+          if (activatingOwner && selected.ownerPendingChoice && !openedSnapshot.localReplica) {
+            // Opening a picker can activate the native handle before Send.
+            // Dismissing that picker does not confirm a different permission.
+            ctx._pendingOwnerCheck = { ref: openedRef, epoch, owner: ownerScope, requested: selected.ownerPendingChoice };
+          }
+          if ((replacement || selected.ownerPendingChoice) && !openedSnapshot.localReplica) ctx._choices?.clear();
+          delete ctx._sessionOptions.ownerPendingChoice;
+        }
+        delete ctx._sessionOptions.ownerModelUnavailable;
+        delete ctx._sessionOptions.ownerModelPick;
         delete ctx._sessionOptions.deviceRuntimeSelected;
         delete ctx._sessionOptions.deviceModelSelected;
         delete ctx._sessionOptions.accessMode;
+      }
+      if (chatId && openedSnapshot.execution?.canContinueOnDevice) {
+        if (!readingDevice && !draftModel) ctx._choices?.restore();
+      } else if (chatId && !openedSnapshot.localReplica && !openedSnapshot.execution?.readOnly &&
+          (selected.deviceModelSelected || selected.accessMode) && !readingDevice && previewRef) {
+        ctx._choices?.clear();
       }
       if (ordinaryHistory) {
         // The marker is renderer-only and must never leak into the persisted
@@ -710,7 +773,7 @@
         }
         if (p.kind === 'error') {
           if (p.snapshot) {
-            ctx._snap = p.snapshot;
+            ctx._snap = ctx._choices?.merge(p.snapshot) || p.snapshot;
             if (ctx._snap?.taskGoal) _syncRunnerTaskGoal();
             ctx._rememberConversationSnapshot(ctx._sessionId, ctx._snap);
           }
@@ -743,7 +806,7 @@
         }
         const before = ctx._snap;
         const was = ctx._lastStatus;
-        ctx._snap = p.snapshot;
+        ctx._snap = ctx._choices?.merge(p.snapshot) || p.snapshot;
         if (ctx._snap?.taskGoal) _syncRunnerTaskGoal();
         openSettledCopy();
         ctx._rememberConversationSnapshot(ctx._sessionId, ctx._snap);
@@ -776,7 +839,7 @@
             if (epoch !== ctx._viewEpoch || ownerScope !== (ctx._draftOwnerScope?.() || '') ||
                 activeRef !== ctx._ref || ctx._snap !== initialSnapshot) return;
             if (latest && latest.ok && latest.snapshot) {
-              ctx._snap = latest.snapshot;
+              ctx._snap = ctx._choices?.merge(latest.snapshot) || latest.snapshot;
               openSettledCopy();
               if (chatId && !firstIntentId && !ctx._pending && !openedSnapshot.messages?.length && !openedSnapshot.history?.totalMessages)
                 global.ChatWorkbench?.restoreConversation?.(ctx._snap, Boolean(previewRef));
@@ -806,6 +869,7 @@
       if ((!chatId || previewRef) && !ctx._snap?.cloudHandoff) ctx._bindHistoryReading?.(ctx._sessionId, ownerScope);
       return true;
     } catch (e) {
+      if (previewOnly && !e?.code && current()) onPreviewDeferred?.('retry');
       return failOpen('开对话时出错', String((e && e.message) || e), e);
     }
   }
@@ -1079,6 +1143,7 @@
   async function _send(textOverride, sendOptions) {
     if (textOverride == null && !sendOptions?.taskId && !sendOptions?.taskExecution &&
         ctx._pluginMention?.focusPendingQuestions?.()) return false;
+    if (global.ChatStatus?.needsWorkspaceRelocation?.(ctx._snap)) return false;
     if ((textOverride === null || textOverride === undefined) && !sendOptions?.taskId && ctx._sendPreflight?.followUp)
       return ctx._sendPreflight.followUp.reserve();
     if ((textOverride === null || textOverride === undefined) && global.ChatStatus?.canSendHistoryDraft?.(ctx._snap)) {
@@ -1117,6 +1182,27 @@
     }
     if ((textOverride === null || textOverride === undefined) && !sendOptions?.taskId && !sendOptions?.taskExecution &&
         global.PluginDebugCard?.canContinue?.(ctx._ref)) return _sendPausedWorkflow(input, sendOptions);
+    function choiceChanged(requested, verified, snapshot) {
+      const selection = snapshot?.modelSelection;
+      const name = selection?.name || selection?.model?.id || '';
+      const provider = selection?.providerId || selection?.model?.providerId || '';
+      const policy = snapshot?.nextAccessPolicy || snapshot?.accessPolicy;
+      const access = policy?.mode || snapshot?.execution?.continuationAccess?.mode || '';
+      const expected = verified?.continuationAccess?.mode;
+      return (requested.deviceRuntimeSelected && requested.adapterId !== snapshot?.adapterId) ||
+        (requested.deviceModelSelected && (requested.modelName !== name || requested.modelProviderId !== provider)) ||
+        (['standard', 'readonly', 'full'].includes(requested.accessMode) && requested.accessMode !== access) ||
+        (verified?.legacyAccess ? Boolean(access) : expected && expected !== access);
+    }
+    if (ctx._pendingOwnerCheck && !ctx._snap?.localReplica) {
+      const check = ctx._pendingOwnerCheck;
+      ctx._pendingOwnerCheck = null;
+      if (check.ref === ctx._ref && check.epoch === ctx._viewEpoch && check.owner === ctx._draftOwnerScope?.() &&
+          choiceChanged(check.requested, null, ctx._snap)) {
+        global.petSay?.('会话执行选项已变化，请确认后重新发送');
+        return false;
+      }
+    }
     // Keyboard and shortcut submissions follow the same catalog gate as the button.
     // Programmatic tasks still use the authoritative preflight below.
     const catalog = ctx._composerControls?.modelCatalogState?.();
@@ -1170,7 +1256,8 @@
       composerPreflight.firstStage = 'checking';
       allowFollowUp();
     }
-    const deviceRef = ctx._snap?.devicePage && ctx._ref;
+    const ownerPreview = ctx._snap?.execution?.ownerHistoryPreview && ctx._snap.execution;
+    const deviceRef = (ctx._snap?.devicePage || ownerPreview) && ctx._ref;
     if (deviceRef || ctx._composerControls?.waitForAccess || starter?.readyCapabilities) {
       // Preflight can fetch the model directory before any message is admitted.
       // Keep the draft intact and show the same bounded submission state here.
@@ -1216,19 +1303,10 @@
           if (!unchanged() || ctx._ref !== deviceRef) return false;
           const selected = ctx._sessionOptions;
           if (!await _ensure(id, deviceRef) || !unchanged() || ctx._ref === deviceRef ||
-              (ctx._snap?.localReplica && !ctx._snap.execution?.canContinueOnDevice)) return false;
-          const actualSelection = ctx._snap?.modelSelection || {};
-          const actualModelName = actualSelection.name || actualSelection.model?.id || '';
-          const actualModelProvider = actualSelection.providerId || actualSelection.model?.providerId || '';
-          const effectivePolicy = ctx._snap?.nextAccessPolicy || ctx._snap?.accessPolicy;
-          const requestedAccess = ['standard', 'readonly', 'full'].includes(selected.accessMode)
-            ? selected.accessMode : '';
-          const actualAccess = effectivePolicy?.mode || ctx._snap?.execution?.continuationAccess?.mode || '';
-          const modelSelectionChanged = selected.deviceModelSelected &&
-            (selected.modelName !== actualModelName || selected.modelProviderId !== actualModelProvider);
-          const accessSelectionChanged = Boolean(requestedAccess) && requestedAccess !== actualAccess;
-          if ((selected.deviceRuntimeSelected && selected.adapterId !== ctx._snap?.adapterId) ||
-              modelSelectionChanged || accessSelectionChanged) {
+              (ctx._snap?.localReplica && (ownerPreview || !ctx._snap.execution?.canContinueOnDevice))) return false;
+          ctx._pendingOwnerCheck = null;
+          const requested = ownerPreview && selected.ownerPendingChoice || selected;
+          if (choiceChanged(requested, ownerPreview, ctx._snap)) {
             global.petSay?.('会话执行选项已变化，请确认后重新发送');
             return false;
           }

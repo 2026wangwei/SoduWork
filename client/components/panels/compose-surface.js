@@ -390,12 +390,37 @@ function _renderMorePlugins() {
     list.innerHTML = WorkComposer.pluginRows(ctx._plugins, ctx._pluginMention?.selected() || []);
   }
 
-  /* ── Composer-page starter recommendations: input-width, one horizontal row, max 3 ──
+  /* ── Composer-page starter recommendations: manual carousel below the editor ──
      The server only provides placement rows (targetId+sort); display material
      (icon/name/description) derives live from the existing catalog with no copy stored;
      empty state renders nothing at all. Failures stay silent: recommendations are an
      enhancement, not a dependency. */
-  let _composeRecsLoadedAt = 0;
+  let _composeRecsLoadedAt = 0, recGeneration = 0;
+  function recSessionReady() {
+    const state = global.SoduWorkAPI?.clientAuthSnapshot?.();
+    return !state || state.requestsAllowed === true || state.state === 'active';
+  }
+  for (const type of ['soduwork-data-scope-changed', 'soduwork-plugin-policy', 'soduwork:plugins-changed',
+    'soduwork-device-auth', 'soduwork-client-auth-required']) {
+    global.addEventListener?.(type, () => {
+      const panel = global.document?.getElementById?.('composePanel');
+      const host = panel?.querySelector('.cp-recs');
+      if (type === 'soduwork-device-auth' && recSessionReady() && _composeRecsLoadedAt) return;
+      const ticket = ++recGeneration;
+      _composeRecsLoadedAt = 0;
+      host?.disposeRail?.();
+      host?.remove();
+      // Let account and plugin cache invalidation finish before joining the new catalog.
+      if (panel && type !== 'soduwork-client-auth-required') queueMicrotask(() => {
+        if (ticket === recGeneration && panel.isConnected && recSessionReady()) void _loadComposeRecommendations(panel);
+      });
+    });
+  }
+  global.addEventListener?.('soduwork-recommendations-changed', () => {
+    _composeRecsLoadedAt = 0;
+    const panel = global.document?.getElementById?.('composePanel');
+    if (panel) void _loadComposeRecommendations(panel);
+  });
   function _composeRecHost(p) {
     const extras = p.querySelector('.cp-mid')?.querySelector('.cp-starter-extras');
     if (!extras) return null;
@@ -409,22 +434,24 @@ function _renderMorePlugins() {
     return host;
   }
   async function _loadComposeRecommendations(p, attempt) {
+    if (!recSessionReady()) return;
+    const ticket = ++recGeneration;
     const host = _composeRecHost(p);
     if (!host) return;
     try {
       const owner = SoduWorkAPI.taskStorageKey?.('ops');
       const recs = await SoduWorkAPI.composeRecommendations();
-      if (owner !== SoduWorkAPI.taskStorageKey?.('ops') || !host.isConnected) return;
+      if (ticket !== recGeneration || owner !== SoduWorkAPI.taskStorageKey?.('ops') || !host.isConnected) return;
       const catalog = recs?.items?.length
         ? await (global.WorkComposer?.loadMenuPlugins?.(false, 5000) || SoduWorkAPI.pluginCatalog()) : null;
-      if (owner !== SoduWorkAPI.taskStorageKey?.('ops') || !host.isConnected) return;
+      if (ticket !== recGeneration || owner !== SoduWorkAPI.taskStorageKey?.('ops') || !host.isConnected) return;
       _composeRecsLoadedAt = Date.now();
       const byId = {};
       (catalog && catalog.items || []).forEach((item) => {
         if (!item || !item.pluginId) return;
         /* Recommendation slots show apps (same semantics as the apps page "Mine"):
            disabled, unauthorized, or UI-less targets stay out of recommendations. */
-        if (item.enabled === false) return;
+        if (item.enabled === false || item.listed === false) return;
         if (!item.personal && item.permissions && item.permissions.canUse === false) return;
         const rows = item.ui && Array.isArray(item.ui.contributions) ? item.ui.contributions : [];
         if (!rows.some((row) => row && row.slot === 'workspace.navigation')) return;
@@ -433,19 +460,23 @@ function _renderMorePlugins() {
       const picks = [];
       const seen = new Set();
       (recs && recs.items || []).forEach((row) => {
+        if (row.surface !== 'compose' || row.kind !== 'app') return;
         const item = byId[row.targetId];
         if (!item || seen.has(row.targetId)) return;
         seen.add(row.targetId);
         picks.push({ row, item });
       });
-      _renderComposeRecs(host, picks.slice(0, 3), p);
+      _renderComposeRecs(host, picks, p);
     } catch (_) {
       /* When the catalog/recommendations are unavailable, render no slot; right after mount
          the device session may not be ready yet, and giving up silently would miss
          recommendations forever, so retry a few times with backoff. */
+      if (ticket !== recGeneration) return;
+      host.disposeRail?.();
+      host.textContent = '';
       const next = (attempt || 0) + 1;
       if (next <= 3) setTimeout(() => {
-        if (host.isConnected && !host.querySelector('.cp-recs-list')) {
+        if (ticket === recGeneration && host.isConnected && !host.querySelector('.cp-recs-list')) {
           void _loadComposeRecommendations(p, next);
         }
       }, 2000 * next);
@@ -460,6 +491,7 @@ function _renderMorePlugins() {
      (appsx-card), one row per line; click = the apps-page behavior (sync first when not
      installed, then open in a standalone window). */
   function _renderComposeRecs(host, picks, p) {
+    host.disposeRail?.();
     host.textContent = '';
     if (!picks.length || !global.SoduWorkApps || !global.PluginUIHost) { host.remove(); return; }
     const module = document.createElement('section');
@@ -475,6 +507,14 @@ function _renderMorePlugins() {
     picks.forEach(({ item }) => {
       const card = document.createElement('div');
       card.className = 'appsx-card';
+      const cover = global.SoduWorkPluginCatalogFormat?.marketCover(item);
+      if (cover) {
+        const image = document.createElement('img');
+        image.className = 'rec-art'; image.alt = ''; image.loading = 'lazy';
+        image.referrerPolicy = 'no-referrer'; image.onerror = () => image.remove();
+        image.src = cover;
+        card.appendChild(image);
+      }
       card.setAttribute('role', 'button');
       card.setAttribute('tabindex', '0');
       const iconWrap = document.createElement('span');
@@ -504,7 +544,7 @@ function _renderMorePlugins() {
         card.classList.add('is-opening');
         card.setAttribute('aria-busy', 'true');
         global.SoduWorkApps.openAppFromItem(item)
-          .then(() => { void _loadComposeRecommendations(p, 0); })
+          .then(() => { if (card.isConnected) void _loadComposeRecommendations(p, 0); })
           .catch((error) => {
             if (typeof petSay === 'function') petSay('应用没能打开：' + String(error && error.message || error));
           })
@@ -517,6 +557,7 @@ function _renderMorePlugins() {
     });
     module.appendChild(list);
     host.appendChild(module);
+    host.disposeRail = global.SoduWorkRecommendationRail?.mount(list, { manual: true });
   }
 
 function _paintSetup() {

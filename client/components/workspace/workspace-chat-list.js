@@ -965,8 +965,13 @@ function _newChatRow() {
       if (b.dataset.firstSend) { firstSends?.show(b.dataset.firstSend); return; }
       const id = b.dataset.chatId || '';
       if (id && global.WorkspaceHost) {
+        // Pooled buttons can outlive the account or represent a cloud alias.
+        // Recheck the exact local row rather than retaining its payload in DOM.
+        const local = historyOwner && historyOwner === accountOwner() && localRows.find(item => item.id === id);
+        const badge = local?.deviceHistory && local.historyBadge;
         global.WorkspaceHost.open('create', {
           tab: 'chat', chatId: id, chatTitle: title.textContent || '', taskSession: b.dataset.taskSession === '1',
+          ...(badge && badge.adapterId === local.adapterId ? { historyBadge: badge } : {}),
           ...sidebarProjectContext(b.dataset.sidebarChatId || id, b.closest?.('[data-project-id]')?.dataset.projectId),
         });
         return;

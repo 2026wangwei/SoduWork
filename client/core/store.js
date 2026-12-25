@@ -486,6 +486,13 @@ const Store={
     return canonical;
   },
   /* Merge WebSocket and integration events into local state without echoing them back to the server. */
+  scheduleRecommendationRefresh(){
+    if(this._recommendationTimer)return;
+    this._recommendationTimer=setTimeout(()=>{
+      this._recommendationTimer=null;
+      window.dispatchEvent(new CustomEvent('soduwork-recommendations-changed'));
+    },150);
+  },
   applyServerEvent(ev){
     if(!ev||!ev.type)return;
     if(ev.task && (ev.type==='task.created'||ev.type==='task.updated')) {
@@ -497,6 +504,10 @@ const Store={
       ev=Object.assign({},ev,{task:canonical,saveReceipt:true});
     }
     /* Remote configuration, notification, and command channel. */
+    if(ev.type==='plugins.recommendations'){
+      this.scheduleRecommendationRefresh();
+      return;
+    }
     if(ev.type==='plugins.policy'){
       try{window.dispatchEvent(new CustomEvent('soduwork-plugin-policy',{detail:ev}));}catch(e){}
       return;

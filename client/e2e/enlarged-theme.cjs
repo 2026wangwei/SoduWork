@@ -197,15 +197,38 @@ app.whenReady().then(async () => {
     })()`);
     assert.deepEqual(layer, {behindControls:true, transparent:true, interactive:true, layers:1}, view);
     if (view === 'settings') {
-      await js("document.querySelector('#settingsPanel').scrollTop = 200");
-      await until(`getComputedStyle(document.querySelector('${selector}')).backgroundColor !== 'rgba(0, 0, 0, 0)'`, 'sticky heading covers scrolled rows');
-      await js("document.querySelector('#settingsPanel').scrollTop = 0");
+      const scrolled = await js(`(async () => {
+        const panel = document.querySelector('#settingsPanel');
+        const body = panel.querySelector('.set-body') || panel;
+        const head = panel.querySelector('.set-page-head');
+        const top = head.getBoundingClientRect().top;
+        body.scrollTop = 200;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const rect = head.getBoundingClientRect();
+        const result = {
+          moved: body.scrollTop > 0,
+          fixed: rect.top === top,
+          transparent: getComputedStyle(head).backgroundColor === 'rgba(0, 0, 0, 0)',
+          clipped: body.getBoundingClientRect().top >= rect.bottom
+        };
+        body.scrollTop = 0;
+        return result;
+      })()`);
+      assert.deepEqual(scrolled, { moved:true, fixed:true, transparent:true, clipped:true });
     }
   }
   results.push({ name:'workspace controls paint above a single shared titlebar animation', ok:true });
   win.setContentSize(1280, 900);
   await appearance();
   await select('bear-vivid');
+  assert.ok(await js(`(() => {
+    const hero = document.querySelector('.skin-hero[data-id="bear-vivid"]');
+    const image = hero.querySelector('.skin-scene');
+    const outer = hero.getBoundingClientRect(), inner = image.getBoundingClientRect();
+    return !getComputedStyle(hero).backgroundImage.includes('url(') &&
+      getComputedStyle(image).objectFit === 'cover' &&
+      ['left','right','top','bottom'].every(edge => Math.abs(outer[edge]-inner[edge]) < 1);
+  })()`), 'The glass hero uses one edge-to-edge image');
   const animated = "document.querySelector('.window-menu').getAnimations({subtree:true}).some(a=>a.animationName?.startsWith('wm-'))";
   assert.equal(await js(motion + '.checked'), true);
   await js(motion + '.click()');

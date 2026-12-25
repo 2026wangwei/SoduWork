@@ -451,8 +451,8 @@
       ? '<span class="sk-count" id="capSkillSaveState" title="' + h(skillState.error) + '">' +
         (skillState.error ? '自动保存失败' :
           (skillState.saving || dirty() ? '正在自动保存…' : '已自动保存')) + '</span>' : '';
-    actions.innerHTML = catalogRefreshAction + (tab === 'market' ?
-      '<button class="btn-mini" id="capMyPlugins">我的插件<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></button>' :
+    if (tab === 'market') { actions.replaceChildren(); return; }
+    actions.innerHTML = catalogRefreshAction + (
       skillRefreshAction + saveState +
       '<div class="cap-add-wrap"><button class="btn-mini primary cap-add-button" id="capAddButton" ' +
         (guided || connection ? '' : 'aria-expanded="false" aria-controls="capAddMenu"') + '>' + ICON.plus +
@@ -472,13 +472,6 @@
       refresh.addEventListener('click', function () {
         pluginCatalogSync().refresh({ manual: true });
       });
-    }
-    if (tab === 'market') {
-      document.getElementById('capMyPlugins').addEventListener('click', () => {
-        panel().querySelector('[data-cap-tab="plugins"]').click();
-        panel().querySelector('.cap-tab.on').focus({ preventScroll: true });
-      });
-      return;
     }
     const skillRefresh = document.getElementById('capSkillRefresh');
     if (skillRefresh) skillRefresh.addEventListener('click', function () {

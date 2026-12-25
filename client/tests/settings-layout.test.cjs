@@ -13,7 +13,7 @@ test('settings styles load once after workspace chrome', () => {
 });
 test('settings cards share one column and keep the existing controls', () => {
   assert.doesNotMatch(html, /set-half|set-third/);
-  assert.match(css, /#settingsPanel > \.set-group\s*\{[^}]*width: min\(100%, var\(--settings-form-width\)\)/);
+  assert.match(css, /#settingsPanel \.set-body > \.set-group\s*\{[^}]*width: min\(100%, var\(--settings-form-width\)\)/);
   const settings = html.slice(html.indexOf('id="settingsPanel"'), html.indexOf('id="companionsPanel"'));
   const appearance = html.slice(html.indexOf('id="skinBody"'), html.indexOf('id="skinCatalog"'));
   assert.match(settings, /id="scaleSeg"/);
