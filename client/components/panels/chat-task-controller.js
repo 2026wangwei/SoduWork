@@ -137,16 +137,20 @@
     global.ChatTaskStart.create(ctx, { _viewGuard, _activateTaskPreview, _sessionContext, _collabEntryStatus, _persistTaskBinding,
       _bindCollaborationTask, _setCollabEntryStatus, _openTaskPicker, _openTask });
   function _viewGuard(allowOpening = false) {
-    const epoch = ctx._viewEpoch, ref = ctx._ref, sessionId = ctx._sessionId;
-    const owner = () => String(global.SoduWorkAPI?.taskStorageKey?.('ops') || '');
-    const scope = owner(), preview = ctx._snap?.execution?.canContinueOnDevice === true;
-    return () => epoch === ctx._viewEpoch && scope === owner() &&
+    const sameScope = _viewScopeGuard(), ref = ctx._ref, sessionId = ctx._sessionId;
+    const preview = ctx._snap?.execution?.canContinueOnDevice === true;
+    return () => sameScope() &&
       (allowOpening && !ref || sessionId === ctx._sessionId && (ref === ctx._ref ||
         allowOpening && preview && ctx._ref && !ctx._snap?.localReplica));
   }
+  function _viewScopeGuard() {
+    const owner = () => String(global.SoduWorkAPI?.taskStorageKey?.('ops') || '');
+    const epoch = ctx._viewEpoch, scope = owner();
+    return () => epoch === ctx._viewEpoch && scope === owner();
+  }
   // Device history first opens a verified preview. Only an explicit task
   // action may then resume the same conversation with a writable handle.
-  async function _activateTaskPreview(onAttached) {
+  async function _activateTaskPreview(onAttached, { verifyOnly = false } = {}) {
     const id = ctx._sessionId, epoch = ctx._viewEpoch, seq = ctx._taskOpenSeq;
     const owner = global.SoduWorkAPI?.taskStorageKey?.('ops');
     const steps = ctx._snap?.devicePage ? 2 : 1;
@@ -161,13 +165,18 @@
       onAttached(_viewGuard());
       if (ctx._snap.sharedOnDevice || ctx._snap.devicePage) return false;
       if (!ctx._snap.localReplica) return !ctx._snap.execution?.readOnly;
+      if (verifyOnly) return ctx._snap.execution?.canContinueOnDevice === true;
     }
     return false;
+  }
+  function _lockedHistory() {
+    return Boolean(ctx._ref && ctx._snap?.localReplica && ctx._snap.execution?.canContinueOnDevice !== true);
   }
   function _sessionContext() {
     return { ...ctx._sessionOptions, ...ctx.sessionInfo?.(), sessionId: ctx._sessionId,
       model: ctx._workModel?.() || ctx._sessionOptions?.modelName || '',
-      ...ctx._snap?.requirementContext };
+      ...ctx._snap?.requirementContext, sharedOnDevice: ctx._snap?.sharedOnDevice === true,
+      historyReadOnly: _lockedHistory() };
   }
   /*
    * Clear temporary acceptance context after completion or rejection elsewhere so later
@@ -257,23 +266,34 @@
     if (ctx._collabPicker.render) ctx._collabPicker.render(_collabState());
     else ctx._render();
   }
+  // History details can replace the native handle without leaving the conversation.
+  // Use this guard for picker UI updates only. Execution still checks the handle.
+  function _pickerGuard(request) {
+    const sessionId = ctx._sessionId;
+    const sameView = sessionId ? _viewScopeGuard() : _viewGuard();
+    return () => ctx._collabPicker === request && sessionId === ctx._sessionId && sameView();
+  }
   async function _openTaskPicker(options) {
     const api = global.SoduWorkAPI;
     if (!api || ctx._collabPicker.submitting ||
         ctx._collabPicker.open && !ctx._collabPicker.error) return;
     const presentation = options || ctx._collabPicker;
-    const context = presentation.context ? { ...presentation.context } : _sessionContext();
-    const request = { open: true, loading: true, tasks: [], context,
+    // A retry in an existing chat must pick up any context restored since the failed read.
+    const provided = options?.context || (!ctx._sessionId && presentation.context);
+    const request = { open: true, loading: true, tasks: [],
+      context: provided ? { ...provided } : _sessionContext(),
       onClose: presentation.onClose, onConfirm: presentation.onConfirm, canConfirm: presentation.canConfirm,
       render: presentation.render, host: presentation.host };
-    const current = _viewGuard();
+    const ref = ctx._ref, current = _pickerGuard(request);
     ctx._collabPicker = request; _paintPicker();
     try {
       const snapshot = typeof api.getTasksSnapshot === 'function'
         ? await api.getTasksSnapshot() : { online: true, items: await api.getTasks() };
-      if (ctx._collabPicker !== request || !current()) return;
+      if (!current()) return;
       if (!snapshot || snapshot.online !== true || snapshot.stale) throw new Error('TASK_LIST_UNAVAILABLE');
       request.loading = false;
+      if (ref !== ctx._ref) request.context = _sessionContext();
+      const { context } = request;
       const names = new Map();
       if (context.projectId && context.projectName) names.set(context.projectId, context.projectName);
       request.tasks = _pickerCandidates(snapshot.items).map(task => {
@@ -286,7 +306,7 @@
       });
       _applyPickerProjects(request, names);
     } catch (_) {
-      if (ctx._collabPicker !== request || !current()) return;
+      if (!current()) return;
       Object.assign(request, { loading: false, error: '暂时无法读取待办需求，请检查连接后重试。' });
     }
     _paintPicker();
@@ -298,7 +318,7 @@
     // The project directory is optional. Never block the task list or replace a newer picker.
     let rows;
     try { rows = await api.getProjects(); } catch (_) { return; }
-    if (!Array.isArray(rows) || ctx._collabPicker !== request || !current()) return;
+    if (!Array.isArray(rows) || !current()) return;
     const names = new Map(rows.map(row => [String(row?.id || '').trim(), String(row?.name || row?.title || '').trim()]));
     if (_applyPickerProjects(request, names)) _paintPicker();
   }
@@ -316,14 +336,27 @@
     return changed;
   }
 
+  function _previewRefusal(task) {
+    const restriction = ctx._snap?.sharedOnDevice && global.RequirementSessionContext?.compatibility(task, _sessionContext());
+    return restriction || ctx._snap?.historyRecovery?.reason || ctx._snap?.statusText ||
+      (ctx._snap?.execution?.canContinueOnDevice === false ? '本地历史为只读，请使用当前账号新建会话继续' : '当前会话还没有准备好');
+  }
+
+  function _dismissRefusedPicker(picker, reason) {
+    if (ctx._collabPicker !== picker) return;
+    ctx._collabPicker = { open: false, loading: false, tasks: [] };
+    global.petSay?.(reason, 5000);
+  }
+
   async function _addPickerTask(id) {
     const key = String(id || ''), request = ctx._collabPicker;
     if (!request.open || request.loading || request.submitting ||
         !_pickerCandidates(request.tasks).some(task => String(task.id) === key)) return false;
     let sessionId = ctx._sessionId;
     const epoch = ctx._viewEpoch;
-    const sameView = _viewGuard(true);
+    let sameView = _viewGuard(true);
     const current = () => sameView() && ctx._collabPicker === request && sessionId === ctx._sessionId && epoch === ctx._viewEpoch;
+    const devicePicker = ctx._snap?.devicePage ? _pickerGuard(request) : null;
     request.submitting = true; request.error = ''; _paintPicker();
     try {
       // A task may have started in another window since this list was opened.
@@ -333,6 +366,19 @@
         request.tasks = request.tasks.filter(row => String(row.id) !== key);
         request.error = '这项需求已不再是可添加的待办，请选择其他需求。';
         return false;
+      }
+      // A checked preview may allow a draft in a new chat while this one stays locked.
+      // Verify lightweight pages before a claim changes task ownership.
+      const locked = _lockedHistory();
+      if (locked || (task.readOnly && task.canClaimExecution === true && ctx._snap?.devicePage)) {
+        const verified = !locked && await _activateTaskPreview(() => { sameView = _viewGuard(true); }, { verifyOnly: true });
+        if (!current()) return false;
+        if (!verified) {
+          _dismissRefusedPicker(request, _previewRefusal(task));
+          ctx._render();
+          return false;
+        }
+        request.context = _sessionContext();
       }
       const reason = global.RequirementSessionContext?.compatibility(task, request.render ? request.context : _sessionContext());
       if (reason) { request.tasks = request.tasks.map(row => row.id === task.id ? task : row); request.error = reason; return false; }
@@ -384,6 +430,13 @@
       return false;
     } finally {
       if (current()) { request.submitting = false; _paintPicker(); }
+      else if (devicePicker?.() && ctx._snap?.localReplica) {
+        // A background preview won the race with confirmation. Require a fresh user action.
+        request.submitting = false;
+        request.context = _sessionContext();
+        request.error = '未能加入当前会话，请稍后重试。';
+        _paintPicker();
+      }
     }
   }
 
@@ -1033,12 +1086,13 @@
       const ready = await _activateTaskPreview(guard => { current = guard; });
       if (seq !== ctx._taskOpenSeq || !current()) return false;
       if (!ready) {
-        // The verified preview can be read-only on a replacement handle.
-        // Only this activation may dismiss its now unusable picker.
-        if (opts.source === 'task-add' && picker?.submitting && ctx._collabPicker === picker && ctx._snap?.localReplica)
-          ctx._collabPicker = { open: false, loading: false, tasks: [] };
-        ctx._taskOpenError = ctx._snap?.historyRecovery?.reason || ctx._snap?.statusText || '当前会话还没有准备好';
+        const reason = _previewRefusal(taskSnapshot);
         ctx._taskOpenPending = false;
+        // A rejected picker has no linked task to reconnect. Explain the refusal
+        // immediately instead of leaving a session error for the next opening.
+        if (opts.source === 'task-add' && picker?.submitting && ctx._snap?.localReplica) {
+          _dismissRefusedPicker(picker, reason);
+        } else ctx._taskOpenError = reason;
         ctx._render();
         return false;
       }
