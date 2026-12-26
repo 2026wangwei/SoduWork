@@ -106,11 +106,13 @@ Actual installer acceptance still runs on each native platform.
 waiting for source checks. They can share the push result only for the same
 repository, protected branch and commit. Both **Full source checks** and
 **Push checks verdict** must pass. Each release still runs its security scan.
-Missing, cancelled or unverifiable push evidence triggers the full suite
-in the requesting workflow. A different package source also requires full checks.
+Missing, cancelled or incomplete push evidence triggers the full suite in the
+requesting workflow. A different package source also requires full checks.
 
 - For queued or running push checks, the quality plan links to the push run and
   waits up to 55 minutes. If it times out, retry the plan once the push passes.
+- Once the plan identifies a trusted push, it retries failed API reads twice.
+  If GitHub remains unavailable, retry the blocked plan when access recovers.
 - For a failed push, inspect that run first. For a transient issue, rerun failed
   jobs in the push run, then retry failed jobs in the blocked workflows.
 - For an installation or signing failure, inspect the affected platform's log

@@ -32,6 +32,18 @@ class SourceChecksBlocked(Exception):
     """The selected push owns these checks. Retry it instead of duplicating its matrix."""
 
 
+def read_push_result(load, url):
+    # Once a trusted push is running, a transient API failure should not start a second matrix.
+    for delay in (5, 10, None):
+        try:
+            return load()
+        except (OSError, RuntimeError) as error:
+            if delay is None:
+                raise SourceChecksBlocked(f"Cannot read source checks at {url}. Retry this job.") from error
+            print(f"Could not read {url}. Retrying in {delay} seconds.", flush=True)
+            time.sleep(delay)
+
+
 def reusable_source():
     query = urlencode({"event": "push", "branch": os.environ["GITHUB_REF_NAME"],
                        "head_sha": os.environ["GITHUB_SHA"], "per_page": 1})
@@ -49,12 +61,13 @@ def reusable_source():
                 raise SourceChecksBlocked(f"Source checks still pending at {url}. Retry this job after they pass.")
             print(f"Waiting for source checks at {url}", flush=True)
             time.sleep(30)
-            run = api(f"/actions/runs/{run_id}")
+            run = read_push_result(lambda: api(f"/actions/runs/{run_id}"), url)
             if run["id"] != run_id or not trusted(run, "ci.yml", "push"):
                 return False
         if run["conclusion"] in {"failure", "timed_out", "action_required"}:
             raise SourceChecksBlocked(f"Source checks failed at {url}. Resolve them before retrying this job.")
-        if run["conclusion"] == "success" and {"Full source checks", "Push checks verdict"} <= green_jobs(run):
+        if (run["conclusion"] == "success"
+                and {"Full source checks", "Push checks verdict"} <= read_push_result(lambda: green_jobs(run), url)):
             print(f"Reusing full source checks from {url}", flush=True)
             return True
     except (RuntimeError, OSError, KeyError, TypeError, ValueError):

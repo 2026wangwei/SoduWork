@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import check_plan
 import workflow_evidence as evidence
@@ -19,6 +19,18 @@ class RoutingTests(TestCase):
             self.assertIn("uses: ./.github/workflows/ci.yml", quality)
             self.assertIn("reuse_source: true", quality)
             self.assertIn("package_checks:", quality)
+
+    def test_older_package_sources_use_the_selected_checkout_and_one_full_runtime_pass(self):
+        workflows = Path(__file__).resolve().parents[2] / ".github/workflows"
+        packages = (workflows / "client-packages.yml").read_text()
+        self.assertIn("source_commit: ${{ steps.check.outputs.package_commit || steps.source.outputs.commit }}", packages)
+        for job in ("quality", "security", "stage-build", "other-build", "stage"):
+            body = packages.split(f"  {job}:\n", 1)[1].split("\n\n  ", 1)[0]
+            self.assertIn("source_commit: ${{ needs.preflight.outputs.source_commit }}", body)
+        ci = (workflows / "ci.yml").read_text()
+        self.assertIn("runner.os != 'macOS' && (!inputs.source_commit || inputs.source_commit == github.sha)", ci)
+        self.assertIn('false/e2e) "${launcher[@]}" node e2e/output-reopen.cjs ;;', ci)
+        self.assertIn('false/conversation) ;;', ci)
 
     def test_release_notes_block_the_draft_before_quality_and_supply_both_consumers(self):
         draft = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
@@ -116,6 +128,23 @@ class EvidenceTests(TestCase):
                     patch.object(evidence, "api", return_value={"workflow_runs": [run]}), \
                     self.assertRaisesRegex(evidence.SourceChecksBlocked, "actions/runs/123"):
                 evidence.reusable_source()
+
+    def test_transient_api_failures_during_wait_and_job_lookup_keep_the_same_push(self):
+        pending = {**self.run, "conclusion": None, "status": "in_progress"}
+        jobs = {"Full source checks", "Push checks verdict"}
+        with patch.object(evidence.time, "sleep"), patch.object(evidence, "api", side_effect=[
+                {"workflow_runs": [pending]}, TimeoutError(), self.run]) as api, patch.object(
+                evidence, "green_jobs", side_effect=[RuntimeError("HTTP 503"), jobs]) as lookup:
+            self.assertTrue(evidence.reusable_source())
+            self.assertEqual(api.call_args_list[-2:], [call("/actions/runs/123")] * 2)
+            self.assertEqual(lookup.call_args_list, [call(self.run)] * 2)
+
+    def test_api_outage_after_selecting_a_push_blocks_duplicate_checks(self):
+        pending = {**self.run, "conclusion": None, "status": "in_progress"}
+        with patch.object(evidence.time, "sleep"), patch.object(evidence, "api", side_effect=[
+                {"workflow_runs": [pending]}, OSError(), OSError(), OSError()]), \
+                self.assertRaisesRegex(evidence.SourceChecksBlocked, "actions/runs/123"):
+            evidence.reusable_source()
 
     def test_missing_push_or_incomplete_evidence_runs_full_checks(self):
         incomplete = [{"workflow_runs": [self.run]}, {"total_count": 3, "jobs": []}]

@@ -330,13 +330,16 @@ jobs:
         working-directory: client
         env:
           SUITE: ${{ matrix.suite }}
+          # An older installer source may ignore --shard and run the entire catalog twice.
+          SPLIT: ${{ runner.os != 'macOS' && (!inputs.source_commit || inputs.source_commit == github.sha) }}
         run: |
           launcher=()
           if [ "$RUNNER_OS" = "Linux" ]; then launcher=(xvfb-run -a); fi
-          case "$RUNNER_OS/$SUITE" in
-            macOS/e2e) node e2e/output-reopen.cjs ;;
-            */e2e) "${launcher[@]}" node e2e/output-reopen.cjs --shard=2/2 ;;
-            */conversation) "${launcher[@]}" node e2e/output-reopen.cjs --shard=1/2 ;;
+          case "$SPLIT/$SUITE" in
+            false/e2e) "${launcher[@]}" node e2e/output-reopen.cjs ;;
+            false/conversation) ;; # The e2e job covers every runtime.
+            true/e2e) "${launcher[@]}" node e2e/output-reopen.cjs --shard=2/2 ;;
+            true/conversation) "${launcher[@]}" node e2e/output-reopen.cjs --shard=1/2 ;;
             *) exit 1 ;;
           esac
       - name: Verify conversation switching, active-turn steering and delivery previews
