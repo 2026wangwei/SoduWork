@@ -715,6 +715,54 @@ test('plus validates the visible device history instead of switching to a local 
   }
 });
 
+for (const access of ['shared', 'locked', 'refused']) {
+  test('plus explains a ' + access + ' history immediately and leaves no stale reconnect action', async () => {
+    const preview = { status:'idle', localReplica:true, messages:[],
+      execution:{ readOnly:true, canContinueOnDevice:true } };
+    const f = plusPicker({ open: options => access === 'refused' ? { ok:false, reason:'Archive unavailable' } :
+      { ...openedNative(options), sessionId:'visible', ref:'checked', localReplica:true,
+        sharedOnDevice:access === 'shared', snapshot:{ ...preview, sharedOnDevice:access === 'shared',
+          execution:{ readOnly:true, canContinueOnDevice:access !== 'locked' } } } });
+    Object.assign(f.ctx, { _sessionId:'visible', _ref:'reader', _snap:{ ...preview, devicePage:true } });
+    assert.equal(await f.add(), false);
+    assert.deepEqual(f.nativeOpens.map(row => row.historyIntent), ['view']);
+    const expected = access === 'shared' ? /共享会话.*需求.*新建会话/ : access === 'locked' ? /只读/ : /Archive unavailable/;
+    assert.match(f.notices.at(-1) || '', expected);
+    assert.equal(f.ctx._taskOpenPending, false);
+    assert.equal(f.ctx._collabPicker.open, false);
+    await f.api._openTaskPicker();
+    assert.equal(f.api._collabState().taskOpenError, '');
+    if (access === 'shared') {
+      const { context, tasks } = f.ctx._collabPicker;
+      assert.match(f.window.RequirementSessionContext.compatibility(tasks[0], context), expected);
+      assert.equal(await f.api._collabAction('select-task', { taskId:'todo' }), false);
+      assert.equal(f.nativeOpens.length, 1);
+    }
+    assert.deepEqual(f.bound, []);
+    assert.deepEqual(f.sent, []);
+  });
+}
+
+test('the owner can claim a requirement after history verification and before continuing the chat', async () => {
+  const task = { readOnly:true, canClaimExecution:true, canViewExecution:true };
+  const events = [];
+  const preview = { status:'idle', localReplica:true, messages:[], execution:{ readOnly:true, canContinueOnDevice:true } };
+  const f = plusPicker({ task, open: options => {
+    events.push(options.historyIntent);
+    return { ...openedNative(options), sessionId:'visible',
+      ...(options.historyIntent === 'view' ? { ref:'checked', localReplica:true, snapshot:preview } : {}) };
+  } });
+  Object.assign(f.ctx, { _sessionId:'visible', _ref:'reader', _snap:{ ...preview, devicePage:true } });
+  f.window.SoduWorkAPI.prepareRequirementExecution = async id => {
+    events.push('claim');
+    return { ...await f.window.SoduWorkAPI.getTask(id), readOnly:false, canClaimExecution:false };
+  };
+  assert.equal(await f.add(), true, f.ctx._taskOpenError);
+  assert.deepEqual(events, ['view', 'claim', 'continue']);
+  assert.deepEqual(f.sent.map(row => row.options.taskId), ['todo']);
+  assert.equal(f.ctx._sessionId, 'visible');
+});
+
 test('plus reattaches the selected dormant chat before binding the new task and honors a refusal', async () => {
   for (const allowed of [true, false]) {
     const f = plusPicker({hint:'none'});
