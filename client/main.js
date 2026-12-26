@@ -184,7 +184,7 @@ _clientUpdater.install({ app, ipcMain, dialog: require('electron').dialog, Brows
   setUpdateQuit: (value) => _quitRelaunch.setUpdateQuit(value),
   localWorkloads: () => _updateWorkloads.snapshot(_piSessions),
   stopLocalWorkload: (ref) => _updateWorkloads.stop(_piSessions, ref),
-  setLocalDrain: (value) => _updateWorkloads.setDraining(value) });
+  setLocalDrain: _updateWorkloads.setDraining });
 _workPreview.install({ ipcMain, BrowserWindow, WebContentsView, screen, shell, app, appIcon: _appIcon,
   authorizeAI: _authorizeAI,
   identityOf: _deviceAuth.identity, authenticatedIdentityOf: _deviceAuth.authenticatedIdentity });

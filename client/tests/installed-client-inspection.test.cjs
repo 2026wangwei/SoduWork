@@ -1,10 +1,27 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
 const vm = require('node:vm');
-const { hasStartupPages, waitForRenderer, shouldCapturePage } = require('../../tools/ci/installed-client-inspection.cjs');
+const { hasStartupPages, waitForRenderer, shouldCapturePage, inspectAppDeveloper } = require('../../tools/ci/installed-client-inspection.cjs');
 
 const overlay = 'file:///app/index.html';
 const workspace = 'file:///app/desk.html?panel=workspace&view=create';
+
+test('installed acceptance rejects a hidden App Developer or missing type declarations', async () => {
+  const plugin = { pluginId: 'local:app-developer', builtIn: true, enabled: true, localDraft: { resources: [] } };
+  const items = [];
+  const personalPlugins = { list: async () => ({ items }), get: async () => ({ plugin }) };
+  const call = async (method, params) => {
+    assert.equal(method, 'Runtime.evaluate');
+    assert.equal(params.awaitPromise, true);
+    const window = { soduWorkAPI: { personalPlugins } };
+    return { result: { value: await vm.runInNewContext(params.expression, { window }) } };
+  };
+  await assert.rejects(inspectAppDeveloper(call), /missing from the catalog/);
+  items.push(plugin);
+  await assert.rejects(inspectAppDeveloper(call), /missing the SDK declarations/);
+  plugin.localDraft.resources.push({ path: 'references/developer/sdk/soduwork-app.d.ts', content: 'YWJj', size: 3 });
+  assert.equal((await inspectAppDeveloper(call)).declarationBytes, 3);
+});
 
 test('installed startup requires both the desktop overlay and the workspace', () => {
   assert.equal(hasStartupPages([{ url: overlay }]), false);

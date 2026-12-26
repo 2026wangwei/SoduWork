@@ -81,6 +81,13 @@
       "app-window-chrome.html",
       "app-composer-launcher.html",
       "sdk/**/*",
+      {
+        "from": "sdk",
+        "to": "sdk",
+        "filter": [
+          "soduwork-app.d.ts"
+        ]
+      },
       "desk-boot.js",
       "desk-window.css",
       "api.js",

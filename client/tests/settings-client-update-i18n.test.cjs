@@ -252,6 +252,18 @@ test('macOS update settings show the localized Finder steps and quit action', as
   await sandbox._refreshClientUpdateStatus();
   assert.equal(action.textContent, 'Quit and open installer');
   assert.match(detail.textContent, /SoduWork did not quit.*still available/);
+
+  status = { ...status, state: 'failed', restartRequired: true,
+    error: '退出未完成，部分服务已停止。请保存工作，完全退出并重新打开 SoduWork，再检查更新。' };
+  await sandbox._refreshClientUpdateStatus();
+  assert.equal(action.disabled, true);
+  assert.equal(action.textContent, 'Restart SoduWork');
+  assert.match(detail.textContent, /Some services have stopped.*quit SoduWork completely/);
+  assert.equal(sandbox.ClientUpdateView.describe(status).installable, false);
+  status = { ...status, restartRequired: false, error: '该客户端版本已停用，请重新检查更新' };
+  await sandbox._refreshClientUpdateStatus();
+  assert.equal(action.disabled, false);
+  assert.match(detail.textContent, /This release has been disabled/);
 });
 
 test('update card phrase catalog stays complete for ja/ko/en', () => {
@@ -263,6 +275,11 @@ test('update card phrase catalog stays complete for ja/ko/en', () => {
     '退出并打开安装包', '待打开安装包', '正在退出 SoduWork',
     '退出后，安装包会在 Finder 中打开。将 SoduWork 拖到“应用程序”，选择“替换”，再从“应用程序”打开。',
     'SoduWork 未能退出，安装包已保留，可重试。', '无法打开安装包，可重新尝试。',
+    '未能准备打开安装包。安装包已保留，可重试。', '需要重启 SoduWork',
+    '退出未完成，部分服务已停止。请保存工作，完全退出并重新打开 SoduWork，再检查更新。',
+    '该客户端版本已停用，请重新检查更新', '正在等待即用附件发送回执',
+    '更新服务未确认安装。安装包已保留，请重新检查更新。',
+    '未确认即用附件是否发送成功。请在即用窗口核对后再安装。',
     '更新尚未完成，请拖入“应用程序”并替换，或重新打开安装包。'];
   for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
     const catalog = sandbox.SoduWorkLocaleMessages[locale] || {};

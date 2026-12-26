@@ -5,7 +5,7 @@ const path = require('node:path');
 const net = require('node:net');
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
-const { hasStartupPages, waitForRenderer, shouldCapturePage } = require('./installed-client-inspection.cjs');
+const { hasStartupPages, waitForRenderer, shouldCapturePage, inspectAppDeveloper } = require('./installed-client-inspection.cjs');
 const { acceptanceTiming } = require('./installed-client-timing.cjs');
 const { connect } = require('./installed-client-cdp.cjs');
 const { secureStorageProbe } = require('./installed-client-secure-storage.cjs');
@@ -99,7 +99,8 @@ async function main() {
     assert.equal(report.runtimeStart.version, expectedVersion, 'Running application version differs');
     assert.equal(path.resolve(report.runtimeStart.profile).toLowerCase(), path.resolve(profile).toLowerCase(), 'Application ignored profile isolation');
     assert.equal(report.runtimeStart.packaged, true, 'Expected the actual installed application');
-    if (expectedVersion === require('../../client/package.json').version) {
+    const candidate = expectedVersion === require('../../client/scripts/client-build-version.cjs').candidateVersion();
+    if (candidate) {
       report.defaultHubUrl = await evaluateMain("(()=>{const {app}=process.mainModule.require('electron');" +
         "return process.mainModule.require(app.getAppPath()+'/main/distribution.cjs').current().hubOrigin})()");
       assert.equal(report.defaultHubUrl, require('../../client/main/default-hub.cjs').buildDefaultHub(),
@@ -115,6 +116,11 @@ async function main() {
       const call = socket.call;
       phase('renderer-ready-' + report.pages.length);
       const dom = await waitForRenderer(call, { timeoutMs: timing.rendererMs });
+      const url = new URL(dom.url);
+      if (candidate && url.pathname.endsWith('/desk.html') && url.searchParams.get('panel') === 'workspace') {
+        phase('app-developer');
+        report.appDeveloper = await inspectAppDeveloper(call);
+      }
       const key = 'soduwork-install-acceptance-marker';
       phase('renderer-data-' + report.pages.length);
       if (markerMode === 'write') await call('Runtime.evaluate', { expression: `localStorage.setItem('${key}','preserved')` });
