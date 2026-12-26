@@ -169,10 +169,14 @@
     }
     return false;
   }
+  function _lockedHistory() {
+    return Boolean(ctx._ref && ctx._snap?.localReplica && ctx._snap.execution?.canContinueOnDevice !== true);
+  }
   function _sessionContext() {
     return { ...ctx._sessionOptions, ...ctx.sessionInfo?.(), sessionId: ctx._sessionId,
       model: ctx._workModel?.() || ctx._sessionOptions?.modelName || '',
-      ...ctx._snap?.requirementContext, sharedOnDevice: ctx._snap?.sharedOnDevice === true };
+      ...ctx._snap?.requirementContext, sharedOnDevice: ctx._snap?.sharedOnDevice === true,
+      historyReadOnly: _lockedHistory() };
   }
   /*
    * Clear temporary acceptance context after completion or rejection elsewhere so later
@@ -363,10 +367,11 @@
         request.error = '这项需求已不再是可添加的待办，请选择其他需求。';
         return false;
       }
-      // The lightweight device page does not yet know whether this is shared
-      // history. Verify the destination before a claim changes task ownership.
-      if (task.readOnly && task.canClaimExecution === true && ctx._snap?.devicePage) {
-        const verified = await _activateTaskPreview(() => { sameView = _viewGuard(true); }, { verifyOnly: true });
+      // A checked preview may allow a draft in a new chat while this one stays locked.
+      // Verify lightweight pages before a claim changes task ownership.
+      const locked = _lockedHistory();
+      if (locked || (task.readOnly && task.canClaimExecution === true && ctx._snap?.devicePage)) {
+        const verified = !locked && await _activateTaskPreview(() => { sameView = _viewGuard(true); }, { verifyOnly: true });
         if (!current()) return false;
         if (!verified) {
           _dismissRefusedPicker(request, _previewRefusal(task));
