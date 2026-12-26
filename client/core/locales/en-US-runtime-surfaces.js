@@ -1,5 +1,6 @@
 (function (global) {
   const messages = {
+    "这条本机共享会话不能执行当前账号的需求。请选择当前账号的会话，或新建会话。": "This shared conversation cannot run issues for the current account. Choose a conversation from this account or start a new one.",
     "模型不存在": "Model not found",
     "这条问题已失效，请使用当前会话中的问题。": "This question has expired. Use the current question in this chat.",
     "每个回答最多 5000 个字符。": "Each answer can contain up to 5,000 characters.",

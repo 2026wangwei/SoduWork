@@ -518,6 +518,10 @@ After a desktop reinstall, Hub checks each signed-in account before that desktop
 
 Windows installer upgrades preserve the installation identity. The portable Windows build also preserves it across normal restarts. On macOS, dragging an application into place can look identical to reinstalling it, even after opening the update disk image in SoduWork. A registered desktop pauses its old local plans after that replacement or the first migration from a version without installation tracking. Deploy the Hub migration and backend before the desktop update.
 
+Before quitting for an update, the desktop waits for confirmation of pending attachment sends in app windows. If a send cannot be confirmed, check the conversation before retrying. On macOS, if shutdown has already stopped services and the desktop asks for a restart, save your work, quit completely, then reopen SoduWork and check for updates.
+
+The built-in App Developer reads `sdk/soduwork-app.d.ts` at runtime. Keep its explicit file set in the build configuration. The default electron-builder filter excludes TypeScript declarations. Installed-client checks open the workspace plugin catalog and verify that the plugin can read the bundled declarations.
+
 Frozen input directories contain at most 64 files to avoid repeated compiler scans. Installation and verification share one extraction function with compression and per-file verification; the verifier documents compatibility exceptions for older installers. Installer fault-injection tests share the build directory and must also run sequentially. Before release, verify the final installer, upgrade, and rollback. Packaging excludes test files and selects only the single-file Runner executable as a Runner resource.
 
 OpenCode is optional and is neither bundled nor downloaded during packaging. There is one lightweight build recipe. Agent identifiers, display metadata, model scope, and permissions come from the shared `../hub-backend/app/agent_catalog.json`, copied into release resources. Avoid a second renderer-owned catalog.

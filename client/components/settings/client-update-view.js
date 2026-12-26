@@ -17,6 +17,7 @@
   function describe(status = {}) {
     const state = String(status.state || 'idle');
     const macDmg = status.macDmg === true;
+    const restartRequired = status.restartRequired === true;
     const terminal = ['failed', 'manual', 'deferred', 'installed', 'current', 'development', 'idle'];
     const phase = terminal.includes(state) ? state : String(status.phase ||
       ({ available: 'downloading', downloaded: 'ready' }[state] || state));
@@ -55,11 +56,12 @@
         : phase === 'waiting' ? '安装前等待' : '安装完成']
       : ['下载', '校验', '安装'];
     return { state, phase, percent, metrics, amount, target, active, stage, steps, currentStage: active ? stage : -1, detail,
-      title: quittingForDmg ? '正在退出 SoduWork' : phases[phase] ||
+      restartRequired,
+      title: restartRequired ? '需要重启 SoduWork' : quittingForDmg ? '正在退出 SoduWork' : phases[phase] ||
         ({ current: '当前版本已就绪', idle: '客户端更新', development: '开发模式' }[phase] || '客户端更新'),
       visible: !['idle', 'current', 'development'].includes(phase) && (phase !== 'checking' || status.interactive === true) &&
         !(phase === 'failed' && status.interactive !== true && !target),
-      installable: ['ready', 'deferred'].includes(phase) && Boolean(target),
+      installable: !restartRequired && ['ready', 'deferred'].includes(phase) && Boolean(target),
       installAction: macDmg ? '退出并打开安装包' : '',
       progressVisible: !['idle', 'current', 'development', 'manual', 'failed', 'deferred'].includes(phase),
     };
@@ -143,6 +145,7 @@
   }
   async function performAction() {
     const view = describe(status), before = status;
+    if (view.restartRequired) return;
     if (!view.installable && !['failed', 'manual'].includes(view.phase)) { showDetails(); return; }
     if (pending) return;
     const api = global.soduWorkAPI;
@@ -171,7 +174,7 @@
     renderProgress(notice.querySelector('[data-update-progress]'), status);
     renderReleaseNotes(notice.querySelector('[data-update-notes]'), status);
     const action = notice.querySelector('[data-update-action]');
-    action.hidden = !(view.installable || ['failed', 'manual', 'waiting'].includes(view.phase));
+    action.hidden = view.restartRequired || !(view.installable || ['failed', 'manual', 'waiting'].includes(view.phase));
     action.disabled = pending && view.phase !== 'waiting';
     action.textContent = translate(pending && view.phase !== 'waiting' ? '正在准备…' : view.installable ? (view.installAction || '重启并更新')
       : view.phase === 'waiting' ? '查看等待中的工作' : '重新检查');
