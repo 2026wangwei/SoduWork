@@ -537,14 +537,15 @@ async def report_update_event(
     if state == "installing":
         row, release = await _install_attempt(session, client.id, attempt_id)
     else:
-        row = await session.get(ClientUpdateAttempt, attempt_id, with_for_update=True)
-        if row is None or row.client_id != client.id:
+        attempt = await session.get(ClientUpdateAttempt, attempt_id, with_for_update=True)
+        if attempt is None or attempt.client_id != client.id:
             raise HTTPException(status_code=404, detail="升级任务不存在")
+        row = attempt
     if row.state == "failed" and state in PRE_INSTALL_STATES:
         # A cached retry starts with download progress. A stale retry must
         # not resurrect a withdrawn release in the admin's active list.
-        release = await session.get(ClientRelease, row.release_id)
-        if release is None or not release.enabled:
+        retry_release = await session.get(ClientRelease, row.release_id)
+        if retry_release is None or not retry_release.enabled:
             raise HTTPException(status_code=409, detail=update_safety.RELEASE_DISABLED)
     try:
         contract.validate_transition(row.state, state)
