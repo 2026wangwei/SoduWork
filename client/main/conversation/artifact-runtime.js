@@ -14,6 +14,7 @@ const shareArchive = require('./zip-archive');
 const pluginDrafts = require('../pi-session/plugin-draft-candidates');
 const draftPages = require('./draft-page-preview.cjs');
 const versions = require('./runtime-artifacts.cjs');
+const { epoch } = require('./message-time');
 const screenshotEvidence = require('./screenshot-evidence');
 const artifactTitle = require('./artifact-title');
 const selection = require('./delivery-selection');
@@ -189,6 +190,63 @@ function verifiedImages(scanned, receipt, evidence) {
   }
   return verified;
 }
+const provisional = file => /^(?:legacy|pi)-archive:/.test(file.turnId);
+
+// Older clients sometimes sealed a scratch copy between native calls of
+// one user request. Only coalesce the list. Keep both readers (and their
+// independent website dependencies) available to issued version IDs.
+function intermediateBackups(session, files) {
+  const hidden = new Set();
+  if (files.length < 2 || session.taskRef || session.taskId || session.taskIds?.length || session.requirementPreview ||
+      !files.some(provisional)) return hidden;
+  const snapshot = session.snapshot?.();
+  if (!snapshot?.messages?.length || snapshot.history?.truncated || snapshot.history?.messageStart ||
+      snapshot.history?.totalMessages > snapshot.messages.length || snapshot.historyRecovery?.incomplete ||
+      snapshot.cloudHandoff?.taskId || snapshot.taskId || snapshot.acceptanceReview || snapshot.requirementContext) return hidden;
+  const turns = new Map();
+  let turn;
+  for (const [index, message] of snapshot.messages.entries()) {
+    if (message?.role === 'user') {
+      const start = epoch(message.sentAt), position = snapshot.history?.messageIndices?.[index] ?? index;
+      // sentAt is recorded at enqueue time. With overlapping requests a
+      // scratch file could still belong to the preceding user.
+      if (!start || turns.has(position) || turn && (!turn.end || turn.end >= start)) return hidden;
+      turn = { start, end: 0 };
+      turns.set(position, turn);
+    }
+    if (turn && message?.role === 'assistant') turn.end = epoch(message.completedAt);
+  }
+  const ordinary = files.filter(file => {
+    const source = file.historicalSource;
+    return source?.sessionId && source.adapterId && file.originalArtifactId && file.relative && file.versionHash &&
+      !source.requirementTurn && !source.failedTurn &&
+      !source.workingNote && file.primary && !file.processEvidence && !file.matePlugin && !file.pluginRelativePath &&
+      !file.previewOf && !file.handoffFiles?.length && file.role !== 'supporting' &&
+      ['document', 'website', 'pdf', 'presentation', 'spreadsheet'].includes(file.kind);
+  });
+  const key = file => JSON.stringify([file.historicalSource.sessionId, file.historicalSource.adapterId,
+    file.originalArtifactId, file.kind, file.relative]);
+  const latest = new Map();
+  for (const file of ordinary) {
+    // When another file changes the archive can recopy this unchanged
+    // version. currentStamps is supplied only for a verified matching hash.
+    if (!versions.same(file.historicalVersion, file.currentStamps?.[1]) &&
+        Math.round(Number(file.currentStamps?.[0]?.[3]) / 1e6) !== file.at) continue;
+    if (file.historicalSource.completedTurn && turns.has(file.userMessageIndex) ||
+        provisional(file) && turns.size === 1) latest.set(key(file), file);
+  }
+  for (const file of ordinary) {
+    if (!provisional(file) || Number.isSafeInteger(file.userMessageIndex)) continue;
+    const final = latest.get(key(file));
+    if (!final || final === file || provisional(final) && file.versionHash !== final.versionHash) continue;
+    const owner = provisional(final) ? turns.values().next().value : turns.get(final.userMessageIndex);
+    const copiedAt = Number(file.historicalVersion?.[3]) / 1e6;
+    if (owner.start > 0 && owner.start <= file.at && file.at <= Math.round(copiedAt) &&
+        copiedAt < final.at && final.at <= owner.end) hidden.add(file);
+  }
+  return hidden;
+}
+
 // Only the interactive output index and its read actions consult archived bytes.
 async function viewSnapshotAsync(session, { historyFirst = false } = {}) {
   // The current and per-turn inventories may describe the same archived
@@ -199,17 +257,18 @@ async function viewSnapshotAsync(session, { historyFirst = false } = {}) {
   const current = await appendArchivedItems(session, await inventory);
   if (!turnArchives.has(archiveSource(session)) || !current) return current;
   const archived = await turnArtifacts(session, { purpose: 'list', verified });
-  const provisional = file => /^(?:legacy|pi)-archive:/.test(file.turnId);
+  const intermediate = intermediateBackups(session, archived);
   const revision = file => JSON.stringify([file.relative, file.at, file.versionHash]);
   // A later native replay can identify the turn that produced a previously
   // unassigned backup. Keep issued IDs readable, but show that revision once.
   const located = new Set(archived.filter(file => !provisional(file)).map(revision));
   // Old Pi archives may contain both a submission and its native replay.
-  // Coalesce verified receipts only for display so issued version IDs still open.
+  // A replay may have a different mtime for the same bytes. Its exact
+  // session and visible turn identify the submission. Both IDs still open.
   const piRevision = file => JSON.stringify([file.piTurnReceipt.sessionId, file.piTurnReceipt.index,
-    file.relative, file.at, file.versionHash]);
+    file.relative, file.versionHash]);
   const submissions = new Set(archived.filter(file => file.piTurnReceipt && !file.piTurnReceipt.replay).map(piRevision));
-  const visible = archived.filter(file => !(provisional(file) && located.has(revision(file))) &&
+  const visible = archived.filter(file => !intermediate.has(file) && !(provisional(file) && located.has(revision(file))) &&
     !(file.piTurnReceipt?.replay && submissions.has(piRevision(file))));
   // Live and replica indexes may point at the same verified version. Keep
   // both IDs usable, exposing only the matching version ID for display.

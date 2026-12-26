@@ -35,7 +35,21 @@ test('Pi passive receipts wait for a settled final answer rather than a successf
   assert.deepEqual(complete.localJournal.files[0].piTurn, { turnId: 'one', userMessageIndex: 0 });
   assert.ok(complete.localWorkspace);
   const next = message({ role: 'user', content: 'continue' });
-  assert.equal(evidence([...head, final('stop'), next], row, 'revision', turns).localJournal.files.length, 1);
+  const repair = message({ role: 'user', content: require('../main/conversation/goal-quality').REPAIR_MARKER });
+  const active = { deferCurrentTurn: true };
+  const busy = evidence([...head, final('stop'), repair], row, 'revision', turns, active);
+  assert.equal(busy.localJournal.files[0].piPendingTurn, true);
+  assert.equal(busy.localJournal.files[0].piTurn, undefined);
+  const loop = require('../main/conversation/goal-loop');
+  const prompt = loop.cyclePrompt(loop.compile({ objective: 'create a website' }));
+  for (const submissionId of ['one', 'different', undefined]) {
+    const cycle = message({ role: 'user', content: prompt, submissionId });
+    const repaired = evidence([...head, final('stop'), cycle, ...calls, final('stop')], row, 'revision', turns);
+    assert.equal(repaired.localJournal.piCompletedWrites?.length || 0, submissionId === 'one' ? 1 : 0);
+  }
+  turns.set(next, { turnId: 'two', userMessageIndex: 2 });
+  const previous = evidence([...head, final('stop'), next], row, 'revision', turns, active);
+  assert.deepEqual(previous.localJournal.files[0].piTurn, turns.get(user));
 });
 
 test('a Pi webpage written in pieces freezes its completed bytes and retains completed-turn immutability', async t => {
@@ -260,9 +274,23 @@ test('a corrected Pi page keeps each edition with its own dependencies and rejec
   }
 });
 
-test('opening a recorded version-2 Pi history refreshes and repairs an early frozen website', async t => {
+for (const evidenceVersion of [2, 4]) test(
+  `opening a recorded version-${evidenceVersion} Pi history refreshes and repairs an early frozen website`, async t => {
   let history;
   const f = await legacyPartialPi(t, () => history?.close()), app = { getPath: () => f.workRoot };
+  if (evidenceVersion === 4) {
+    // The first provider stop froze the draft before the same submission continued.
+    const { continuationPrompt } = require('../main/pi-session/output-continuation');
+    const write = f.entries.findIndex(entry => entry.message?.toolCallId === 'write');
+    const at = offset => new Date(Date.parse(f.entries[write].timestamp) + offset).toISOString();
+    f.entries.splice(write + 1, 0,
+      { type: 'message', timestamp: at(1000), message: { role: 'assistant', stopReason: 'stop',
+        content: [{ type: 'text', text: 'Next I will check the interactions.' }] } },
+      { type: 'message', timestamp: at(3000), message: { role: 'user', submissionId: f.early.turnId,
+        content: [{ type: 'text', text: continuationPrompt(1, 'semantic') }] } });
+    f.saved.items[0].source.completedTurn = true;
+    assert.equal(f.early.source.completedTurn, undefined);
+  }
   const identity = require('./helpers/platform-session-fixture.cjs').identity();
   const file = path.join(f.workRoot, 'pi-agent/sessions', f.row.id + '.jsonl');
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -274,7 +302,7 @@ test('opening a recorded version-2 Pi history refreshes and repairs an early fro
   history = require('../main/conversation/shared-history.cjs').create({ app, session, store, identityOf: () => identity, workRoot: () => f.workRoot });
   const [registered] = await history.register([row]);
   const data = await native.read({ app, session, row, guard() {} });
-  data.coverage.sources[0].artifactEvidenceVersion = 2;
+  data.coverage.sources[0].artifactEvidenceVersion = evidenceVersion;
   const expected = { expectedRevision: registered.replicaRevision, expectedCatalogRevision: registered.revision };
   await store.saveDeviceHistory(row.id, { snapshot: data.snapshot, coverage: data.coverage, localArtifactHistory: f.saved }, expected);
   await store.saveConversationTranscript(row.id, data.snapshot.messages, expected);
@@ -283,12 +311,16 @@ test('opening a recorded version-2 Pi history refreshes and repairs an early fro
   const pages = index.items.filter(item => item.kind === 'website' && item.versionId);
   assert.equal(pages.length, 1);
   assert.notEqual(pages[0].versionId, f.early.versionId);
-  const preview = await runtime.preview(view, view.ref, pages[0].artifactId);
   t.after(() => runtime.closeRef(view.ref));
-  assert.equal(await (await fetch(preview.url)).text(), f.html);
+  for (const [id, html] of [[pages[0].artifactId, f.html], ['version:' + f.early.versionId, f.partial]]) {
+    const preview = await runtime.preview(view, view.ref, id);
+    assert.ok(preview.ok, preview.reason);
+    assert.equal(await (await fetch(preview.url)).text(), html);
+  }
   const updated = await store.deviceHistory(row.id);
-  assert.equal(updated.coverage.sources[0].artifactEvidenceVersion, 4);
-  assert.ok(updated.localArtifactHistory.archive.versions.find(version => version.versionId === f.early.versionId).supersededBy);
+  assert.equal(updated.coverage.sources[0].artifactEvidenceVersion, 5);
+  const early = updated.localArtifactHistory.archive.versions.find(version => version.versionId === f.early.versionId);
+  assert.equal(early.supersededBy, pages[0].versionId);
 });
 
 function completedRunWindow(t, files) {
@@ -302,6 +334,53 @@ function completedRunWindow(t, files) {
   const end = Math.ceil(Math.max(...stamps)) + 1;
   t.mock.method(Date, 'now', () => end + 1000);
   return { start, end };
+}
+
+for (const { adapterId, status, workspaceOnly, validating = false } of [
+  { adapterId: 'opencode', status: 'running' },
+  { adapterId: 'codex', status: 'done', workspaceOnly: true },
+  { adapterId: 'claude-acp', status: 'done', validating: true },
+]) {
+  test(`a live ${adapterId} checkpoint before host validation does not freeze a draft website`, async t => {
+    let store, active = true;
+    const f = fixture(t, () => store?.close()), app = { getPath: () => f.workRoot };
+    store = require('../main/conversation/replica-store.cjs').create(path.join(f.workRoot, 'history.sqlite'));
+    const [row] = store.register([{ ...f.row, adapterId }]);
+    const journal = require('../main/conversation/file-change-journal');
+    const versions = require('../main/conversation/artifact-versions.cjs');
+    const turnId = 'website-turn', before = await journal.snapshot(f.cwd);
+    const file = f.write('index.html', '<title>Website</title>draft');
+    const { start, end } = completedRunWindow(t, [file]);
+    // A direct validation can outlive the native run without a queued turn.
+    const handle = { adapterId, sessionId: row.id, inFlight: () => active && !validating,
+      snapshot: () => ({ execution: { running: active && validating } }),
+      fileChanges: workspaceOnly ? null : journal.compare(before, await journal.snapshot(f.cwd), { turnId }) };
+    const events = [{ seq: 1, kind: 'user', text: 'Make a website', submissionId: turnId },
+      { seq: 2, kind: 'say', text: 'Created index.html' }];
+    const history = require('../main/conversation/device-history.cjs').create({ app, store,
+      session: { findBySessionId: id => id === row.id ? handle : null },
+      workRoot: () => f.workRoot, resolve: id => store.get(id), register: rows => store.register(rows),
+      guard: () => () => {}, allowsArtifacts: () => true,
+      runtime: { rpc: async () => ({ ok: true, data: { ref: row.id, taskId: f.taskId, workDir: f.cwd,
+        seq: events.length, items: events, status: active ? status : 'done',
+        firstStarted: start / 1000, ended: end / 1000 } }) } });
+    const { snapshot, localArtifactHistory: draft } = await history.refresh(row.id, { journal: handle.fileChanges });
+    // A native completion can still be followed by a repair in the same queued user turn.
+    const html = '<title>Website</title>complete';
+    fs.writeFileSync(file, html);
+    handle.fileChanges = journal.compare(before, await journal.snapshot(f.cwd), { turnId });
+    await history.captureTurn(row.id, { ref: f.taskId, snapshot, journal: { ...handle.fileChanges, userMessageIndex: 0 } });
+    active = false;
+    const { localArtifactHistory: saved } = await history.refresh(row.id, { journal: handle.fileChanges });
+    const view = { sessionId: row.id, historyPreview: true,
+      historyArtifacts: project.archivedView(f.workRoot, row.id, f.cwd, saved, () => {}, () => {}) };
+    runtime.bindTurnArchives(view, () => versions.readers(f.workRoot, row.id, saved.archive, () => {}));
+    const { items } = await runtime.viewSnapshotAsync(view, { historyFirst: true });
+    const pages = items.filter(item => item.versionId && item.primary && item.kind === 'website');
+    assert.deepEqual(pages.map(item => item.turnId), [turnId]);
+    assert.equal(fs.readFileSync(pages[0].path, 'utf8'), html);
+    assert.equal(draft?.archive?.versions?.length || 0, 0);
+  });
 }
 
 test('old Runner results recover from an allocated scratch window with no manifest or output events', async t => {

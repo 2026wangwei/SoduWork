@@ -66,7 +66,7 @@ async function fixture(t, { pendingArchive = false, incompleteBackup = false, na
     { type: 'message', message: { role: 'toolResult', toolCallId: 'write', toolName: 'write', isError: false, content: [] } },
     { type: 'message', message: { role: 'assistant', stopReason: 'stop', content: 'Completed `index.html`.' } },
   ];
-  const entries = [{ type: 'session', id: nativeId, cwd }, ...turns];
+  const entries = [{ type: 'session', id: nativeId, cwd, timestamp: turns[0]?.timestamp }, ...turns];
   fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n'));
   const row = { id, cwd, adapterId: 'pi', path: file, count: entries.length - 1,
     workOwner: require('../main/platform-connections/runtime.cjs').scope(currentIdentity),
@@ -127,7 +127,7 @@ async function fixture(t, { pendingArchive = false, incompleteBackup = false, na
     await release.promise;
     return read(options);
   });
-  return { id, root, cwd, store, history, html, release, readBody, row, snapshot,
+  return { id, root, cwd, app, session, store, history, html, release, readBody, row, snapshot,
     setIdentity: value => { currentIdentity = value; },
     restoreBackup() { for (const { original, held } of offlineFiles) fs.renameSync(held, original); },
     appendTurn(relative) {
@@ -230,6 +230,72 @@ test('a live conversation learns of a late HTML receipt once, after it is readab
   await handle.close();
 });
 
+for (const [tool, change] of [['bash', 'rewrite'], ['bash', 'same bytes'], ['write', 'append']]) {
+  test(`a Pi history refresh during hidden continuation keeps only the final website (${tool}, ${change})`, async t => {
+    const journal = require('../main/conversation/file-change-journal');
+    const { continuationPrompt } = require('../main/pi-session/output-continuation');
+    const message = value => ({ type: 'message', timestamp: new Date().toISOString(), message: value });
+    const turnId = 'website-turn', name = 'index.html';
+    const f = await fixture(t, { nativeTurns: () => [
+      message({ role: 'user', submissionId: turnId, content: 'Make an interactive webpage' }),
+    ] });
+    f.release.resolve();
+    const { app, session, row, cwd, history } = f;
+    const target = path.join(cwd, name), before = await journal.snapshot(cwd);
+    let inFlight = true, snapshot = f.snapshot;
+    const handle = { ref: path.basename(cwd), sessionId: row.id, adapterId: 'pi', cwd,
+      snapshot: () => snapshot, historyRow: () => row, inFlight: () => inFlight };
+    row.ref = handle.ref;
+    session.findBySessionId = id => id === row.id ? handle : null;
+    async function step(id, toolName, args, answer, prompt) {
+      const entries = [
+        ...(prompt ? [message({ role: 'user', content: prompt })] : []),
+        message({ role: 'assistant', stopReason: 'toolUse', content: [
+          { type: 'toolCall', id, name: toolName, arguments: args },
+        ] }),
+        message({ role: 'toolResult', toolCallId: id, toolName, isError: false, content: [] }),
+        message({ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: answer }] }),
+      ];
+      fs.appendFileSync(row.path, '\n' + entries.map(entry => JSON.stringify(entry)).join('\n'));
+      row.count += entries.length;
+      snapshot = (await native.read({ app, session, row, guard() {} })).snapshot;
+    }
+    fs.writeFileSync(target, f.html);
+    // Include the initial write in the passive inventory's timestamp window.
+    const first = fs.statSync(target);
+    await waitFor(() => Date.now() > Math.ceil(Math.max(first.ctimeMs, first.mtimeMs)), 'first write before the intermediate stop');
+    await step('create', tool, tool === 'write' ? { path: name, content: f.html } : { command: 'generate' },
+      'Next I will check the interactions.');
+    await history.capture(handle, identity());
+    assert.ok(!handle.localHistoryError, handle.localHistoryError);
+    const checkpoint = f.readBody(row.id);
+    assert.equal(checkpoint.localArtifactsPending, true);
+    assert.equal(checkpoint.localArtifactHistory?.archive?.versions?.length || 0, 0);
+    if (tool === 'write') assert.equal(checkpoint.localArtifactHistory.items[0].source.pendingTurn, true);
+
+    if (change === 'append') fs.appendFileSync(target, '<footer>Done</footer>');
+    else fs.writeFileSync(target, change === 'rewrite' ? f.html.replace('Synthetic', 'Completed') : f.html);
+    const final = fs.readFileSync(target, 'utf8');
+    await step('finish', 'bash', { command: change }, 'Completed `index.html`.', continuationPrompt(1, 'semantic'));
+    handle.fileChanges = journal.compare(before, await journal.snapshot(cwd), { turnId });
+    await history.capture(handle, identity(), { completedJournal: handle.fileChanges });
+    inFlight = false;
+    await history.capture(handle, identity());
+    session.findBySessionId = () => null;
+    await history.backfill(row.id);
+    const view = await f.open();
+    assert.equal(f.readBody(row.id).localArtifactsPending, undefined);
+    assert.equal(view.snapshot().messages.filter(m => m.role === 'user').length, 1);
+    const { items } = await runtime.viewSnapshotAsync(view, { historyFirst: true });
+    const pages = items.filter(item => item.kind === 'website' && item.versionId && item.primary);
+    assert.equal(pages.length, 1);
+    assert.equal(pages[0].turnId, turnId);
+    const page = await runtime.resolveView(view, pages[0].artifactId);
+    assert.ok(page.ok, page.reason);
+    assert.equal(fs.readFileSync(page.path, 'utf8'), final);
+  });
+}
+
 test('a completed external Pi HTML write reopens as a private version and resolves the filename in its reply', async t => {
   const links = require('../components/panels/chat-output-links');
   const name = '团队接入方案（修订版）.html';
@@ -266,7 +332,7 @@ test('a completed external Pi HTML write reopens as a private version and resolv
     runtime.closeRef(view.ref);
     await view.close();
   }
-  assert.equal(f.readBody(f.id).coverage.sources[0].artifactEvidenceVersion, 4);
+  assert.equal(f.readBody(f.id).coverage.sources[0].artifactEvidenceVersion, 5);
   assert.deepEqual(fs.readdirSync(f.cwd), [], 'history replay cannot write into the work directory');
 });
 
@@ -288,7 +354,7 @@ test('external Pi HTML needs an unambiguous successful write and an exact mentio
   f.release.resolve();
   const view = await f.open();
   assert.deepEqual((await runtime.viewSnapshotAsync(view)).items, []);
-  assert.equal(f.readBody(f.id).coverage.sources[0].artifactEvidenceVersion, 4);
+  assert.equal(f.readBody(f.id).coverage.sources[0].artifactEvidenceVersion, 5);
 });
 
 test('external Pi HTML in a second native segment keeps its absolute turn index beside a frozen same-name page', async t => {

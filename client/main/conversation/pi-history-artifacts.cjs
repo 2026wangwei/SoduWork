@@ -7,10 +7,18 @@ const { resolveToolPath } = require('../access-control/policy');
 const { portablePath } = require('./portable-workspace');
 const { publishedDirectory } = require('./delivery-workspace.cjs');
 
+function continuesSubmission(message, turn) {
+  if (!turn?.owner || turn.interrupted || (message.submissionId && message.submissionId !== turn.owner.turnId)) return false;
+  const text = Array.isArray(message.content) ? message.content.filter(block => block?.type === 'text')
+    .map(block => block.text).join('\n') : message.content;
+  return typeof text === 'string' && (text.trimStart().startsWith(require('../pi-session/output-continuation').MARKER) ||
+    Boolean(message.submissionId && require('./goal-loop').isInternalPrompt(text)));
+}
+
 // v1.13.19 did not persist Pi's workspace journal. A completed native write
 // supplies the exact expected bytes, even for an explicitly selected project.
 // Only completed calls in the current workspace can supply file identities.
-function evidence(entries, row, revision, turns, { htmlOnly = false } = {}) {
+function evidence(entries, row, revision, turns, { htmlOnly = false, deferCurrentTurn = false } = {}) {
   let cwd = entries[0].cwd, moved = false, lastMessage, turn;
   const calls = new Map(), tools = new Map(), written = new Map(), completedWrites = [];
   const pages = new Set();
@@ -35,7 +43,16 @@ function evidence(entries, row, revision, turns, { htmlOnly = false } = {}) {
     if (message.role === 'user') {
       calls.clear();
       tools.clear();
-      turn = { owner: turns.get(entry), startedAt: epoch(entry.timestamp), toolSequence: 0, pending: new Set() };
+      // Pi records automatic continuations as user messages, but history-seed
+      // gives only the visible request an owner. Keep its writes pending until
+      // the whole response ends. Never inherit across a real user boundary.
+      const owner = turns.get(entry);
+      if (owner || !continuesSubmission(message, turn)) {
+        // Other hidden steps (review, repair) also hold the visible request
+        // open, but cannot claim its writes or establish their own ownership.
+        turn = { owner, visibleOwner: owner || turn?.visibleOwner,
+          startedAt: epoch(entry.timestamp), toolSequence: 0, pending: new Set() };
+      }
     }
     if (turn) turn.lastMessage = entry;
     if (message.role === 'assistant' && !['error', 'aborted', 'length'].includes(message.stopReason)) {
@@ -96,7 +113,8 @@ function evidence(entries, row, revision, turns, { htmlOnly = false } = {}) {
   if (!cwd || cwd !== row.cwd || !path.isAbsolute(cwd)) return {};
   // A successful write is only a tool boundary. Its bytes can still be followed
   // by edits or shell appends in the same turn, so never freeze it while running.
-  const finished = value => value && !value.interrupted && !value.pending.size && value.lastMessage?.message.role === 'assistant' &&
+  const finished = value => value && !(deferCurrentTurn && value.visibleOwner === turn?.visibleOwner) &&
+    !value.interrupted && !value.pending.size && value.lastMessage?.message.role === 'assistant' &&
     value.lastMessage.message.stopReason === 'stop' &&
     !(Array.isArray(value.lastMessage.message.content) && value.lastMessage.message.content.some(block => block?.type === 'toolCall'));
   const localHtml = [];
@@ -169,4 +187,24 @@ function needsHtmlUpgrade(data) {
       path.isAbsolute(tool.args.path) && /\.html?$/i.test(tool.args.path));
 }
 
-module.exports = { evidence, recoverPage, needsHtmlUpgrade };
+// Only replay older histories whose completed receipt conflicts with an
+// early Pi website. repairEarlyPiVersions still verifies both originals and
+// the native write/continuation sequence before replacing a visible version.
+function needsContinuationRepair(data, id) {
+  const history = data?.localArtifactHistory, archive = history?.archive;
+  if (!archive?.versions?.length || !data.coverage?.sources?.some(source =>
+    source.id === id && source.adapterId === 'pi' && source.artifactEvidenceVersion < 5)) return false;
+  const final = new Map((history.items || []).filter(item => !item.archiveOnly && item.metadata?.kind === 'website' &&
+    item.source?.completedTurn && item.source.sessionId === id && item.source.adapterId === 'pi')
+    .map(item => [item.metadata.relative, item.source]));
+  if (!final.size) return false;
+  const files = new Map((archive.files || []).map(file => [file.relative, file.sha256]));
+  return archive.versions.some(version => {
+    const owner = final.get(version.relative);
+    return owner && !version.supersededBy && !version.source?.completedTurn && version.turnId === owner.turnId &&
+      version.source?.userMessageIndex === owner.userMessageIndex && files.has(version.relative) &&
+      version.sha256 !== files.get(version.relative);
+  });
+}
+
+module.exports = { evidence, recoverPage, needsHtmlUpgrade, needsContinuationRepair };
