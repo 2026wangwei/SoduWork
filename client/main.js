@@ -504,10 +504,18 @@ function openDeskWindow(payload, sourceWin) {
     win.show();
     return true;
   };
-  win.once('ready-to-show', () => {
+  const canReveal = () => {
+    if (win.isDestroyed() || win._deskChromeReady) return;
     win._deskChromeReady = true;
     if (!win._revealDesk(false)) revealTimer = setTimeout(() => win._revealDesk(true), 1500);
-  });
+  };
+  win.once('ready-to-show', canReveal);
+  // A Wayland compositor can defer the first paint of an unmapped workspace.
+  // Start the same content-ready gate once the document has finished loading.
+  if (panel === 'workspace' && process.platform === 'linux' &&
+      app.commandLine.getSwitchValue('ozone-platform') === 'wayland') {
+    win.webContents.once('did-finish-load', canReveal);
+  }
   /*
    * Remove a closed window from the registry only if it is still the registered instance; a
    * delayed close event must not erase its replacement.
@@ -692,6 +700,8 @@ if (!gotTheLock) {
   _lifecycleDiagnostics.setExitReason('second-instance');
   app.quit();
 } else {
+  // Only a cold launch needs a display backend. Forward repeat launches directly.
+  if (_linuxStartup.preferXWayland({ app })) return;
   app.on('open-url', (event, url) => {
     if (!_firstChatLinks.view(url)) return;
     event.preventDefault();
@@ -709,7 +719,8 @@ if (!gotTheLock) {
     if (_fileOpen.enqueue(files)) return;
     if (setupLink) { openFirstChatSettings(setupLink); return; }
     const flags = _flags.all();
-    if (process.platform !== 'darwin' && (flags.dock || flags.pet)) {
+    // A Linux launcher activation must reopen the workspace even when a widget survived its close.
+    if (process.platform === 'win32' && (flags.dock || flags.pet)) {
       const overlay = _desktopOverlay.window;
       if (!overlay || overlay.isDestroyed()) _desktopOverlay.createWindow();
       else if (_desktopOverlay.emergency) _desktopOverlay.recoverFromEmergency();

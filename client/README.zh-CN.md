@@ -451,7 +451,13 @@ sequenceDiagram
 
 重新打开客户端时会恢复主工作台，即使桌宠和快捷栏都已隐藏。桌面覆盖窗没有可见内容时，
 会保持原生隐藏；出现组件或提示后，等渲染器就绪并上报区域才显示。用户主动隐藏及工作台
-最大化仍优先。X11 使用辅助工具窗口类型；原生 Wayland 在覆盖窗有可见内容时仍可能将其列出。
+最大化仍优先。
+
+在 Linux 上，即使已开启桌宠或快捷栏，再次启动客户端也会打开主工作台。DEB、RPM 和 tar.gz
+共用同一套启动逻辑。在 Wayland 会话中，如果 `xprop` 确认本机窗口管理器支持窗口置顶，
+安装版会优先使用 XWayland，让桌宠和快捷栏悬浮在桌面上。手动指定的 `--ozone-platform=x11`
+或 `--ozone-platform=wayland` 会保留。原生 Wayland 下，Electron 无法将全屏透明窗口的点击范围
+限制在可见控件内，因此桌宠和快捷栏会放在可移动的小窗里。
 
 在 Linux 桌面会话中运行 `node e2e/desktop-overlay-visibility.cjs --ozone-platform=wayland`
 或 `node e2e/desktop-overlay-visibility.cjs --ozone-platform=x11`，可用隔离的临时配置验证

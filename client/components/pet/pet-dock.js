@@ -307,7 +307,8 @@
     const dock = document.getElementById('edgeDock');
     const rect = dock && dockSize(dock);
     const limits = rect && dockLimits(rect.width, rect.height);
-    if (limits) {
+    // A panel without desktop display metadata has only temporary viewport coordinates.
+    if (limits && (typeof hasOverlayDisplayInfo !== 'function' || hasOverlayDisplayInfo())) {
       cfg.dockY = Math.round(Math.max(limits.top, Math.min(pendingTop, limits.maxY)));
       const x = Math.max(limits.left, Math.min(pendingLeft, limits.maxX));
       cfg.dockX = x >= limits.maxX - DOCK_SNAP ? null : Math.round(x);

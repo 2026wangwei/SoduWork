@@ -235,8 +235,58 @@ test('X11 keeps the rail grip and buttons reachable with or without a pet and af
   assert.equal(win.ignored, true);
 });
 
-test('only X11 can bypass polling for a companion or shared rail', t => {
-  for (const [platform, ozone] of [['win32', 'x11'], ['darwin', 'x11'], ['linux', 'wayland']]) {
+test('native Wayland bounds input to a visible panel without polling global coordinates', t => {
+  const h = companionFixture(t, { platform: 'linux', ozone: 'wayland' });
+  const { win } = h;
+  h.screen.cursor = { x: 0, y: 0 };
+  assert.equal(win.options.transparent, false);
+  assert.equal(win.options.frame, true);
+  assert.ok(win.bounds.width < 500 && win.bounds.height < 600);
+  assert.equal(win.ignored, true);
+  h.ready(win);
+  const info = () => h.query('window-get-overlay-shape', win);
+  const pet = { x: 48, y: 210, width: 72, height: 72 };
+  const rail = { x: 270, y: 40, width: 48, height: 208 };
+  const report = (rects, revision = info().revision, visual = rects) =>
+    h.send('window-set-overlay-shape', win, rects, revision, visual, rects, []);
+  for (const targets of [[pet], [rail], [pet, rail]]) {
+    report(targets);
+    h.timers.tick(80);
+    assert.equal(win.ignored, false);
+    assert.deepEqual(info().requested, targets);
+    assert.equal(win.focusable, false);
+    assert.equal(info().supported, false);
+    assert.deepEqual(info().displays, [], 'keep desktop coordinates out of the panel');
+  }
+  assert.equal(h.read(), null, 'no fabricated global pointer');
+  const bounds = { ...win.bounds };
+  h.screen.emit('display-metrics-changed');
+  h.timers.tick(3000);
+  assert.deepEqual(win.bounds, bounds);
+  const rev = info().revision;
+  h.controller.notifyBlur();
+  report([pet], rev);
+  assert.equal(win.ignored, true);
+  report([pet]);
+  assert.equal(win.ignored, false);
+  report([], info().revision, [pet]);
+  assert.equal(win.ignored, true, 'feedback stays passive');
+  report([{ x: 1200, y: 700, width: 72, height: 72 }]);
+  assert.equal(win.ignored, true);
+  assert.equal(win.visible, false);
+  report([rail]);
+  h.controller.hide();
+  assert.equal(win.ignored, true);
+  h.controller.show();
+  assert.equal(win.ignored, false);
+  h.controller.emergencyPassthrough('test');
+  report([pet]);
+  assert.equal(win.ignored, true);
+  assert.equal(win.visible, false);
+});
+
+test('Windows and macOS retain polling for a companion or shared rail', t => {
+  for (const [platform, ozone] of [['win32', 'x11'], ['darwin', 'x11']]) {
     const h = companionFixture(t, { platform, ozone });
     const { win, sender, frame } = h;
     h.ready(win);
