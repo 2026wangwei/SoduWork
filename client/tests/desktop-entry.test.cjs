@@ -173,6 +173,43 @@ test('tray hide delegates explicit hiding to the overlay controller', () => {
   assert.deepEqual(f.errors, []);
 });
 
+test('only an explicit desktop widget enable from settings or tray requests panel recovery', () => {
+  const source = read('main.js');
+  const ipcMain = new EventEmitter(), sender = { mainFrame: {} };
+  const event = { sender, senderFrame: sender.mainFrame };
+  let restored = 0;
+  const { flags } = deskFlagsFixture();
+  const context = {
+    ipcMain, _flags: flags, _nativeText: value => value, isAutostartOn: () => false,
+    _desktopOverlay: { restorePanel() { restored++; } }, applyDeskFlags() {},
+    _workWindows: new Map([['workspace', { webContents: sender }]]),
+  };
+  const ipc = source.indexOf("ipcMain.on('desk-flags',");
+  vm.runInNewContext(source.slice(source.indexOf('function _trayMenu('), source.indexOf('const _quitRelaunch')) +
+    source.slice(ipc, source.indexOf('\n});', ipc) + 4), context);
+  for (const [index, key] of ['dock', 'pet'].entries()) {
+    const enable = { [key]: true, enableWidget: key };
+    ipcMain.emit('desk-flags', event, { [key]: true });
+    ipcMain.emit('desk-flags', { ...event, senderFrame: {} }, enable);
+    ipcMain.emit('desk-flags', { sender: { mainFrame: sender.mainFrame }, senderFrame: sender.mainFrame }, enable);
+    ipcMain.emit('desk-flags', event, { [key]: false, enableWidget: key });
+    const items = context._trayMenu().find(item => item.label === '桌面显示').submenu.filter(item => item.type === 'checkbox');
+    items[index].click({ checked: false });
+    items[2].click({ checked: true });
+    assert.equal(restored, 2 * index);
+    ipcMain.emit('desk-flags', event, enable);
+    assert.equal(restored, 2 * index + 1);
+    items[index].click({ checked: true });
+    assert.equal(restored, 2 * index + 2);
+  }
+  for (const panel of ['console', 'settings', 'preferences']) {
+    context._workWindows = new Map([[panel, { webContents: sender }]]);
+    restored = 0;
+    ipcMain.emit('desk-flags', event, { pet: true, enableWidget: 'pet' });
+    assert.equal(restored, panel === 'console' ? 0 : 1, panel);
+  }
+});
+
 test('renderer desk-flags receiver writes cfg directly, no transient channel', () => {
   const bridge = read('core', 'win-bridge.js');
   const start = bridge.indexOf('soduWorkAPI.onDeskFlags');
@@ -285,7 +322,7 @@ test('native startup hides missing widget flags and preserves saved visibility c
 
 test('renderer reports hidden widget defaults and explicit saved choices to the native cache', () => {
   const bridge = read('core', 'win-bridge.js');
-  const start = bridge.indexOf('function reportFlags()');
+  const start = bridge.indexOf('function reportFlags(');
   const source = bridge.slice(start, bridge.indexOf('/* Apply tray preference broadcasts', start));
   for (const [cfg, expected] of [[{}, { dock: false, pet: false, tray: true }],
     [{ dockVisible: true, petVisible: true, trayVisible: false }, { dock: true, pet: true, tray: false }],
@@ -296,6 +333,10 @@ test('renderer reports hidden widget defaults and explicit saved choices to the 
     vm.runInNewContext(source, context);
     context.reportFlags();
     assert.deepEqual(JSON.parse(JSON.stringify(reported)), expected);
+    for (const key of ['dock', 'pet', 'tray']) {
+      context.reportFlags([key + 'Visible']);
+      assert.equal(reported.enableWidget, key !== 'tray' && expected[key] ? key : undefined);
+    }
   }
 });
 

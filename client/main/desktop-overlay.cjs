@@ -9,9 +9,11 @@ const _overlayGeometry = require('./overlay-geometry.cjs');
 function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notification,
   powerMonitor, getRendererRoot: rendererRoot, getIcon: _appIcon, translate: _nativeText,
   getWorkWindows = () => [], timers = globalThis, now = Date.now, platform = process.platform }) {
-  // Where native clipping is unavailable the cursor guard is the input boundary.
-  const NATIVE_SHAPE = platform === 'win32' || platform === 'linux';
   const ozone = platform === 'linux' && app.commandLine?.getSwitchValue?.('ozone-platform');
+  // Native Wayland provides neither global cursor coordinates nor setShape.
+  // Use a bounded, opaque window there so input can never cover the desktop.
+  const waylandPanel = ozone === 'wayland';
+  const NATIVE_SHAPE = platform === 'win32' || (platform === 'linux' && !waylandPanel);
   const x11 = platform === 'linux' && (ozone === 'x11' ||
     ((!ozone || ozone === 'auto') && process.env.XDG_SESSION_TYPE === 'x11' && !!process.env.DISPLAY));
   const setTimeout = timers.setTimeout.bind(timers), clearTimeout = timers.clearTimeout.bind(timers);
@@ -20,6 +22,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
 
   let _started = false;
   let _disposed = false;
+  let quitting = false;
   let _navigationId = 0;
   const _pendingTimeouts = new Set();
   const _windowDisposers = [];
@@ -66,6 +69,11 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   function start() {
     if (_started || _disposed) return;
     _started = true;
+    if (waylandPanel) {
+      const beforeQuit = () => { quitting = true; };
+      app.once('before-quit', beforeQuit);
+      _lifecycleDisposers.push(() => app.removeListener('before-quit', beforeQuit));
+    }
     const focusChanged = (_event, win) => {
       if (!mainWindow) return;
       if (win === mainWindow) {
@@ -120,6 +128,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   let _lastOverlayRects = [];
   let _lastVisualRects = [];
   let _overlayHiddenByUser = false;
+  let panelDismissed = false;
   let _appliedOverlayShape = [];
   let _overlayShapeEnabled = false;
   let _overlayShapeReported = false;
@@ -150,7 +159,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   let _displayGeometryKey = '';
   let _displayGeometryRevision = 0;
   function _overlayDisplayInfo() {
-    const displays = _overlayGeometry.localDisplays(screen, mainWindow);
+    // The renderer uses viewport coordinates without saving a replacement desktop anchor.
+    const displays = waylandPanel ? [] : _overlayGeometry.localDisplays(screen, mainWindow);
     const key = JSON.stringify(displays);
     if (key !== _displayGeometryKey) {
       _displayGeometryKey = key;
@@ -165,7 +175,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     const mac = process.platform === 'darwin';
     const keyboard = mac && !next && !!point &&
       (_macKeyboardRects === null || _overlayShape.containsPoint(_macKeyboardRects, point.x, point.y));
-    const pointerOnly = !next && _nativeCompanionInput;
+    const pointerOnly = !next && (_nativeCompanionInput || (waylandPanel && _lastPointerOnlyReport));
     if (_overlayInputIgnored === next && _pointerOnly === pointerOnly && (!mac || _macFocusable === keyboard)) return;
     try {
       if (_overlayInputIgnored !== next) {
@@ -236,7 +246,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     }
     // XWayland may stop updating the global pointer outside X11 surfaces.
     // Let the server deliver the first press inside the clipped controls.
-    if (_nativeCompanionInput) {
+    if (_nativeCompanionInput || waylandPanel) {
       _setOverlayInputIgnored(false);
       return;
     }
@@ -649,7 +659,8 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     // A mapped transparent window is still a window to GNOME, even with a 1px shape.
     // Keep it unmapped until actual content is ready; transient non-interactive
     // feedback counts as content, but must not become a mouse target.
-    if (!_initialPaintReady || !_rendererReady || !_overlayShapeReported ||
+    // Some Wayland compositors defer the first paint until an opaque panel is mapped.
+    if ((!_initialPaintReady && !waylandPanel) || !_rendererReady || !_overlayShapeReported ||
         !_lastVisualRects.length || _overlayHiddenByUser || _overlayHiddenByWorkspace || _emergencyMode) {
       _overlayDragging = false;
       _setOverlayInputIgnored(true);
@@ -657,8 +668,10 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       publishCompanionVisibility(mainWindow);
       return;
     }
+    if (waylandPanel && mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) {
-      mainWindow.showInactive();
+      if (waylandPanel) mainWindow.show(); // Wayland does not support showInactive.
+      else mainWindow.showInactive();
       _setOverlayTopmost(true);
     }
     // A non-activating show can map the overlay without a matching show event.
@@ -668,15 +681,23 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
 
   function show() {
     _overlayHiddenByUser = false;
+    panelDismissed = false;
     if (_emergencyMode) { recoverFromEmergency(); return; }
     syncCompanionLayer();
     syncOverlayVisibility();
   }
 
-  function hide() {
+  function hide(fromPanel = false) {
     _overlayHiddenByUser = true;
+    panelDismissed = fromPanel;
     syncCompanionLayer();
     syncOverlayVisibility();
+  }
+
+  function restorePanel() {
+    if (!waylandPanel || quitting || _disposed || _emergencyMode) return;
+    if (!isCurrent(mainWindow)) createWindow();
+    if (panelDismissed) show();
   }
 
 
@@ -716,40 +737,31 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     if (isCurrent(mainWindow)) return mainWindow;
     _initialPaintReady = false;
     // Include system bars; renderer work areas keep the pet clear of them.
-    const { x: dispX, y: dispY, width: screenWidth, height: screenHeight } = _overlayDesktop().bounds;
+    const bounds = _overlayDesktop().bounds;
+    const title = waylandPanel ? app.name : '';
 
     mainWindow = new BrowserWindow({
-      width: screenWidth,
-      height: screenHeight,
-      x: dispX,
-      y: dispY,
-      frame: false,
-      transparent: true,
-      /*
-       * Set an explicitly transparent background; transparent:true alone permits transparency
-       * but does not replace the default background color.
-       */
-      backgroundColor: '#00000000',
-
-
-
-
+      ...(waylandPanel ? { width: Math.min(360, bounds.width), height: Math.min(440, bounds.height),
+        useContentSize: true, autoHideMenuBar: true } : bounds),
+      frame: waylandPanel,
+      transparent: !waylandPanel,
+      backgroundColor: waylandPanel ? '#f3f6fb' : '#00000000',
       thickFrame: false,
       resizable: false,
       maximizable: false,
       fullscreenable: false,
       enableLargerThanScreen: true,
       acceptFirstMouse: true,
-      ...(process.platform === 'darwin' ? { focusable: false } : {}),
+      ...(process.platform === 'darwin' || waylandPanel ? { focusable: false } : {}),
       skipTaskbar: true,
       // Windows uses WS_EX_TOOLWINDOW; X11 uses an auxiliary window type.
       // Native Wayland ignores these hints, so empty surfaces must stay hidden.
-      ...(['win32', 'linux'].includes(process.platform) ? { type: 'toolbar' } : {}),
+      ...(!waylandPanel && ['win32', 'linux'].includes(process.platform) ? { type: 'toolbar' } : {}),
       alwaysOnTop: true,
       hasShadow: false,
       // Do not expose an unclipped full-screen surface during startup.
       show: false,
-      title: '',
+      title,
       icon: _appIcon(),
       webPreferences: {
         preload: path.join(rendererRoot(), 'preload.js'),
@@ -794,13 +806,13 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     loadRenderer();
 
     /*
-     * Keep the overlay title empty even when document.title changes.
+     * Keep the native title stable even when document.title changes.
      */
     mainWindow.webContents.on('page-title-updated', (e) => {
       e.preventDefault();
-      if (isCurrent(owner)) mainWindow.setTitle('');
+      if (isCurrent(owner)) mainWindow.setTitle(title);
     });
-    mainWindow.setTitle('');
+    mainWindow.setTitle(title);
 
     mainWindow.once('ready-to-show', () => {
       if (!isCurrent(owner)) return;
@@ -857,6 +869,11 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     owner.on('resize', nativeGeometryChanged);
     const fitToScreen = () => {
       if (!isCurrent(owner)) return;
+      if (waylandPanel) {
+        fixOverlayZoom('display-metrics');
+        publishOverlayDisplays();
+        return;
+      }
       const desktop = _overlayDesktop();
       const b = desktop.pixels || desktop.bounds;
       const w = desktop.pixels ? screen.dipToScreenRect(mainWindow, mainWindow.getBounds()) : mainWindow.getBounds();
@@ -880,15 +897,15 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     });
     later(fitToScreen, 3000, owner);      // Verify startup bounds after transitional display values settle.
 
-    // Hide instead of minimizing a skipTaskbar window so it remains recoverable.
-    mainWindow.on('minimize', (e) => {
+    // Keep the renderer available for tray changes when the workspace is closed.
+    const dismiss = (e) => {
+      if (!isCurrent(owner) || quitting) return;
       e.preventDefault();
-      if (isCurrent(owner)) {
-        hide();
-      }
-    });
+      if (!_overlayHiddenByUser) hide(waylandPanel);
+    };
+    mainWindow.on('minimize', dismiss);
+    if (waylandPanel) mainWindow.on('close', dismiss);
 
-    // Closing this window exits the application through the tray-aware lifecycle.
     mainWindow.on('closed', () => {
       if (mainWindow !== owner) return;
       releaseWindowResources();
@@ -1056,7 +1073,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       // every surface is pointer-only, including drag tiles and rail padding.
       _macKeyboardRects = keyboardRects === undefined ? null : _overlayShape.normalize(keyboardRects, _overlayContentSize());
     }
-    _lastPointerOnlyReport = x11 && (Array.isArray(keyboardRects) ? keyboardRects.length === 0 :
+    _lastPointerOnlyReport = (x11 || waylandPanel) && (Array.isArray(keyboardRects) ? keyboardRects.length === 0 :
       keyboardRects === undefined && petEnabled && visualRects?.length === 1);
     if (applyOverlayShape(rects, true, visualRects, petPriorityRects)) {
       _overlayShapeReported = true;
@@ -1088,6 +1105,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   // Read only on demand for the visible desktop companion. Keep cursor data out
   // of renderer broadcasts and use the same local DIP coordinates as hit testing.
   handleIpc('window-get-companion-input', event => {
+    if (waylandPanel) return null;
     try {
       const win = mainWindow;
       if (!isCurrent(win) || !_rendererReady ||
@@ -1156,7 +1174,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       return isCurrent(mainWindow) && _rendererReady && !_overlayAwaitingShape &&
         !_emergencyMode && !_overlayHiddenByUser && !_overlayHiddenByWorkspace;
     },
-    start, createWindow, reload, show, hide, emergencyPassthrough, recoverFromEmergency,
+    start, createWindow, reload, show, hide, restorePanel, emergencyPassthrough, recoverFromEmergency,
     notifyBlur: notifyOverlayBlur, setWorkspaceMaximized, setWorkWindowFocused, dispose,
   });
 }

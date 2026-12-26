@@ -397,8 +397,14 @@ Review generated JavaScript styles, artwork and embedded pages manually. Switch 
 Reopening the desktop targets the workspace even when the pet and shortcut dock are hidden.
 An empty desktop overlay stays natively hidden; visible widgets or feedback restore it only
 after renderer readiness and geometry are available. Explicit hiding and workspace maximization
-still take precedence. X11 uses an auxiliary toolbar window type; native Wayland may still list
-the overlay while it has visible content.
+still take precedence.
+
+On Linux, launching again opens the workspace even with the companion or dock enabled.
+The DEB, RPM and tar.gz builds use the same startup code. In a Wayland session the packaged
+client prefers XWayland for a floating companion and dock when `xprop` confirms that the
+local window manager supports keeping windows above others. Explicit `--ozone-platform=x11` and `--ozone-platform=wayland`
+choices are preserved. Native Wayland uses a movable panel because Electron cannot confine
+input to the visible controls of a transparent desktop window there.
 
 Run `node e2e/desktop-overlay-visibility.cjs --ozone-platform=wayland` or
 `node e2e/desktop-overlay-visibility.cjs --ozone-platform=x11` in a Linux desktop session
