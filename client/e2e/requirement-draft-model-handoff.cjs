@@ -630,8 +630,7 @@ app.whenReady().then(async () => {
     assert.equal(await js('WorkEntrySheet.capture().receipt.id'), taskId);
     await phase('receipt-original-position');
   });
-  for (const devicePage of [false, true]) await runCase('pending requirement in a history preview, device page ' + devicePage, async () => {
-    await setup({ defaults: true });
+  async function openHistoryPreview(devicePage, delayDetails = false) {
     await js(`fixtureTranscript=[{role:'user',text:'Earlier request',sentAt:100},
       {role:'assistant',done:true,blocks:[{kind:'text',text:'Earlier reply'}],completedAt:200}];
       fixtureArchives[fixtureOwner+':history-session']={cards:[],started:true};
@@ -640,18 +639,75 @@ app.whenReady().then(async () => {
       if (${devicePage}) {
         window.WorkspaceNavigation = {...window.WorkspaceNavigation, consumeApplicationRoute: route => route?.deviceHistory};
         api.readLocalHistory = async sessionId => ({ ok:true, sessionId, ref:'device-page',
-          workCards:{ sessionId, cards:[] }, snapshot:{ ...history, devicePage:true, adapterId:'pi',
+          workCards:{ sessionId, cards:[] }, snapshot:{ ...history, devicePage:true, hasDeviceDetails:${delayDetails}, adapterId:'pi',
             status:'idle', messages:structuredClone(fixtureTranscript), tools:[] } });
       }
       api.open = async options => {
         const result = await nativeOpen(options);
         if (options.chatId !== 'history-session' || options.historyIntent !== 'view') return result;
+        if (options.previewOnly && ${delayDetails}) await new Promise(resolve => window.finishDetails = resolve);
         return {...result, ref:'preview', localReplica:true, snapshot:{...result.snapshot, ...history}};
       };
       void 0;`);
     await js(`openComposePanel({chatId:'history-session', applicationRoute:{deviceHistory:${devicePage}}}).then(()=>true)`);
     const ref = devicePage ? 'device-page' : 'preview';
     assert.equal(await js('NativeChat.sessionInfo().ref'), ref);
+    return ref;
+  }
+  await runCase('existing chat picker survives background history details while loading a newly created requirement', async () => {
+    await createWorkDraft({ defaults: true });
+    await js('successfulRequirements=true;void 0;'); await click('#wesTaskDraft #cpCreate');
+    await until('Boolean(document.querySelector("#wesTaskDraft .cp-ok"))', 'created card');
+    const taskId = await js('calls.creates[0]');
+    await openHistoryPreview(true, true);
+    await until('Boolean(window.finishDetails)', 'background history details');
+    await js(`const readTasks = SoduWorkAPI.getTasksSnapshot;
+      SoduWorkAPI.getTasksSnapshot = () => new Promise(resolve => window.finishList = () => resolve(readTasks())); void 0;`);
+    await click('#cpChat [data-queue-action="add"]');
+    await until('Boolean(window.finishList && document.querySelector(".ncollab-picker [role=status]"))', 'pending list');
+    await js('finishDetails()');
+    await until("NativeChat.sessionInfo().ref === 'preview'", 'same chat receives full history preview');
+    await js('finishList()');
+    await click(`.ncollab-picker-row[data-collab-task-select="${taskId}"]`);
+    assert.deepEqual(await js('calls.binds'), []);
+    assert.deepEqual(await js('calls.sends'), []);
+    await click('[data-collab-picker-submit]');
+    await until('calls.sends.length===1', 'selected requirement sent in the existing chat');
+    const state = await phase('existing-chat-picker');
+    assert.equal(state.session.sessionId, 'history-session');
+    assert.deepEqual(state.calls.creates, [taskId]);
+    assert.deepEqual(state.calls.opens.map(row => [row.chatId, row.historyIntent]),
+      [['history-session', 'view'], ['history-session', 'continue']]);
+    // The picker binds on attach and verifies the same binding again immediately before sending.
+    assert.deepEqual(state.calls.binds.map(row => [row.ref, row.taskId]),
+      [['history-ref', taskId], ['history-ref', taskId]]);
+    assert.deepEqual(state.calls.sends.map(row => [row.ref, row.options.taskId]), [['history-ref', taskId]]);
+    assert.match(await js('document.body.innerText'), /Earlier reply/);
+  });
+  await runCase('existing chat picker releases a confirmation interrupted by background history details', async () => {
+    await setup({ defaults: true });
+    await openHistoryPreview(true, true);
+    await until('Boolean(window.finishDetails)', 'background history details');
+    await js(`tasks.push({ id:'pending', title:'Pending requirement', status:'todo', triageStage:'ready' });
+      delayTaskReads=true;void 0;`);
+    await click('#cpChat [data-queue-action="add"]');
+    await click('[data-collab-task-select="pending"]');
+    await click('[data-collab-picker-submit]');
+    await until('pendingTaskReads.length===1', 'pending confirmation');
+    await js('finishDetails()');
+    await until("NativeChat.sessionInfo().ref === 'preview'", 'same chat receives full history preview');
+    await js('delayTaskReads=false;pendingTaskReads.shift()()');
+    await click('[data-collab-picker-retry]');
+    assert.deepEqual(await js('calls.binds'), []);
+    assert.deepEqual(await js('calls.sends'), []);
+    await click('[data-collab-task-select="pending"]');
+    await click('[data-collab-picker-submit]');
+    await until('calls.sends.length===1', 'send after explicit confirmation');
+    assert.deepEqual(await js('calls.sends.map(row => [row.ref, row.options.taskId])'), [['history-ref', 'pending']]);
+  });
+  for (const devicePage of [false, true]) await runCase('pending requirement in a history preview, device page ' + devicePage, async () => {
+    await setup({ defaults: true });
+    const ref = await openHistoryPreview(devicePage);
     await js("void NativeChat.openWorkAction({id:'work.requirement.create',text:'帮我写一篇关于冬至的100字短文'})");
     await until('Boolean(pendingParse)', 'history requirement parse');
     await js("pendingParse('success');successfulRequirements=true;void 0;");

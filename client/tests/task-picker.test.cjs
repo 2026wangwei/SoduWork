@@ -47,6 +47,66 @@ test('offline list is a recoverable error, not a false empty state',async()=>{
   assert.match(ctx._collabPicker.error,/重试/);
   assert.equal(ctx._collabPicker.loading,false);
 });
+test('the pending list follows a history attachment and uses its restored project context', async () => {
+  const { ctx, controller } = harness([{ id: 'todo', status: 'todo', projectId: 'restored' }]);
+  ctx._ref = '';
+  const pending = controller._openTaskPicker();
+  ctx._ref = 'attached';
+  ctx._snap.requirementContext = { projectId: 'restored', projectName: 'Restored project' };
+  await pending;
+  assert.equal(ctx._collabPicker.loading, false);
+  assert.equal(ctx._collabPicker.context.projectId, 'restored');
+  assert.equal(ctx._collabPicker.tasks[0].projectName, 'Restored project');
+});
+
+test('a failed list read during history hydration is retryable on the same conversation', async () => {
+  const { ctx, controller, window } = harness([], { getTasksSnapshot: async () => { throw Error('offline'); } });
+  ctx._snap.devicePage = true;
+  const pending = controller._openTaskPicker();
+  ctx._ref = 'preview';
+  ctx._snap = { localReplica: true, execution: { readOnly: true, canContinueOnDevice: true },
+    requirementContext: { projectId: 'restored' } };
+  await pending;
+  assert.equal(ctx._collabPicker.loading, false);
+  assert.match(ctx._collabPicker.error, /重试/);
+  window.SoduWorkAPI.getTasksSnapshot = async () => ({ online: true, items: [{ id: 'todo', status: 'todo' }] });
+  await controller._collabAction('picker-retry');
+  assert.equal(ctx._collabPicker.tasks[0].id, 'todo');
+  assert.equal(ctx._collabPicker.context.projectId, 'restored');
+  assert.equal(ctx._collabPicker.error, undefined);
+});
+
+test('a pending picker cannot follow another conversation, a reopened view or another account', async () => {
+  for (const change of ['session', 'epoch', 'account']) {
+    let owner = 'owner-a', paints = 0;
+    const { ctx, controller } = harness([{ id: 'stale', status: 'todo' }], { taskStorageKey: () => owner });
+    ctx._render = () => paints++;
+    const pending = controller._openTaskPicker();
+    if (change === 'session') ctx._sessionId = 'other';
+    if (change === 'epoch') ctx._viewEpoch++;
+    if (change === 'account') owner = 'owner-b';
+    await pending;
+    assert.equal(paints, 1, change);
+    assert.equal(ctx._collabPicker.tasks.length, 0, change);
+  }
+});
+
+test('replacing a device page during confirmation releases the picker without binding or sending', async () => {
+  const { ctx, controller, bindings, sent } = harness([{ id: 'todo', status: 'todo' }]);
+  ctx._snap = { devicePage: true, localReplica: true, execution: { readOnly: true, canContinueOnDevice: true } };
+  await controller._openTaskPicker();
+  const pending = controller._collabAction('select-task', { taskId: 'todo' });
+  ctx._ref = 'full-preview';
+  ctx._snap = { ...ctx._snap, devicePage: false };
+  assert.equal(await pending, false);
+  assert.equal(ctx._collabPicker.submitting, false);
+  assert.match(ctx._collabPicker.error, /重试/);
+  await controller._collabAction('picker-retry');
+  assert.equal(ctx._collabPicker.tasks[0].id, 'todo');
+  assert.deepEqual(bindings, []);
+  assert.deepEqual(sent, []);
+});
+
 test('picker shows requirements before resolving project names even when repositories are named',async()=>{
   let resolveProjects;
   const task={id:'t',title:'编写项目说明',projectId:'p',repoName:'web',status:'todo'};
@@ -61,6 +121,18 @@ test('picker shows requirements before resolving project names even when reposit
   assert.equal(ctx._collabPicker,picker);
   assert.equal(picker.tasks[0].projectName,'客户体验项目');
   assert.equal(task.projectName,undefined);
+});
+
+test('a project name arriving after a handle change still enriches the open list', async () => {
+  let resolveProjects;
+  const { ctx, controller } = harness([{ id: 'todo', status: 'todo', projectId: 'project' }], {
+    getProjects: () => new Promise(resolve => { resolveProjects = resolve; }),
+  });
+  await controller._openTaskPicker();
+  ctx._ref = 'preview';
+  resolveProjects([{ id: 'project', name: 'Project name' }]);
+  await new Promise(setImmediate);
+  assert.equal(ctx._collabPicker.tasks[0].projectName, 'Project name');
 });
 
 test('picker skips the directory for tasks with known projects and handles a lookup failure',async()=>{
