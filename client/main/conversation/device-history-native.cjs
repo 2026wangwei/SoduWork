@@ -255,7 +255,7 @@ async function readPiSnapshot(app, session, id, guard, previous, knownOversizedP
     throw failure('NATIVE_HISTORY_DIVERGED', '原生会话记录与已保存的完整历史不一致，已保留本机副本。请恢复原档后继续');
   return { entries, revision, byteLength: bytes.length, before, indexedCwd: found.entry.cwd, unchanged };
 }
-async function pi(app, session, id, guard, previous, row, { retired = false, knownOversizedPath } = {}) {
+async function pi(app, session, id, guard, previous, row, { retired = false, knownOversizedPath, isRunning } = {}) {
   const { entries, revision, byteLength, before, indexedCwd } = await readPiArchive(app, session, id, guard, previous, knownOversizedPath);
   const original = distinguishPiCalls(entries);
   const acc = require('../pi-session/event-stream').create({ archiveReplay: true });
@@ -278,10 +278,10 @@ async function pi(app, session, id, guard, previous, row, { retired = false, kno
   // The retired segment's indexed native cwd, not a newer logical chat's cwd,
   // must agree with the JSONL before a write can be verified on disk.
   const workspace = retired ? { id: row.id, cwd: indexedCwd } : row;
-  const source = { id, adapterId: 'pi', revision, byteLength, artifactEvidenceVersion: 4 };
+  const source = { id, adapterId: 'pi', revision, byteLength, artifactEvidenceVersion: 5 };
   if (before.nlink === 1n) verifiedPiStamps.set(source, stamp(before));
   const artifacts = require('./pi-history-artifacts.cjs').evidence(entries, workspace, revision, turns,
-    { htmlOnly: !retired && (id !== row.id || !!row.deliveryWorkspaceKey) });
+    { htmlOnly: !retired && (id !== row.id || !!row.deliveryWorkspaceKey), deferCurrentTurn: isRunning?.() });
   if (artifacts.localWorkspace && before.nlink === 1n) {
     const firstUser = entries.find(entry => entry.type === 'message' && entry.message?.role === 'user');
     artifacts.localWorkspace.firstTurnAt = require('./message-time').epoch(firstUser?.timestamp);
@@ -613,7 +613,7 @@ async function retiredTailAbsent(app, runtime, parts, firstId, guard) {
 }
 async function read({ app, session, row, guard, previousToolReceipts = [], previousSources = [], previousSnapshot, frozenPi,
   previousBusyRunnerIds = [],
-  expectedManifest, idlePi, retainsScope = () => true,
+  expectedManifest, idlePi, isRunning, retainsScope = () => true,
   mayVerifyLegacyRetired = () => false, mayRecoverUnstartedPi = () => false,
   mayPreviewOversizedPrefix = () => false, runtime = require('../runner-runtime') }) {
   const record = require('./runtime-segments').read(app, row.id);
@@ -666,6 +666,7 @@ async function read({ app, session, row, guard, previousToolReceipts = [], previ
       // the local journal before asking the subprocess to parse its first page.
       const pageLimit = part.adapterId !== 'pi' && await require('./oversized-runner-history.cjs').assertFits(app, part.sessionId, part.adapterId, guard);
       saved = part.adapterId === 'pi' ? await pi(app, session, part.sessionId, guard, source, row, {
+        isRunning: index === nativeParts.length - 1 ? isRunning : undefined,
         knownOversizedPath: nativeParts.length === 1 && part.sessionId === row.id && row.path && mayPreviewOversizedPrefix() ? row.path : undefined })
         : await runner(runtime, part.sessionId, part.adapterId, guard, previous, source, previousSnapshot, requirement, pageLimit);
     } catch (error) {

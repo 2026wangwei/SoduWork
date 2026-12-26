@@ -683,6 +683,54 @@ test('snapshot-only readers keep previously issued single links and exclude repl
   await assert.rejects(group([ids[0], ids[1]]), /原件不可用/);
 });
 
+test('only a backup made inside the final delivery turn is folded into its card', async () => {
+  const receipt = { sessionId: 'chat', adapterId: 'pi' };
+  const page = { artifactId: 'art_site', relative: 'site.html', kind: 'website', primary: true, path: 'site.html' };
+  const draft = { ...page, versionId: 'a'.repeat(64), versionHash: '1'.repeat(64), at: 120,
+    historicalSource: receipt, historicalVersion: ['1', '1', '10', '140000000', '140000000'] };
+  const stamp = ['1', '2', '10', '210000000', '210000000'];
+  const final = { ...page, versionId: 'b'.repeat(64), versionHash: '2'.repeat(64), at: 180,
+    historicalSource: { ...receipt, completedTurn: true }, historicalVersion: stamp, currentStamps: [[], stamp] };
+  const user = { role: 'user', sentAt: 100 }, reply = { role: 'assistant', completedAt: 200 };
+  const state = { messages: [user, reply] };
+  const handle = { snapshot: () => state, historyArtifacts: { snapshotAsync: async () => ({ items: [] }) } };
+  const reader = row => ({ authorize() {}, snapshot: () => ({ items: [row] }), verify: () => true });
+  const early = { turnId: 'pi-archive:early', reader: reader(draft) };
+  const last = { turnId: 'retry', userMessageIndex: 0, reader: reader(final) };
+  runtime.bindTurnArchives(handle, () => [last, early]);
+  const ids = async () => (await runtime.viewSnapshotAsync(handle)).items.map(file => file.versionId);
+  assert.deepEqual(await ids(), [final.versionId]);
+  const old = await runtime.resolveVersionGroup(handle, ['version:' + draft.versionId]);
+  assert.equal(old.items[0].versionHash, draft.versionHash);
+  draft.versionHash = final.versionHash;
+  assert.deepEqual(await ids(), [final.versionId], 'identical rewrite with a new mtime');
+  const both = [final.versionId, draft.versionId];
+  state.history = { truncated: true };
+  assert.deepEqual(await ids(), both);
+  delete state.history;
+  user.sentAt = 150;
+  assert.deepEqual(await ids(), both, 'previous turn with the same name and bytes');
+  user.sentAt = 100;
+  final.historicalSource.failedTurn = true;
+  assert.deepEqual(await ids(), both);
+  delete final.historicalSource.failedTurn;
+  final.historicalSource.adapterId = 'codex';
+  assert.deepEqual(await ids(), both, 'independent execution segment');
+  receipt.adapterId = 'codex';
+  early.turnId = 'legacy-archive:early';
+  assert.deepEqual(await ids(), [final.versionId]);
+  final.currentStamps = [['1', '4', '10', '180000000', '180000000'], ['1', '5', '10', '310000000', '310000000']];
+  assert.deepEqual(await ids(), [final.versionId], 'unchanged final copied into a new archive');
+  last.userMessageIndex = 2;
+  const previous = { role: 'assistant', completedAt: 90 };
+  state.messages.unshift({ role: 'user', sentAt: 50 }, previous);
+  assert.deepEqual(await ids(), [final.versionId], 'disjoint requests');
+  previous.completedAt = 150;
+  assert.deepEqual(await ids(), both, 'queued request overlaps the previous delivery');
+  delete previous.completedAt;
+  assert.deepEqual(await ids(), both, 'unknown end of previous request');
+});
+
 function frozenWireFixture(turnId, versionHash, authorize = () => {}) {
   const item = { artifactId: 'document:winter.md', relative: 'winter.md', name: 'winter.md',
     kind: 'document', size: 357, primary: true, versionId: 'a'.repeat(64), versionHash };

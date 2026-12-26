@@ -677,6 +677,64 @@ test('a Pi backup without turn receipts remains addressable after an empty or sa
   assert.equal(fs.readFileSync(current.path, 'utf8'), '<h1>replacement</h1>');
 });
 
+test('a Pi retry that changed only CSS restores its entry without changing the original website', async t => {
+  const f = fixture(t), row = { id: f.id, cwd: f.cwd, adapterId: 'pi' };
+  const before = await journal.snapshot(f.cwd), page = path.join(f.cwd, 'index.html'), css = path.join(f.cwd, 'page.css');
+  const html = '<link rel="stylesheet" href="page.css"><h1>Page</h1>';
+  fs.writeFileSync(page, html);
+  fs.writeFileSync(css, 'body{color:red}');
+  const started = Date.now() - 5000;
+  fs.utimesSync(page, started / 1000, started / 1000);
+  const intermediate = await journal.snapshot(f.cwd);
+  const initial = await history.capture({ row, journal: journal.compare(before, intermediate, { turnId: 'first' }) });
+  const backup = await storage.preserve(f.profile, f.id, initial, null, f.guard, { pinLegacyDeliveries: true });
+  const [old] = versions.list(backup.archive);
+  assert.match(old.turnId, /^pi-archive:/);
+
+  // Give the archived copy and the later edit distinct timestamps even on Windows.
+  const copied = Math.ceil(Number(backup.archive.versions[0].stamp[3]) / 1e6);
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, copied - Date.now()) + 30));
+  fs.writeFileSync(css, 'body{color:blue}');
+  fs.utimesSync(css, (copied + 5) / 1000, (copied + 5) / 1000);
+  const changes = journal.compare(intermediate, await journal.snapshot(f.cwd), { turnId: 'retry' });
+  changes.userMessageIndex = 0;
+  const final = await history.capture({ row, previous: backup, journal: changes, verifiedTurn: true });
+  const saved = await storage.preserve(f.profile, f.id, final, backup, f.guard, { pinLegacyDeliveries: true });
+  const snapshot = { messages: [{ role: 'user', sentAt: started - 100, submissionId: 'first' },
+    { role: 'assistant', stopReason: 'aborted', completedAt: started + 100 },
+    { role: 'assistant', stopReason: 'stop', completedAt: copied + 10 }] };
+  const pin = (data, state = snapshot) => versions.pinLegacyDeliveries(f.profile, f.id, data, f.guard, state);
+  const original = structuredClone(saved);
+  assert.equal(await pin(saved, { messages: [snapshot.messages[0], { role: 'user', sentAt: copied }, ...snapshot.messages.slice(1)] }), saved);
+  for (const change of [
+    data => { data.archive.versions.at(-1).source.sessionId = 'other'; },
+    data => { data.archive.versions.at(-1).source.userMessageIndex = 2; },
+    data => { data.archive.versions.at(-1).generation = old.turnId; },
+    data => { data.archive.versions.at(-1).source.completedTurn = false; },
+    data => { data.items[0].stamp[1] = data.archive.files.find(file => file.relative === 'index.html').sourceStamp[1] = '999'; },
+  ]) {
+    const changed = structuredClone(saved);
+    change(changed);
+    assert.equal(await pin(changed), changed);
+  }
+  fs.rmSync(f.cwd, { recursive: true });
+  const restored = await pin(saved);
+  assert.deepEqual(original, saved);
+  assert.deepEqual(restored.archive.versions.slice(0, -1), saved.archive.versions);
+  assert.equal(await pin(restored), restored);
+  const runtime = require('../main/conversation/artifact-runtime'), view = { sessionId: f.id, snapshot: () => snapshot };
+  runtime.bindTurnArchives(view, () => versions.readers(f.profile, f.id, restored.archive, f.guard));
+  const visible = (await runtime.viewSnapshotAsync(view)).items.filter(file => file.versionId);
+  assert.deepEqual(visible.map(file => file.turnId), ['retry']);
+  for (const [id, color] of [[old.versionId, 'red'], [visible[0].versionId, 'blue']]) {
+    const { reader, items } = await runtime.resolveVersionGroup(view, ['version:' + id]);
+    const files = reader.packageFiles(items[0]);
+    assert.equal(fs.readFileSync(items[0].path, 'utf8'), html);
+    const style = files.find(file => file.relative === 'page.css');
+    assert.equal(fs.readFileSync(path.join(style.root, style.relative), 'utf8'), 'body{color:' + color + '}');
+  }
+});
+
 test('an existing native replay duplicate stays readable by ID and appears once in its own turn', async t => {
   const f = fixture(t);
   const html = '<h1>first page</h1>', revised = '<h1>updated page</h1>';
@@ -693,6 +751,7 @@ test('an existing native replay duplicate stays readable by ID and appears once 
     return { ...original, turnId, versionId, source: { ...original.source, sessionId, turnId, userMessageIndex: index } };
   }
   const duplicate = receipt(first, f.id, 0, 'first');
+  duplicate.metadata = { ...duplicate.metadata, at: first.metadata.at + 1 };
   const later = receipt(first, f.id, 4, 'same-bytes-later');
   const otherSession = receipt(first, 'other', 0, 'first');
   archive.versions.push(duplicate, later, otherSession);

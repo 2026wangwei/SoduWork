@@ -832,7 +832,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       !artifacts.archive.omitted && !artifacts.archive.pendingFiles?.length && source?.artifactEvidenceVersion >= 3 &&
       !artifacts.items?.some(item => item.source?.pendingTurn) && !artifacts.resources?.some(item => item.source?.pendingTurn);
     if (version && previewCache.accepts(version.bytes * 3) && stored?.digest === version.digest && version.digest === body?.digest && body.coverage?.complete &&
-        !body.historyProtection && !body.nativeConflict && !body.nativeReadError && !body.imported &&
+        !body.historyProtection && !body.nativeConflict && !body.nativeReadError && !body.imported && !body.localArtifactsPending &&
         !body.pendingUserTail && !body.unconfirmedUserTail && !body.requirementOrdinarySeed &&
         !artifacts?.archivePending && (completeArchive || !artifacts?.archive && !artifacts?.items?.length && !artifacts?.resources?.length) &&
         !require('./tool-terminal-receipts.cjs').hasUnresolvedTools(body) &&
@@ -1535,6 +1535,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       // A failure or pause need not publish a completed-turn journal. Preserve
       // rejections and unfinished creator checks through the ordinary refresh.
       try { await deviceHistory.refresh(row.id, { journal: workspace ? undefined : handle.fileChanges || snapshot.fileChanges,
+        liveHandle: handle,
         ...require('./runtime-artifacts.cjs').historyPluginChecks(handle) }); }
       catch (error) {
         // A failed native read keeps the previous complete copy. The runtime
