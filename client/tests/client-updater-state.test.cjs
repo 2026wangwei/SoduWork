@@ -115,6 +115,7 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
     }
     if (target.endsWith('/prepare')) {
       prepareBodies.push(JSON.parse(String(requestOptions.body || '{}')));
+      if (options.prepareResponse) return options.prepareResponse();
       return new Response(JSON.stringify(options.prepare || {
         safe: true, blockers: [], retryAfterMs: 1,
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -159,8 +160,8 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
       hub: 'https://hub.test', clientId: 'state-client', session: 'session',
     }),
     getWindow: () => null,
-    localWorkloads: () => options.local || { safe: true, blockers: [] },
-    setLocalDrain: (value) => drains.push(Boolean(value)),
+    localWorkloads: options.localWorkloads || (() => options.local || { safe: true, blockers: [] }),
+    setLocalDrain: (value, reason) => { drains.push(Boolean(value)); options.setLocalDrain?.(value, reason); },
     stopLocalWorkload: options.stopLocalWorkload,
     wait: options.wait || ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     launchHelper: options.launchHelper || (async () => assert.fail('fixture must never start a real installer')),
@@ -883,7 +884,7 @@ test('macOS DMG updates wait for helper readiness and only authorize Finder duri
   } finally { ready?.(); await ctx.restore(); }
 });
 
-test('a stalled macOS quit cancels the handoff and lets the cached DMG be retried', async () => {
+test('a macOS quit without before-quit cancels the handoff and lets the cached DMG be retried', async () => {
   let cancels = 0;
   const ctx = await fixture('1.2.12', {
     platform: 'darwin', arch: 'arm64', quit() {},
@@ -902,6 +903,8 @@ test('a stalled macOS quit cancels the handoff and lets the cached DMG be retrie
       ctx.app.emit('quit');
       assert.equal(state.state, 'deferred');
       assert.equal(state.macDmg, true);
+      assert.equal(state.restartRequired, false);
+      assert.equal(ctx.app.listenerCount('before-quit'), 0);
       assert.equal(cancels, 1);
       assert.equal(ctx.drains.at(-1), false);
       assert.deepEqual(ctx.updateQuits, [true, false]);
@@ -909,6 +912,130 @@ test('a stalled macOS quit cancels the handoff and lets the cached DMG be retrie
       assert.ok(fs.existsSync(path.join(ctx.updateRoot, ctx.manifest.artifact.name)));
     });
   } finally { await ctx.restore(); }
+});
+
+test('a macOS timeout after before-quit blocks new work and update retries until a full restart', async () => {
+  const workloads = require('../main/update-workloads');
+  let cancels = 0, commits = 0;
+  const ctx = await fixture('1.2.12', {
+    platform: 'darwin', arch: 'arm64', setLocalDrain: workloads.setDraining,
+    quit() { ctx.app.emit('before-quit'); ctx.app.emit('before-quit'); },
+    prepareMacHandoff: async ({ root }) => ({
+      cancel: () => { cancels++; }, commit: () => { commits++; },
+      resultPath: path.join(root, 'macos-handoff-ABC123', 'result.json'),
+    }),
+  });
+  try {
+    await withPlatform('darwin', async () => {
+      await updater.check();
+      await updater.installDownloaded();
+      ctx.scheduled.find(timer => timer.ms === 100).fn();
+      const failed = await ctx.scheduled.find(timer => timer.ms === 45000).fn();
+      assert.equal(failed.state, 'failed');
+      assert.equal(failed.restartRequired, true);
+      assert.match(failed.error, /部分服务已停止.*完全退出/);
+      assert.equal(ctx.dialogs.at(-1).detail, failed.error);
+      assert.equal(ctx.events.at(-1).detail.macDmgHandoff, 'quit-timeout');
+      assert.equal(workloads.guard().ok, false);
+      assert.equal(workloads.guard().reason, failed.error);
+      assert.equal((await updater.check()).error, failed.error);
+      assert.equal((await updater.installDownloaded()).error, failed.error);
+      await updater.confirmPending();
+      assert.equal(ctx.states.at(-1).error, failed.error);
+      assert.equal(ctx.checkRequests.length, 1);
+      assert.equal(ctx.prepareBodies.length, 1);
+      ctx.app.emit('quit');
+      assert.equal(cancels, 1);
+      assert.equal(commits, 0);
+      assert.deepEqual(ctx.updateQuits, [true, false]);
+    });
+  } finally { workloads.setDraining(false); await ctx.restore(); }
+});
+
+test('a pending attachment delays the macOS handoff and an uncertain receipt defers the update', async () => {
+  const workloads = require('../main/update-workloads');
+  for (const accepted of [true, false]) {
+    let settle, handoffs = 0;
+    workloads.trackAttachment(new Promise(resolve => { settle = resolve; }));
+    const ctx = await fixture('1.2.12', {
+      platform: 'darwin', arch: 'arm64', drainTimeoutMs: 5000,
+      setLocalDrain: workloads.setDraining, localWorkloads: () => workloads.snapshot(),
+      wait: async () => {
+        assert.equal(handoffs, 0);
+        assert.equal(ctx.prepareBodies[0].blockers[0].kind, 'app-attachment');
+        assert.equal(workloads.guard().ok, false);
+        settle(accepted ? { accepted } : { ok: false, uncertain: true });
+      },
+      prepareMacHandoff: async ({ root }) => {
+        handoffs++;
+        return { commit() {}, cancel() {}, resultPath: path.join(root, 'macos-handoff-ABC123', 'result.json') };
+      },
+    });
+    try {
+      await withPlatform('darwin', async () => {
+        await updater.check();
+        const result = await updater.installDownloaded();
+        assert.equal(handoffs, accepted ? 1 : 0);
+        if (accepted) {
+          assert.equal(result.state, 'installing');
+          assert.equal(ctx.prepareBodies.length, 2);
+          assert.equal(workloads.guard().ok, false);
+        } else {
+          assert.equal(result.state, 'deferred');
+          assert.match(result.error, /即用附件/);
+          assert.equal(workloads.guard().ok, true);
+          assert.equal(workloads.snapshot().safe, true);
+          assert.equal(ctx.events.at(-1).state, 'deferred');
+          assert.deepEqual(ctx.scheduled, []);
+        }
+      });
+    } finally { settle({}); workloads.setDraining(false); await ctx.restore(); }
+  }
+});
+
+test('a Hub refusal before or after preparing a deferred DMG requires a new check and never quits', async () => {
+  for (const stage of ['prepare', 'installing']) for (const code of [409, 410]) {
+    let cancels = 0, handoffs = 0;
+    const detail = code === 409 ? '该客户端版本已停用，请重新检查更新' : 'This release has been withdrawn';
+    const refused = () => new Response(JSON.stringify({ detail }), { status: code });
+    const options = {
+      platform: 'darwin', arch: 'arm64',
+      prepareResponse: stage === 'prepare' ? refused : null,
+      reportResponse: event => event.state === 'installing' ? refused() : null,
+      prepareMacHandoff: async ({ root }) => {
+        handoffs++;
+        return { cancel: () => { cancels++; }, commit: () => assert.fail('no authorization'),
+          resultPath: path.join(root, 'macos-handoff-ABC123', 'result.json') };
+      },
+    };
+    const ctx = await fixture('1.2.13', options);
+    try {
+      await withPlatform('darwin', async () => {
+        const status = await updater.check();
+        assert.equal(status.state, 'deferred');
+        const file = path.join(ctx.updateRoot, 'pending.json');
+        if (stage === 'prepare') await fsp.writeFile(file, JSON.stringify({
+          attemptId: status.attemptId, targetVersion: status.targetVersion, macDmg: {},
+        }));
+        const result = await updater.installDownloaded();
+        assert.equal(result.state, 'failed');
+        assert.equal(result.error, detail);
+        assert.equal(ctx.drains.at(-1), false);
+        assert.deepEqual(ctx.scheduled, []);
+        assert.deepEqual(ctx.updateQuits, []);
+        assert.equal(ctx.app.listenerCount('quit'), 0);
+        assert.equal(handoffs, stage === 'prepare' ? 0 : 1);
+        assert.equal(cancels, handoffs);
+        assert.equal(fs.existsSync(file), false);
+        assert.equal(fs.existsSync(path.join(ctx.updateRoot, ctx.manifest.artifact.name)), true);
+        assert.equal((await updater.installDownloaded()).state, 'failed');
+        assert.equal(ctx.prepareBodies.length, 1);
+        options.hasUpdate = false;
+        assert.equal((await updater.check()).state, 'current');
+        assert.equal(ctx.checkRequests.length, 2);
+      });
+    } finally { await ctx.restore(); }
+  }
 });
 
 test('a macOS handoff failure keeps SoduWork open and reuses the cache; Finder failure survives restart', async () => {
@@ -928,6 +1055,8 @@ test('a macOS handoff failure keeps SoduWork open and reuses the cache; Finder f
       await updater.check({ testMode: true });
       const failed = await updater.installDownloaded();
       assert.equal(failed.state, 'deferred');
+      assert.match(failed.error, /准备打开安装包/);
+      assert.equal(failed.restartRequired, false);
       assert.deepEqual(ctx.scheduled, []);
       assert.equal(ctx.drains.at(-1), false);
       assert.equal(ctx.events.at(-1).state, 'failed');
@@ -1099,6 +1228,59 @@ function fakeLinuxExec(over = {}) {
   };
   exec.calls = calls;
   return exec;
+}
+
+for (const platform of ['win32', 'linux', 'darwin']) {
+  test(platform + ' managed installation requires a positive Hub acknowledgement, with a reusable cache', async () => {
+    const disabled = '该客户端版本已停用，请重新检查更新';
+    for (const failure of ['disabled', 'unavailable', 'timeout', 'malformed', 'negative']) {
+      let launches = 0, cancels = 0, commits = 0, opens = 0, deny = true;
+      const linuxExec = fakeLinuxExec();
+      const ctx = await fixture('1.2.12', {
+        platform, arch: platform === 'darwin' ? 'arm64' : 'x64',
+        artifactName: platform === 'linux' ? 'SoduWork-1.2.13-linux-x64.deb' : undefined,
+        linuxExec,
+        launchHelper: async () => { launches++; },
+        shell: { openPath: async () => { opens++; return ''; } },
+        prepareMacHandoff: async ({ root }) => ({
+          cancel: () => { cancels++; }, commit: () => { commits++; },
+          resultPath: path.join(root, 'macos-handoff-ABC123', 'result.json'),
+        }),
+        reportResponse(event) {
+          if (event.state !== 'installing' || !deny) return null;
+          if (failure === 'disabled') return new Response(JSON.stringify({ detail: disabled }), { status: 409 });
+          if (failure === 'unavailable') return new Response('Gateway unavailable', { status: 503 });
+          if (failure === 'timeout') throw Object.assign(Error('deadline exceeded'), { name: 'AbortError' });
+          if (failure === 'malformed') return new Response('<html>Sign in</html>');
+          return new Response(JSON.stringify({ ok: false }));
+        },
+      });
+      try {
+        await withPlatform(platform, async () => {
+          await updater.check();
+          const state = await updater.installDownloaded();
+          assert.equal(state.state, 'failed', failure);
+          assert.equal(state.error, failure === 'disabled' ? disabled : '更新服务未确认安装。安装包已保留，请重新检查更新。');
+          assert.equal(ctx.events.at(-1).state, 'failed');
+          assert.equal(ctx.drains.at(-1), false);
+          assert.equal(fs.existsSync(path.join(ctx.updateRoot, 'pending.json')), false);
+          assert.equal(fs.existsSync(path.join(ctx.updateRoot, 'install-update.vbs')), false);
+          assert.equal(fs.existsSync(path.join(ctx.updateRoot, ctx.manifest.artifact.name)), true);
+          assert.equal(launches + commits + opens, 0);
+          assert.equal(cancels, platform === 'darwin' ? 1 : 0);
+          assert.equal(linuxExec.calls.some(c => c.file === '/usr/bin/pkexec'), false);
+          assert.deepEqual(ctx.scheduled, []);
+          assert.deepEqual(ctx.relaunches, []);
+          assert.deepEqual(ctx.updateQuits, []);
+          assert.equal(ctx.app.listenerCount('quit'), 0);
+          deny = false;
+          assert.equal((await updater.check()).state, 'downloaded');
+          assert.equal((await updater.installDownloaded()).state, 'installing');
+          assert.deepEqual(ctx.artifactRequests, []);
+        });
+      } finally { await ctx.restore(); }
+    }
+  });
 }
 
 test('linux deb 更新走与 Windows 相同的静默升级链路（pkexec+apt-get）', { timeout: 12000 }, async () => {

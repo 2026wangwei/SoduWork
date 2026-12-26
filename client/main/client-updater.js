@@ -48,8 +48,12 @@ const MAC_QUIT_TIMEOUT_MS = 45000;
 const MAC_INSTALL_ACTION = '退出并打开安装包';
 const MAC_INSTALL_STEPS = '退出后，安装包会在 Finder 中打开。将 SoduWork 拖到“应用程序”，选择“替换”，再从“应用程序”打开。';
 const MAC_QUIT_ERROR = 'SoduWork 未能退出，安装包已保留，可重试。';
+const MAC_PREPARE_ERROR = '未能准备打开安装包。安装包已保留，可重试。';
+const MAC_RESTART_TITLE = '需要重启 SoduWork';
+const MAC_RESTART_ERROR = '退出未完成，部分服务已停止。请保存工作，完全退出并重新打开 SoduWork，再检查更新。';
 const MAC_OPEN_ERROR = '无法打开安装包，可重新尝试。';
 const MAC_INCOMPLETE = '更新尚未完成，请拖入“应用程序”并替换，或重新打开安装包。';
+const INSTALL_UNCONFIRMED = '更新服务未确认安装。安装包已保留，请重新检查更新。';
 
 let runtime = null;
 
@@ -150,7 +154,7 @@ async function _json(relative, options = {}, timeoutMs = 15000) {
     const text = await res.text();
     let data = {};
     try { data = text ? JSON.parse(text) : {}; } catch (_) {}
-    if (!res.ok) throw new Error(String(data.detail || ('HTTP ' + res.status)));
+    if (!res.ok) throw Object.assign(new Error(String(data?.detail || ('HTTP ' + res.status))), { status: res.status });
     return { data, id };
   });
 }
@@ -172,20 +176,33 @@ async function _reportNow(state, progress = 0, extra = {}) {
     _set({ reportPending: false, reportError: '' });
     return data;
   } catch (error) {
+    if (state === 'installing') throw error;
     _set({ reportPending: true, reportError: String(error.message || error) });
     return null;
   }
 }
-function _report(state, progress = 0, extra = {}) {
-  return runtime.reportQueue(state, progress, extra);
+async function _report(state, progress = 0, extra = {}) {
+  const request = runtime.reportQueue(state, progress, extra);
+  if (state !== 'installing') return request;
+  // All managed installers await this boundary before launching a package
+  // manager, creating the Windows helper, or authorizing the macOS helper.
+  try {
+    const result = await request;
+    if (result?.ok !== true) throw new Error(INSTALL_UNCONFIRMED);
+    return result;
+  } catch (error) {
+    const message = error?.status >= 400 && error.status < 500
+      ? _friendlyUpdateError(error) : INSTALL_UNCONFIRMED;
+    throw Object.assign(new Error(message, { cause: error }), { installUnconfirmed: true });
+  }
 }
 
 function _sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function _setLocalDrain(value) {
-  try { runtime.setLocalDrain(Boolean(value)); }
+function _setLocalDrain(value, reason) {
+  try { runtime.setLocalDrain(Boolean(value), reason); }
   catch (error) {
     if (value) throw new Error('无法锁定本机工作入口，已取消升级：' +
       String(error.message || error));
@@ -228,12 +245,18 @@ function _notice(title, message, detail) {
 
 async function _waitForSafeInstall() {
   _setLocalDrain(true);
-  _set({ phase: 'waiting', phaseProgress: null });
+  _set({ state: 'waiting', phase: 'waiting', phaseProgress: null, error: '', actionMessage: '' });
   runtime.waitNoticeShown = false;
   const started = Date.now();
   const timeoutMs = Number(runtime.drainTimeoutMs || DRAIN_TIMEOUT_MS);
   while (true) {
     const local = _localWorkloads();
+    if (local.deferReason) {
+      await _report('deferred', 100, { detail: { reason: 'attachment-admission-failed' } });
+      _setLocalDrain(false);
+      _set({ state: 'deferred', blockers: [], waitingSince: '', actionMessage: '', error: local.deferReason });
+      return false;
+    }
     const remote = await _prepareRemote(local.blockers);
     if (runtime.cancelWait) {
       await _report('deferred', 100, { detail: { reason: 'user-cancelled-wait' } });
@@ -394,7 +417,7 @@ async function _promptInstall(interactive) {
     : await runtime.dialog.showMessageBox(require("./native-locale.cjs").dialogOptions(options));
   // Another window may have requested installation while the dialog was open.
   if (runtime.installPromise) return runtime.installPromise;
-  if (runtime.status.state === 'installing') return _publicState();
+  if (!['downloaded', 'deferred'].includes(runtime.status.state)) return _publicState();
   if (answer.response === 0) return installDownloaded();
   const deferredUntil = Date.now() + 24 * 60 * 60 * 1000;
   await _atomicJson(_stateFile(runtime.app), { deferredUntil, targetVersion: manifest.version });
@@ -403,7 +426,7 @@ async function _promptInstall(interactive) {
   return _publicState();
 }
 async function check(options = {}) {
-  if (runtime.busy || runtime.installPromise || runtime.status.state === 'installing') return _publicState();
+  if (runtime.status.restartRequired || runtime.busy || runtime.installPromise || runtime.status.state === 'installing') return _publicState();
   if (!runtime.app.isPackaged && !options.testMode) {
     return _set({ state: 'development', error: '', progress: 0 });
   }
@@ -643,26 +666,36 @@ async function _launchUpdateHelper(helper, env) {
   child.unref();
 }
 async function installDownloaded() {
+  if (runtime.status.restartRequired) return _publicState();
   if (runtime.status.state === 'installing') return runtime.installPromise || _publicState();
   if (!runtime.installPromise) {
     runtime.cancelWait = false;
     const preparation = runtime.preparation;
     runtime.installPromise = (async () => {
-      if (preparation) {
-        await preparation;
-        if (!['downloaded', 'deferred'].includes(runtime.status.state)) return _publicState();
-      }
+      if (preparation) await preparation;
+      if (!['downloaded', 'deferred'].includes(runtime.status.state)) return _publicState();
       return _installDownloaded();
     })().catch(async (error) => {
       _setLocalDrain(false);
-      if (!['failed', 'deferred'].includes(runtime.status.state)) {
+      if (runtime.status.state !== 'failed') {
         const message = String(error.message || error);
-        const friendly = _friendlyUpdateError(error);
+        const friendly = error.installUnconfirmed ? message : _friendlyUpdateError(error);
+        if (error.installUnconfirmed || error.status === 409 || error.status === 410) {
+          // A previous deferred attempt may have left a retryable receipt. Do
+          // not let startup re-offer a target the Hub has since withdrawn.
+          const file = _pendingFile(runtime.app);
+          const saved = _readJson(file);
+          if (saved?.attemptId === runtime.status.attemptId && saved.targetVersion === runtime.status.targetVersion)
+            await fsp.rm(file, { force: true });
+        }
         _set({ state: 'failed', error: friendly, rawError: message,
-          blockers: [], waitingSince: '' });
+          blockers: [], waitingSince: '', actionMessage: '', installerPath: '' });
         await _report('failed', runtime.status.progress || 0,
           { error: message, detail: { displayError: friendly } });
       }
+      // Preserve the Hub's explanation across IPC instead of replacing it
+      // with Electron's generic rejected-invocation message.
+      if (error?.status || error?.installUnconfirmed) return _publicState();
       throw error;
     }).finally(() => { runtime.installPromise = null; });
   }
@@ -755,20 +788,31 @@ async function _installMacDmg(installer, manifest) {
   let timeout;
   let quitTimer;
   let quitting = false;
+  let shutdownStarted = false;
+  const onBeforeQuit = () => { shutdownStarted = true; };
   const recover = async (reason) => {
     clearTimeout(timeout);
     clearTimeout(quitTimer);
     app.removeListener('quit', onQuit);
+    app.removeListener('before-quit', onBeforeQuit);
     try { handoff?.cancel(); } catch (_) { /* the helper also expires independently */ }
     if (quitting) runtime.setUpdateQuit(false);
-    _setLocalDrain(false);
-    _set({ state: 'deferred', error: MAC_QUIT_ERROR, actionMessage: '', blockers: [], waitingSince: '' });
-    await _report('failed', 100, { error: MAC_QUIT_ERROR, detail: { macDmgHandoff: reason } });
+    // before-quit tears down Runner, the agent runtime and persistent stores.
+    // Reopening the work gate cannot restore them in this process.
+    const error = shutdownStarted ? MAC_RESTART_ERROR : quitting ? MAC_QUIT_ERROR : MAC_PREPARE_ERROR;
+    _setLocalDrain(shutdownStarted, shutdownStarted ? error : undefined);
+    _set({ state: shutdownStarted ? 'failed' : 'deferred', restartRequired: shutdownStarted,
+      error, actionMessage: '', blockers: [], waitingSince: '' });
+    if (shutdownStarted) {
+      try { _notice('客户端更新', MAC_RESTART_TITLE, error); } catch (_) { /* The update card also shows the warning. */ }
+    }
+    await _report('failed', 100, { error, detail: { macDmgHandoff: reason } });
     return _publicState();
   };
   const onQuit = () => {
     clearTimeout(timeout);
     clearTimeout(quitTimer);
+    app.removeListener('before-quit', onBeforeQuit);
     try { handoff.commit(); }
     catch (_) { /* Without authorization the helper expires. Startup can retry from the receipt. */ }
   };
@@ -786,6 +830,7 @@ async function _installMacDmg(installer, manifest) {
     });
     await _report('installing', 100);
     _set({ phase: 'restarting', phaseProgress: null });
+    app.prependOnceListener('before-quit', onBeforeQuit);
     app.once('quit', onQuit);
     quitTimer = runtime.schedule(() => {
       try {
@@ -797,7 +842,11 @@ async function _installMacDmg(installer, manifest) {
     }, 100);
     timeout = runtime.schedule(() => recover('quit-timeout'), MAC_QUIT_TIMEOUT_MS);
     return _publicState();
-  } catch (_) {
+  } catch (error) {
+    if (error.installUnconfirmed) {
+      try { handoff?.cancel(); } catch (_) { /* Without commit the helper cannot open the DMG. */ }
+      throw error;
+    }
     return recover('handoff-preparation');
   }
 }
@@ -913,6 +962,7 @@ function _macDmgReceipt(pending) {
 }
 
 async function _confirmPending() {
+  if (runtime.status.restartRequired) return;
   const pending = _readJson(_pendingFile(runtime.app));
   if (!pending || !pending.attemptId || !contract.parseVersion(pending.targetVersion)) return;
   runtime.status.attemptId = pending.attemptId;
