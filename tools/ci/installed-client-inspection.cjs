@@ -55,4 +55,23 @@ async function shouldCapturePage(dom, evaluateMain) {
   return visible;
 }
 
-module.exports = { hasStartupPages, waitForRenderer, shouldCapturePage };
+// Use the workspace bridge so the packaged catalog worker and detail loader
+// must both find the built-in plugin, even when running from app.asar.
+async function inspectAppDeveloper(call) {
+  const result = await call('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
+    const api = window.soduWorkAPI.personalPlugins;
+    const id = 'local:app-developer';
+    const catalog = await api.list();
+    if (!catalog.items?.some(row => row.pluginId === id && row.builtIn && row.enabled)) return null;
+    const { plugin } = await api.get(id);
+    const sdk = plugin.localDraft.resources.find(row => row.path === 'references/developer/sdk/soduwork-app.d.ts');
+    return { id: plugin.pluginId, declarationBytes: sdk?.content ? sdk.size : 0 };
+  })()` });
+  assert.equal(result.exceptionDetails, undefined, 'Installed App Developer could not be read');
+  const plugin = result.result.value;
+  assert.equal(plugin?.id, 'local:app-developer', 'Installed App Developer is missing from the catalog');
+  assert.ok(plugin.declarationBytes > 0, 'Installed App Developer is missing the SDK declarations');
+  return plugin;
+}
+
+module.exports = { hasStartupPages, waitForRenderer, shouldCapturePage, inspectAppDeveloper };
