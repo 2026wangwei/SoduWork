@@ -7,9 +7,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import automation_models as am, models
+from .. import automation_models as am
+from .. import models
 from . import runner_hub, runner_registry
-
 
 DETAIL_KEY = "updateMaintenance"
 LEASE_SECONDS = 90
