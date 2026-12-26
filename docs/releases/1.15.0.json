@@ -30,7 +30,7 @@
           "items": [
             {
               "id": "history-attachments",
-              "text": "重新打开本地聊天时，客户端会自动加载可用的工具记录和附件。读取暂时失败时，已显示的消息会保留，客户端会在后台重试。"
+              "text": "重新打开本地聊天时，客户端会自动加载可用的工具记录和附件。读取暂时失败时，已显示的消息会保留，客户端会在后台重试。修复了切换会话或重启后，同一份产出物可能显示两张卡片的问题。"
             },
             {
               "id": "session-controls",
@@ -67,7 +67,7 @@
           "items": [
             {
               "id": "history-attachments",
-              "text": "Reopening a local chat loads available tool records and attachments automatically. If a read fails, the app keeps messages on screen while it retries in the background."
+              "text": "Reopening a local chat loads available tool records and attachments automatically. If a read fails, the app keeps messages on screen while it retries in the background. Fixed an issue that could show two cards for the same file after switching chats or restarting the app."
             },
             {
               "id": "session-controls",
@@ -104,7 +104,7 @@
           "items": [
             {
               "id": "history-attachments",
-              "text": "ローカルのチャットを開き直すと、利用可能なツールの記録と添付ファイルが自動的に読み込まれます。読み込みに失敗しても、表示中のメッセージを残したままバックグラウンドで再試行します。"
+              "text": "ローカルのチャットを開き直すと、利用可能なツールの記録と添付ファイルが自動的に読み込まれます。読み込みに失敗しても、表示中のメッセージを残したままバックグラウンドで再試行します。チャットの切り替えやアプリの再起動後に、同じ成果物のカードが重複して表示される問題を修正しました。"
             },
             {
               "id": "session-controls",
@@ -141,7 +141,7 @@
           "items": [
             {
               "id": "history-attachments",
-              "text": "로컬 채팅을 다시 열면 사용 가능한 도구 기록과 첨부 파일을 자동으로 불러옵니다. 일시적으로 읽지 못하면 이미 표시된 메시지를 유지한 채 백그라운드에서 다시 시도합니다."
+              "text": "로컬 채팅을 다시 열면 사용 가능한 도구 기록과 첨부 파일을 자동으로 불러옵니다. 일시적으로 읽지 못하면 이미 표시된 메시지를 유지한 채 백그라운드에서 다시 시도합니다. 채팅을 전환하거나 앱을 다시 시작한 뒤 같은 결과물의 카드가 두 번 표시되는 문제를 해결했습니다."
             },
             {
               "id": "session-controls",
@@ -180,7 +180,8 @@
       "sectionId": "fixes",
       "itemId": "history-attachments",
       "commits": [
-        "a05d1f8195ed285acda64e0f4bd5a7288412ef08"
+        "a05d1f8195ed285acda64e0f4bd5a7288412ef08",
+        "e4462e77c5294f97774abe75585a33ac9e403906"
       ]
     },
     {
@@ -7479,6 +7480,74 @@
     {
       "commit": "c550a0fc6125b47b03b09326413af5ed86d3171b",
       "reason": "maintenance"
+    },
+    {
+      "commit": "4dc2ceb4ba98d25b53f12d9c1b56f89dccc527de",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "75d6ba8cde2e7aec1198f4c99632dc59a254cb85",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "dc99db645550d803c4815b40bd7ad16f1eb96994",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "1d172f0c2488887830eafc3429effd0c358e6b72",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "6e652f93f108df9fcc3224ecd8c36b20371dd64d",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "2f503b6c5f0ab2be966fe7ab4c1f96651b0d837a",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "8676f25cd177f04f35e9bdb3f88f09b57d585c6b",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "7ab1bf44959df4a55c05b5de89abe6fdc8e98bc9",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "2f98f1fe6b2b337258daaed2323ff00e8a75ca14",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "601e119d2bb1290628e4649814c066eea9aa477d",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "4be951f610c51b056cebb90f1c1380a001dab9ac",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "9b8efdc69d575dcbbcd5e7f43a76ab801c706ddb",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "c114f651326c483bf523cd40e904cd855eaef134",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "7cdcba8121c0089023b6fc1c3466fa773ab3085b",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "045db695dc3cca0ade8ba6ba266aebc79cee3c83",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "29ce7c10e84ef5f3a7cf44bee9eb768607e585d2",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "b8466a0deba19508edf1d927f6fe240649c54e0f",
+      "reason": "duplicate"
     }
   ]
 }
