@@ -66,6 +66,7 @@ for (const firstRelease of [true, false]) test(`Linux acceptance preserves ${fir
     assert.equal(args.includes('--privileged'), false);
     assert.ok(args.includes('/fixture/client/package.json:/client/package.json:ro'));
     assert.ok(args.includes('/fixture/client/main/default-hub.cjs:/client/main/default-hub.cjs:ro'));
+    assert.ok(args.includes('/fixture/client/scripts/client-build-version.cjs:/client/scripts/client-build-version.cjs:ro'));
     assert.ok(args.includes('SODUWORK_DEFAULT_HUB_URL=https://hub.example.test'));
   }
   const verifies = calls.filter(([, args]) => args[0] === 'exec' && args[4] === 'verify');
