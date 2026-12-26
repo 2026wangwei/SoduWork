@@ -11,7 +11,18 @@ const { connect } = require('./installed-client-cdp.cjs');
 const { secureStorageProbe } = require('./installed-client-secure-storage.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+function candidateInputs(expectedVersion) {
+  const version = require('../../client/scripts/client-build-version.cjs').candidateVersion();
+  if (expectedVersion !== undefined && expectedVersion !== version) return null;
+  return { version, defaultHubUrl: require('../../client/main/default-hub.cjs').buildDefaultHub() };
+}
+
 async function main() {
+  // Exercise the container's mounted inputs without starting the app or writing acceptance evidence.
+  if (process.argv.length === 3 && process.argv[2] === '--check-inputs') {
+    console.log(JSON.stringify(candidateInputs()));
+    return;
+  }
   const [entry, installRoot, profile, output, expectedVersion, markerMode = 'write'] = process.argv.slice(2);
   for (const value of [entry, installRoot, profile, output]) assert.ok(path.isAbsolute(value));
   assert.ok(path.basename(profile).startsWith('soduwork-acceptance-profile-'));
@@ -99,11 +110,11 @@ async function main() {
     assert.equal(report.runtimeStart.version, expectedVersion, 'Running application version differs');
     assert.equal(path.resolve(report.runtimeStart.profile).toLowerCase(), path.resolve(profile).toLowerCase(), 'Application ignored profile isolation');
     assert.equal(report.runtimeStart.packaged, true, 'Expected the actual installed application');
-    const candidate = expectedVersion === require('../../client/scripts/client-build-version.cjs').candidateVersion();
+    const candidate = candidateInputs(expectedVersion);
     if (candidate) {
       report.defaultHubUrl = await evaluateMain("(()=>{const {app}=process.mainModule.require('electron');" +
         "return process.mainModule.require(app.getAppPath()+'/main/distribution.cjs').current().hubOrigin})()");
-      assert.equal(report.defaultHubUrl, require('../../client/main/default-hub.cjs').buildDefaultHub(),
+      assert.equal(report.defaultHubUrl, candidate.defaultHubUrl,
         'Installed candidate default Hub differs from the build request');
     }
     phase('secure-storage');

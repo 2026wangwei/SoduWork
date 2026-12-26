@@ -148,6 +148,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       reuse_source: true
+      package_checks: true
       source_commit: ${{ needs.preflight.outputs.source_commit }}
 
   security:
