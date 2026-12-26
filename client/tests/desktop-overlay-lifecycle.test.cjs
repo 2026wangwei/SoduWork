@@ -105,7 +105,7 @@ function harness(t, { readyDuringLoad = false, synchronousBlur = false, translat
     setTitle() {}
     hide() { this.visible = false; this.calls.push(['hide']); this.emit('hide'); }
     show() { this.visible = true; this.calls.push(['show']); this.emit('show'); }
-    showInactive() { this.show(); }
+    showInactive() { if (ozone !== 'wayland') this.show(); }
     focus() { this.focusCount++; }
     loadFile(file) {
       this.file = file;
@@ -283,6 +283,67 @@ test('native Wayland bounds input to a visible panel without polling global coor
   report([pet]);
   assert.equal(win.ignored, true);
   assert.equal(win.visible, false);
+});
+
+test('Wayland panel dismissals wait for an explicit enable and do not prevent quitting', t => {
+  const h = harness(t, { platform: 'linux', ozone: 'wayland' });
+  const { controller } = h;
+  controller.start();
+  const win = controller.createWindow();
+  h.send('renderer-ready', win);
+  assert.equal(win.visible, false);
+  const report = () => h.send('window-set-overlay-shape', win, [{ x: 10, y: 10, width: 40, height: 40 }], 0);
+  report();
+  assert.equal(win.visible, true, 'map without ready-to-show or showInactive on Wayland');
+  for (const action of ['close', 'minimize']) {
+    let prevented = false;
+    let minimized = action === 'minimize';
+    win.isMinimized = () => minimized;
+    win.restore = () => { minimized = false; };
+    win.emit(action, { preventDefault() { prevented = true; } });
+    assert.ok(prevented);
+    report();
+    assert.equal(win.visible, false, 'a renderer refresh must not undo dismissal');
+    assert.equal(minimized, action === 'minimize');
+    controller.restorePanel();
+    controller.restorePanel();
+    assert.equal(win.visible, true);
+    assert.equal(minimized, false);
+    assert.equal(h.windows.length, 1);
+  }
+  controller.hide();
+  controller.restorePanel();
+  assert.equal(win.visible, false, 'explicit tray hiding still wins');
+  h.app.emit('before-quit');
+  win.emit('close', { preventDefault() { assert.fail('quit must close the panel'); } });
+  win.close();
+  controller.restorePanel();
+  assert.equal(controller.window, null);
+});
+
+test('panel recovery replaces a lost Wayland host once and respects workspace and emergency suppression', t => {
+  for (const [platform, ozone] of [['linux', 'wayland'], ['linux', 'x11'], ['win32'], ['darwin']]) {
+    const h = harness(t, { platform, ozone });
+    const original = h.controller.createWindow();
+    original.close();
+    h.controller.setWorkspaceMaximized(true);
+    h.controller.restorePanel();
+    h.controller.restorePanel();
+    if (ozone !== 'wayland') {
+      assert.equal(h.controller.window, null);
+      continue;
+    }
+    assert.equal(h.windows.length, 2);
+    const win = h.controller.window;
+    h.ready(win);
+    assert.equal(win.visible, false);
+    h.controller.setWorkspaceMaximized(false);
+    assert.equal(win.visible, true);
+    h.controller.emergencyPassthrough('test');
+    h.controller.restorePanel();
+    assert.equal(win.visible, false);
+    assert.equal(h.controller.emergency, true);
+  }
 });
 
 test('Windows and macOS retain polling for a companion or shared rail', t => {

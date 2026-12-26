@@ -582,7 +582,11 @@ function revealSoduWorkSuite() {
  */
 function _trayMenu() {
   const f = _flags.all();
-  const flip = (key) => (item) => { _flags.merge({ [key]: item.checked }); applyDeskFlags(true); };
+  const flip = (key) => (item) => {
+    _flags.merge({ [key]: item.checked });
+    if (item.checked && (key === 'pet' || key === 'dock')) _desktopOverlay.restorePanel();
+    applyDeskFlags(true);
+  };
   return [
     {
       /* The main workspace is the first tray action. */
@@ -940,8 +944,14 @@ ipcMain.handle('notification-present', (event, packet) => _noticeRouter.present(
  * Update startup flags and tray state from renderer cfg without echoing the same values
  * back.
  */
-ipcMain.on('desk-flags', (_event, flags) => {
+ipcMain.on('desk-flags', (event, flags) => {
   if (_flags.merge(flags).changed) applyDeskFlags(false);
+  const key = flags?.enableWidget;
+  if ((key !== 'pet' && key !== 'dock') || flags[key] !== true) return;
+  if (event.senderFrame && event.senderFrame === event.sender.mainFrame &&
+      ['workspace', 'preferences', 'settings'].some(panel => _workWindows.get(panel)?.webContents === event.sender)) {
+    _desktopOverlay.restorePanel();
+  }
 });
 
 /*

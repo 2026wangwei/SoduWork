@@ -22,6 +22,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
 
   let _started = false;
   let _disposed = false;
+  let quitting = false;
   let _navigationId = 0;
   const _pendingTimeouts = new Set();
   const _windowDisposers = [];
@@ -68,6 +69,11 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   function start() {
     if (_started || _disposed) return;
     _started = true;
+    if (waylandPanel) {
+      const beforeQuit = () => { quitting = true; };
+      app.once('before-quit', beforeQuit);
+      _lifecycleDisposers.push(() => app.removeListener('before-quit', beforeQuit));
+    }
     const focusChanged = (_event, win) => {
       if (!mainWindow) return;
       if (win === mainWindow) {
@@ -122,6 +128,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
   let _lastOverlayRects = [];
   let _lastVisualRects = [];
   let _overlayHiddenByUser = false;
+  let panelDismissed = false;
   let _appliedOverlayShape = [];
   let _overlayShapeEnabled = false;
   let _overlayShapeReported = false;
@@ -661,8 +668,10 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       publishCompanionVisibility(mainWindow);
       return;
     }
+    if (waylandPanel && mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) {
-      mainWindow.showInactive();
+      if (waylandPanel) mainWindow.show(); // Wayland does not support showInactive.
+      else mainWindow.showInactive();
       _setOverlayTopmost(true);
     }
     // A non-activating show can map the overlay without a matching show event.
@@ -672,15 +681,23 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
 
   function show() {
     _overlayHiddenByUser = false;
+    panelDismissed = false;
     if (_emergencyMode) { recoverFromEmergency(); return; }
     syncCompanionLayer();
     syncOverlayVisibility();
   }
 
-  function hide() {
+  function hide(fromPanel = false) {
     _overlayHiddenByUser = true;
+    panelDismissed = fromPanel;
     syncCompanionLayer();
     syncOverlayVisibility();
+  }
+
+  function restorePanel() {
+    if (!waylandPanel || quitting || _disposed || _emergencyMode) return;
+    if (!isCurrent(mainWindow)) createWindow();
+    if (panelDismissed) show();
   }
 
 
@@ -880,15 +897,15 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
     });
     later(fitToScreen, 3000, owner);      // Verify startup bounds after transitional display values settle.
 
-    // Hide instead of minimizing a skipTaskbar window so it remains recoverable.
-    mainWindow.on('minimize', (e) => {
+    // Keep the renderer available for tray changes when the workspace is closed.
+    const dismiss = (e) => {
+      if (!isCurrent(owner) || quitting) return;
       e.preventDefault();
-      if (isCurrent(owner)) {
-        hide();
-      }
-    });
+      if (!_overlayHiddenByUser) hide(waylandPanel);
+    };
+    mainWindow.on('minimize', dismiss);
+    if (waylandPanel) mainWindow.on('close', dismiss);
 
-    // Closing this window exits the application through the tray-aware lifecycle.
     mainWindow.on('closed', () => {
       if (mainWindow !== owner) return;
       releaseWindowResources();
@@ -1157,7 +1174,7 @@ function create({ app, BrowserWindow, ipcMain, screen, globalShortcut, Notificat
       return isCurrent(mainWindow) && _rendererReady && !_overlayAwaitingShape &&
         !_emergencyMode && !_overlayHiddenByUser && !_overlayHiddenByWorkspace;
     },
-    start, createWindow, reload, show, hide, emergencyPassthrough, recoverFromEmergency,
+    start, createWindow, reload, show, hide, restorePanel, emergencyPassthrough, recoverFromEmergency,
     notifyBlur: notifyOverlayBlur, setWorkspaceMaximized, setWorkWindowFocused, dispose,
   });
 }

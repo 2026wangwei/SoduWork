@@ -363,13 +363,17 @@
    * cfg owns dock, pet, and tray visibility. Report changes to the main-process startup
    * cache; tray actions update and persist cfg through the same broadcast flow.
    */
-  function reportFlags() {
+  function reportFlags(editedFields = []) {
     try {
       if (!(global.soduWorkAPI && soduWorkAPI.reportDeskFlags)) return;
       const c = (typeof Store !== 'undefined' && Store._cfg) || {};
-      soduWorkAPI.reportDeskFlags({
+      const flags = {
         dock: c.dockVisible === true && c.tasksOn !== false, pet: c.petVisible === true, tray: c.trayVisible !== false,
-      });
+      };
+      // Startup, hydration and tray echoes are snapshots, not requests to reopen a panel.
+      if (flags.pet && editedFields.includes('petVisible')) flags.enableWidget = 'pet';
+      if (flags.dock && editedFields.includes('dockVisible')) flags.enableWidget = 'dock';
+      soduWorkAPI.reportDeskFlags(flags);
     } catch (e) { /* Browser previews have no main process or tray. */ }
   }
 
@@ -396,7 +400,7 @@
   global.WinSync = {
     push: push,
     reportFlags: reportFlags,
-    pushCfg: () => { push('cfg'); reportFlags(); },
+    pushCfg: editedFields => { push('cfg'); reportFlags(editedFields); },
     pushNotices: () => push('notices'),
     pushTeamCap: () => push('teamcap'),
     pushTasks: () => push('tasks'),

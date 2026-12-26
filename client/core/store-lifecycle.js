@@ -211,7 +211,7 @@
         editScope = key;
         for (const field of editedFields) localEdits.set(field, JSON.stringify(this._cfg[field]));
         this._cfgRevision++; global.localStorage.setItem(LS_CFG, JSON.stringify(this._cfg)); markConfig(key, this._cfg);
-        global.WinSync?.pushCfg();
+        global.WinSync?.pushCfg(editedFields);
         clearTimeout(this._syncC);
         this._syncC = setTimeout(() => { this._syncC = null; if (current(epoch, key)) this._syncCfgToHub(); }, 400);
       },
