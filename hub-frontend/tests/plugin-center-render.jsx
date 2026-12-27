@@ -346,14 +346,27 @@ try {
       await until(() => q('[data-access-kind="use"]'))
       await choose('use', '指定人员', '张文 华南')
       await choose('edit', '指定团队 / 部门', '华南 开发')
+      check(q('.plugin-title-meta').textContent.includes('使用权限 · 全公司成员'), 'unsaved edits do not replace inherited scope')
       await click(button('保存权限', q('.plugin-access-policy')))
       check(saved.get(id)?.use.userIds.join() === 'south' && saved.get(id)?.edit.orgUnitIds.join() === 'south-team',
         id + ' saves only the selected user and team')
+      check(q('.plugin-title-meta').textContent.includes('使用权限 · 指定人员'), 'saved use scope appears in drawer')
+      check(q('.plugin-release-channels').textContent.includes('使用权限 · 指定人员'), 'distribution summary follows saved access')
+      if (id === 'slides') {
+        const rule = q('[data-access-kind="use"]')
+        await click(rule.querySelector('.select-menu-trigger'))
+        await click(button('禁止成员使用此权限', rule))
+        await click(button('保存权限', q('.plugin-access-policy')))
+        check(q('.plugin-title-state').textContent.includes('已禁止成员使用'), 'denied version no longer advertises installation')
+        check(!q('.plugin-release-channels article').classList.contains('is-ready'), 'denial closes the employee channel')
+        check(q('.plugin-release-channels').textContent.includes('成员不能执行任务'), 'denial explains member workflow restrictions')
+      }
       await escape()
     }
     await open('contracts')
     await click(button('使用配置', q('.plugin-detail-drawer')))
     await until(() => all('.plugin-access-options input:checked').length === 2)
+    check(q('.plugin-title-meta').textContent.includes('使用权限 · 指定人员'), 'reopening reads the saved use scope')
     check(all('.plugin-access-options input:checked').every(box => box.parentElement.textContent.includes('华南')), 'reopening preserves both selections')
     q('.plugin-access-policy').scrollIntoView({ block: 'center' })
   } else if (view === 'catalog-tabs') {

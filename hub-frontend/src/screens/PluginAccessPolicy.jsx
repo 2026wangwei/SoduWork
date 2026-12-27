@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { translateText as tx, useLocale } from '../i18n.js'
 import { api } from '../api.js'
 import { matchesOption } from '../org-options.js'
@@ -26,7 +26,7 @@ function picker(value, candidates) {
   return { key, rows, selected, unavailable: candidates ? selected.filter(id => !ids.has(id)) : [] }
 }
 
-export default function PluginAccessPolicy({ pluginId, disabled = false }) {
+export default function PluginAccessPolicy({ pluginId, disabled = false, onScopeChange }) {
   useLocale()
   const [current, setCurrent] = useState(null)
   const [draft, setDraft] = useState(null)
@@ -37,15 +37,20 @@ export default function PluginAccessPolicy({ pluginId, disabled = false }) {
   const [reload, setReload] = useState(0)
   const [retry, setRetry] = useState(0)
   const request = useRef(null)
+  const applyPolicy = useCallback(value => {
+    setCurrent(value)
+    setDraft(value ? policy(value) : null)
+    onScopeChange?.(value ? { pluginId, mode: value.use?.mode || 'inherit' } : null)
+  }, [pluginId, onScopeChange])
   useEffect(() => {
     const token = {}
     request.current = token
-    setError(''); setCurrent(null); setDraft(null); setSaving(false)
+    setError(''); applyPolicy(null); setSaving(false)
     api.pluginAccessPolicy(pluginId).then(value => {
-      if (request.current === token) { setCurrent(value); setDraft(policy(value)) }
+      if (request.current === token) applyPolicy(value)
     }).catch(reason => { if (request.current === token) setError(reason.message || tx('权限加载失败')) })
     return () => { request.current = null }
-  }, [pluginId, reload])
+  }, [pluginId, reload, applyPolicy])
 
   const pickers = draft && { use: picker(draft.use, candidates), edit: picker(draft.edit, candidates) }
   const needsDirectory = Boolean(pickers?.use || pickers?.edit)
@@ -76,7 +81,7 @@ export default function PluginAccessPolicy({ pluginId, disabled = false }) {
         ...nextRules, expectedUpdatedAt: current.updatedAt || 0,
       })
       if (request.current !== token) return
-      setCurrent(next); setDraft(policy(next))
+      applyPolicy(next)
       toast(tx('插件权限已生效'))
     } catch (reason) {
       if (request.current === token) setError(reason.message || tx('权限保存失败，修改内容已保留'))
