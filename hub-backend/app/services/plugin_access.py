@@ -10,9 +10,10 @@ import json
 import logging
 import time
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 
-from .. import automation_models as am, models
+from .. import automation_models as am
+from .. import models
 from . import plugin_audience, rbac, workflow_contracts
 
 PREFIX = "plugin_access_policy:"
@@ -176,33 +177,38 @@ async def assert_draft_edit(session, user_id, org_id, body):
         await require_edit(session, existing, user_id)
 
 
-async def assert_task_use(session, plugin_id, task, *, version=None):
+async def task_user_id(session, task):
+    """Use the current device account only when it still owns the saved task."""
+    from . import task_access
+
+    client_id = getattr(task, "owner_client_id", None)
+    client = await session.get(models.Client, client_id, populate_existing=True) if client_id else None
+    user_id = str(client.user_ref or "") if client else ""
+    # Prospective assignments do not have a frozen owner until insertion.
+    if (isinstance(task, models.Task) and inspect(task).has_identity
+            and (task.owner_user_id or user_id) and not task_access.is_owner(task, client)):
+        raise PluginUseDenied("需求所属账号已变化，请重新确认执行设备和负责人")
+    return user_id
+
+
+async def assert_task_use(session, plugin_id, task, *, version):
     """Revalidate the effective grant against the pinned version on dispatch and retry."""
-    policy = await get(session, plugin_id)
-    if not policy["configured"] and getattr(version, "visibility", None) not in (
-            plugin_audience.USERS, plugin_audience.ORG_UNITS):
-        return
+    if version is None or version.plugin_id != plugin_id:
+        raise PluginUseDenied("无法验证插件版本的使用权限")
     plugin = await session.get(am.Plugin, plugin_id)
     if plugin is None:
         raise ValueError("插件已经不存在")
-    client = await session.get(models.Client, str(getattr(task, "owner_client_id", "") or ""))
-    user_id = str(client.user_ref or "") if client else ""
-    if policy["use"]["mode"] == "inherit":
-        # Restoring a restricted version audience can revoke a previous
-        # company-wide grant while a task is waiting for dispatch.
-        if version is None or version.plugin_id != plugin_id:
-            raise PluginUseDenied("无法验证插件版本的使用权限")
-        access = await plugin_audience.allowed_version_ids(session, [version.id], user_id, plugins=[plugin])
-        allowed = plugin_audience.visible(version, access)
-    else:
-        decision = (await decisions(session, [plugin], user_id, policy_rows={plugin_id: policy}))[plugin_id]
-        allowed = decision["useOverride"]
-    if not allowed:
+    user_id = await task_user_id(session, task)
+    # Even an inherited company grant can expire while the task is queued.
+    access = await plugin_audience.allowed_version_ids(session, [version.id], user_id, plugins=[plugin])
+    if not plugin_audience.visible(version, access):
         raise PluginUseDenied("这个插件的使用权限已被管理员收回，不能继续执行")
 
 
 async def assert_run_use(session, run):
     task = await session.get(models.Task, run.task_id)
+    if task is None:
+        raise PluginUseDenied("无法验证需求负责人")
     version = await session.get(am.PluginVersion, run.plugin_version_id)
     await assert_task_use(session, run.plugin_id, task, version=version)
 

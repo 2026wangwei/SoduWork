@@ -394,6 +394,9 @@ async def install(session: AsyncSession, data, user, org_id: str | None = None, 
         return {"created": created, "versionId": version.id, "plugin": summary}
 
     async def reuse_version(existing: am.PluginVersion) -> dict:
+        if employee_submission and existing.created_by != uid:
+            raise plugin_identity.PluginVersionConflict(
+                "该版本已由其他成员提交，请提升版本号后再提交")
         # Quarantined packages must not mutate metadata employees already see.
         # Their original author may update review provenance and audience.
         if existing.trust_state == "quarantined" and existing.created_by == uid:

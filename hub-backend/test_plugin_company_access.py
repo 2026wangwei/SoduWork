@@ -17,6 +17,7 @@ from app import models
 from app.services import (
     plugin_access,
     plugin_audience,
+    plugin_bindings,
     plugin_conversation,
     plugin_drafts,
     plugin_packages,
@@ -125,6 +126,44 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         author = (await self.http.get(PLUGIN + "/permissions", headers={"x-test-user": "author"})).json()
         self.assertTrue(author["canUse"] and author["canEdit"])
 
+    async def test_default_company_grant_expires_before_dispatch_when_owner_leaves(self):
+        task = models.Task(id="waiting", owner_client_id="device-employee", title="Pending task")
+        run = am.WorkflowRun(id="queued", task_id=task.id, plugin_id=self.plugin.id,
+                             plugin_version_id=self.version.id, state="queued")
+        self.db.add_all([task, run])
+        await self.db.commit()
+        await plugin_access.assert_run_use(self.db, run)
+        self.employee.org_id = "other"
+        await self.db.commit()
+        with self.assertRaises(plugin_access.PluginUseDenied):
+            await plugin_access.assert_run_use(self.db, run)
+
+    async def test_task_grant_does_not_follow_a_device_account_switch(self):
+        self.employee.org_id = "team"
+        task = models.Task(id="waiting", owner_client_id="device-employee", title="Pending task")
+        run = am.WorkflowRun(id="queued", task_id=task.id, plugin_id=self.plugin.id,
+                             plugin_version_id=self.version.id, state="queued")
+        self.db.add_all([task, run])
+        await self.db.commit()
+        self.assertEqual(task.owner_user_id, "employee")
+        await self.grant({"mode": "users", "userIds": ["author"]}, NONE)
+        client = await self.db.get(models.Client, task.owner_client_id)
+        (await self.db.get(models.User, "author")).org_id = "team"
+        client.user_ref = "author"
+        await self.db.commit()
+        with self.assertRaises(plugin_access.PluginUseDenied):
+            await plugin_access.assert_run_use(self.db, run)
+        with self.assertRaises(plugin_access.PluginUseDenied):
+            await plugin_bindings.resolve_binding(self.db, task, binding_id="permission-binding")
+        client.user_ref = None
+        await self.db.commit()
+        await self.grant(INHERIT, INHERIT)
+        with self.assertRaises(plugin_access.PluginUseDenied):
+            await plugin_access.assert_run_use(self.db, run)
+        client.user_ref = "employee"
+        await self.db.commit()
+        await plugin_access.assert_run_use(self.db, run)
+
     async def test_reset_to_inherit_rechecks_the_pinned_version_of_a_queued_run(self):
         await plugin_audience.replace(self.db, self.version, "users", ["author"],
                                       org_id="team", created_by="author")
@@ -196,6 +235,22 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         self.employee.org_id = "other"
         await self.db.commit()
         self.assertEqual((await self.http.get("/api/v1/plugins/catalog")).json()["submissions"], [])
+
+    async def test_editors_cannot_reuse_another_employees_pending_version(self):
+        await self.grant(NONE, ALL)
+        endpoint = "/api/v1/plugins/personal-publish"
+        payload = draft(sourcePluginId=self.plugin.id, version="1.0.1")
+        first = await self.http.post(endpoint, headers={"x-test-user": "author"}, json={
+            "draft": payload, "visibility": "users", "userIds": ["author"]})
+        self.assertEqual(first.status_code, 200, first.text)
+        duplicate = await self.http.post(endpoint, json={"draft": payload, "visibility": "organization"})
+        self.assertEqual(duplicate.status_code, 400, duplicate.text)
+        self.assertNotIn("plugin", duplicate.json())
+        rows = (await self.http.get("/api/v1/plugins/catalog")).json()["submissions"]
+        self.assertEqual(rows, [])
+        original = first.json()["plugin"]["latestVersion"]
+        members = await plugin_audience.members(self.db, original["id"])
+        self.assertEqual([row["id"] for row in members], ["author"])
 
     async def test_departure_does_not_block_revocation_or_allow_foreign_device_edits(self):
         previous = await self.grant(ALL, EMPLOYEE)
