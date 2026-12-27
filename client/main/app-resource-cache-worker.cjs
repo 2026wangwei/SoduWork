@@ -19,7 +19,7 @@ function select(row, request, action = request.action) {
   if (action === 'resource') {
     const names = [request.pathname, path.posix.join(path.posix.dirname(contribution.source.entry), request.pathname)];
     const file = names.map(name => row.index.get(name)).find(Boolean);
-    return file ? { path: file.path, bytes: file.bytes,
+    return file ? { path: file.path, bytes: file.bytes, sourcePluginId: row.definition.sourcePluginId,
       ...(/\.html?$/i.test(file.path) ? { mediaUrls: contribution.source.mediaUrls } : {}) } : null;
   }
   return { row: contribution, definition: row.definition, revision: row.revision };

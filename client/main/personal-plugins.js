@@ -416,8 +416,10 @@ function publicPlugin(plugin, detail) {
   const ui = (version.manifest || {}).ui || { contributions: [] };
   const interactive = hasInteractiveUi(ui);
   const externalMcp = externalMcpServers(version.body.mcpServers || [], version.body);
+  const sourcePluginId = sourceAccess.sourceOf(plugin);
   const out = {
     pluginId: plugin.id, key: plugin.key, name: plugin.name, description: plugin.description,
+    ...(sourcePluginId ? { sourcePluginId } : {}),
     ...((version.manifest || {}).locales ? { locales: version.manifest.locales } : {}),
     ...(version.body.template === 'app' ? { template: 'app' } : {}),
     ...((version.manifest || {}).extensions != null ? {extensions:version.manifest.extensions} : {}),
