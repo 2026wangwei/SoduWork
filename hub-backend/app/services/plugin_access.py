@@ -197,7 +197,7 @@ async def assert_task_use(session, plugin_id, task, *, version):
         raise PluginUseDenied("无法验证插件版本的使用权限")
     plugin = await session.get(am.Plugin, plugin_id)
     if plugin is None:
-        raise ValueError("插件已经不存在")
+        raise PluginUseDenied("插件已经不存在")
     user_id = await task_user_id(session, task)
     # Even an inherited company grant can expire while the task is queued.
     access = await plugin_audience.allowed_version_ids(session, [version.id], user_id, plugins=[plugin])

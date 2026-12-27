@@ -181,6 +181,11 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
             await plugin_access.assert_run_use(self.db, run)
         await self.grant(TEAM, NONE)
         await plugin_access.assert_run_use(self.db, run)
+        await self.db.delete(self.plugin)
+        await self.db.commit()
+        with self.assertRaises(plugin_access.PluginUseDenied) as denied:
+            await plugin_access.assert_run_use(self.db, run)
+        self.assertEqual(denied.exception.failure_kind, "authorization")
 
     async def test_invalid_grants_are_atomic_and_moves_recheck_membership(self):
         previous = await self.grant(TEAM, EMPLOYEE)
