@@ -5,6 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
 const path = require('node:path'), os = require('node:os');
 const { createRpcPeer } = require('./process-rpc');
 const { createProcessHost, environment } = require('./process-host');
@@ -27,7 +28,10 @@ function fixture(t, options = {}) {
   const child = new EventEmitter(); child.pid = options.spawnPidPending ? undefined : 410009;
   child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   const wire = [], receivedIdentities = [], auths = [], errors = [], operations = [], projections = new Map();
-  const app = { isPackaged: false, getPath: name => path.join(os.tmpdir(), 'soduwork-host-fixture', name),
+  // Setup receipts survive host shutdown. A repeated test must start with its own profile.
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-host-fixture-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const app = { isPackaged: false, getPath: name => path.join(profile, name),
     getAppPath: () => path.resolve(__dirname, '../..'), getVersion: () => '1.12.94' };
   let spawns = 0, treeStarts = 0, treeStops = 0, kills = 0, spawnOptions, watchdogTick = null, watchdogDelay = null;
   let currentIdentity = { hub: 'https://isolated-hub.example', clientId: 'isolated-device',

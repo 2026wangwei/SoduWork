@@ -1081,6 +1081,69 @@ test('idle input guard only reads work-window bounds where overlap changes the d
   assert.equal(win.ignored, false, 'exact priority targets still receive input');
 });
 
+test('stationary Windows guard skips repeated DPI conversion only in transparent space', t => {
+  const h = harness(t, { platform: 'win32' }), win = h.controller.createWindow();
+  h.ready(win); h.timers.tick(3200);
+  let samples = 0, points = 0, rects = 0;
+  h.screen.getCursorScreenPoint = () => { samples++; return h.screen.cursor; };
+  h.screen.dipToScreenPoint = p => { points++; return p; };
+  h.screen.dipToScreenRect = (_, rect) => { rects++; return rect; };
+  h.screen.cursor = { x: 250, y: 110 };
+  for (let i = 0; i < 30; i++) {
+    h.send('renderer-heartbeat', win, true);
+    h.timers.tick(2000);
+  }
+  assert.equal(samples, 1500, 'keep the 40ms entry response');
+  assert.deepEqual({ points, rects }, { points: 60, rects: 60 });
+  assert.equal(win.ignored, true);
+  // A window can move before the OS delivers its move event.
+  win.bounds.x = 140;
+  h.timers.tick(40);
+  assert.equal(win.ignored, false);
+  win.bounds.x = 0;
+  h.timers.tick(120);
+  assert.equal(win.ignored, true);
+  h.screen.cursor.x = 110;
+  h.timers.tick(40);
+  assert.equal(win.ignored, false, 'moving into a target must not wait for another tick');
+  h.screen.dipToScreenPoint = () => { throw Error('display unavailable'); };
+  h.timers.tick(40);
+  assert.equal(win.ignored, true, 'an interactive region fails open on a conversion error');
+  h.screen.dipToScreenPoint = p => p;
+  h.timers.tick(40);
+  assert.equal(win.ignored, false, 'recover with the same cursor after a failed conversion');
+});
+
+test('stationary Windows guard reprojects on display, scale, region and visibility changes', t => {
+  const h = harness(t, { platform: 'win32' }), win = h.controller.createWindow();
+  h.ready(win); h.timers.tick(3200);
+  let offset = 0;
+  h.screen.cursor = { x: 310, y: 110 };
+  h.screen.dipToScreenPoint = p => ({ x: p.x - offset, y: p.y });
+  h.screen.dipToScreenRect = (_, rect) => rect;
+  for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) {
+    offset = 0;
+    h.timers.tick(160);
+    assert.equal(win.ignored, true);
+    offset = 200;
+    h.screen.emit(event);
+    h.timers.tick(40);
+    assert.equal(win.ignored, false, event + ' invalidates an unchanged DIP position');
+  }
+  offset = 0;
+  h.timers.tick(160);
+  const moved = [{ x: 300, y: 100, width: 30, height: 40 }];
+  h.send('window-set-overlay-shape', win, moved, h.query('window-get-overlay-shape', win).revision);
+  assert.equal(win.ignored, false, 'renderer shape updates apply immediately');
+  offset = 200;
+  h.timers.tick(160);
+  assert.equal(win.ignored, true);
+  h.controller.hide();
+  offset = 0;
+  h.controller.show();
+  assert.equal(win.ignored, false, 'recheck after an invisible display transition');
+});
+
 test('hidden and passive overlays stop polling and restore a single guard when interactive', t => {
   const h = harness(t), win = h.controller.createWindow();
   const guards = () => [...h.timers.pending.values()].filter(job => job.interval === 40).length;

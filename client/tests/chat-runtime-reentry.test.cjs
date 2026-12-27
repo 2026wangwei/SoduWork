@@ -187,6 +187,62 @@ test('only the same authorized archive, owner, Agent and model reuse a confirmed
   assert.equal(remember('a', make('other')), 'other');
 });
 
+test('the navigation cache bounds inactive transcript bytes, retaining recent chats and model labels', () => {
+  const { ctx } = fixture();
+  vm.runInContext(section('  const _conversationSnapshots', '  /* Associate attachments'), ctx);
+  const large = n => ({ adapterId: 'pi', modelSelection: { name: 'model-' + n },
+    messages: [{ role: 'assistant', blocks: [{ kind: 'text', text: '文'.repeat(1024 * 1024) }] }],
+    tools: [], execution: { canContinueOnDevice: true }, accessPolicy: { mode: 'standard' } });
+  for (let i = 0; i < 12; i++) {
+    const snap = large(i);
+    ctx._rememberConversationSnapshot(String(i), snap);
+    ctx._trimConversationSnapshots();
+    assert.equal(snap.messages.length, 1, 'never mutate the authoritative snapshot');
+  }
+  const oldest = ctx._cachedConversationSnapshot('0');
+  assert.equal(oldest.messages.length, 0);
+  assert.equal(oldest.modelSelection.name, 'model-0');
+  assert.equal(oldest.previewAccessMode, 'standard');
+  assert.equal(oldest.execution, undefined);
+  assert.equal(ctx._cachedConversationSnapshot('11').messages.length, 1);
+  ctx._draftOwnerScope = () => 'someone-else';
+  assert.equal(ctx._cachedConversationSnapshot('0'), null);
+});
+
+test('navigation weighs nested tool payloads on departure, never on every stream update', () => {
+  const { ctx } = fixture();
+  vm.runInContext(section('  const _conversationSnapshots', '  /* Associate attachments'), ctx);
+  const small = { adapterId: 'pi', messages: [{ role: 'user', text: 'keep me' }] };
+  ctx._rememberConversationSnapshot('small', small);
+  let reads = 0;
+  const image = { get data() { reads++; return 'x'.repeat(8 * 1024 * 1024); } };
+  const snap = { adapterId: 'pi', messages: [], tools: [{ readImages: [image] }],
+    modelSelection: { name: 'big' } };
+  for (let i = 0; i < 100; i++) ctx._rememberConversationSnapshot('large', { ...snap, index: i });
+  assert.equal(reads, 0);
+  ctx._trimConversationSnapshots();
+  assert.equal(ctx._cachedConversationSnapshot('large').tools.length, 0);
+  assert.equal(ctx._cachedConversationSnapshot('small'), small);
+  assert.equal(reads, 1);
+  assert.equal(snap.tools.length, 1);
+});
+
+test('an evicted transcript reopens from the native handle without replaying stale tools or permissions', async () => {
+  const { ctx, opened } = fixture();
+  vm.runInContext(section('  const _conversationSnapshots', '  /* Associate attachments'), ctx);
+  const snap = { adapterId: 'pi', messages: [{ text: '文'.repeat(4 * 1024 * 1024) }],
+    modelSelection: { name: 'test' }, accessPolicy: { mode: 'full' }, tools: [{ id: 'old' }] };
+  ctx._rememberConversationSnapshot('big', snap);
+  ctx._trimConversationSnapshots();
+  const frames = [];
+  ctx._paintOpening = () => frames.push(ctx._snap);
+  assert.equal(await ctx.enter('', 'big'), true);
+  assert.equal(opened.at(-1).id, 'big');
+  assert.deepEqual(frames, [null]);
+  assert.equal(ctx._snap.status, 'idle');
+  assert.equal(ctx._snap.accessPolicy, undefined);
+});
+
 test('reentering a live DeepSeek conversation while attachment settles preserves its execution handle', async () => {
   const { ctx, opened, reset } = fixture('dsh');
   assert.equal(await ctx.enter('', 'active-chat'), true);

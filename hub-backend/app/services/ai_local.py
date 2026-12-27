@@ -26,6 +26,7 @@ from . import (
     execution_policy,
     git_ops,
     local_artifacts,
+    runner_event_scope,
     runner_usage_receipts,
 )
 from .local_artifacts import (
@@ -1084,7 +1085,7 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
     """Return incremental console activity plus current context occupancy, segment count, and
     state. Use memory when available and archives for older or restarted sessions.
     """
-    from . import local_task_goal, runner_event_scope
+    from . import local_task_goal
     device_transfer = {"schemaVersion": 1, "quiescent": False}
     strict = (cfg or {}).get("historyRead") is True
     unavailable = {"ok": False, "ref": ref, "items": [], "code": "NATIVE_HISTORY_UNAVAILABLE",
@@ -1209,9 +1210,17 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
             "canStop": state == "running"}
 
 
-def console_list_sync(cfg: dict, task_ids: list[str] | None = None) -> dict:
-    """List local sessions from the in-memory mirror without network calls or directory scans; this
-    endpoint is polled frequently.
+def session_state_mark(run: dict) -> str:
+    """Track silent launches and new turns even when the event sequence has not moved."""
+    return ":".join((str(run.get("state") or ""), str(run.get("executionStartedAt") or 0),
+                     str(int(run.get("round") or 1)), str(run.get("admissionKey") or "")))
+
+
+def console_list_sync(cfg: dict, task_ids: list[str] | None = None, *,
+                      hub_marks: dict[str, tuple[int, str]] | None = None) -> dict:
+    """List the in-memory console, or prefilter Hub deltas before copying history metadata.
+
+    The Runner supplies its durable cursors and handles ordering and final ownership checks.
     """
     keep = set(task_ids) if task_ids else None
     out = []
@@ -1219,6 +1228,12 @@ def console_list_sync(cfg: dict, task_ids: list[str] | None = None) -> dict:
         for ref, run in _RUNS.items():
             if keep is not None and run.get("taskId") not in keep:
                 continue
+            if hub_marks is not None:
+                if not ref or not run.get("taskId") or runner_event_scope.is_local(run, ref):
+                    continue
+                mark = hub_marks.get(ref)
+                if mark and int(run.get("seq") or 0) <= mark[0] and session_state_mark(run) == mark[1]:
+                    continue
             prof = _PROFILES.get(run.get("cli") or "") or {}
             item = {
                 "ref": ref, "taskId": run.get("taskId") or "", "title": run.get("title") or "",
@@ -1244,7 +1259,8 @@ def console_list_sync(cfg: dict, task_ids: list[str] | None = None) -> dict:
                 "workDir": run.get("ws") or "", "baseHead": run.get("baseHead") or "", "local": True,
             }
             out.append(item)
-    out.sort(key=lambda x: (x["state"] != "running", -(x["started"] or 0)))
+    if hub_marks is None:
+        out.sort(key=lambda x: (x["state"] != "running", -(x["started"] or 0)))
     return {"ok": True, "runs": out}
 
 

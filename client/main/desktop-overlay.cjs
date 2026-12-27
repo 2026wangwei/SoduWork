@@ -309,6 +309,8 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     return timer;
   }
   function resetRendererHealth() {
+    // Resume and the two-second heartbeat also refresh any missed display transition.
+    _idleProjection = null;
     _lastHeartbeat = now();
     _heartbeatMisses = 0;
     _rendererUnresponsive = false;
@@ -324,6 +326,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     _stopOverlayInputGuard();
   }
   function _stopOverlayInputGuard() {
+    _idleProjection = null;
     if (_overlayInputGuardTimer) { clearInterval(_overlayInputGuardTimer); _overlayInputGuardTimer = null; }
   }
   function reload() {
@@ -434,6 +437,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     const displays = waylandPanel ? [] : _overlayGeometry.localDisplays(screen, viewport || mainWindow);
     const key = JSON.stringify(displays);
     if (key !== _displayGeometryKey) {
+      _idleProjection = null;
       _displayGeometryKey = key;
       _displayGeometryRevision++;
     }
@@ -526,7 +530,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     // retain keyboard focus or intercept transparent gaps. Guard every shape.
     try {
       const point = screen.getCursorScreenPoint();
-      const local = _overlayGeometry.localPoint(screen, viewport || mainWindow, point);
+      const local = _guardLocalPoint(point);
       /*
        * The desktop overlay is a full-screen transparent window. If a normal SoduWork
        * window is under the cursor outside a captured gesture, its controls win
@@ -536,6 +540,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
       // Only ordinary hit regions need native work-window enumeration. Keep
       // checking those on every tick, since a window can move under the cursor.
       const inside = _overlayShape.containsPoint(_overlayInputRects, local.x, local.y);
+      if (inside) _idleProjection = null;
       if (inside && !_overlayShape.containsPoint(_overlayPetPriorityRects, local.x, local.y) &&
           _isPointOverWorkWindow(point)) {
         _setOverlayInputIgnored(true);
@@ -544,8 +549,28 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
       _setOverlayInputIgnored(!inside, local);
     } catch (e) {
       /* Enable passthrough when global cursor position is unavailable rather than blocking other applications. */
+      _idleProjection = null;
       _setOverlayInputIgnored(true);
     }
+  }
+
+  let _idleProjection = null;
+  function _guardLocalPoint(point) {
+    if (!screen.dipToScreenPoint || !screen.dipToScreenRect || platform !== 'win32') {
+      return _overlayGeometry.localPoint(screen, viewport || mainWindow, point);
+    }
+    // Only a stationary cursor in a transparent gap can reuse the Windows
+    // DPI conversion. Check actual bounds even before move/resize events,
+    // and avoid a second bounds query while the pointer is moving.
+    const previous = _idleProjection;
+    const bounds = previous && previous.x === point.x && previous.y === point.y
+      ? mainWindow.getContentBounds() : null;
+    if (bounds && previous.bounds && bounds.x === previous.bounds.x && bounds.y === previous.bounds.y &&
+        bounds.width === previous.bounds.width && bounds.height === previous.bounds.height) return previous.local;
+    const local = _overlayGeometry.localPoint(screen, mainWindow, point, platform);
+    _idleProjection = Number.isFinite(local.x) && Number.isFinite(local.y)
+      ? { x: point.x, y: point.y, bounds: bounds && { ...bounds }, local } : null;
+    return local;
   }
 
   function _isPointOverWorkWindow(point) {
@@ -577,6 +602,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
 
   function applyOverlayShape(rects, remember = true, visualRects = rects, petPriorityRects = []) {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
+    _idleProjection = null;
     const bounds = _overlayContentSize();
     const normalized = _overlayShape.normalize(rects, bounds);
     const visual = _overlayShape.normalize(visualRects, bounds);
@@ -1150,6 +1176,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     let lastNativeGeometryKey = JSON.stringify(owner.getContentBounds());
     const nativeGeometryChanged = () => {
       if (!isCurrent(owner) || viewport) return;
+      _idleProjection = null;
       const key = JSON.stringify(owner.getContentBounds());
       if (key === lastNativeGeometryKey) return;
       lastNativeGeometryKey = key;
@@ -1162,6 +1189,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     owner.on('resize', nativeGeometryChanged);
     const fitToScreen = () => {
       if (!isCurrent(owner)) return;
+      _idleProjection = null;
       if (waylandPanel) {
         fixOverlayZoom('display-metrics');
         publishOverlayDisplays();
@@ -1356,6 +1384,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     const next = !!dragging;
     if (next && (_emergencyMode || _overlayAwaitingShape || !_overlayShapeReported || !mainWindow.isVisible())) return;
     if (_overlayDragging === next) return;
+    _idleProjection = null;
     _overlayDragging = next;
     if (next) {
       /* The renderer entered drag mode. Keep input and stacking stable while the pet or rail is

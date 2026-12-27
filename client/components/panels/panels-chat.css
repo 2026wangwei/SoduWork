@@ -143,6 +143,17 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
   #cpChat #nchatScroll:not(:has(>.nchat-history-status:not(:empty))){
     mask-image:linear-gradient(to bottom,transparent,currentColor 18px)
   }
+  /* On solid backgrounds a narrow overlay avoids compositing a mask the size
+     of the viewport. Artwork and custom surfaces still need the mask above. */
+  @container not style(--conversation-surface){
+    html[data-desk-panel="workspace"][data-workspace-layout="conversation"]:not([data-flow-skin]) #cpChat .nchat-content-area{
+      & > #nchatScroll{mask-image:none}
+      &:has(> #nchatScroll > .nchat-history-status:empty)::after{
+        content:"";position:absolute;inset:0 0 auto;height:18px;pointer-events:none;
+        background:linear-gradient(to bottom,var(--ws-joined-bg),transparent)
+      }
+    }
+  }
 }
 .nchat-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;
   /* Streaming patches already have an explicit bottom-follow policy. Disable

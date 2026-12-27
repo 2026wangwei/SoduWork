@@ -252,6 +252,68 @@
      and replaces it as soon as open() completes. */
   const _conversationSnapshots = new Map();
   const MAX_CONVERSATION_SNAPSHOTS = 12;
+  const NAVIGATION_BUDGET = 6 * 1024 * 1024;
+
+  // Estimate IPC payloads without allocating a serialized copy. Bound the walk
+  // as well as string storage so a very deep or wide tool result cannot stall a switch.
+  function _navigationCost(snapshot) {
+    let bytes = 0, nodes = 0;
+    function visit(value, depth) {
+      if (++nodes > 8192 || depth > 24) return false;
+      bytes += 24;
+      if (typeof value === 'string') bytes += value.length * 2;
+      if (bytes > NAVIGATION_BUDGET) return false;
+      if (!value || typeof value !== 'object') return true;
+      if (ArrayBuffer.isView(value)) bytes += value.buffer.byteLength;
+      else if (value instanceof ArrayBuffer) bytes += value.byteLength;
+      else if (Array.isArray(value)) {
+        if (value.length > 8192 - nodes) return false;
+        for (const item of value) if (!visit(item, depth + 1)) return false;
+      } else {
+        for (const key in value) {
+          if (!Object.hasOwn(value, key)) continue;
+          bytes += 16 + key.length * 2;
+          if (!visit(value[key], depth + 1)) return false;
+        }
+      }
+      return bytes <= NAVIGATION_BUDGET;
+    }
+    return visit(snapshot, 0) ? bytes : Infinity;
+  }
+
+  function _navigationBadge(snapshot, owner, providerId, preview) {
+    const selection = snapshot.modelSelection;
+    if (!owner || (preview && !snapshot.execution?.canContinueOnDevice)) return null;
+    const access = snapshot.execution?.continuationAccess;
+    let previewAccessMode;
+    if (!preview) previewAccessMode = snapshot.nextAccessPolicy?.mode || snapshot.accessPolicy?.mode;
+    else if (access && access.adapterId === snapshot.adapterId) previewAccessMode = access.mode;
+    else if (snapshot.devicePage && selection?.name) previewAccessMode = snapshot.previewAccessMode;
+    if (!['readonly', 'standard', 'full'].includes(previewAccessMode)) previewAccessMode = undefined;
+    return selection?.name || previewAccessMode ? {
+      adapterId: snapshot.adapterId, previewAccessMode,
+      modelSelection: selection?.name ? { name: selection.name, providerId,
+        model: { id: selection.name, label: selection.model?.label || selection.name,
+          ...(selection.model?.missing ? { unavailable: true, missing: true } : {}) } } : null,
+      messages: [], tools: [], navigationBadge: true
+    } : null;
+  }
+
+  // Only measure the outgoing snapshot, never every streaming update. Keep
+  // recent transcripts that fit and let IPC reload the rest on the next visit.
+  function _trimConversationSnapshots() {
+    let remaining = NAVIGATION_BUDGET;
+    for (const entry of [..._conversationSnapshots.values()].reverse()) {
+      if (!entry.snapshot) continue;
+      entry.bytes ??= _navigationCost(entry.snapshot);
+      if (entry.bytes > remaining) {
+        entry.snapshot = _navigationBadge(entry.snapshot, entry.owner, entry.providerId, false);
+        entry.bytes = 0;
+      }
+      remaining -= entry.bytes;
+    }
+  }
+
   function _rememberConversationSnapshot(id, snapshot, confirmedHubLabel = false) {
     const key = String(id || '').trim();
     if (!key || !snapshot || typeof snapshot !== 'object') return;
@@ -273,20 +335,9 @@
         previous?.adapterId === snapshot.adapterId && previous.snapshot?.modelSelection) return;
     _conversationSnapshots.delete(key);
     const preview = snapshot.localReplica && snapshot.execution?.readOnly;
-    const access = snapshot.execution?.continuationAccess;
-    let previewAccessMode;
-    if (access && access.adapterId === snapshot.adapterId) previewAccessMode = access.mode;
-    else if (snapshot.devicePage && selection?.name) previewAccessMode = snapshot.previewAccessMode;
-    if (!['readonly', 'standard', 'full'].includes(previewAccessMode)) previewAccessMode = undefined;
-    const badge = preview && owner && snapshot.execution.canContinueOnDevice && (selection?.name || previewAccessMode) ? {
-      adapterId: snapshot.adapterId, previewAccessMode,
-      modelSelection: selection?.name ? { name: selection.name, providerId,
-        model: { id: selection.name, label: selection.model?.label || selection.name,
-          ...(selection.model?.missing ? { unavailable: true, missing: true } : {}) } } : null,
-      messages: [], tools: []
-    } : null;
     _conversationSnapshots.set(key, { owner, adapterId: snapshot.adapterId, modelName: selection?.name, providerId,
-      snapshot: preview ? badge : snapshot, hubLabel });
+      snapshot: preview ? _navigationBadge(snapshot, owner, providerId, true) : snapshot,
+      bytes: preview ? 0 : undefined, hubLabel });
     while (_conversationSnapshots.size > MAX_CONVERSATION_SNAPSHOTS) {
       _conversationSnapshots.delete(_conversationSnapshots.keys().next().value);
     }
@@ -930,7 +981,8 @@
       ? _cachedConversationSnapshot(chatId) : null;
     // Keep the saved badge during IPC. Never reuse a live transcript or
     // authorization from a previous view as the new passive device page.
-    const showCached = cachedSnapshot && (!device || (!cachedSnapshot.execution && !cachedSnapshot.messages?.length));
+    const showCached = cachedSnapshot && (device
+      ? !cachedSnapshot.execution && !cachedSnapshot.messages?.length : !cachedSnapshot.navigationBadge);
     const initialPlugins = Array.isArray(launchOptions.initialPlugins)
       ? launchOptions.initialPlugins.slice() : [];
     const initialSkills = Array.isArray(launchOptions.skills) ? launchOptions.skills.slice() : [];
@@ -1219,6 +1271,7 @@
       else if (typeof api.close === 'function') api.close(releasedRef);
     }
     if (global.PluginDebugCard) PluginDebugCard.close();
+    _trimConversationSnapshots();
     _ref = ''; _sessionId = ''; _snap = null; _model = null; _pending = ''; _pendingSentAt = 0; _pendingBaseline = null; _lastProposal = ''; _sessionOptions = {};
     _draftKey = 'new';
     _messageWindowSize = 80;

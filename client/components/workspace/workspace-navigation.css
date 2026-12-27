@@ -477,9 +477,11 @@ html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-resi
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-resizer::before{left:0}
 /* Paint the tint once across the joined frame. In particular, the box gradient
    must not start over at the sidebar divider, title or composer. */
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] #cpChat,
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .workspace-shell{
   --ws-joined-bg:var(--conversation-surface,color-mix(in srgb,var(--accent) 2.5%,var(--bg-0)));
 }
+html[data-workspace-layout="conversation"][data-compose-stage="compose"] #cpChat,
 html[data-workspace-layout="conversation"][data-compose-stage="compose"] .workspace-shell{
   --ws-joined-bg:var(--conversation-surface,var(--bg-0))
 }

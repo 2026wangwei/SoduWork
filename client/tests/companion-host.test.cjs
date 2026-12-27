@@ -109,6 +109,38 @@ test('the ball and body receive clicks without reserving the gap between them', 
   assert.deepEqual(input(), [{ x: 0, y: 0, width: 240, height: 240 }]);
 });
 
+test('only changed silhouette bands request layout and hit areas follow the current bounds', () => {
+  const { ctx, sync, actors, listeners } = overlay();
+  const data = new Uint8ClampedArray(24 * 24 * 4);
+  const pixel = 4 * (24 * 5 + 3);
+  data[pixel + 3] = 255;
+  ctx.document.createElement = () => ({
+    getContext: () => ({ clearRect() {}, drawImage() {}, getImageData: () => ({ data }) }),
+  });
+  let updates = 0;
+  ctx.requestOverlayShapeSync = delay => { if (delay === 0) updates++; };
+  const sample = () => actors.at(-1).silhouette({ tagName: 'CANVAS', width: 72, height: 72 });
+  const hit = bounds => Array.from(ctx.CompanionHost.hitRects(bounds), r => ({ ...r }));
+  sync();
+  for (let i = 0; i < 100; i++) {
+    data[pixel] = i;
+    sample();
+  }
+  assert.equal(updates, 1, 'color changes inside the silhouette do not invalidate layout');
+  assert.deepEqual(hit({ x: 0, y: 0, width: 240, height: 240 }), [{ x: 30, y: 50, width: 10, height: 10 }]);
+  assert.deepEqual(hit({ x: -80, y: 10, width: 120, height: 48 }), [{ x: -65, y: 20, width: 5, height: 2 }]);
+  data[pixel + 7] = 255;
+  sample();
+  assert.equal(updates, 2, 'a changed edge with the same band count still invalidates layout');
+  assert.deepEqual(hit({ x: 0, y: 0, width: 240, height: 240 }), [{ x: 30, y: 50, width: 20, height: 10 }]);
+  listeners.nativeVisibility(false);
+  sample();
+  assert.equal(updates, 2);
+  listeners.nativeVisibility(true);
+  sample();
+  assert.equal(updates, 3, 'a remounted companion must submit its initial silhouette again');
+});
+
 test('native hiding stops the actor despite a visible document and resumes only the latest task pose', () => {
   const { ctx, sync, actors, listeners, timers } = overlay();
   sync('complete');

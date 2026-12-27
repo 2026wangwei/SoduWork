@@ -80,6 +80,13 @@
       } else addSpan(0, y, left, right);
     }
     if (!bands.length) return;
+    // The overlay tracks moves and resizes separately. Compare only local
+    // scanlines here so animation within a fixed outline skips a layout pass.
+    if (shape?.length === bands.length && bands.every((band, i) => {
+      const previous = shape[i];
+      return band.left === previous.left && band.right === previous.right &&
+        band.start === previous.start && band.end === previous.end;
+    })) return;
     shape = bands;
     host.requestOverlayShapeSync?.(0);
   }

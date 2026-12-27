@@ -1323,7 +1323,8 @@ class Runner:
         from app.services import ai_local, local_base, runner_usage_receipts
 
         local_base.compact_settled_tail()
-        runs = list((ai_local.console_list_sync({}, None) or {}).get("runs") or [])
+        listing = ai_local.console_list_sync({}, None, hub_marks=self._session_marks)
+        runs = list((listing or {}).get("runs") or [])
         agents = {str(item.get("key") or ""): item for item in self._agent_inventory}
         collected = getattr(self, "_session_collected_at", {})
         runs.sort(key=lambda x: (collected.get(str(x.get("ref") or ""), 0),
@@ -1346,10 +1347,7 @@ class Runner:
             if is_local(run, ref) or is_local(owned_scope, ref):
                 continue
             state, seq = str(run.get("state") or ""), int(run.get("seq") or 0)
-            # A silent Agent launch changes neither output sequence nor state
-            # (preflight may already say running). Report its marker once too.
-            state_mark = ":".join((state, str(run.get("executionStartedAt") or 0),
-                                   str(run.get("round") or 1), str(run.get("admissionKey") or "")))
+            state_mark = ai_local.session_state_mark(run)
             cli = str(run.get("cli") or "")
             agent = agents.get(cli) or {}
             last_seq, last_state = self._session_marks.get(ref, (0, ""))
