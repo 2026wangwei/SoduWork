@@ -77,7 +77,7 @@ def _provenance(parsed: dict, user, channel: str, source_name: str,
     proof = dict(signature_proof or {})
     verified = proof.get("state") == "verified"
     out = provenance_api({
-        "publisherId": proof.get("publisherId") if verified else uid,
+        "publisherId": proof.get("publisherId") if verified and channel != "personal-publish" else uid,
         "publisherName": (
             "SoduWork 平台" if system else proof.get("publisherName") if verified else name),
         "publisherType": (
@@ -350,7 +350,9 @@ async def install(session: AsyncSession, data, user, org_id: str | None = None, 
             raise ValueError("改进原插件时不能更改插件标识；请保留原标识再提交")
         # The source is trusted server state, never a client-supplied org ID.
         org_id = source.org_id
-    signature_proof = await plugin_signatures.inspect(session, parsed, org_id)
+    uid = approval_routing.actor_id(user)
+    signature_proof = await plugin_signatures.inspect(
+        session, parsed, org_id, personal_user_id=uid if source_channel == "personal-publish" else None)
     plugin_signatures.assert_importable(signature_proof)
     candidate = (plugin_signatures.verify_candidate(
         parsed, publisher_candidate,
@@ -363,7 +365,6 @@ async def install(session: AsyncSession, data, user, org_id: str | None = None, 
     selected_orgs = (await plugin_audience.validate_org_units(
         session, org_id, audience_org_unit_ids)
         if mode == plugin_audience.ORG_UNITS else [])
-    uid = approval_routing.actor_id(user)
     plugin, _created_plugin = await plugin_identity.get_or_create_plugin(
         session, org_id=org_id, key=manifest["key"], name=manifest["name"],
         description=manifest["description"], source_kind=parsed["sourceKind"],
@@ -374,8 +375,14 @@ async def install(session: AsyncSession, data, user, org_id: str | None = None, 
 
     async def reuse_version(existing: am.PluginVersion) -> dict:
         # Quarantined packages must not mutate metadata employees already see.
-        # Their original author may update review provenance and audience.
+        # Reimport through another channel must not erase the original submitter binding.
         if existing.trust_state == "quarantined" and existing.created_by == uid:
+            from . import plugin_lifecycle_notifications
+            await plugin_lifecycle_notifications.lock_plugin(session, plugin)
+            await session.refresh(existing)
+        channel = (existing.provenance or {}).get("channel")
+        if (existing.trust_state == "quarantined" and existing.created_by == uid
+                and (channel != "personal-publish" or channel == source_channel)):
             saved_candidate = candidate or dict(
                 dict(existing.provenance or {}).get("_publisherCandidate") or {})
             existing.provenance = _provenance(
@@ -450,12 +457,14 @@ async def approve_version(session: AsyncSession, version: am.PluginVersion, enab
             if parsed.get("checksum") != version.checksum:
                 raise ValueError("插件包内容与不可变版本不一致")
             plugin = await session.get(am.Plugin, version.plugin_id)
+            submitter = plugin_signatures.personal_submitter(version)
             proof = await plugin_signatures.inspect(
-                session, parsed, plugin.org_id if plugin is not None else None)
+                session, parsed, plugin.org_id if plugin is not None else None,
+                personal_user_id=submitter)
             plugin_signatures.assert_publishable(proof)
             version.provenance = provenance_api({
                 **provenance,
-                "publisherId": proof.get("publisherId"),
+                "publisherId": submitter or proof.get("publisherId"),
                 "publisherName": proof.get("publisherName"),
                 "publisherType": proof.get("publisherType"),
                 "checksum": parsed.get("checksum"),

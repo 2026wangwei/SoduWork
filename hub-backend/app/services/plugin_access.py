@@ -155,6 +155,23 @@ async def require_edit(session, plugin, user_id):
         raise PermissionError("你没有这个插件的编辑改进权限，或权限已被管理员收回")
 
 
+def editable_version(versions, user_id):
+    """Prefer the published source, then the author's own pending initial version."""
+    from .plugin_catalog import _version_key
+    approved = (v for v in versions if v.enabled and v.trust_state == "approved")
+    pending = (v for v in versions if v.created_by == user_id and v.trust_state == "quarantined")
+    return max(approved, key=_version_key, default=None) or max(pending, key=_version_key, default=None)
+
+
+async def edit_base_id(session, plugin_id, user_id):
+    version = am.PluginVersion
+    rows = (await session.execute(select(
+        version.id, version.version, version.created_at, version.created_by, version.enabled,
+        version.trust_state).where(version.plugin_id == plugin_id))).all()
+    base = editable_version(rows, user_id)
+    return base.id if base else None
+
+
 async def assert_draft_edit(session, user_id, org_id, body):
     """Recheck both source identity and an existing same-key target at submission."""
     from . import plugin_identity
@@ -166,7 +183,7 @@ async def assert_draft_edit(session, user_id, org_id, body):
         await require_edit(session, plugin, user_id)
         if str(body.get("key") or "").strip() != plugin.key:
             raise ValueError("改进原插件时不能更改插件标识；请保留原标识再提交")
-        return
+        return plugin
     key = str(body.get("key") or "").strip()
     existing = await plugin_identity.find_plugin(session, org_id, key) if key else None
     if existing:

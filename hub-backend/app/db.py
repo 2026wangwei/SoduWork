@@ -141,6 +141,10 @@ _WANT_COLUMNS = {
         ("cover_url", "VARCHAR(2048) NOT NULL DEFAULT ''"),
         ("cover_image", "TEXT"),
     ],
+    "automation_plugin_publisher_key": [
+        ("owner_user_id", "VARCHAR(36)"),
+        ("signer_kind", "VARCHAR(16) NOT NULL DEFAULT 'legacy'"),
+    ],
     "automation_plugin_installation": [
         # Version-bound, non-secret employee preferences and real probe state.
         ("config", "{json}"),
@@ -342,6 +346,9 @@ def _ensure_columns(conn) -> None:
     conn.execute(text("UPDATE position SET data_source = 'business' WHERE is_system IS TRUE AND data_source = 'legacy'"))
     conn.execute(text(
         "CREATE INDEX IF NOT EXISTS ix_client_auth_state ON client (auth_state)"))
+    conn.execute(text(
+        "CREATE INDEX IF NOT EXISTS ix_plugin_publisher_owner_org "
+        "ON automation_plugin_publisher_key (owner_user_id, org_id)"))
     conn.execute(text(
         "CREATE INDEX IF NOT EXISTS ix_daily_report_period_type "
         "ON daily_report (period_type)"))

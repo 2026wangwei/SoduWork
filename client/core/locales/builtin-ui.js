@@ -1,6 +1,12 @@
 /* System-authored capability and requirement copy, shared by renderer and main process. */
 (function (global) {
   const rows = {
+    '发布账号': ['Publisher account', '公開アカウント', '게시 계정'],
+    '原版本已变化，请重新获取最新版本并核对修改后再提交': ['The source version changed. Reload the latest version and check your edits before submitting.', '元のバージョンが変更されました。最新版を取得し、変更内容を確認してから提出してください。', '원본 버전이 변경되었습니다. 최신 버전을 다시 불러오고 변경 사항을 확인한 후 제출하세요.'],
+    '本机公钥已登记': ['This device’s public key is registered', 'この端末の公開鍵は登録済みです', '이 기기의 공개키가 등록되었습니다'],
+    '本机公钥未登记，提交后由管理员核对': ['An administrator will verify this device’s unregistered public key after submission.', 'この端末の公開鍵は未登録です。提出後に管理者が確認します。', '이 기기의 공개키가 등록되지 않았습니다. 제출 후 관리자가 확인합니다.'],
+    '本机公钥已撤销，请联系管理员': ['This device’s public key was revoked. Contact an administrator.', 'この端末の公開鍵は失効しています。管理者にご連絡ください。', '이 기기의 공개키가 폐기되었습니다. 관리자에게 문의하세요.'],
+    '本机公钥与登记指纹不符，请联系管理员': ['The public key on this device does not match the registered fingerprint. Contact an administrator.', 'この端末の公開鍵が登録済みのフィンガープリントと一致しません。管理者にご連絡ください。', '이 기기의 공개키가 등록된 지문과 일치하지 않습니다. 관리자에게 문의하세요.'],
     'DSH 扩展': ['DSH extensions', 'DSH 拡張機能', 'DSH 확장'],
     '请先登录当前工作台，切换账号后请重新打开扩展管理。': ['Sign in to this workspace. Reopen extension management after switching accounts.', 'このワークスペースにログインしてください。アカウントを切り替えたら拡張機能の管理を開き直してください。', '이 작업 공간에 로그인하세요. 계정을 전환한 후에는 확장 관리 창을 다시 여세요.'],
     '操作已取消。': ['Action canceled.', '操作をキャンセルしました。', '작업을 취소했습니다.'],
