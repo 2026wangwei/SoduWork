@@ -5,10 +5,17 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import automation_models as am, models
+from .. import automation_models as am
 from ..db import get_session
 from ..deps import current_client, require_perm
-from ..services import audit, file_io, plugin_access, plugin_audience, plugin_packages, rbac
+from ..services import (
+    audit,
+    file_io,
+    plugin_access,
+    plugin_audience,
+    plugin_packages,
+    rbac,
+)
 
 admin_router = APIRouter(prefix="/api/v1/admin/plugins", tags=["plugins"])
 router = APIRouter(prefix="/api/v1/plugins", tags=["plugins"])
@@ -51,38 +58,27 @@ async def update_access_policy(plugin_id: str, body: dict = Body(default_factory
 async def access_candidates(plugin_id: str, user=Depends(require_perm("plugin.manage")),
                             session: AsyncSession = Depends(get_session)):
     plugin = await _managed(session, user, plugin_id)
-    scope = await rbac.subtree_org_ids(session, plugin.org_id) if plugin.org_id else None
-    members = select(models.User).where(models.User.is_active.is_(True))
-    teams = select(models.OrgUnit)
-    if scope is not None:
-        members = members.where(models.User.org_id.in_(scope))
-        teams = teams.where(models.OrgUnit.id.in_(scope))
-    users = (await session.execute(members.order_by(models.User.display_name, models.User.username))).scalars()
-    orgs = (await session.execute(teams.order_by(models.OrgUnit.sort, models.OrgUnit.name))).scalars()
-    return {"items": [{"id": u.id, "name": u.display_name or u.username,
-                        "username": u.username, "orgId": u.org_id or ""} for u in users],
-            "orgUnits": [{"id": o.id, "name": o.name, "parentId": o.parent_id or ""} for o in orgs]}
+    return await plugin_audience.candidates(session, plugin.org_id)
 
 
 async def _employee(session, client, plugin_id):
     from .plugin_client_catalog import _client_actor
     actor = await _client_actor(session, client)
     plugin = await session.get(am.Plugin, plugin_id)
-    company_scope = await rbac.company_org_ids(session, actor)
+    company_scope = await rbac.company_org_ids_for_org(session, actor.org_id)
     if plugin is None or (plugin.org_id is not None
-                          and company_scope is not None
                           and plugin.org_id not in company_scope):
         raise HTTPException(404, "插件不存在或不属于当前组织")
-    decision = (await plugin_access.decisions(session, [plugin], actor.user_id))[plugin.id]
     versions = (await session.execute(select(am.PluginVersion).where(
         am.PluginVersion.plugin_id == plugin.id).order_by(
         am.PluginVersion.created_at.desc(), am.PluginVersion.id.desc()))).scalars().all()
     from ..services.plugin_catalog import _version_key
     versions.sort(key=_version_key, reverse=True)
-    allowed = await plugin_audience.allowed_version_ids(session, [v.id for v in versions], actor.user_id)
+    allowed = await plugin_audience.allowed_version_ids(
+        session, [v.id for v in versions], actor.user_id, plugins=[plugin])
     can_use = bool(plugin.enabled and any(v.enabled and v.trust_state == "approved"
                                          and plugin_audience.visible(v, allowed) for v in versions))
-    return actor, plugin, versions, {"canUse": can_use, "canEdit": bool(decision["canEdit"])}
+    return actor, plugin, versions, {"canUse": can_use, "canEdit": allowed.decisions[plugin.id]["canEdit"]}
 
 
 @router.get("/{plugin_id}/permissions")

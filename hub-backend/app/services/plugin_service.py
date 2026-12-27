@@ -340,6 +340,8 @@ async def install(session: AsyncSession, data, user, org_id: str | None = None, 
     from . import file_io
 
     parsed = parsed_package if parsed_package is not None else await file_io.run(plugin_packages.parse, data)
+    employee_submission = source_channel in {"client-package", "client-builder", "personal-publish"}
+    submitted_org = org_id
     if source_plugin_id:
         from . import plugin_access
         source = await session.get(am.Plugin, str(source_plugin_id))
@@ -368,9 +370,28 @@ async def install(session: AsyncSession, data, user, org_id: str | None = None, 
         session, org_id=org_id, key=manifest["key"], name=manifest["name"],
         description=manifest["description"], source_kind=parsed["sourceKind"],
         created_by=uid)
-    if not _created_plugin and source_channel in {"client-package", "client-builder", "personal-publish"}:
+    if not _created_plugin and employee_submission:
         from . import plugin_access
         await plugin_access.require_edit(session, plugin, uid)
+
+    def provenance(publisher):
+        result = _provenance(parsed, user, source_channel, source_name, signature_proof, publisher)
+        if employee_submission and submitted_org != org_id:
+            result["_submittedOrgId"] = submitted_org
+        return result
+
+    async def receipt(version, created):
+        if employee_submission:
+            # Editing a version does not grant access to management bindings,
+            # environment references or other employees' pending submissions.
+            counts = await plugin_audience.counts(session, [version.id])
+            summary = {"id": plugin.id, "orgId": plugin.org_id, "key": plugin.key, "name": plugin.name,
+                       "enabled": plugin.enabled, "sourceKind": plugin.source_kind,
+                       **plugin_identity.public(plugin),
+                       "latestVersion": version_api(version, audience_count=counts.get(version.id, 0))}
+        else:
+            summary = await plugin_api(session, plugin, True)
+        return {"created": created, "versionId": version.id, "plugin": summary}
 
     async def reuse_version(existing: am.PluginVersion) -> dict:
         # Quarantined packages must not mutate metadata employees already see.
@@ -378,15 +399,12 @@ async def install(session: AsyncSession, data, user, org_id: str | None = None, 
         if existing.trust_state == "quarantined" and existing.created_by == uid:
             saved_candidate = candidate or dict(
                 dict(existing.provenance or {}).get("_publisherCandidate") or {})
-            existing.provenance = _provenance(
-                parsed, user, source_channel, source_name,
-                signature_proof, saved_candidate)
+            existing.provenance = provenance(saved_candidate)
             await plugin_audience.replace(
                 session, existing, mode, selected_users, org_id=org_id,
                 created_by=uid, org_unit_ids=selected_orgs)
             await session.commit()
-        return {"created": False, "versionId": existing.id,
-                "plugin": await plugin_api(session, plugin, True)}
+        return await receipt(existing, False)
 
     state, existing = await plugin_identity.version_state(
         session, plugin.id, manifest["version"], parsed["checksum"])
@@ -402,8 +420,7 @@ async def install(session: AsyncSession, data, user, org_id: str | None = None, 
         plugin_id=plugin.id, version=manifest["version"], checksum=parsed["checksum"],
         manifest=manifest, workflow=parsed["workflow"],
         capability_report=capability_report,
-        provenance=_provenance(
-            parsed, user, source_channel, source_name, signature_proof, candidate),
+        provenance=provenance(candidate),
         trust_state="quarantined", visibility=mode, enabled=False, created_by=uid)
     version, created = await plugin_identity.insert_version_once(session, version)
     if not created:
@@ -433,8 +450,7 @@ async def install(session: AsyncSession, data, user, org_id: str | None = None, 
         if path is not None and not uncertain and await session.get(am.PluginVersion, version_id) is None:
             Path(path).unlink(missing_ok=True)
         raise
-    return {"created": created, "versionId": version.id,
-            "plugin": await plugin_api(session, plugin, True)}
+    return await receipt(version, created)
 
 async def approve_version(session: AsyncSession, version: am.PluginVersion, enabled: bool,
                           who: str, *, commit: bool = True) -> am.PluginVersion:
@@ -453,7 +469,7 @@ async def approve_version(session: AsyncSession, version: am.PluginVersion, enab
             proof = await plugin_signatures.inspect(
                 session, parsed, plugin.org_id if plugin is not None else None)
             plugin_signatures.assert_publishable(proof)
-            version.provenance = provenance_api({
+            refreshed = provenance_api({
                 **provenance,
                 "publisherId": proof.get("publisherId"),
                 "publisherName": proof.get("publisherName"),
@@ -465,6 +481,9 @@ async def approve_version(session: AsyncSession, version: am.PluginVersion, enab
                 "signatureFingerprint": proof.get("fingerprint"),
                 "signatureSignedAt": proof.get("signedAt"),
             })
+            if "_submittedOrgId" in (version.provenance or {}):
+                refreshed["_submittedOrgId"] = version.provenance["_submittedOrgId"]
+            version.provenance = refreshed
     version.trust_state = "approved" if enabled else "revoked"
     version.enabled = bool(enabled)
     plugin = await session.get(am.Plugin, version.plugin_id)

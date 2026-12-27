@@ -14,7 +14,6 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -22,7 +21,7 @@ from .. import automation_models as am
 from ..auth import verify_claims
 from ..db import get_session
 from ..deps import current_client
-from ..models import Client, OrgUnit, User
+from ..models import Client, User
 from ..services import (
     audit,
     conversation_reads,
@@ -70,7 +69,7 @@ async def _client_actor(session: AsyncSession, client: Client):
     from types import SimpleNamespace
 
     user = await session.get(User, str(client.user_ref or "")) if client.user_ref else None
-    if user is None or not user.is_active or not user.org_id:
+    if user is None or not user.is_active or user.account_deleted_at or not user.org_id:
         raise HTTPException(status_code=403, detail="当前 SoduWork 尚未绑定企业账号和组织，不能提交企业插件")
     return SimpleNamespace(
         id=user.id, user_id=user.id, client_id=client.id,
@@ -92,7 +91,7 @@ async def _cloud_data_ready(item):
 
 
 async def _catalog_item(session: AsyncSession, actor, plugin_id: str) -> dict:
-    visible_orgs = await rbac.company_org_ids(session, actor)
+    visible_orgs = await rbac.company_org_ids_for_org(session, actor.org_id)
     client = await session.get(Client, actor.client_id)
     snapshot = await plugin_service.client_catalog(
         session, actor.org_id, "", actor.user_id,
@@ -116,7 +115,7 @@ async def client_plugin_catalog(
     session: AsyncSession = Depends(get_session),
 ):
     actor = await _client_actor(session, client)
-    visible_orgs = await rbac.company_org_ids(session, actor)
+    visible_orgs = await rbac.company_org_ids_for_org(session, actor.org_id)
     return await plugin_service.client_catalog(
         session, actor.org_id, actor.id, actor.user_id,
         visible_org_ids=visible_orgs, client=client)
@@ -137,7 +136,7 @@ async def client_plugin_recommendations(
     actor = await _client_actor(session, client)
     if surface not in plugin_marketplace.RECOMMENDATION_SURFACES:
         raise HTTPException(status_code=422, detail="未知的推荐位置")
-    visible_orgs = await rbac.company_org_ids(session, actor)
+    visible_orgs = await rbac.company_org_ids_for_org(session, actor.org_id)
     items = await plugin_marketplace.active_recommendations(
         session, visible_orgs, surface)
     return {"items": items}
@@ -540,40 +539,9 @@ async def client_plugin_audience_candidates(
     client: Client = Depends(current_client),
     session: AsyncSession = Depends(get_session),
 ):
-    """Active members and teams in the submitter's organization subtree."""
+    """List the same company audience accepted when the version is submitted."""
     actor = await _client_actor(session, client)
-    scope = await rbac.subtree_org_ids(session, actor.org_id)
-    org_rows = list((await session.execute(select(OrgUnit).where(
-        OrgUnit.id.in_(scope or {"__none__"})
-    ).order_by(OrgUnit.sort, OrgUnit.created_at))).scalars().all())
-    orgs = {row.id: row for row in org_rows}
-
-    def org_path(org_id: str | None) -> str:
-        names, seen, current = [], set(), str(org_id or "")
-        while current and current not in seen:
-            seen.add(current)
-            row = orgs.get(current)
-            if row is None:
-                break
-            names.append(str(row.name or "")[:64])
-            current = str(row.parent_id or "")
-        return " / ".join(reversed([name for name in names if name]))[:240]
-
-    rows = list((await session.execute(select(User).where(
-        User.org_id.in_(scope or {"__none__"}), User.is_active.is_(True)
-    ).order_by(User.display_name, User.username))).scalars().all())
-    return {"items": [{
-        "id": row.id,
-        "name": str(row.display_name or row.username)[:64],
-        "username": str(row.username or "")[:64],
-        "orgId": str(row.org_id or ""),
-        "orgPath": org_path(row.org_id),
-    } for row in rows[:500]], "orgUnits": [{
-        "id": row.id,
-        "name": str(row.name or "")[:64],
-        "parentId": str(row.parent_id or ""),
-        "path": org_path(row.id),
-    } for row in sorted(org_rows, key=lambda item: (org_path(item.id), item.sort))[:500]]}
+    return await plugin_audience.candidates(session, actor.org_id)
 
 
 @router.post("/plugins/personal-publish")
@@ -629,7 +597,7 @@ async def _publish_snapshot(session, actor, body, draft, package=None, parsed=No
             source_name=str(draft.get("name") or draft.get("key") or "personal-plugin"),
             publisher_candidate=publisher,
             source_plugin_id=str(draft.get("sourcePluginId") or ""))
-        proof = await plugin_signatures.inspect(session, parsed, actor.org_id)
+        proof = await plugin_signatures.inspect(session, parsed, out["plugin"]["orgId"])
         preview = plugin_packages.public_summary(parsed, proof)
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc

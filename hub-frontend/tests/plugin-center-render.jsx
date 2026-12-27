@@ -311,6 +311,51 @@ try {
     await escape(); await click(button('制作与上架说明')); await until(() => q('.modal-mask'))
     check(q('.modal-mask').textContent.includes('本机试用'), 'client-making and trial guide is accessible')
     await escape()
+  } else if (view === 'permissions') {
+    const saved = new Map()
+    const initial = { use: { mode: 'inherit' }, edit: { mode: 'inherit' }, updatedAt: 0 }
+    api.pluginAccessPolicy = async id => structuredClone(saved.get(id) || initial)
+    api.pluginAccessCandidates = async () => ({
+      items: [
+        { id: 'north', name: '张文', username: 'north', orgPath: '示例公司 / 华北 / 开发' },
+        { id: 'south', name: '张文', username: 'south', orgPath: '示例公司 / 华南 / 开发' },
+      ],
+      orgUnits: [
+        { id: 'north-team', name: '开发', orgPath: '示例公司 / 华北 / 开发' },
+        { id: 'south-team', name: '开发', orgPath: '示例公司 / 华南 / 开发' },
+      ],
+    })
+    api.updatePluginAccessPolicy = async (id, body) => {
+      saved.set(id, { use: body.use, edit: body.edit, updatedAt: body.expectedUpdatedAt + 1 })
+      return structuredClone(saved.get(id))
+    }
+    async function choose(kind, mode, query) {
+      const rule = q(`[data-access-kind="${kind}"]`)
+      await click(rule.querySelector('.select-menu-trigger'))
+      await click(button(mode, rule))
+      const search = rule.querySelector('[type="search"]')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, query)
+      search.dispatchEvent(new Event('input', { bubbles: true })); await pause()
+      const matches = rule.querySelectorAll('.plugin-access-options label')
+      check(matches.length === 1 && matches[0].textContent.includes('示例公司 / 华南 / 开发'), 'department path disambiguates ' + kind)
+      await click(matches[0].querySelector('input'))
+    }
+    for (const id of ['slides', 'contracts']) {
+      await open(id)
+      await click(button('使用配置', q('.plugin-detail-drawer')))
+      await until(() => q('[data-access-kind="use"]'))
+      await choose('use', '指定人员', '张文 华南')
+      await choose('edit', '指定团队 / 部门', '华南 开发')
+      await click(button('保存权限', q('.plugin-access-policy')))
+      check(saved.get(id)?.use.userIds.join() === 'south' && saved.get(id)?.edit.orgUnitIds.join() === 'south-team',
+        id + ' saves only the selected user and team')
+      await escape()
+    }
+    await open('contracts')
+    await click(button('使用配置', q('.plugin-detail-drawer')))
+    await until(() => all('.plugin-access-options input:checked').length === 2)
+    check(all('.plugin-access-options input:checked').every(box => box.parentElement.textContent.includes('华南')), 'reopening preserves both selections')
+    q('.plugin-access-policy').scrollIntoView({ block: 'center' })
   } else if (view === 'catalog-tabs') {
     check(all('.plugin-card').length === 8 && !q('.plugin-app-tag'), 'default plugin tab excludes applications')
     await select('插件状态', '已推荐')
