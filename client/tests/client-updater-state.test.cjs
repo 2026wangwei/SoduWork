@@ -140,7 +140,7 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
       return root;
     },
     getAppPath: () => appPath,
-    whenReady: () => Promise.resolve(),
+    whenReady: () => options.startup || Promise.resolve(),
     quit: options.quit || (() => assert.fail('defer path must not quit the app')),
     relaunch: options => relaunches.push(options),
   });
@@ -166,6 +166,7 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
     wait: options.wait || ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
     launchHelper: options.launchHelper || (async () => assert.fail('fixture must never start a real installer')),
     prepareMacHandoff: options.prepareMacHandoff || (async () => assert.fail('fixture must never open a real DMG')),
+    macCanReplace: options.macCanReplace, macEvent: options.macEvent, macLaunch: options.macLaunch,
     setUpdateQuit: (value) => updateQuits.push(value),
     shell: options.shell || null,
     schedule: (fn, ms) => scheduled.push({ fn, ms }),
@@ -1387,5 +1388,156 @@ test('linux 无 pkexec 或包管理器未登记时回落人工安装链路', { t
     assert.ok(download.length > 0);
     assert.ok(download.every(s => !s.actionMessage), 'a fresh download must not claim the previous installer is open');
     assert.equal(ctx.drains.at(-1), false);
+  } finally { await ctx.restore(); }
+});
+
+test('managed macOS installation requires explicit consent and a second safety check, then acknowledges startup offline', async () => {
+  const logged = [];
+  const desktop = Promise.withResolvers();
+  let commits = 0, quits = 0;
+  const ctx = await fixture('other', {
+    platform: 'darwin', arch: 'arm64', macCanReplace: () => true, macEvent: value => logged.push(value),
+    macLaunch: { pageReady: desktop.promise, releaseSchedules() {} },
+    quit: () => { quits++; ctx.app.emit('before-quit'); ctx.app.emit('quit'); },
+    prepareMacHandoff: async ({ update, root, recheck }) => {
+      assert.deepEqual(update, { arch: 'arm64', sha256: ctx.manifest.artifact.sha256,
+        version: '1.2.13', currentVersion: '1.2.12' });
+      assert.equal(await recheck(), true);
+      const directory = path.join(root, 'macos-handoff-ABC123');
+      await fsp.mkdir(directory);
+      return { resultPath: path.join(directory, 'result.json'), cancel: assert.fail, commit: () => { commits++; } };
+    },
+    reportResponse: body => {
+      if (body.state === 'installed') throw Error('offline');
+    },
+  });
+  try {
+    await withPlatform('darwin', async () => {
+      const background = await updater.check();
+      assert.equal(background.macAutoInstall, true);
+      assert.equal(ctx.prompts(), 0);
+      assert.equal(quits, 0);
+      await updater.check({ interactive: true });
+      assert.deepEqual(ctx.dialogs.at(-1).buttons, ['重启并安装', '稍后提醒']);
+      assert.match(ctx.dialogs.at(-1).detail, /选择「重启并安装」后.*自动更新/);
+      assert.equal(ctx.prepareBodies.length, 0);
+      const next = await updater.installDownloaded();
+      assert.equal(next.phase, 'restarting');
+      assert.equal(ctx.prepareBodies.length, 2);
+      assert.equal(commits, 0);
+      ctx.scheduled.find(timer => timer.ms === 100).fn();
+      assert.equal(quits, 1);
+      assert.equal(commits, 1);
+      assert.deepEqual(logged, ['staging', 'ready', 'hub-confirmed', 'committed']);
+      const ack = path.join(ctx.updateRoot, 'macos-handoff-ABC123', 'launched');
+      ctx.setCurrentVersion(ctx.manifest.version);
+      ctx.setAppPath(path.resolve('/Volumes/Update/SoduWork.app/Contents/Resources/app.asar'));
+      await updater.confirmPending();
+      assert.equal(fs.existsSync(ack), false);
+      ctx.setAppPath(path.resolve('/Applications/SoduWork.app/Contents/Resources/app.asar'));
+      assert.ok(updater.macLaunchGate(ctx.app));
+      const pending = updater.confirmPending();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(fs.existsSync(ack), false, 'keep the backup until the workspace is ready');
+      desktop.resolve();
+      await pending;
+      assert.equal(fs.existsSync(ack), true);
+      assert.equal(logged.at(-1), 'launched');
+      assert.equal(ctx.events.at(-1).state, 'installed');
+      assert.equal(fs.existsSync(path.join(ctx.updateRoot, 'pending.json')), true);
+    });
+  } finally { await ctx.restore(); }
+});
+
+test('a busy startup receipt and a failed launch marker keep schedule identity intact until retry', async t => {
+  await withPlatform('darwin', async () => {
+    const startup = Promise.withResolvers();
+    const gate = updater.macLaunchGate({ isPackaged: true });
+    let released = false, reads = 0;
+    gate.schedulesReady.then(() => { released = true; });
+    const ctx = await fixture('other', { platform: 'darwin', macLaunch: gate,
+      startup: startup.promise, currentVersion: '1.2.13', wait: async () => {} });
+    try {
+      ctx.setAppPath(path.resolve('/Applications/SoduWork.app/Contents/Resources/app.asar'));
+      const handoffId = 'macos-handoff-XYZ123';
+      const file = path.join(ctx.updateRoot, 'pending.json');
+      const marker = path.join(ctx.updateRoot, handoffId, 'launched');
+      await fsp.writeFile(file, JSON.stringify({ attemptId: 'test', targetVersion: '1.2.13',
+        macDmg: { handoffId, automatic: true, bundleName: 'SoduWork.app' } }));
+      await fsp.mkdir(marker, { recursive: true });
+      const read = fs.readFileSync;
+      t.mock.method(fs, 'readFileSync', (name, ...args) => {
+        if (name === file && !reads++) throw Object.assign(new Error('Busy profile'), { code: 'EBUSY' });
+        return read(name, ...args);
+      });
+      startup.resolve();
+      const confirmation = updater.confirmPending();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(reads, 2);
+      assert.equal(released, false);
+      gate.resolve();
+      await assert.rejects(confirmation, { code: 'EEXIST' });
+      assert.equal(released, false, 'the helper can still roll back');
+      assert.equal(ctx.events.length, 0);
+      await fsp.rmdir(marker);
+      await updater.confirmPending();
+      assert.equal((await fsp.lstat(marker)).isFile(), true);
+      assert.equal(released, true);
+      assert.equal(ctx.events.at(-1).state, 'installed');
+    } finally { await ctx.restore(); }
+  });
+});
+
+for (const reason of ['manualFallback', 'invalidPackage', 'late-work']) {
+  test('macOS preparation stays open and releases the drain on ' + reason, async () => {
+    let staged = false;
+    const ctx = await fixture('other', {
+      platform: 'darwin', arch: 'arm64', macCanReplace: () => true,
+      localWorkloads: () => staged ? { safe: false, deferReason: 'pending receipt' } : { safe: true, blockers: [] },
+      prepareMacHandoff: async ({ recheck }) => {
+        staged = true;
+        if (reason !== 'late-work') throw Object.assign(new Error('fixture'), { [reason]: true });
+        assert.equal(await recheck(), false);
+        return null;
+      },
+    });
+    try {
+      await withPlatform('darwin', async () => {
+        await updater.check();
+        const result = await updater.installDownloaded();
+        assert.equal(result.state, reason === 'invalidPackage' ? 'failed' : 'deferred');
+        assert.equal(result.macAutoInstall, reason === 'late-work');
+        assert.equal(ctx.drains.at(-1), false);
+        assert.deepEqual(ctx.scheduled, []);
+        assert.ok(!ctx.events.some(event => event.state === 'installing'));
+        assert.equal(fs.existsSync(path.join(ctx.updateRoot, 'pending.json')), false);
+        if (reason === 'manualFallback') assert.match(result.error, /手动替换/);
+        if (reason === 'invalidPackage') assert.match(result.error, /验证失败/);
+      });
+    } finally { await ctx.restore(); }
+  });
+}
+
+test('a macOS rollback is reported as a failed attempt, with manual recovery from the verified cache', async () => {
+  const ctx = await fixture('other', { platform: 'darwin', arch: 'arm64', macCanReplace: () => true });
+  try {
+    await withPlatform('darwin', async () => {
+      const status = await updater.check();
+      const handoffId = 'macos-handoff-XYZ321';
+      await fsp.mkdir(path.join(ctx.updateRoot, handoffId));
+      await fsp.writeFile(path.join(ctx.updateRoot, handoffId, 'result.json'), JSON.stringify({
+        status: 'rolled-back', revealed: false,
+      }));
+      await fsp.writeFile(path.join(ctx.updateRoot, 'pending.json'), JSON.stringify({
+        attemptId: status.attemptId, targetVersion: ctx.manifest.version, installer: ctx.manifest.artifact.name,
+        macDmg: { handoffId, automatic: true, bundleName: 'SoduWork.app', manifest: ctx.manifest },
+      }));
+      await updater.confirmPending();
+      assert.equal(ctx.events.at(-1).detail.macDmgHandoff, 'rolled-back');
+      assert.equal(ctx.events.at(-1).state, 'failed');
+      assert.equal(ctx.states.at(-1).macAutoInstall, false);
+      assert.equal(ctx.states.at(-1).state, 'deferred');
+      assert.match(ctx.states.at(-1).error, /已恢复旧版本/);
+    });
   } finally { await ctx.restore(); }
 });

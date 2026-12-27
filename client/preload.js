@@ -672,6 +672,7 @@ const soduWorkBridge = {
   }),
   /* Show work windows after their first page layout is ready to avoid overlay-style flashes. */
   deskContentReady: () => ipcRenderer.send('desk-content-ready'),
+  workspacePageOpened: () => ipcRenderer.send('workspace-page-opened'),
   /* Close the requesting work window after explicit page completion. */
   closeDeskWindow: () => ipcRenderer.send('close-desk-window'),
 
