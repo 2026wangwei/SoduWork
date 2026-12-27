@@ -243,6 +243,7 @@ test('production IPC captures only valid names and publishes a recoverable skill
   const handle = { cwd: root, sessionId: 'fixture', snapshot: () => snapshot,
     submit(text, files, options) { sent.push({ text, files, options }); return { accepted: true, completion: Promise.resolve(skills.failure(Error('revoked'))) }; } };
   const context = { require: createRequire(ipcPath), path, app: { getPath: () => root }, BrowserWindow: {},
+    dshPlugins: require('../main/desktop-plugins/dsh-plugins.cjs'),
     _uiWindow: require('../main/pi-session/ui-window').create(),
     _cloudHandoff: { guard: () => null },
     firstTurnTitle: { prepare: () => null, accepted() {} },

@@ -189,7 +189,8 @@ test('IPC forwards only bounded ids, main process re-resolves them and events re
   assert.match(ipc, /clearPluginSelection/);
   assert.doesNotMatch(ipc, /pluginContext\.compact\(rawOptions/);
   assert.match(ipc, /resolvePlugins: async \(pluginIds, projectId, turnContext\) =>/);
-  assert.match(ipc, /await pluginGrant\.resolve\(\{ app, identityOf, appContext,\s*allowUnavailableApp: turnContext\?\.allowUnavailableApp === true && !automationPluginLock,\s*ref: session\.get\(ref\)\?\.sessionId \|\| ref, owner: session\.get\(ref\)\?\.deliveryOwner,\s*pluginIds, projectId, cwd: spec\.cwd, openingConnection, localBindings \}\)/);
+  assert.match(ipc, /dshTurn = !automationContext && !appPluginId && !spec\.taskRef && handle/);
+  assert.match(ipc, /await pluginGrant\.resolve\(\{ app, identityOf, appContext, dshTurn,\s*allowUnavailableApp: turnContext\?\.allowUnavailableApp === true && !automationPluginLock,\s*ref: session\.get\(ref\)\?\.sessionId \|\| ref, owner: session\.get\(ref\)\?\.deliveryOwner,\s*pluginIds, projectId, cwd: spec\.cwd, openingConnection, localBindings \}\)/);
   assert.match(ipc, /capabilityIds: spec\.capabilityIds/);
   const shared = read('main', 'pi-session', 'plugin-turn.js');
   assert.match(session, /await pluginTurn\.authorize\(ctx\.opts, turn, effectivePluginIds/);
@@ -231,11 +232,15 @@ test('IPC forwards only bounded ids, main process re-resolves them and events re
   const rawOptions = { submissionId: 'raw:\n' + 'x'.repeat(90), acceptanceOnly: true,
     metadata: { taskRef: 'forged' }, beforeTurn: () => 'forged', afterTurn: () => 'forged',
     promptText: 'Untrusted guidance', modelSource: 'device', inheritedPluginSelection: true, source: 'forged-source' };
-  const options = (taskTurn, automationTurn = false, trusted = false) => require('node:vm').runInNewContext(optionsSource + '\nsendOptions;', {
-    rawOptions, taskTurn, taskLifecycle: false, nativeRework: false, pluginIds: ['resolved-plugin'], pluginInputs: {},
-    clearPluginSelection: false, selectedSkills: [], automationTurn, s: {}, appRequest: false,
+  const dshPlugins = require('../main/desktop-plugins/dsh-plugins.cjs');
+  const options = (taskTurn, automationTurn = false, trusted = false, pluginIds = ['resolved-plugin']) => require('node:vm').runInNewContext(optionsSource + '\nsendOptions;', {
+    rawOptions, taskTurn, taskLifecycle: false, nativeRework: false, pluginIds, pluginInputs: {},
+    clearing: false, app: {}, dshPlugins, effectiveIds: [dshPlugins.ID], selectedSkills: [], automationTurn, s: {}, appRequest: false,
     ownAppId: '', taskId: '', guardFirstSend: false, ordinaryWorkflowSend: input => trusted && !input.plugins?.length,
   });
+  assert.equal(options(null, false, true, []).clearPluginSelection, true);
+  assert.equal(options(null, false, true, [dshPlugins.ID]).clearPluginSelection, undefined);
+  assert.equal(options(null, true, false, []).clearPluginSelection, undefined);
   const ordinary = options(null);
   assert.equal(ordinary.submissionId, 'raw' + 'x'.repeat(61));
   assert.deepEqual(Object.keys(ordinary).sort(), ['pluginIds', 'pluginInputs', 'projectId', 'repoId',

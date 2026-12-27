@@ -452,7 +452,10 @@
         (skillState.error ? '自动保存失败' :
           (skillState.saving || dirty() ? '正在自动保存…' : '已自动保存')) + '</span>' : '';
     if (tab === 'market') { actions.replaceChildren(); return; }
-    actions.innerHTML = catalogRefreshAction + (
+    const extensions = tab === 'plugins' && window.soduWorkAPI?.dshExtensions?.request &&
+      document.documentElement.dataset.deskPanel === 'workspace' && window.__deskPanel !== 'preferences'
+      ? '<button type="button" id="capDshExtensions" class="sw-btn" aria-haspopup="dialog">DSH 扩展</button>' : '';
+    actions.innerHTML = extensions + catalogRefreshAction + (
       skillRefreshAction + saveState +
       '<div class="cap-add-wrap"><button class="btn-mini primary cap-add-button" id="capAddButton" ' +
         (guided || connection ? '' : 'aria-expanded="false" aria-controls="capAddMenu"') + '>' + ICON.plus +
@@ -466,6 +469,7 @@
         (guided ? '' : '<button data-cap-add="plugin-create"><b>制作插件</b><span>让 SoduWork 整理工作方法并先在本机试用</span></button>') +
         '<button data-cap-add="plugin-import"><b>导入插件</b><span>从包或会话成果安装到本机</span></button>') +
       '</div></div>');
+    document.getElementById('capDshExtensions')?.addEventListener('click', openDshExtensions);
     const refresh = document.getElementById('capCatalogRefresh');
     if (refresh) {
       syncCatalogRefreshButton(pluginSync && pluginSync.isRunning());
@@ -496,6 +500,15 @@
         else if (action === 'skill-import') chooseSkillPackage();
       });
     });
+  }
+
+  // Keep the native DSH profile separate from the Agent Plugin catalog and its refresh cycle.
+  function openDshExtensions() {
+    const layer = openModal('DSH 扩展', '开发者扩展在独立的 DSH 中运行，不会加入会话插件或自动获得会话授权。',
+      '<div class="cap-dsh">加载中…</div>', '<div class="cap-dsh-runtime"></div>');
+    const root = layer.querySelector('.cap-dsh');
+    window.SoduWorkDshExtensions.mount(root, layer.querySelector('.cap-dsh-runtime'),
+      window.soduWorkAPI.dshExtensions, h);
   }
 
   function canCreate(kind) {

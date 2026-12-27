@@ -50,6 +50,7 @@ app.once('will-quit', () => {
 const _conversationWarmup = require('./main/desktop-plugins/conversation-warmup.cjs').createWarmupBridge(_desktopHost.context);
 function _pauseRunnerForIdentityChange() {
   _conversationWarmup.reset();
+  void require('./main/desktop-plugins/dsh-plugins.cjs').current(app)?.resetMarket();
   _piSessions.invalidateRuntimes();
   _runnerRuntime.pauseForHubChange();
 }
@@ -190,6 +191,7 @@ _clientUpdater.install({ app, ipcMain, dialog: require('electron').dialog, Brows
   stopLocalWorkload: (ref) => _updateWorkloads.stop(_piSessions, ref),
   setLocalDrain: _updateWorkloads.setDraining });
 _workPreview.install({ ipcMain, BrowserWindow, WebContentsView, screen, shell, app, appIcon: _appIcon,
+  capabilityContext: _desktopHost.context,
   authorizeAI: _authorizeAI,
   identityOf: _deviceAuth.identity, authenticatedIdentityOf: _deviceAuth.authenticatedIdentity });
 require('./main/app-settings-ipc.cjs').install({ app, ipcMain, safeStorage,
@@ -769,6 +771,14 @@ if (!gotTheLock) {
   }
 
   function installDesktop(credentials, plugins) {
+    require('./main/desktop-plugins/capability-service.cjs').register(plugins);
+    require('./main/desktop-plugins/jiyong-bridge.cjs').register(plugins, _workPreview.dispatchAppRequest);
+    const confirmDshExtension = require('./main/desktop-plugins/dsh-market-ipc.cjs').install({
+      app, ipcMain, dialog, workspace: () => _workWindows.get('workspace'),
+    });
+    require('./main/desktop-plugins/dsh-plugins.cjs').register(plugins, {
+      app, auth: _deviceAuth, confirm: confirmDshExtension,
+    });
     if (_linuxModelStorage) _linuxModelStorage.bindVault(credentials);
     _deviceAuth.install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable: _pauseRunnerForIdentityChange });
     _runnerRuntime.install({ app, ipcMain, identityOf: _deviceAuth.identity, sessionOf: _deviceAuth.session,

@@ -175,6 +175,31 @@ Use `ctx.on('dispose', fn)` for synchronous cleanup. For asynchronous work, hono
 
 The profile stores non-sensitive settings in `desktop-plugins.json` only after a change. Keep credentials in the existing credential store. Unregistering preserves preferences unless passed `{ forget: true }`. The first managed plugin, `conversation-warmup`, prepares SDK and model resources. Disabling it leaves chat and Agent registration available. Run `node --expose-gc e2e/desktop-plugin-lifecycle.cjs` from `client/` for the offline reload and cleanup check.
 
+### Capabilities, hosted apps and DSH plugins
+
+Three built-in plugins share the desktop host. Use `desktop.plugins.setEnabled(id, false)` to disable one and pass `true` to restore it. Inspect status after `desktop.plugins.idle()` resolves. Disabling the capability service suspends both adapters and keeps Agent runtimes registered.
+
+| Plugin ID | Responsibility |
+| --- | --- |
+| [capability-service](main/desktop-plugins/capability-service.cjs) | Registers and routes operations through `soduWorkCapabilities`. Checks authorization, runtime identity and service lifetime before and after calls. Unregistering cancels pending calls. |
+| [jiyong-bridge](main/desktop-plugins/jiyong-bridge.cjs) | Maps allowed App Bridge v1 methods to `app.<method>`. The main process checks the page, origin, account, declared permissions and request owner. |
+| [dsh-plugins](main/desktop-plugins/dsh-plugins.cjs) | Manages DSH Cordis extensions in a separate profile. Routes compatible tools through the per-turn MCP grant. |
+
+Only trusted main-process modules register handlers. Use `ctx.get('soduWorkCapabilities').list({ adapterId: 'codex', source: 'dsh' })` to inspect protocol compatibility. Invocation also requires per-call host authorization. Hosted apps cannot choose a runtime, load modules or access native sessions. Pi is the default. From the host, use `desktop.plugins.configure('jiyong-bridge', { conversationRuntimes: { 'plugin:local:reports': 'codex' } })` to assign a runtime to an exact app ID. An unavailable configured runtime blocks the request. Reopen the app conversation after changing its mapping.
+
+#### DSH extensions and Agent Plugins
+
+The desktop itself uses Cordis. DSH extensions are native combinations of Cordis plugins loaded by the installed DSH runtime. The Agent Plugins catalog manages portable agent packages separately. A DSH listing never becomes an Agent Plugin. The existing **DSH tools** conversation entry only grants access to tools.
+
+1. Install trusted versions of `@deepseek-ai/dsh`, compatible standalone Node.js and pnpm. Discovery checks the Windows user npm installation, or `node_modules` under `/opt/homebrew/lib`, `/usr/local/lib`, `/usr/lib` and `~/.npm-global/lib` on macOS and Linux. The tested DSH version is `0.3.0-rc.4`.
+2. Open **Plugins → My plugins → DSH extensions**. Refresh the community catalog or enter a trusted public HTTPS [format-1 index](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.md). Only an explicit refresh downloads the catalog. Each account retains its latest valid snapshot. Search is paged and works offline. The catalog process exits after 45 idle seconds.
+3. Review the exact npm version or Git commit and source. Installation starts disabled. Enable the desired bundles and start them together. Stop the profile before updating or removing bundles. SoduWork keeps a dedicated home per Hub, device and account and uses the [DSH profile and patch mechanism](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.md). It does not modify your other DSH profiles.
+4. In an ordinary tool-enabled conversation select **DSH tools** alone. Pi, Codex, Claude Code and DSH can request compatible `extension.*` tools. Each call requires native confirmation. Changing accounts or stopping the profile revokes its grants. The bundled CSV example and badge skill use a separate worker that exits after 15 idle seconds. The `tools` preference controls only these bundled examples.
+
+**Trust and compatibility.** Native extensions run with your operating system permissions, including file and network access. A separate process and per-call consent do not sandbox code that runs during startup. Only start trusted bundles. The profile stays active until stopped, logout, adapter shutdown or desktop exit. Version compatibility in the index is a preliminary check. The native host loads the base profile and enabled bundles. It shares newly registered, individually callable JSON tools through the DSH execution pipeline. UI themes, custom web views and tools requiring a DSH session or additional services do not automatically work in other clients. No extension can obtain a chat grant through a market listing alone.
+
+From `client/`, run `node e2e/app-h5-postmessage.cjs` for the hosted app bridge and `node e2e/dsh-process.cjs "<installed @deepseek-ai/dsh directory>" --electron` for the separate process. Set `SODUWORK_TEST_DSH_ROOT` to that directory and run `node --test main/dsh-plugins.test.cjs` to exercise cross-runtime grants offline without an account or a model.
+
 ### Agent adapters and source locations
 
 The `dsh` catalog entry provides `soduWorkDsh` to trusted main-process plugins for capability discovery. Execution still goes through the Runner and ACP. DSH uses its own Cordis loader. From `client/`, run `node e2e/dsh-cordis-plugin.cjs "<installed @deepseek-ai/dsh package directory>"` to check a local installation with a temporary sample plugin. This optional test checks configuration, invocation and cleanup without a model or an account. It does not install plugins into the desktop.

@@ -114,6 +114,11 @@
       "!components/team/node_modules/**",
       "!node_modules/**"
     ],
+    "asarUnpack": [
+      "main/desktop-plugins/dsh-market-worker.cjs",
+      "main/desktop-plugins/dsh-market-runtime.cjs",
+      "main/agent-runtime/process-rpc.js"
+    ],
     "extraResources": [
       {
         "from": "main/personal_media_archive.py",

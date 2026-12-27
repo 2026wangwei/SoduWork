@@ -23,6 +23,7 @@ const skillStudio = require('./skill-studio-plugin');
 const mcpStudio = require('./mcp-studio-plugin');
 const PRODUCT_INCUBATOR_ID = 'local:product-incubator';
 const productIncubator = require('./product-incubator-plugin');
+const dshPlugins = require('./desktop-plugins/dsh-plugins.cjs');
 // These services are implemented by SoduWork itself. They are declared in a
 // plugin so the runtime can grant the capability, but are not user-managed
 // connections and must not put a local plugin into a misleading "needs
@@ -205,7 +206,7 @@ function read(app) {
 
 function pruneUnavailableInherited(app, rawIds) {
   const ids = Array.isArray(rawIds) ? rawIds.slice() : [];
-  const builtins = new Set([BUILDER_ID, APP_DEVELOPER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID, PRODUCT_INCUBATOR_ID]);
+  const builtins = new Set([BUILDER_ID, APP_DEVELOPER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID, PRODUCT_INCUBATOR_ID, dshPlugins.ID]);
   const personalIds = ids.filter(id => id.startsWith('local:') && !builtins.has(id));
   if (!personalIds.length) return ids;
   let state;
@@ -518,6 +519,12 @@ function normalizeBuiltinBody(body) {
 
 function builtinPlugins(app, ids) {
   const items = !ids || ids.includes(BUILDER_ID) ? [builderPlugin()] : [];
+  if ((!ids || ids.includes(dshPlugins.ID)) && dshPlugins.current(app)?.available()) {
+    const body = normalizeBuiltinBody(dshPlugins.body()), version = build(body);
+    items.push({ id: dshPlugins.ID, key: body.key, name: body.name, description: body.description,
+      enabled: true, builtIn: true, currentVersion: body.version, versions: [{ ...version, version: body.version }],
+      createdAt: '2026-12-26T00:00:00.000Z', updatedAt: '2026-12-26T00:00:00.000Z' });
+  }
   if (!ids || ids.includes(APP_DEVELOPER_ID)) {
     try {
       const body = normalizeBuiltinBody(require('./app-developer-plugin.cjs').body(app)), version = build(body);
@@ -894,9 +901,14 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
   });
   ipcMain.handle('personal-plugin-choose-package', event => require('./plugin-package-picker').choose(
     dialog, app, require('electron').BrowserWindow.fromWebContents(event.sender)));
-  ipcMain.handle('personal-plugin-list', async (_event, options) => ({ ok: true,
-    items: await require('./personal-plugin-catalog-worker.cjs').catalog(app, Boolean(options?.includeDisabled),
-      options?.versionChecksumsOnly === true) }));
+  ipcMain.handle('personal-plugin-list', async (_event, options) => {
+    const checksumsOnly = options?.versionChecksumsOnly === true;
+    const items = await require('./personal-plugin-catalog-worker.cjs').catalog(app, Boolean(options?.includeDisabled), checksumsOnly);
+    // Only the desktop owns the live Cordis providers. Keep the catalog
+    // worker independent, and never mutate its shared in-flight result.
+    const extra = checksumsOnly ? [] : builtinPlugins(app, [dshPlugins.ID]).map(item => publicPlugin(item, false));
+    return { ok: true, items: extra.length ? [...items, ...extra] : items };
+  });
   ipcMain.handle('personal-plugin-get', (_event, pluginId) => ({ ok: true, plugin: get(app, pluginId) }));
   ipcMain.handle('personal-plugin-connection-draft', async (event, pluginId, checksum, name) => {
     try {

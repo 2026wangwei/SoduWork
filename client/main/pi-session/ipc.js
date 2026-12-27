@@ -4,6 +4,7 @@
  * serialization.
  */
 const path = require('path');
+const dshPlugins = require('../desktop-plugins/dsh-plugins.cjs');
 const runtimeSession = require('../agent-runtime/pi-session-bridge');
 const pluginDraft = require('./plugin-draft');
 const pluginGrant = require('./plugin-grant');
@@ -592,7 +593,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   }
   async function openPhysicalConversation(event, raw, expectedIdentity, automationContext, firstIntent) {
     const preview = require('../work-preview');
-    const appRequest = raw?.appRequestId ? preview.appRequestContext(event, raw.appRequestId) : null;
+    const appRequest = raw && Object.hasOwn(raw, 'appRequestId') ? preview.appRequestContext(event, raw.appRequestId) : null;
+    if (appRequest) raw = require('../app-conversation-runtime.cjs').openOptions(appRequest);
     const appPluginId = appRequest?.pluginId || preview.appContextFor(event?.sender)?.pluginId || '';
     const preferences = require('../access-control/preferences');
     const automationAccess = require('../access-control/automation-access');
@@ -1477,8 +1479,14 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
               throw new Error('自动化所选插件已变化，请重新确认插件版本后执行');
             }
           }
-          const appContext = await require('./app-mcp-grant.cjs').forSession(session.get(ref));
-          const grants = await pluginGrant.resolve({ app, identityOf, appContext,
+          const handle = session.get(ref);
+          const appContext = await require('./app-mcp-grant.cjs').forSession(handle);
+          // A switched conversation keeps its public ref. Bind the grant to the
+          // active native session as well, even when switching back to the same Agent.
+          const dshTurn = !automationContext && !appPluginId && !spec.taskRef && handle &&
+            pluginIds.includes(dshPlugins.ID)
+            ? require('../desktop-plugins/dsh-turn.cjs').bind(session, handle, identity) : undefined;
+          const grants = await pluginGrant.resolve({ app, identityOf, appContext, dshTurn,
             allowUnavailableApp: turnContext?.allowUnavailableApp === true && !automationPluginLock,
             ref: session.get(ref)?.sessionId || ref, owner: session.get(ref)?.deliveryOwner,
             pluginIds, projectId, cwd: spec.cwd, openingConnection, localBindings });
@@ -1956,9 +1964,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       if (item && typeof item === 'object') return String(item.pluginId || '').trim();
       return String(item || '').trim();
     }).filter(Boolean))].slice(0, 3);
-    const clearPluginSelection = clearing || (taskLifecycle && assignmentPluginId === '' && !pluginIds.length);
     const interactiveChat = !automationTurn && !appRequest && !taskTurn && !taskId && !s.taskRef && !s.taskIds?.length &&
       !s.requirementBotStart && !ownAppId && !rawOptions?.nativeRelayGuard;
+    // The Pi worker cannot inspect the desktop's Cordis registry. Clear only
+    // an unavailable implicit selection. Explicit requests must fail closed.
+    const clearPluginSelection = clearing || (taskLifecycle && assignmentPluginId === '' && !pluginIds.length) ||
+      (interactiveChat && !pluginIds.length && dshPlugins.unavailableSelection(app, effectiveIds));
     const interactiveConnectors = interactiveChat && (guardFirstSend || ordinaryWorkflowSend({ ...rawOptions, skills: [] }));
     // A user-selected plugin can ask follow-up questions. It still needs its
     // own connector grants, independent of the ordinary chat resolver.
@@ -2064,6 +2075,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     if (guardFirstSend && !workflowTurn) { await guardFirstSend(); guardFirstSend.beforeDispatch(); }
     if (!workflowTurn && s.measureDispatch)
       sendOptions.observeDispatch = s.measureDispatch(sendOptions.submissionId, rawOptions?.requestedAt);
+    appRequest?.assertActive();
     const submitted = workflowTurn || (typeof s.submit === 'function'
       ? await s.submit(text, staged.files, sendOptions)
       : { accepted: true, queued: false, completion: s.send(text, staged.files, sendOptions) });
@@ -2110,10 +2122,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       attachmentWarnings: staged.warnings };
   }
   ipcMain.handle('pi-session-send', (event, ref, text, files, options) => {
-    const request = options?.appRequestId ? require('../work-preview').appRequestContext(event, options.appRequestId) : null;
-    if (request && require('./app-mcp-grant.cjs').nativePluginId(session.get(ref)) !== request.pluginId)
-      throw Error('Application conversation does not belong to this page');
-    return sendConversation(ref, text, files, options, undefined, request, undefined, event);
+    if (options && Object.hasOwn(options, 'appRequestId')) {
+      const request = require('../work-preview').appRequestContext(event, options.appRequestId);
+      const input = require('../app-conversation-runtime.cjs').sendInput(request, session.get(ref));
+      return sendConversation(ref, input.text, [], input.options, undefined, request, undefined, event);
+    }
+    return sendConversation(ref, text, files, options, undefined, null, undefined, event);
   });
 
   ipcMain.handle('pi-session-review-failed', (event, attempt) => {
