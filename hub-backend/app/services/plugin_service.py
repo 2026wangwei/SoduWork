@@ -385,9 +385,11 @@ async def install(session: AsyncSession, data, user, org_id: str | None = None, 
             # Editing a version does not grant access to management bindings,
             # environment references or other employees' pending submissions.
             counts = await plugin_audience.counts(session, [version.id])
+            catalog_policy = await plugin_marketplace.get(session, plugin.id)
             summary = {"id": plugin.id, "orgId": plugin.org_id, "key": plugin.key, "name": plugin.name,
                        "enabled": plugin.enabled, "sourceKind": plugin.source_kind,
                        **plugin_identity.public(plugin),
+                       "catalogPolicy": plugin_marketplace.public_policy(catalog_policy),
                        "latestVersion": version_api(version, audience_count=counts.get(version.id, 0))}
         else:
             summary = await plugin_api(session, plugin, True)

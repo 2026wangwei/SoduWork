@@ -215,6 +215,7 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
             receipt = response.json()["plugin"]
             self.assertEqual((receipt["id"], receipt["orgId"]), (self.plugin.id, "team"))
             self.assertFalse({"versions", "bindings", "health"} & receipt.keys())
+            self.assertNotIn("coverImage", receipt["catalogPolicy"])
             self.assertEqual(receipt["latestVersion"]["trustState"], "quarantined")
         rows = (await self.http.get("/api/v1/plugins/catalog")).json()["submissions"]
         self.assertEqual([row["versionId"] for row in rows], [receipt["latestVersion"]["id"]])
