@@ -94,6 +94,7 @@ if (typeof electron === 'string') {
     } };
     vm.runInNewContext(snippet, { ipcMain: delayedReceiptIpc, app, path, BrowserWindow, console,
       require: require('node:module').createRequire(path.join(client, 'main/pi-session/ipc.js')),
+      dshPlugins: require('../main/desktop-plugins/dsh-plugins.cjs'),
       _cloudHandoff: { guard: () => false }, _uiWindow: require('../main/pi-session/ui-window').create(),
       firstTurnTitle: { prepare: () => null, accepted() {} },
       updateWorkloads: { guard: () => ({ ok: true }) },
