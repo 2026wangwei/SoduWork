@@ -266,12 +266,48 @@ test('macOS update settings show the localized Finder steps and quit action', as
   assert.match(detail.textContent, /This release has been disabled/);
 });
 
+test('automatic macOS updates localize the restart action and fallback errors in settings', async () => {
+  const sandbox = bootClientUpdateCard();
+  const offer = { macDmg: true, macAutoInstall: true, targetVersion: '1.12.80' };
+  const action = sandbox.document.getElementById('clientUpdateAction');
+  const detail = sandbox.document.getElementById('clientUpdateDetail');
+  for (const [locale, label] of Object.entries({ 'zh-CN': '重启并安装', 'en-US': 'Restart and install',
+    'ja-JP': '再起動してインストール', 'ko-KR': '다시 시작하고 설치' })) {
+    sandbox.SoduWorkI18n.setLocale(locale, { persist: false, broadcast: false });
+    sandbox.soduWorkAPI.clientUpdateStatus = async () => ({ ...offer, state: 'downloaded' });
+    await sandbox._refreshClientUpdateStatus();
+    assert.equal(action.textContent, label);
+    assert.equal(action.disabled, false);
+    assert.equal(detail.textContent, sandbox.SoduWorkI18n.translateText('选择「重启并安装」后，SoduWork 会自动更新并重新打开。'));
+    assert.ok(detail.textContent.includes(label));
+    sandbox.soduWorkAPI.clientUpdateStatus = async () => ({ ...offer, state: 'deferred' });
+    await sandbox._refreshClientUpdateStatus();
+    assert.equal(detail.textContent, sandbox.SoduWorkI18n.translateText('继续当前工作，方便时再安装。'));
+    assert.equal(action.textContent, label);
+    sandbox.soduWorkAPI.clientUpdateStatus = async () => ({ ...offer, state: 'installing', phase: 'restarting' });
+    await sandbox._refreshClientUpdateStatus();
+    assert.equal(detail.textContent, sandbox.SoduWorkI18n.translateText('SoduWork 将退出并自动更新，完成后重新打开。'));
+    const error = '无法自动更新，请从安装包手动替换“应用程序”中的 SoduWork。';
+    sandbox.soduWorkAPI.clientUpdateStatus = async () => ({ ...offer, state: 'deferred', macAutoInstall: false, error });
+    await sandbox._refreshClientUpdateStatus();
+    assert.equal(action.textContent, sandbox.SoduWorkI18n.translateText('退出并打开安装包'));
+    assert.equal(detail.textContent, sandbox.SoduWorkI18n.translateText(error));
+  }
+});
+
 test('update card phrase catalog stays complete for ja/ko/en', () => {
   // Assert the runtime dictionary assembled in manifest order.
   const sandbox = bootClientUpdateCard();
   const phrases = ['当前版本已就绪', '当前版本', '客户端更新', '已是最新', '尚未检查', '检查更新',
     '正在保护当前工作', '客户端更新没有完成', '客户端已更新', '开发模式',
     '下载完成', '校验通过', '待重启', '重启后即可使用新版本。',
+    '重启并安装', '选择「重启并安装」后，SoduWork 会自动更新并重新打开。', '继续当前工作，方便时再安装。',
+    'SoduWork 将退出并自动更新，完成后重新打开。',
+    '自动更新失败，已恢复旧版本。请重新检查更新。',
+    '无法自动更新，请从安装包手动替换“应用程序”中的 SoduWork。',
+    '新版本未能确认启动，请重新打开 SoduWork 并检查版本。',
+    '安装包验证失败，已取消更新。请重新检查更新。',
+    '无法自动恢复旧版本，请从安装包重新安装 SoduWork。',
     '退出并打开安装包', '待打开安装包', '正在退出 SoduWork',
     '退出后，安装包会在 Finder 中打开。将 SoduWork 拖到“应用程序”，选择“替换”，再从“应用程序”打开。',
     'SoduWork 未能退出，安装包已保留，可重试。', '无法打开安装包，可重新尝试。',

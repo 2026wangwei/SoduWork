@@ -66,7 +66,7 @@ async function fixture(t, { openFails = false, timeoutMs = 8000 } = {}) {
     // Some Git for Windows installations omit mv. Still publish the actual
     // receipt with a same-directory rename, without changing the macOS helper.
     if (process.platform === 'win32' && !existsSync(path.resolve(shell, '../../usr/bin/mv.exe'))) {
-      helperSource = helperSource.replace('/bin/mv -f',
+      helperSource = helperSource.replaceAll('/bin/mv -f',
         `"$HANDOFF_TEST_NODE" -e 'require("node:fs").renameSync(process.argv[1], process.argv[2])'`);
     }
     const fakeCommands = `

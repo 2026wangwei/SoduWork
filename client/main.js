@@ -182,10 +182,13 @@ const _ordinaryConversations = _piSessionIpc.install({ app, ipcMain, BrowserWind
   authorizeAI: _authorizeAI, onQuotaExceeded: _onQuotaExceeded });
 require('./main/device-direct-install.cjs').install({ app, ipcMain, BrowserWindow, dialog, safeStorage,
   deviceAuth: _deviceAuth, getRendererRoot: rendererRoot, conversation: _ordinaryConversations, session: _piSessions });
+const _macUpdateLaunch = _clientUpdater.macLaunchGate(app);
 _clientUpdater.install({ app, ipcMain, dialog: require('electron').dialog, BrowserWindow,
+  macLaunch: _macUpdateLaunch,
   shell: require('electron').shell,
   identityOf: _sessionIdentity, getWindow: () => _desktopOverlay.window,
   beforeExit: (reason) => _lifecycleDiagnostics.setExitReason(reason),
+  macEvent: (reasonType) => _lifecycleDiagnostics.record('mac-update', { reasonType, version: app.getVersion() }),
   setUpdateQuit: (value) => _quitRelaunch.setUpdateQuit(value),
   localWorkloads: () => _updateWorkloads.snapshot(_piSessions),
   stopLocalWorkload: (ref) => _updateWorkloads.stop(_piSessions, ref),
@@ -231,7 +234,9 @@ require('./main/personal-connectors/index.cjs').install({
 const _platformConnections = require('./main/platform-connections/index.cjs').install({
   app, ipcMain, identityOf: _sessionIdentity, onSessionIssued: _deviceAuth.onSessionIssued, safeStorage, shell });
 require('./main/connector-secrets.cjs').cleanupLegacy(app);
-require('./main/automation-conversations').install({ app, ipcMain, identityOf: _sessionIdentity, conversation: _ordinaryConversations, platformConnections: _platformConnections, safeStorage: _modelSafeStorage });
+require('./main/automation-conversations').install({ app, ipcMain, identityOf: _sessionIdentity,
+  conversation: _ordinaryConversations, platformConnections: _platformConnections, safeStorage: _modelSafeStorage,
+  launchReady: _macUpdateLaunch?.schedulesReady });
 
 // Allow notification audio triggered by WebSocket events without a user gesture.
 // Set autoplay policy before app readiness so Web Audio can resume for application notifications.
@@ -911,6 +916,13 @@ ipcMain.on('desk-content-ready', (event) => {
     win._pendingDeskTarget = null;
   }
   win._revealDesk(false);
+});
+
+// desk-content-ready also reveals the sidebar and startup recovery UI. Retire
+// the backup only when the current workspace has mounted a usable page.
+if (_macUpdateLaunch) ipcMain.on('workspace-page-opened', (event) => {
+  const win = _workWindows.get('workspace');
+  if (win && !win.isDestroyed() && win.webContents === event.sender) _macUpdateLaunch.resolve();
 });
 
 /*

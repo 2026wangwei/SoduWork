@@ -565,9 +565,17 @@ If verification fails, keep the installation markers intact. Run Setup for the s
 
 After a desktop reinstall, Hub checks each signed-in account before that desktop accepts scheduled work. Hub pauses previously enabled local plans targeting the reinstalled computer and withdraws their unclaimed automatic runs. Plans created or enabled after the desktop detected the reinstall keep their new authorization. Existing chats, cloud schedules and plans for other computers remain available. To resume a personal plan, open Automations on the device that originally created it. For an affected one-time appointment whose time has passed, choose a future time there.
 
-Windows installer upgrades preserve the installation identity. The portable Windows build also preserves it across normal restarts. On macOS, dragging an application into place can look identical to reinstalling it, even after opening the update disk image in SoduWork. A registered desktop pauses its old local plans after that replacement or the first migration from a version without installation tracking. Deploy the Hub migration and backend before the desktop update.
+Windows installer upgrades preserve the installation identity. The portable Windows build also preserves it across normal restarts. Deploy the Hub migration and backend before the desktop update.
 
-Before quitting for an update, the desktop waits for confirmation of pending attachment sends in app windows. If a send cannot be confirmed, check the conversation before retrying. On macOS, if shutdown has already stopped services and the desktop asks for a restart, save your work, quit completely, then reopen SoduWork and check for updates.
+Before quitting for an update, the desktop waits for confirmation of pending attachment sends in app windows. If a send cannot be confirmed, check the conversation before retrying.
+
+On **macOS**, run SoduWork from `/Applications/SoduWork.app`. If your account can replace the app and the installed version supports automatic updates, choose **Restart and install**. SoduWork waits for active work to finish, verifies the download and the app signature, and prepares a copy on the same volume. It then quits, replaces the app and opens the new version. If the new version fails to launch, the updater tries to restore the previous version once it confirms the app is no longer running.
+
+Older clients may need one manual upgrade to install the new updater. If you see **Quit and open installer**, follow the Finder instructions. If the client stays open, save your work, quit SoduWork completely and open the downloaded DMG. Drag SoduWork to **Applications**, choose **Replace**, then launch it from **Applications**. Use this procedure for a nonstandard installation or ask an administrator for help if you lack permission. If SoduWork says some services have stopped, quit completely and reopen it before checking for updates again.
+
+Automatic updates preserve local schedules when the replacement receipt matches both the old and new installations. A manual Finder replacement can look like a reinstall, even if SoduWork opened the DMG. On a registered desktop, that replacement or the first migration from a version without installation tracking pauses existing local schedules. Review them in **Automations**.
+
+On a Mac with Xcode Command Line Tools, run `npm run test:e2e:mac-update` in `client/` to test the update with two temporary Electron apps and a local DMG. The test leaves your installed app and profile untouched.
 
 The built-in App Developer reads `sdk/soduwork-app.d.ts` at runtime. Keep its explicit file set in the build configuration. The default electron-builder filter excludes TypeScript declarations. Installed-client checks open the workspace plugin catalog and verify that the plugin can read the bundled declarations.
 

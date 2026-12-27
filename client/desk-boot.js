@@ -345,6 +345,7 @@
     const blank = document.getElementById('deskBlank');
     if (blank) blank.style.display = 'none';
     contentReady();
+    if (PANEL === 'workspace') window.soduWorkAPI?.workspacePageOpened?.();
   }
 
   function pageOpenFailed(error) {

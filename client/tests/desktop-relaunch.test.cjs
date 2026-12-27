@@ -19,7 +19,8 @@ function section(startMarker, endMarker) {
 const windowsSource = section('function revealWorkWindow(win) {', 'function _appIcon() {');
 const relaunchSource = section("  app.on('second-instance',", '\n\n  _fileOpen.fromCommand');
 
-function fixture({ platform = 'win32', ozone, packaged = true, launchArgs = [], workspace = 'minimized', overlay = 'normal', recovery = false, files = [] } = {}) {
+function fixture({ platform = 'win32', ozone, packaged = true, launchArgs = [], workspace = 'minimized',
+  overlay = 'normal', recovery = false, files = [], macUpdateLaunch = null } = {}) {
   const created = [], calls = [], errors = [], timers = new Set();
   const preferences = { dock: false, pet: false, tray: false };
   const workWindows = new Map();
@@ -64,7 +65,7 @@ function fixture({ platform = 'win32', ozone, packaged = true, launchArgs = [], 
     isDestroyed: () => false, isMinimized: () => false, isVisible: () => true,
     show: () => calls.push('overlay.show'), focus: () => calls.push('overlay.focus'),
   };
-  let secondInstance, deskReady;
+  let secondInstance, deskReady, pageOpened;
   const context = {
     __dirname: path.join(__dirname, '..'), path,
     process: { platform, argv: launchArgs },
@@ -75,10 +76,14 @@ function fixture({ platform = 'win32', ozone, packaged = true, launchArgs = [], 
       assert.equal(name, 'second-instance'); secondInstance = callback;
     } },
     _quitRelaunch: { deferLaunch: () => false },
+    _macUpdateLaunch: macUpdateLaunch,
     _firstChatLinks: firstChatLinks,
     desktopStarted: true,
     pendingSetupLink: '',
-    ipcMain: { on(name, listener) { assert.equal(name, 'desk-content-ready'); deskReady = listener; } },
+    ipcMain: { on(name, listener) {
+      if (name === 'workspace-page-opened') pageOpened = listener;
+      else { assert.equal(name, 'desk-content-ready'); deskReady = listener; }
+    } },
     BrowserWindow: Window,
     _workWindows: workWindows,
     _WORK_SPEC: require('../main/window-specs'),
@@ -115,6 +120,7 @@ function fixture({ platform = 'win32', ozone, packaged = true, launchArgs = [], 
   return { power: context.powerMonitor, created, calls, errors, preferences, workWindows, original, navigation, timers,
     pendingLink: () => context.pendingSetupLink,
     ready(win) { deskReady({ sender: win.webContents }); },
+    opened(win) { pageOpened({ sender: win.webContents }); },
     launch(link) { secondInstance({}, link ? [...argv, link] : argv, 'test-working-directory', additionalData); },
     assertFileArguments() {
       assert.deepEqual(calls.find(row => row[0] === 'files.parse'),
@@ -122,6 +128,19 @@ function fixture({ platform = 'win32', ozone, packaged = true, launchArgs = [], 
     },
   };
 }
+
+test('only the live workspace can confirm a macOS update after its content loads', () => {
+  let ready = false;
+  const f = fixture({ platform: 'darwin', workspace: 'missing', macUpdateLaunch: { resolve() { ready = true; } } });
+  f.launch();
+  const [win] = f.created;
+  win.emit('ready-to-show');
+  f.ready(win);
+  f.opened({ webContents: {} });
+  assert.equal(ready, false, 'neither the sidebar nor another window is sufficient');
+  f.opened(win);
+  assert.equal(ready, true);
+});
 
 test('first-chat links open only the requested settings page and preserve ordinary relaunch', () => {
   for (const [link, view] of [['soduwork://first-chat/runtime', 'agents'], ['soduwork://first-chat/model', 'models']]) {
