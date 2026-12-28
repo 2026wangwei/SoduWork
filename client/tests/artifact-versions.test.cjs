@@ -39,6 +39,12 @@ function fixture(t) {
       const target = path.join(cwd, relative);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, text);
+      // Windows file timestamps can lead Date.now(). Keep the fixture's
+      // manifest inside the completed turn, away from the capture boundary.
+      if (relative === '.soduwork/delivery.json' && snapshot?.startedAt) {
+        const modified = new Date(snapshot.startedAt + 1000);
+        fs.utimesSync(target, modified, modified);
+      }
     }
     const change = journal.compare(before, await journal.snapshot(cwd), { turnId });
     const next = await history.capture({ row: { id, cwd, adapterId }, previous: saved, journal: change, verifiedTurn: true, snapshot });
@@ -187,6 +193,7 @@ test('a summary keeps the originals without automatically creating a working cop
     'notes.txt': 'working notes', 'data.csv': 'x,y',
   }, { startedAt: Date.now() - 60_000, messages: [] });
   assert.equal(archive.versions.length, 2);
+  assert.ok(archive.versions.every(row => row.metadata.role === 'supporting'));
   assert.deepEqual(await versions.exportTurn({ ...f, archive, turnId: 'summary' }), []);
   assert.equal(fs.existsSync(path.join(f.workspace, '会话成果')), false);
 });
@@ -199,6 +206,7 @@ test('explicit members of a non-text entry retain their own dependencies alongsi
     'site/unused.png': 'unused', 'raw.csv': 'working data',
   }, { startedAt: Date.now() - 60_000, messages: [] });
   const options = { ...f, archive, turnId: 'group' };
+  assert.deepEqual(archive.versions.find(row => row.relative === 'document.pdf').metadata.handoffFiles, ['site/start.html']);
   const copies = await versions.exportTurn(options);
   assert.deepEqual(copies.map(row => path.basename(row.path)).sort(), ['document.pdf', 'icon.png', 'start.html']);
   for (const row of archive.versions) delete row.metadata.primary;
