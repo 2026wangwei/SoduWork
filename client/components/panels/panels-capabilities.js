@@ -647,8 +647,6 @@
             newSession: true,
             pluginId: item.pluginId,
             pluginTrial: true,
-            prefill: '请使用「' + String(item.name || '这个插件') +
-              '」完成下面的工作：\n\n',
           };
           if (window.WorkspaceHost && typeof WorkspaceHost.open === 'function') {
             WorkspaceHost.open('create', payload);

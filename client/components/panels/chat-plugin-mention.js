@@ -102,12 +102,17 @@
     let destroyed = false;
     const inputDrafts = new Map();
     let pendingQuestions = null;
+    let editingInputs = null;
     function dismissQuestions(id) {
+      if (editingInputs && (!id || editingInputs.pluginId === id)) {
+        editingInputs.close(true);
+        editingInputs = null;
+      }
       const form = pendingQuestions;
       if (!form || (id && form.pluginId !== id)) return;
       pendingQuestions = null;
       form.handle?.close?.();
-      form.finish(false);
+      form.finish(null);
     }
     // Only the current catalog can validate a restored or restarted extension.
     const staleDsh = item => dshScope(item) && (!item.builtIn || !item.enabled || !catalog.includes(item));
@@ -155,79 +160,105 @@
       const maker = icons && icons.image;
       return typeof maker === 'function' ? maker(item && item.icon) : '';
     };
-    // Collect public inputs before dispatch, regardless of the selected runtime.
-    // Built-in creators, task actions and scheduled runs have their own flows.
-    const canSubmit = item => item.personal && !item.builtIn && !creator && !selectedAction &&
-      typeof o.submitPlugin === 'function' && o.canSubmitPlugin?.() !== false;
-    function askOnSelection(item) {
-      if (item.inputs?.length && canSubmit(item)) askPluginInputs(item, { automatic: true });
-    }
-    function askPluginInputs(item, mode = {}) {
-      if (destroyed || !item?.inputs?.length || !eventRoot?.SoduWorkQuestions?.askUserQuestion) return null;
-      if (pendingQuestions?.pluginId === item.pluginId) {
-        pendingQuestions.handle?.focus?.();
-        return pendingQuestions;
+    function inputPlan(item, seed, context, saved = inputDrafts.get(item.pluginId)) {
+      // Older trial drafts included a generated instruction before the user's text.
+      const prefix = '请使用「' + item.name + '」完成下面的工作：';
+      let text = seed;
+      if (seed.startsWith(prefix)) {
+        const rest = seed.slice(prefix.length);
+        if (!rest.trim() || /^\r?\n\r?\n/.test(rest)) text = rest.replace(/^\r?\n\r?\n/, '');
       }
-      const seed = mode.seed ?? currentInputText();
-      const plan = prepareConversationInputs(item.inputs, seed, inputDrafts.get(item.pluginId),
-        mode.context || currentInputContext());
-      const fields = mode.missingOnly ? plan.missing : mode.automatic
-        ? plan.fields.filter(field => !plan.inferredKeys.includes(field.key)) : plan.fields;
-      if (!fields.length) return null;
-      dismissQuestions();
-      const scope = o.questionScope?.();
-      const send = !mode.missingOnly && canSubmit(item);
-      let finish;
-      const result = new Promise(resolve => { finish = resolve; });
-      const request = pendingQuestions = { pluginId: item.pluginId, result, finish, send, waiting: false };
-      const current = () => !destroyed && scope === o.questionScope?.() &&
-        selected.some(row => row.pluginId === item.pluginId && row.version === item.version);
-      const done = accepted => {
-        if (pendingQuestions === request) {
-          pendingQuestions = null;
-          if (current()) input.focus();
-        }
-        finish(accepted);
-      };
-      request.handle = eventRoot.SoduWorkQuestions.askUserQuestion({
-        title: item.name, anchor: host, questions: fields,
-        initialValues: plan.values,
-        submitLabel: mode.missingOnly || send ? '发送' : '保存本轮参数',
-        onAnswer(values) {
-          if (pendingQuestions !== request || !current()) return done(false);
-          if (send && !canSubmit(item)) {
-            say(_uiText('会话设置已变化，请重新发送'));
-            return done(false);
-          }
-          // Only save explicit answers. Infer the goal again from the current
-          // message when a refused send is edited and retried.
-          const confirmed = { ...inputDrafts.get(item.pluginId) };
-          for (const { key } of fields) {
-            if (Object.hasOwn(values, key)) confirmed[key] = values[key];
-            else delete confirmed[key]; // Skipping clears a previous answer to this question.
-          }
-          inputDrafts.set(item.pluginId, confirmed);
-          renderStrip();
-          done(true);
-          if (!send || request.waiting) return;
-          // Keep the answers separate from the visible message and use the
-          // normal send path, including its authorization and retry checks.
-          if (!currentInputText().trim() && !currentInputContext().attachmentNames?.length) {
-            input.value = _uiText('请根据我的回答执行插件。');
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-          }
-          Promise.resolve().then(() => current() && o.submitPlugin()).catch(error => say(error?.message || error));
-        },
-        onCancel: () => done(false),
-      });
-      if (!request.handle) done(false);
-      return request;
+      return prepareConversationInputs(item.inputs, text, saved, context);
     }
 
-    function requestMissingInputs(item, seed, context) {
-      const plan = prepareConversationInputs(item.inputs, seed, inputDrafts.get(item.pluginId), context);
-      if (plan.ready) return true;
-      return askPluginInputs(item, { seed, context, missingOnly: true })?.result || false;
+    function currentSelection(item, scope) {
+      return !destroyed && scope === o.questionScope?.() &&
+        selected.some(row => row.pluginId === item.pluginId && row.version === item.version);
+    }
+
+    function focusPendingQuestions() {
+      if (editingInputs?.surface?.root?.isConnected) {
+        editingInputs.surface.root.querySelector('textarea,input,select,button[type="submit"]')?.focus();
+        return true;
+      }
+      if (!pendingQuestions) return false;
+      pendingQuestions.handle?.focus?.();
+      return true;
+    }
+
+    // Only an explicit chip click opens the editor. Saving never starts a turn.
+    function openPluginForm(item) {
+      if (destroyed || !eventRoot?.PluginInputSheet?.open || focusPendingQuestions()) return;
+      const scope = o.questionScope?.();
+      const seed = currentInputText();
+      const plan = inputPlan(item, seed, currentInputContext());
+      let displayedValues;
+      const sheet = eventRoot.PluginInputSheet.open({
+        plugin: { ...item, inputs: plan.fields },
+        host: formHost, anchor: formAnchor, seed, initialValues: plan.values,
+        surfaceContext: 'conversation',
+        sectionSubtitle: '按需调整，本轮有效',
+        footnote: '这些设置只用于本轮，不会修改插件默认配置',
+        submitLabel: '保存本轮参数',
+        // Compare the controls' initial values because the DOM normalizes line endings.
+        onChange(values) { displayedValues ??= values; },
+        onApply(_prompt, values) {
+          if (editingInputs !== sheet || !currentSelection(item, scope)) return;
+          const confirmed = {};
+          for (const { key } of plan.fields) {
+            if (!Object.hasOwn(values, key)) continue;
+            // An unchanged inferred value must follow subsequent edits to the message.
+            if (plan.inferredKeys.includes(key) && values[key] === (displayedValues || plan.values)[key]) continue;
+            confirmed[key] = values[key];
+          }
+          inputDrafts.set(item.pluginId, confirmed);
+          editingInputs = null;
+          renderStrip();
+          input.focus();
+        },
+        onClose() {
+          if (editingInputs === sheet) editingInputs = null;
+          if (currentSelection(item, scope)) input.focus();
+        },
+      });
+      editingInputs = sheet;
+    }
+
+    // Only the normal send path may request missing required inputs.
+    async function resolveInputs(item, seed, context) {
+      const plan = inputPlan(item, seed, context);
+      if (plan.ready) return plan.values;
+      if (focusPendingQuestions() || !eventRoot?.SoduWorkQuestions?.askUserQuestion) return null;
+      const scope = o.questionScope?.();
+      const request = pendingQuestions = { pluginId: item.pluginId };
+      try {
+        const answers = await new Promise(resolve => {
+          request.finish = resolve;
+          request.handle = eventRoot.SoduWorkQuestions.askUserQuestion({
+            title: item.name, anchor: host, questions: plan.missing,
+            initialValues: plan.values, submitLabel: '发送',
+            onAnswer: resolve,
+            onCancel: () => resolve(null),
+          });
+          if (!request.handle) resolve(null);
+        });
+        if (!answers || pendingQuestions !== request || !currentSelection(item, scope)) return null;
+        // Only explicit answers belong in the draft. Infer the message again on retry.
+        const confirmed = { ...inputDrafts.get(item.pluginId) };
+        for (const { key } of plan.missing) {
+          if (Object.hasOwn(answers, key)) confirmed[key] = answers[key];
+        }
+        const updated = inputPlan(item, seed, context, confirmed);
+        if (!updated.ready) return null;
+        inputDrafts.set(item.pluginId, confirmed);
+        renderStrip();
+        return updated.values;
+      } finally {
+        if (pendingQuestions === request) {
+          pendingQuestions = null;
+          if (currentSelection(item, scope)) input.focus();
+        }
+      }
     }
 
     function matches() {
@@ -286,11 +317,11 @@
           chip.setAttribute('role', 'button');
           chip.tabIndex = 0;
           chip.title = '\u8c03\u6574\u201c' + item.name + '\u201d\u7684\u672c\u8f6e\u53c2\u6570';
-          chip.addEventListener('click', () => askPluginInputs(item));
+          chip.addEventListener('click', () => openPluginForm(item));
           chip.addEventListener('keydown', (event) => {
-            if (event.key !== 'Enter' && event.key !== ' ') return;
+            if (event.target !== chip || (event.key !== 'Enter' && event.key !== ' ')) return;
             event.preventDefault();
-            askPluginInputs(item);
+            openPluginForm(item);
           });
         }
         const mark = document.createElement('i');
@@ -305,8 +336,7 @@
         const hint = document.createElement('small');
         hint.textContent = action ? '工作表单' : '插件';
         if (hasForm) {
-          const plan = prepareConversationInputs(item.inputs, currentInputText(), inputDrafts.get(item.pluginId),
-            currentInputContext());
+          const plan = inputPlan(item, currentInputText(), currentInputContext());
           hint.textContent = plan.missing.length ? '\u9700\u8865\u5145' :
             inputDrafts.has(item.pluginId) ? '\u5df2\u914d\u7f6e' : '\u53ef\u9009\u8bbe\u7f6e';
         }
@@ -597,7 +627,6 @@
           }
           renderStrip();
           input.focus();
-          askOnSelection(chosen);
           say('\u5df2\u5b89\u88c5\u300c' + (chosen.name || installedItem && installedItem.name || item.name) +
             '\u300d\uff0c\u53ef\u4ee5\u7ee7\u7eed\u53d1\u9001');
         },
@@ -646,7 +675,6 @@
       close();
       renderStrip();
       input.focus();
-      askOnSelection(item);
     }
 
     function update() {
@@ -767,6 +795,10 @@
           inputValues: { ...prepared.values, ...values } };
       },
       selected: () => selectedPlugins(),
+      pluginOnlyText() {
+        return !creator && !selectedAction && selected.some(item => !item.builtIn && item.inputs?.length)
+          ? _uiText('请根据我的回答执行插件。') : '';
+      },
       draft: () => selected.map(item => ({
         pluginId: item.pluginId, name: item.name, version: item.version,
         key: item.key, qualifiedKey: item.qualifiedKey, scopeLabel: scope(item),
@@ -781,12 +813,7 @@
       },
       open: openPicker,
       dismissQuestions,
-      // A send from the composer must not outlive cancelled questions.
-      focusPendingQuestions() {
-        if (!pendingQuestions?.send) return false;
-        pendingQuestions.handle?.focus?.();
-        return true;
-      },
+      focusPendingQuestions,
       restoreAction(item) {
         selectedAction = item && isAction(item) ? item : null;
         renderStrip();
@@ -887,7 +914,7 @@
       },
       consume(items) {
         const ids = new Set((items || []).map(item => item.pluginId).filter(Boolean));
-        if (pendingQuestions && ids.has(pendingQuestions.pluginId)) dismissQuestions();
+        for (const id of ids) dismissQuestions(id);
         if (!selected.some(item => ids.has(item.pluginId))) return;
         /* Follow-up-turn semantics: after a successful send, workflow plugins stay in the
            composer so sending again in the same session starts a new round; plain plugins
@@ -911,17 +938,14 @@
            resolves ids, immutable versions, instructions and grants exactly
            once when the turn reaches the queue head. */
         const questionScope = o.questionScope?.();
-        const requestedDsh = selected.find(dshScope);
-        const pending = pendingQuestions;
-        if (pending) {
-          // A composer send can arrive before the answers arrive. Join it
-          // so answering never dispatches a second turn.
-          pending.waiting = true;
-          if (!await pending.result) return null;
-        }
+        // A catalog reload or a second draft must not redirect an earlier send.
+        const unchanged = items => !destroyed && questionScope === o.questionScope?.() &&
+          selected.length === items.length && items.every((item, index) =>
+            item.pluginId === selected[index].pluginId && (!item.version || item.version === selected[index].version));
+        if (focusPendingQuestions()) return null;
+        const requested = selected.slice();
         if (selected.length) await load(false);
-        if (destroyed || questionScope !== o.questionScope?.()) return null;
-        if (requestedDsh && !selected.some(item => item.pluginId === requestedDsh.pluginId)) return null;
+        if (!unchanged(requested)) return null;
         if (selected.some(staleDsh)) throw new Error(dshUnavailable());
         const scopeProject = String(projectId || currentProjectId()).trim();
         const selectedForTurn = selected.slice();
@@ -932,25 +956,18 @@
         const originalText = seed == null ? currentInputText() : String(seed);
         const inputContext = Object.assign({}, currentInputContext(),
           context && typeof context === 'object' ? context : {});
+        const inputText = inputContext.inputText ?? originalText;
+        const items = [];
         for (const item of selectedForTurn) {
-          if (!await requestMissingInputs(item, originalText, inputContext)) return null;
-          if (destroyed || questionScope !== o.questionScope?.()) return null;
+          const inputValues = await resolveInputs(item, inputText, inputContext);
+          if (!inputValues || !unchanged(selectedForTurn)) return null;
+          items.push({
+            pluginId: item.pluginId, inputValues, name: item.name,
+            version: item.version, scopeLabel: scope(item),
+          });
         }
-        // Inferred goals belong to this submission, not the editable parameter
-        // draft: retrying after an edit must infer from the current original.
-        const turnValues = new Map(selectedForTurn.map(item => [item.pluginId,
-          prepareConversationInputs(item.inputs, originalText, inputDrafts.get(item.pluginId), inputContext).values]));
-        return {
-          // Parameters travel as bounded turn data; the transcript keeps the user's text.
-          text: originalText,
-          items: selectedForTurn.filter(item => selected.some(current => current.pluginId === item.pluginId)).map((item) => ({
-            pluginId: item.pluginId,
-            inputValues: { ...(turnValues.get(item.pluginId) || {}) },
-            name: item.name,
-            version: item.version,
-            scopeLabel: scope(item),
-          })),
-        };
+        // Keep the user's message separate from structured plugin parameters.
+        return { text: originalText, items };
       },
       destroy() {
         destroyed = true;

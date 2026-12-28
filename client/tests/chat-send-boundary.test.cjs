@@ -655,8 +655,8 @@ test('folded original request reaches plugin inference, send and failure receipt
     f.ctx._messageAttachments.submissionText = text => original + text;
     let inferred;
     f.ctx._pluginMention.selected = () => [{ pluginId: 'workflow' }];
-    f.ctx._pluginMention.resolve = async (_chat, _project, text) => {
-      inferred = text;
+    f.ctx._pluginMention.resolve = async (_chat, _project, text, context) => {
+      inferred = context.inputText;
       return { text: text + '\n\n插件参数：验证=true', items: [{ pluginId: 'workflow', inputValues: { goal: text } }] };
     };
     assert.equal(await f.ctx._sendCore(), accepted);
@@ -667,6 +667,91 @@ test('folded original request reaches plugin inference, send and failure receipt
       : f.ctx._failedConversationDrafts.get('archive-a').draft;
     assert.equal(draft.text, original + suffix, 'recovery retains the original request, not appended plugin parameters');
   }
+});
+
+test('an explicit plugin-only follow-up waits for answers and keeps the visible fallback out of the draft', async () => {
+  const f = fixture({ files: [], send: async () => ({ ok: false, reason: 'fixture refusal' }) });
+  const pending = deferred(), plans = [];
+  f.ctx._messageAttachments.names = () => [];
+  const plugin = { pluginId: 'plugin-a', name: 'Meeting' };
+  f.ctx._pluginMention.selected = () => [plugin];
+  f.ctx._pluginMention.pluginOnlyText = () => 'Use the selected plugin.';
+  f.ctx._pluginMention.resolve = async (_chat, _project, text, context) => {
+    plans.push({ text, inputText: context.inputText });
+    return pending.promise;
+  };
+  const first = f.ctx._sendCore();
+  await flush();
+  assert.equal(f.input.value, '');
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.deepEqual(plans, [{ text: 'Use the selected plugin.', inputText: '' }]);
+  assert.equal(f.requests.length, 0);
+  pending.resolve({ items: [{ ...plugin, inputValues: { room: 'Sample room' } }] });
+  assert.equal(await first, false);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0][1], 'Use the selected plugin.');
+  assert.equal(f.requests[0][3].inputPreparation.userText, '');
+  assert.equal(f.requests[0][3].plugins[0].inputValues.room, 'Sample room');
+  assert.equal(f.input.value, '');
+});
+
+test('empty follow-ups cannot run an ineligible plugin, a task, a cloud chat, or a stale selection', async () => {
+  const f = fixture({ files: [] });
+  f.ctx._messageAttachments.names = () => [];
+  let pluginId = 'plugin-a', resolutions = 0;
+  f.ctx._pluginMention.selected = () => [{ pluginId }];
+  f.ctx._pluginMention.resolve = () => { resolutions++; return null; };
+  assert.equal(await f.ctx._sendCore(), false);
+  f.ctx._pluginMention.pluginOnlyText = () => 'Use the selected plugin.';
+  assert.equal(await f.ctx._sendCore('', { useComposer: true }), false);
+  assert.equal(await f.ctx._sendCore(undefined, { taskId: 'task' }), false);
+  f.ctx._snap.cloudHandoff = { canSend: true };
+  assert.equal(await f.ctx._sendCore(), false);
+  delete f.ctx._snap.cloudHandoff;
+  for (const text of ['', 'existing draft']) {
+    const check = deferred();
+    f.input.value = text;
+    f.ctx._composerControls = { waitForAccess: () => check.promise };
+    const pending = f.ctx._sendCore();
+    pluginId += '-replacement';
+    check.resolve(true);
+    assert.equal(await pending, false);
+    assert.equal(f.input.value, text);
+  }
+  assert.equal(resolutions, 0);
+  assert.equal(f.requests.length, 0);
+});
+
+test('a failed skill and plugin turn retains the blank user input for retry', async () => {
+  const f = fixture({ files: [], send: async () => ({ ok: false, reason: 'fixture refusal' }) });
+  f.ctx._messageAttachments.names = () => [];
+  f.ctx._skillPicker = { selected: () => ['summarize'], consume() {} };
+  f.ctx.global.ComposeSkills = { submission: (text, skills) => ({ text: text || '#summarize', skills }) };
+  const plugin = { pluginId: 'plugin-a' };
+  f.ctx._pluginMention.selected = () => [plugin];
+  let plan;
+  f.ctx._pluginMention.resolve = async (_chat, _project, text, context) => {
+    plan = { text, inputText: context.inputText };
+    return { text, items: [plugin] };
+  };
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.deepEqual(plan, { text: '#summarize', inputText: '' });
+  assert.equal(f.requests[0][1], '#summarize');
+  assert.equal(f.ctx._failedConversationDrafts.get('archive-a').draft.text, '');
+  assert.equal(f.input.value, '');
+});
+
+test('attachment-only follow-ups use attachment context and leave the plugin inference text blank', async () => {
+  const f = fixture();
+  f.ctx._pluginMention.selected = () => [{ pluginId: 'plugin-a' }];
+  let plan;
+  f.ctx._pluginMention.resolve = async (_chat, _project, text, context) => {
+    plan = { ...context };
+    return null;
+  };
+  assert.equal(await f.ctx._sendCore(), false);
+  assert.deepEqual(plan, { inputText: '', attachmentNames: ['only-a.txt'] });
+  assert.equal(f.requests.length, 0);
 });
 
 test('folded composer text takes precedence over a task fallback and is not concatenated into direct initial sends', async () => {
