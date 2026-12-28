@@ -111,6 +111,7 @@ _WANT_COLUMNS = {
     "library_item": [("purge_attempts", "INTEGER"), ("purge_failure_token", "VARCHAR(36)")],
     "model_def": [("advertised_ctx_window", "INTEGER")],
     "ai_usage_event": [("reported_chat_session_id", "VARCHAR(180)")],
+    "conversation_handoff": [("history_hidden", "BOOLEAN NOT NULL DEFAULT FALSE")],
     "attachment": [
         # Associate new evidence with its execution and workflow node while retaining legacy compatibility.
         ("role", "VARCHAR(24) DEFAULT 'input'"),

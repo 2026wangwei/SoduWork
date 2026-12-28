@@ -336,13 +336,15 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     }
     scoped.guard(captured); return result;
   }
-  async function deleteCloudCaches(sourceIds) {
+  async function deleteCloudCaches(sourceIds, { taskId, identity } = {}) {
     const captured = scoped.actor(), ids = [...new Set(sourceIds)], removed = [];
+    if (identity && access.readScope(identity) !== captured.readScope) throw Error('账号或服务已切换，请重新读取会话');
     for (let offset = 0; offset < ids.length; offset += 200) {
       const batch = ids.slice(offset, offset + 200);
       const copies = await store.sourceCopies(batch);
       currentActor(captured);
       for (const copy of copies) {
+        if (copy.deleted || (taskId && copy.taskId !== taskId)) continue;
         // Reuse the display proof: an import or explicitly saved copy is not
         // the automatic cache, even when it points at the same cloud source.
         if (!batch.includes(cloudCacheSourceId(copy, captured.identity))) continue;

@@ -29,10 +29,28 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0105_plugin_publisher_owner"
+CURRENT_HEAD = "0106_cloud_history_hide"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
+    def test_history_hide_preserves_handoffs_across_upgrade_and_downgrade(self):
+        from importlib import import_module
+
+        migration = import_module("migrations.versions.0106_cloud_history_hide")
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as connection, Operations.context(MigrationContext.configure(connection)):
+            sql = connection.exec_driver_sql
+            sql("CREATE TABLE conversation_handoff (id TEXT PRIMARY KEY, receipt TEXT NOT NULL)")
+            sql("INSERT INTO conversation_handoff VALUES ('old', 'saved')")
+            migration.upgrade()
+            sql("INSERT INTO conversation_handoff (id, receipt) VALUES ('rolling', 'other')")
+            self.assertEqual(sql("SELECT history_hidden FROM conversation_handoff").all(), [(0,), (0,)])
+            sql("UPDATE conversation_handoff SET history_hidden=1 WHERE id='old'")
+            migration.downgrade()
+            self.assertEqual(sql("SELECT * FROM conversation_handoff ORDER BY id").all(),
+                             [("old", "saved"), ("rolling", "other")])
+
     def test_publisher_ownership_upgrade_keeps_legacy_keys_unclaimed(self):
         from importlib import import_module
         from app.automation_models import PluginPublisherKey
@@ -499,7 +517,8 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
-            CURRENT_HEAD: "0104_plugin_cover_image",
+            CURRENT_HEAD: "0105_plugin_publisher_owner",
+            "0105_plugin_publisher_owner": "0104_plugin_cover_image",
             "0104_plugin_cover_image": "0103_client_inventory",
             "0103_client_inventory": "0102_merge_main_release_114",
             "0102_merge_main_release_114": ("0101_attachment_write_order", "0101_mcp_task_create_receipts"),
