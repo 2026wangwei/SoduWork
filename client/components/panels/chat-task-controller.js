@@ -226,7 +226,7 @@
       const taskId=String(state&&state.taskId||'');
       if(taskId) _selectCollabTask(taskId);
       if(ctx._collabView&&ctx._collabView.setPin)ctx._collabView.setPin('dossier');
-      return;
+      return _readReceiptDetail(ctx._collabTasks.get(taskId));
     }
     if(action==="rework-task"){
       const taskId=String(state&&state.taskId||'');
@@ -583,6 +583,30 @@
     }
   }
 
+  // Looking at a saved receipt must not attach a runtime, start polling,
+  // rewrite the task index, or supply authority to start the task later.
+  const receiptReads = new WeakSet();
+  async function _readReceiptDetail(entry) {
+    const api = global.SoduWorkAPI;
+    if (!entry?.passive || !api?.getTask || receiptReads.has(entry) || ctx._snap?.sharedOnDevice ||
+        ctx._snap?.localReplica && !ctx._snap.execution?.requirementPreview) return;
+    const { taskId, loadSeq } = entry;
+    const sameView = _viewGuard();
+    const current = () => sameView() && entry.loadSeq === loadSeq && ctx._collabTasks.get(taskId) === entry;
+    receiptReads.add(entry);
+    try {
+      const task = await api.getTask(taskId);
+      if (!current() || task?.id !== taskId) return;
+      entry.receipt = { task, execution: entry.receipt?.execution };
+    } catch (error) {
+      if (!current() || ![403, 404, 410].includes(Number(error?.status))) return;
+      entry.receipt = { unavailable: true };
+    } finally {
+      receiptReads.delete(entry);
+    }
+    ctx._render();
+  }
+
   async function _loadCollabTask(taskId) {
     const id = String(taskId || '');
     const entry = ctx._collabTasks.get(id);
@@ -593,8 +617,9 @@
     try {
       const task = await SoduWorkAPI.getTask(id);
       if (!current() || entry.loadSeq !== seq || ctx._collabTasks.get(id) !== entry) return;
-      if (task && task.id) {
+      if (task?.id === id) {
         entry.unavailable = false;
+        delete entry.receipt;
         entry.task = task;
         entry.projectId = String(task.projectId || (task.project && task.project.id) || entry.projectId || '').trim();
         entry.repoId = String(task.repoId || (task.repo && task.repo.id) || entry.repoId || '').trim();
