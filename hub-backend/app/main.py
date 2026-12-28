@@ -341,10 +341,22 @@ async def request_observability(request: Request, call_next):
         directives = response.headers["Cache-Control"].lower().split(",")
         if "no-store" not in (directive.strip() for directive in directives):
             response.headers["Cache-Control"] = "no-store"
+        # Starlette's ``add_vary_header`` reads ``get("Vary")``.  When a
+        # response contains multiple Vary header lines, that returns only the
+        # first line and silently drops the remaining cache dimensions.  Fold
+        # every line into one canonical header before applying the admin
+        # authorization dimension.
         vary = {field.strip().lower() for value in response.headers.getlist("Vary")
-                for field in value.split(",")}
-        if not vary.intersection({"authorization", "*"}):
-            response.headers.add_vary_header("Authorization")
+                for field in value.split(",") if field.strip()}
+        if "*" in vary:
+            # Vary: * already disables shared caching.  Keep its wildcard
+            # semantics and avoid adding meaningless dimensions beside it.
+            response.headers["Vary"] = "*"
+        else:
+            if "authorization" not in vary:
+                vary.add("authorization")
+            if vary:
+                response.headers["Vary"] = ", ".join(sorted(vary))
     timing = getattr(request.state, "model_timing", None) or {}
     parts = [f"app;dur={elapsed:.1f}"]
     for key, label in (("admissionMs", "model-admission"),
