@@ -369,7 +369,8 @@ export const api = {
   applyPluginRollout: (id, body) => call(
     'POST', '/admin/plugins/' + id + '/rollout', body),
   pluginAccessPolicy: (id) => call('GET', '/admin/plugins/' + encodeURIComponent(id) + '/access-policy'),
-  pluginAccessCandidates: (id) => call('GET', '/admin/plugins/' + encodeURIComponent(id) + '/access-candidates'),
+  pluginAccessCandidates: (id, versionId) => call('GET', '/admin/plugins/' + encodeURIComponent(id) +
+    '/access-candidates' + (versionId ? '?versionId=' + encodeURIComponent(versionId) : '')),
   updatePluginAccessPolicy: (id, body) => call('PATCH', '/admin/plugins/' + encodeURIComponent(id) + '/access-policy', body),
   updatePluginCatalogPolicy: (id, body) => call(
     'PATCH', '/admin/plugins/' + encodeURIComponent(id) + '/catalog-policy', body),

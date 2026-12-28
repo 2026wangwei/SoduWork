@@ -8,7 +8,7 @@ import { Capability, PluginAudienceReview, PluginHealth, PluginInvocationActivit
 import { CompatibilityNotice, bindingRouteSummary } from './PluginBindingDialog.jsx'
 import { PluginCatalogPolicy } from './PluginCatalogPolicy.jsx'
 import { NoticeList } from './PluginDialogParts.jsx'
-import PluginAccessPolicy, { accessScope } from './PluginAccessPolicy.jsx'
+import PluginAccessPolicy, { accessScope, PluginReviewAccess } from './PluginAccessPolicy.jsx'
 import { PluginDistributionStatus } from './PluginDistributionStatus.jsx'
 import { audienceText, editorText } from './plugin-distribution-state.js'
 import PluginLifecycleRail from './PluginLifecycleRail.jsx'
@@ -63,7 +63,7 @@ export default function PluginDetailWorkspace({
       if (active) setScope({ pluginId: plugin.id, error: true })
     })
     return () => { active = false }
-  }, [reviewing, plugin.id])
+  }, [reviewing, plugin.id, version.id])
   const showCover = plugin.catalogPolicy?.featured && plugin.catalogPolicy.coverImage
   const internalReview = Boolean(plugin.orgId)
   const canRun = can('plugin.run') && approved
@@ -139,6 +139,8 @@ export default function PluginDetailWorkspace({
         runs={runs || []} onNavigate={(target) => actions.selectSection(target === 'bindings' ? 'settings' : target)} />}
       {version.trustState === 'quarantined' && canReview && <ReviewCallout plugin={plugin} version={version}
         overridesAudience={savedScope?.overridesAudience} provenance={provenance} busy={busy} actions={actions} />}
+      {reviewing && savedScope?.rules && <PluginReviewAccess key={version.id} pluginId={plugin.id}
+        version={version} platform={!internalReview} scope={savedScope} onConfigure={() => actions.selectSection('settings')} />}
       <PluginInstallContract version={version} />
       <details className="plugin-contract-disclosure"><summary>{tx("版本记录与回退 · ")}{(plugin.versions || []).length}{tx(" 个版本")}</summary>
       <div className="plugin-contract-disclosure-body"><PluginVersionHistory plugin={plugin} selectedId={version.id} busy={busy} canManage={canReview}
@@ -163,7 +165,8 @@ export default function PluginDetailWorkspace({
       <section className="plugin-settings-intro">
         <span><Icon name="link" /></span><div><b>{tx("员工使用与需求执行分别配置")}</b><p>{tx("普通插件审核后按目录策略供员工安装；企业工作流需要执行时，再关联项目、环境和执行配置。")}</p></div>
       </section>
-      {canReview && <PluginAccessPolicy key={plugin.id} pluginId={plugin.id} platform={!internalReview} disabled={Boolean(busy)} onScopeChange={setScope} />}
+      {canReview && <PluginAccessPolicy key={plugin.id} pluginId={plugin.id} version={version} platform={!internalReview}
+        disabled={Boolean(busy)} onScopeChange={setScope} />}
       <PluginCatalogPolicy pluginId={plugin.id} isApp={isApp} value={plugin.catalogPolicy} capabilities={capabilities}
         manifestCover={manifestCover}
         canManage={canReview} disabled={Boolean(busy)} categoryRevision={categoryRevision}
