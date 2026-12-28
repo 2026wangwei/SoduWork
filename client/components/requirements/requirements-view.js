@@ -231,5 +231,5 @@
       actionButton(R.stage(task) === 'closed' ? 'restore' : 'archive', R.stage(task) === 'closed' ? '恢复需求' : '归档需求') +
       actionButton('delete', '删除需求');
   }
-  global.RequirementsView = { esc, icon, options, project, human, assignable, creator, board, list, labels, filters, chips, actions, issueLinks };
+  global.RequirementsView = { esc, icon, owner, options, project, human, assignable, creator, board, list, labels, filters, chips, actions, issueLinks };
 })(window);

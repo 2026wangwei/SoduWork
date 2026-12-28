@@ -47,6 +47,17 @@
     return { title: task.requirementContent?.title ?? task.title ?? '',
       note: task.requirementContent?.note ?? task.note ?? '' };
   }
+  function normalizeChecklist(rows) {
+    // Each criterion gets its own single-line field. Normalize generated task
+    // markers before deduplication, without stripping versions or code literals.
+    const taskMarker = /^(?:(?:[-+*]|\d+[.)])\s+)?\[[ xX]\](?:\s+|$)/;
+    const items = rows.filter(item => typeof item === 'string').flatMap(item => {
+      const lines = item.split(/\r\n?|\n/).map(line => line.trim()).filter(Boolean);
+      const criteria = lines.every(line => taskMarker.test(line)) ? lines : [lines.join(' ')];
+      return criteria.map(line => line.replace(taskMarker, ''));
+    });
+    return [...new Set(items.filter(Boolean))];
+  }
   function displayNote(task) {
     const note = String(content(task).note), items = task.acceptanceCriteria;
     if (!Array.isArray(items) || !items.length) return note;
@@ -433,7 +444,7 @@
     if (action === 'triage' && !patch) return { blocked: true };
     return { action, patch };
   }
-  return { lanes, columns, priorities, sorts, defaults, viewSettings, kinds, scopes, scopeDescriptions, scopeOptions, normalizeScope, content, displayNote, stage, column,
+  return { lanes, columns, priorities, sorts, defaults, viewSettings, kinds, scopes, scopeDescriptions, scopeOptions, normalizeScope, content, normalizeChecklist, displayNote, stage, column,
     day, timeInfo, dateTimestamp, overdue, blocked, deliveryProgress, roles, approval, canReview, approvalActionable, waitingOn, actionable, inScope, isRequirement, select, owner, nextStep,
     canEdit, canEditProject, canManageMaterials, canCompleteReviewed, awaitsMerge, canSubmitReview, canManageAutomation, canTriage, executing, maintenance,
     canArchive, canDelete, canOpenConversation, executionConversationLabel, editPatch, stagePatch, resolveStageMove };

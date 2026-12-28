@@ -661,6 +661,7 @@ async function run() {
     await navigate('history');
     await openRequirementJourney(taskId, taskTitle);
     try {
+      await main.run(() => document.querySelector('[data-rq-tab="delivery"]').click());
       await main.run(() => document.querySelector('[data-rq-execution] summary').click());
       const progress = await main.waitFor(() => {
         const detail = document.querySelector('.rq-detail-content');

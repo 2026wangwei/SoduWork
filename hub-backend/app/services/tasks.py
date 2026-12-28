@@ -453,9 +453,10 @@ async def parse_task_text(session: AsyncSession, text: str, client=None, model: 
     from datetime import datetime
     from . import work_catalog, automation_draft, task_parse_selection, task_parse_materials
 
+    # The model needs the original Markdown, including indentation and hard breaks.
+    # Catalog matching and explicit options still use the request without references.
+    model_input = task_parse_materials.user_input(text or "", attachments)
     text = (text or "").strip()
-    # References inform the model; catalog matching and explicit options use the original request.
-    model_input = task_parse_materials.user_input(text, attachments)
     if not text:
         return {}
     now = datetime.now()

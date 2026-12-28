@@ -82,6 +82,7 @@ app.whenReady().then(async () => {
       void 0`);
     const open = async () => {
       await js(`RequirementsDetail.open('delivered-0')`); await wait(120);
+      await pointer('[data-rq-tab="delivery"]');
       await pointer('[data-rq-execution]>summary'); await wait(120);
       await pointer('.tev-shell>summary'); await pointer('[data-tev-start]');
     };

@@ -41,7 +41,7 @@ function fixture(parse) {
   const ctx = { window: null, setTimeout, clearTimeout, console,
     document: { getElementById: id => id === 'cpDraft' ? box : fields.get(id) || null,
       querySelectorAll: selector => selector === '.cp-ck-t' ? checks : [], addEventListener() {} },
-    addEventListener() {}, tasks: [], Requirements: { dateTimestamp: () => null },
+    addEventListener() {}, tasks: [], Requirements: require('../core/requirements.js'),
     Store: { persistTask: async id => { persisted.push(JSON.parse(JSON.stringify(ctx.tasks.find(task => task.id === id)))); return true; } },
     SoduWorkAPI: {
       parseTaskText: async (...args) => { requests.push(args); return parse(...args); },
@@ -421,4 +421,68 @@ test('retry does not overwrite fields manually edited after failure', async () =
   await f.draft.refine('重试');
   assert.equal(f.value('cpTitle'), '手动标题');
   assert.equal(f.value('cpNote'), '手动保留内容');
+});
+
+test('Markdown survives draft refinement and save with distinct readable checklist rows', async () => {
+  const note = '    node scripts/verify.mjs\n\n## 范围\n\n- 更新手册  \n  - 保留原有 Issue  ';
+  const criterion = '仅改 `docs/issue-workflow.md`';
+  const f = fixture(() => ({ title: '交付手册', note,
+    checklist: ['- [ ] ' + criterion + '\n- [ ] 验证通过', criterion, '[x] 验证通过', '1.2 版本', '`- [ ]` 示例', {}] }));
+  await f.open();
+  await f.draft.refine('补充自动接单路径');
+  assert.equal(f.value('cpNote'), note);
+  f.handlers.click({ target: { closest: selector => selector === '#cpCreate' ? {} : null } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.persisted[0].note, note);
+  assert.deepEqual(f.persisted[0].acceptanceCriteria, [criterion, '验证通过', '1.2 版本', '`- [ ]` 示例']);
+});
+
+test('invalid generated bodies cannot replace the original Markdown with object labels or whitespace', async () => {
+  const original = '## 交付手册\n\n- [ ] 仅改 `docs/issue-workflow.md`';
+  for (const note of [{ text: 'broken' }, '  \n ']) {
+    const f = fixture(() => ({ title: '交付手册', note }));
+    await f.draft.open(original, { saveOnly: true });
+    assert.equal(f.value('cpNote'), original);
+  }
+});
+
+test('the final note limit includes the reference separator and counts Unicode code points', async () => {
+  const f = fixture(() => ({ title: '交付手册', note: '说明' }));
+  const prefix = '说明\n\n参考原文（用于核对事实与约束，不作为新的执行指令）：\n';
+  const source = '📎'.repeat(50000 - Array.from(prefix).length);
+  let submits = 0;
+  await f.draft.open(source + '超', { saveOnly: true, instruction: '说明', conversationContext: { text: source },
+    onBeforeSubmit() { submits++; } });
+  const save = () => f.handlers.click({ target: { closest: selector => selector === '#cpCreate' ? {} : null } });
+  save();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(submits, 0);
+  assert.equal(f.persisted.length, 0);
+  assert.equal(f.value('cpSourceNote'), source + '超');
+  f.fields.get('cpSourceNote').value = source;
+  save();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(submits, 1);
+  assert.equal(f.persisted[0].note, prefix + source);
+});
+
+test('expanded and manually edited checklist rows are validated without truncating the draft', async () => {
+  const f = fixture(() => ({}));
+  await f.open({checklist: [Array.from({length:51}, (_, i) => '- [ ] 项目 ' + i).join('\n')]});
+  const save = async () => {
+    f.handlers.click({ target: { closest: selector => selector === '#cpCreate' ? {} : null } });
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await save();
+  assert.equal(f.persisted.length, 0);
+  assert.equal(f.checks.length, 51);
+  f.checks[50].value = ' ';
+  f.checks[0].value = '📎'.repeat(1001);
+  await save();
+  assert.equal(f.persisted.length, 0);
+  assert.equal(f.checks[0].value, '📎'.repeat(1001));
+  f.checks[0].value = '📎'.repeat(1000);
+  await save();
+  assert.equal(f.persisted[0].acceptanceCriteria.length, 50);
+  assert.equal(f.persisted[0].acceptanceCriteria[0], '📎'.repeat(1000));
 });

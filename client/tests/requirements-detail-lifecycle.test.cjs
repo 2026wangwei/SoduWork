@@ -824,7 +824,7 @@ test('rework reference files stay outside the delivery material list', async () 
     {id: 'rework', filename: '交付说明.md', role: 'rework_input', size: 900},
   ]});
   await f.api.open('rework-materials');
-  const html = f.active().querySelector('#rqAttachments').innerHTML;
+  const html = f.active().querySelector('#rqDeliveryFiles').innerHTML;
   assert.match(html, /rq-material-rework/);
   assert.match(html, /仅供返修使用，不计入交付产物/);
   assert.match(html, /data-rq-file-id="rework"/);
@@ -841,8 +841,12 @@ test('material groups preserve filenames and supporting files do not trigger aut
     {id: 'rework', filename: '返修说明.md', role: 'rework_input', size: 90},
   ]});
   await f.api.open('material-groups');
-  const html = f.active().querySelector('#rqAttachments').innerHTML;
-  for (const [group, label] of [['input', '需求资料'], ['evidence', '过程证据'], ['output', '交付物'], ['rework', '返修参考资料']]) {
+  const html = f.active().querySelector('#rqDeliveryFiles').innerHTML;
+  const originals = f.active().querySelector('#rqAttachments').innerHTML;
+  assert.match(originals, /data-rq-material-group="input".*需求说明.md/);
+  assert.doesNotMatch(originals, /index.html|验收截图|返修说明/);
+  assert.doesNotMatch(html, /需求说明.md/);
+  for (const [group, label] of [['evidence', '过程证据'], ['output', '交付物'], ['rework', '返修参考资料']]) {
     const match = html.match(new RegExp('<details[^>]*data-rq-material-group="' + group + '"[^>]*>'));
     assert.ok(match, group + ' group must be collapsible');
     assert.doesNotMatch(match[0], /\bopen(?:\s|=|>)/, group + ' group is collapsed by default');
@@ -862,7 +866,7 @@ test('a late preview screenshot stays with evidence and cannot displace the deli
     {id: 'late', filename: 'proof.png', role: 'output', sourceRef: 'later', evidenceMeta: {round: 3, kind: 'deploy_screenshot', category: 'primary'}},
   ]});
   await f.api.open('screenshot-evidence');
-  const html = f.active().querySelector('#rqAttachments').innerHTML;
+  const html = f.active().querySelector('#rqDeliveryFiles').innerHTML;
   const evidence = html.match(/data-rq-material-group="evidence"[^]*?<\/details>/)?.[0];
   const output = html.match(/data-rq-material-group="output"[^]*?<\/details>/)?.[0];
   assert.match(evidence, /frame\.png/); assert.match(evidence, /proof\.png/);
@@ -942,18 +946,18 @@ test('styled discard dialog preserves unsaved fields when the user declines disc
   assert.doesNotMatch(f.content().innerHTML, /rqEditForm/);assert.match(f.content().innerHTML, /Saved background/);
 });
 
-test('low-frequency collaboration and plugin evidence opens from the More menu', async () => {
+test('activity opens in a tab and plugin evidence stays in the More menu', async () => {
   const comments = deferred();
   const f = fixture({getTask: async id => task(id), getTaskComments: () => comments.promise});
   f.context.PluginUIHost = {contributions: async () => [{title: '插件信息'}], openContribution: async () => {}};
   await f.api.open('evidence');
   assert.doesNotMatch(f.content().innerHTML, /data-rq-comments|data-rq-extensions/);
   assert.match(f.active().querySelector('.rq-detail-footer').innerHTML, /更多/);
-  f.click('[data-rq-comments-open]');
-  assert.equal(f.active().querySelector('[data-rq-evidence-modal]').hidden, false);
+  f.click('[data-rq-tab]', {rqTab:'activity'});
+  assert.match(f.active().querySelector('.rq-detail-tabs').innerHTML, /data-rq-tab="activity"/);
   comments.resolve([{authorName: '成员', body: '反馈', createdAt: 0}]); await new Promise(r => setImmediate(r));
   assert.match(f.active().querySelector('[data-rq-comment-list]').innerHTML, /反馈/);
-  f.click('[data-rq-evidence-close]'); assert.equal(f.active().querySelector('[data-rq-evidence-modal]').hidden, true);
+  f.click('[data-rq-tab]', {rqTab:'content'});
   f.click('[data-rq-extensions-open]'); assert.equal(f.active().querySelector('[data-rq-evidence-modal]').hidden, false);
   assert.equal(f.active().querySelector('[data-rq-evidence-modal]').dataset.panel, 'extensions');
   await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r));
@@ -968,7 +972,7 @@ test('activity combines discussion and task history and retries only failed read
   let broken = true;
   const f = fixture({getTaskEvents: async () => [{kind: 'release.candidate', at: 10}],
     getTaskComments: async () => {if (broken) throw Error('Offline'); return [{body: 'Newest discussion', createdAt: 20}];}});
-  await f.api.open('activity'); f.click('[data-rq-comments-open]'); await new Promise(setImmediate);
+  await f.api.open('activity'); f.click('[data-rq-tab]', {rqTab:'activity'}); await new Promise(setImmediate);
   const node = f.active().querySelector('[data-rq-comment-list]');
   assert.match(node.innerHTML, /交付版本已生成/); assert.match(node.innerHTML, /部分记录未能加载/);
   assert.doesNotMatch(node.innerHTML, /暂无活动记录/);
@@ -978,7 +982,7 @@ test('activity combines discussion and task history and retries only failed read
 });
 
 test('empty activity and missing plugin contributions have explicit explanations', async () => {
-  const f = fixture(); await f.api.open('empty'); f.click('[data-rq-comments-open]'); await new Promise(setImmediate);
+  const f = fixture(); await f.api.open('empty'); f.click('[data-rq-tab]', {rqTab:'activity'}); await new Promise(setImmediate);
   assert.match(f.active().querySelector('[data-rq-comment-list]').innerHTML, /暂无活动记录/);
   f.click('[data-rq-extensions-open]');
   assert.match(f.active().querySelector('[data-rq-extension-list]').textContent, /不影响执行与验收/);
@@ -988,7 +992,7 @@ test('empty activity and missing plugin contributions have explicit explanations
 
 test('an unavailable history is not presented as no activity when discussion is empty', async () => {
   const f = fixture({getTaskEvents: async () => null});
-  await f.api.open('unavailable'); f.click('[data-rq-comments-open]'); await new Promise(setImmediate);
+  await f.api.open('unavailable'); f.click('[data-rq-tab]', {rqTab:'activity'}); await new Promise(setImmediate);
   const html = f.active().querySelector('[data-rq-comment-list]').innerHTML;
   assert.match(html, /部分记录未能加载/); assert.match(html, /data-rq-activity-retry/);
   assert.doesNotMatch(html, /暂无活动记录/);
@@ -997,10 +1001,10 @@ test('an unavailable history is not presented as no activity when discussion is 
 test('late activity cannot populate another task, closed dialog or account', async () => {
   for (const change of ['task', 'close', 'account']) {
     const pending = deferred(); const f = fixture({getTaskEvents: () => pending.promise});
-    await f.api.open('old'); f.click('[data-rq-comments-open]');
+    await f.api.open('old'); f.click('[data-rq-tab]', {rqTab:'activity'});
     const node = f.active().querySelector('[data-rq-comment-list]');
     if (change === 'task') await f.api.open('new');
-    if (change === 'close') f.click('[data-rq-evidence-close]');
+    if (change === 'close') f.click('[data-rq-tab]', {rqTab:'content'});
     if (change === 'account') f.events['soduwork-data-scope-changed']();
     pending.resolve([{kind: 'created', detail: {note: 'Late secret'}}]); await new Promise(setImmediate);
     assert.doesNotMatch(node.innerHTML, /Late secret/);
@@ -1010,7 +1014,7 @@ test('late activity cannot populate another task, closed dialog or account', asy
 test('revoking execution visibility closes evidence and invalidates pending activity', async () => {
   const pending = deferred(); let visible = true;
   const f = fixture({getTask: async id => ({...task(id), canViewExecution: visible}), getTaskEvents: () => pending.promise});
-  await f.api.open('restricted'); f.click('[data-rq-comments-open]');
+  await f.api.open('restricted'); f.click('[data-rq-tab]', {rqTab:'activity'});
   visible = false; await f.api.refresh('restricted');
   assert.equal(f.active().querySelector('[data-rq-evidence-modal]').hidden, true);
   pending.resolve([{kind: 'created', detail: {note: 'Revoked detail'}}]); await new Promise(setImmediate);
@@ -1104,7 +1108,7 @@ test('attachment downloads expose row feedback and reject repeat clicks while sa
   let downloads = 0;
   f.context.soduWorkAPI.downloadAttachment = async () => { downloads++; return pending.promise; };
   await f.api.open('review');
-  assert.match(f.active().querySelector('#rqAttachments').innerHTML, /data-rq-download-status role="status" aria-live="polite"/);
+  assert.match(f.active().querySelector('#rqDeliveryFiles').innerHTML, /data-rq-download-status role="status" aria-live="polite"/);
   const row = downloadRow(f, 'file');
   f.click('[data-rq-download]',{rqDownload:'file'});
   f.click('[data-rq-download]',{rqDownload:'file'});
@@ -1373,7 +1377,7 @@ test('跨执行会话的同名产物按最新交付批次展示，旧批次进�
     {id: 'new', filename: '报告.md', role: 'output', sourceRef: 'conversation:new', createdAt: '2026-10-18T10:00:00Z', evidenceMeta: {round: 1, verification: {state: 'passed'}}},
   ]});
   await f.api.open('versioned');
-  const html = f.active().querySelector('#rqAttachments').innerHTML;
+  const html = f.active().querySelector('#rqDeliveryFiles').innerHTML;
   const archive = html.indexOf('rq-material-archive');
   assert.ok(archive > 0);
   assert.ok(html.indexOf('data-rq-file-id="new"') < archive);
@@ -1831,7 +1835,7 @@ for (const count of [1,2,3,20]) test('requirement delivery preserves files and a
     ...Array.from({length:count},(_,i)=>({id:'final-'+i,filename:'final-'+i+'.md',role:'output',sourceRef:'conversation:done',createdAt:10,evidenceMeta:{round:2}})),
     {id:'proof',filename:'proof.png',role:'verification',sourceRef:'verification:later',createdAt:20}
   ]});
-  await f.api.open('threshold');const html=f.active().querySelector('#rqAttachments').innerHTML;
+  await f.api.open('threshold');const html=f.active().querySelector('#rqDeliveryFiles').innerHTML;
   assert.equal(html.includes('data-rq-bundle-download'),count>2);
   for (let i=0;i<count;i++) assert.ok(html.includes('data-rq-file-id="final-'+i+'"'));
   assert.ok(html.includes('data-rq-file-id="proof"'));
@@ -1845,10 +1849,10 @@ test('stored Runner archives keep the same name as chat and never hide individua
     {id:'proof',filename:'verify.json',role:'output',category:'evidence'}
   ]});
   await f.api.open('same-names');
-  const html=f.active().querySelector('#rqAttachments').innerHTML;
+  const html=f.active().querySelector('#rqDeliveryFiles').innerHTML;
   assert.match(html,/完整产出-fixed\.zip/);assert.match(html,/Original-title\.md/);
   assert.doesNotMatch(html,/data-rq-bundle-download|Requirement same-names\.zip/);
-  const output=html.split('data-rq-material-group="output"')[1];
+  const output=html.split('data-rq-material-group="output"')[1].split('</details>')[0];
   assert.doesNotMatch(output,/verify\.json/);
   assert.ok(output.indexOf('完整产出-fixed.zip')<output.indexOf('Original-title.md'));
 });
@@ -1893,7 +1897,7 @@ test('the automatic ZIP download is available without inflating the file count',
     id: filename, filename, role: 'output', sourceRef: 'conversation:current',
   }))});
   await f.api.open('file-count');
-  const html = f.active().querySelector('#rqAttachments').innerHTML;
+  const html = f.active().querySelector('#rqDeliveryFiles').innerHTML;
   assert.match(html, /交付物 · 3 份/);
   assert.match(html, /data-rq-bundle-download/);
   assert.match(html, /data-rq-download="check\.py"/);

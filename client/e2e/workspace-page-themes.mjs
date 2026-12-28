@@ -111,6 +111,7 @@ try{
   assert.ok(await page.run(()=>fixtureCalls.some(c=>c[0]==='requirement')));
   await click('[data-rq-open="task-a"]');
   await page.waitFor(() => !!document.querySelector('[data-rq-execution]'));
+  await click('[data-rq-tab="delivery"]');
   await click('[data-rq-execution] summary');
   await page.waitFor(()=>fixtureCalls.some(([event,id])=>event==='trace'&&id==='task-a'));
   assert.ok(await page.run(()=>!!document.querySelector('[data-rq-execution][open] [data-rq-trace]')?.offsetHeight));

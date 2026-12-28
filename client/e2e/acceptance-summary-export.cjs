@@ -59,6 +59,7 @@ if (typeof electron === 'string') {
     throw Error('Timed out: ' + label);
   }
   async function click() {
+    await js(`document.querySelector('[data-rq-tab="delivery"]').click()`);
     const point = await js(`(()=>{const n=document.querySelector('[data-rq-export-summary]');if(!n||n.disabled)throw Error('Unavailable export action');n.scrollIntoView({block:'center'});const r=n.getBoundingClientRect();const p={x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};if(!n.contains(document.elementFromPoint(p.x,p.y)))throw Error('Export action is obscured');return p})()`);
     for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 });
     await wait(80);
