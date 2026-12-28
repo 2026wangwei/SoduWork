@@ -242,7 +242,7 @@ async def parse_task(
     if body.get("keepalive") is True or (request is not None and request.headers.get("accept") == task_parse_response.ACCEPT):
         return task_parse_response.response(parse, requirement=body.get("kind") != "automation")
     fields = await parse()
-    return {"ok": bool(fields), "fields": fields}
+    return {"ok": bool(fields) and not fields.get("_parseError"), "fields": fields}
 
 
 @router.post("/tasks/batch-update")

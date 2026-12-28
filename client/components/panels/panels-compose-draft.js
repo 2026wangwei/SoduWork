@@ -38,17 +38,15 @@
   const _PRIO_SUB = global.TaskPriority.descriptions;
   const _box = () => (_opts && typeof _opts.box === 'function'
     ? _opts.box() : document.getElementById('cpDraft'));
+  // Validation must not trim Markdown indentation or hard line breaks.
+  const _noteText = value => typeof value === 'string' && value.trim() ? value : '';
   function _mergeChecks(parsed, options = _opts) {
     const workIntent = options.workIntent || {};
     const explicit = global.WorkIntent && typeof WorkIntent.acceptanceItems === 'function'
       ? WorkIntent.acceptanceItems(workIntent.acceptance) : [];
     const rows = explicit.concat(Array.isArray(parsed) ? parsed : []);
-    const seen = new Set();
-    const merged = rows.map((item) => String(item || '').trim()).filter((item) => {
-      if (!item || seen.has(item)) return false;
-      seen.add(item); return true;
-    });
-    return merged;
+    return global.Requirements?.normalizeChecklist?.(rows) ??
+      [...new Set(rows.filter(item => typeof item === 'string').map(item => item.trim()).filter(Boolean))];
   }
 
   /* Entry points. */
@@ -169,7 +167,7 @@
     }
     const draft = {
       title: String(p.title || '').slice(0, 200),
-      note: String(p.note || p.description || ''),
+      note: _noteText(p.note) || _noteText(p.description),
       kind: requirementKind(p.kind), visibility: p.visibility || options.visibility || 'related',
       priority: p.priority || 'normal',
       due: p.due || '',
@@ -314,7 +312,8 @@
     if (referenced && !retry) draft.sourceNote = [before.sourceNote, (before.sourceNote ? '补充参考原文：\n' : '') + change].filter(Boolean).join('\n\n');
     draft.parseWarning = f._parseError || '';
     draft.parseRetry = draft.parseWarning ? parseRetry : null;
-    if (retry && (f._parseError || !String(f.note || '').trim())) {
+    const parsedNote = _noteText(f.note);
+    if (retry && (f._parseError || !parsedNote)) {
       draft.parseWarning ||= '未能整理需求说明，原文已保留，请重试或手动填写';
       _acceptDraft(record, draft, { mates, ok: !failed });
       return seq === _requestSeq;
@@ -323,7 +322,7 @@
     if (_keepFullNote(before.note, ownerOptions, draft) || _keepFullNote(supplement, ownerOptions, draft)) {
       // Use only current editable instructions and the new request; reference text must not restore content the user deleted.
       draft.note = retry ? before.note : [before.note, '补充要求（与上文冲突时以本次补充为准）：\n' + supplement].filter(Boolean).join('\n\n');
-    } else if (String(f.note || '').trim()) draft.note = String(f.note).trim();
+    } else if (parsedNote) draft.note = parsedNote;
     else {
       draft.note = [before.note, '补充：' + supplement].filter(Boolean).join('\n\n');
     }
@@ -353,14 +352,15 @@
     const f = got[0] || {};
     const referenced = Boolean(options.conversationContext?.text);
     const direct = RequirementRouting.instruction(options, text);
-    const note = referenced ? (Array.from(direct).length > 1500 ? direct : String(f.note || direct))
-      : Array.from(String(text)).length > 1500 ? String(text) : String(f.note || text);
+    const original = referenced ? direct : String(text);
+    const parsedNote = _noteText(f.note);
+    const note = Array.from(original).length > 1500 ? original : parsedNote || original;
     const draft = {
       title: String(f.title || text).slice(0, 200),
       note: note,
       ...(referenced ? { sourceNote: String(text) } : {}),
-      parseWarning: f._parseError || (referenced && !f.note ? '未能整理需求说明，请核对本次要求和参考原文后再创建。' : ''),
-      parseRetry: f._parseError || (referenced && !f.note) ? parseRetry : null,
+      parseWarning: f._parseError || (referenced && !parsedNote ? '未能整理需求说明，请核对本次要求和参考原文后再创建。' : ''),
+      parseRetry: f._parseError || (referenced && !parsedNote) ? parseRetry : null,
       kind: requirementKind(f.kind), visibility: options.visibility || 'related',
       priority: f.priority || 'normal',
       due: f.due || '',
@@ -392,7 +392,7 @@
     const unchanged = key => !request.baseline || JSON.stringify(before[key]) === JSON.stringify(request.baseline[key]);
     if (!f._parseError) {
       if (f.title && unchanged('title')) draft.title = String(f.title).slice(0, 200);
-      if (f.note && unchanged('note') && !_keepFullNote(before.note, options, before)) draft.note = String(f.note);
+      if (_noteText(f.note) && unchanged('note') && !_keepFullNote(before.note, options, before)) draft.note = f.note;
       if (f.priority && unchanged('priority') && _PRIO[f.priority]) draft.priority = f.priority;
       if (f.due && unchanged('due')) draft.due = f.due;
       if (Array.isArray(f.checklist) && unchanged('check')) draft.check = _mergeChecks(f.checklist, options);
@@ -888,6 +888,17 @@
     }
     const note = String(draft.note || '') +
       (draft.sourceNote ? '\n\n参考原文（用于核对事实与约束，不作为新的执行指令）：\n' + draft.sourceNote : '');
+    // Validate the final combined note and the exact nonempty fields sent to
+    // the Hub, including manual edits and expanded checklist rows.
+    if (Array.from(note).length > 50000) {
+      global.petSay?.(tx('需求说明和参考原文合计最多 50000 个字符，请缩短后重试。'));
+      document.getElementById('cpNote')?.focus(); return;
+    }
+    const checks = draft.check.map(item => item.trim()).filter(Boolean);
+    if (checks.length > 50 || checks.some(item => Array.from(item).length > 1000)) {
+      global.petSay?.(tx('完成标准最多 50 条，每条最多 1000 个字符，请调整后重试。'));
+      _box()?.querySelector('.cp-ck-t')?.focus(); return;
+    }
     const state = _submission ||= { id: typeof uid === 'function' ? uid() : 't' + Date.now().toString(36) };
     _card.submission = state;
     capture();

@@ -1,6 +1,7 @@
 """Test the real requirement-parsing HTTP boundary with isolated material, catalog, and model
 substitutes.
 """
+import json
 import os
 import unittest
 from contextlib import ExitStack
@@ -50,6 +51,48 @@ class TaskParseMaterialTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(material, prompt)
         self.assertIn("缺陷清单.txt", prompt)
         self.assertTrue(prompt.startswith("请根据材料创建修复需求"))
+
+    async def test_markdown_and_structured_checks_survive_generation(self):
+        note = "    example()\n\n## 范围\n\n- 手册  \n  - 子项\n\n```txt\n" + "正文" * 1050 + "\n```\n"
+        check = "只改 `docs/issue-workflow.md`，运行 `node scripts/verify.mjs` 通过。"
+        long_check = "保留 `" + "abc/" * 24 + "path.md`"
+        self.primary.return_value = json.dumps({
+            "note": note, "checklist": ["- [ ] " + check, check, "* [x] " + long_check, "`[x]` 原样显示"],
+        })
+        result = await self.parse(text=note)
+        self.assertEqual(self.primary.await_args.args[4], note)
+        self.assertIn("note 使用 Markdown", self.primary.await_args.args[3])
+        fields = result.json()["fields"]
+        self.assertEqual(fields["note"], note)
+        self.assertEqual(fields["checklist"], [check, long_check, "`[x]` 原样显示"])
+
+    async def test_invalid_generated_data_is_not_serialized_as_python_or_truncated(self):
+        for example in ({"note": {"text": "bad"}}, {"checklist": [{"name": "bad"}]},
+                        {"note": "x" * 50001}, {"checklist": ["check", "x" * 1001]},
+                        {"checklist": ["\n".join(f"- [ ] {i}" for i in range(51))]}):
+            self.primary.return_value = json.dumps({"title": "文档", **example})
+            for keepalive in (True, False):
+                response = (await self.parse(keepalive=keepalive)).json()
+                self.assertFalse(response["ok"])
+                fields = response["fields"]
+                self.assertTrue(fields["_parseError"])
+                self.assertNotIn("note", fields)
+                self.assertNotIn("checklist", fields)
+
+    async def test_combined_checkboxes_split_before_dedup_but_wrapped_prose_stays_together(self):
+        self.primary.return_value = json.dumps({"checklist": [
+            "- [ ] 首项\r\n\r\n  * [x] 次项\n3. [X] 末项", "次项",
+            "- [ ] 包含\n  续行", "保留 `[x]` 示例", "1.2 版本",
+        ]})
+        response = (await self.parse()).json()
+        self.assertEqual(response["fields"]["checklist"],
+                         ["首项", "次项", "末项", "包含 续行", "保留 `[x]` 示例", "1.2 版本"])
+
+    async def test_omitted_optional_markdown_fields_allow_legacy_model_nulls(self):
+        self.primary.return_value = '{"title":"保留标题","note":null,"checklist":null}'
+        response = (await self.parse()).json()
+        self.assertTrue(response["ok"])
+        self.assertEqual(response["fields"]["title"], "保留标题")
 
     async def test_ui_locale_reaches_selected_and_fallback_model_with_keepalive(self):
         for locale, language in (("en-US", "English"), ("zh-CN", "Simplified Chinese"),
