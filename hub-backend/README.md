@@ -224,6 +224,13 @@ Recovery files are bounded to three times the configured outbox byte budget, inc
 encoding overhead. Archive failures retain the original packets and emit a diagnostic;
 unrelated Hub delivery and collection continue subject to actual outbox capacity.
 Keep these recovery files private and retain them until their contents have been reviewed.
+
+When Hub returns `DELIVERY_FORBIDDEN` for an attempted stream head, Runner saves a retry
+delay of 5 seconds, 30 seconds, 5 minutes, 30 minutes, then 1 hour per further rejection.
+The delay survives reconnects and restarts. Later events in the stream wait for the head.
+Other streams remain eligible for delivery. Retained packets count toward the original
+outbox limits, and a matching ACK can still clear the head during the delay.
+
 Run `python3 -m unittest test_runner_event_scope test_runner_event_delivery` to verify
 routing, restart recovery, interrupted archive writes, and Hub delivery preservation.
 

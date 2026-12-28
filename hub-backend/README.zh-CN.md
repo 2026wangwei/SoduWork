@@ -190,6 +190,12 @@ outbox 移除；Windows 载荷保留 DPAPI 保护，采集标记保持不变。�
 真实 Hub 事件均保持原状，NACK 不会被当成 ACK。恢复文件总量限制为配置的 outbox
 字节预算的三倍，包含编码开销。归档失败时保留原事件并输出诊断；无关 Hub 事件的
 投递与采集仍可继续，但受实际 outbox 容量限制。恢复文件应保持私有，在完成核查前保留。
+
+若 Hub 对已尝试投递的队首事件返回 `DELIVERY_FORBIDDEN`，Runner 会保存重试间隔，
+依次为 5 秒、30 秒、5 分钟、30 分钟，后续每次拒收后等待 1 小时。重连、重启均保留
+等待时间。同一事件流内的后续事件按序等待，其他流仍可投递。保留的事件包仍计入原有
+outbox 容量限制，等待期间收到匹配的 ACK 也能正常移除队首事件。
+
 运行 `python3 -m unittest test_runner_event_scope test_runner_event_delivery` 可验证
 归属路由、重启恢复、归档写入中断和 Hub 事件保留。
 
