@@ -104,6 +104,13 @@
     return reviewNotice ? null : latest || chat;
   }
 
+  // Hub also lists tasks executed on other devices. Even an assignee can
+  // receive a read-only snapshot with the last turn still marked running.
+  // Only use ownership to infer work from snapshots, never to veto live events.
+  function canReportTaskWork(task) {
+    return task.readOnly !== true && task.canViewExecution !== false;
+  }
+
   function current() {
     const bound = new Set(settledTasks);
     let waiting = false;
@@ -112,8 +119,10 @@
       if (run.taskId) bound.add(run.taskId);
       waiting = true;
     }
-    for (const [id, state] of taskStates) {
-      if (state === 'working' && !bound.has(id)) return 'working';
+    for (const task of snapshot) {
+      const id = String(task.id);
+      const state = taskStates.get(id);
+      if (state === 'working' && !bound.has(id) && canReportTaskWork(task)) return 'working';
       if (state === 'waiting') waiting = true;
     }
     return waiting ? 'waiting' : openTasks ? 'ready' : 'resting';
@@ -278,7 +287,7 @@
     }
   }
 
-  host.CompanionActivity = Object.freeze({ sync, action });
+  host.CompanionActivity = Object.freeze({ sync, action, canReportTaskWork });
   const unsubscribe = api?.onCompanionActivity?.(receive);
   const events = {
     'soduwork-work-execution': execution,
