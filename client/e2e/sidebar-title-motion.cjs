@@ -28,6 +28,7 @@ if (typeof electron === 'string') {
     <section id="wsPinnedBox"><div id="pinned"></div></section></div></aside></div>
     <script src="components/workspace/workspace-chat-history.js"></script>
     <script src="components/workspace/workspace-sidebar-state.js"></script>
+    <script src="components/workspace/workspace-first-sends.js"></script>
     <script src="components/workspace/workspace-chat-list.js"></script>
     <script>
       window.errors=[];addEventListener('error',e=>errors.push(e.message));
@@ -56,6 +57,24 @@ if (typeof electron === 'string') {
       webPreferences: { contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } });
     win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_, done) => done({ cancel: true }));
     await win.loadFile(fixture);
+    const receipts = await js(`
+      document.querySelector('#sidebar').style.width = '168px';
+      window.SoduWorkI18n = { getLocale: () => 'en-US', t: (key, fallback) =>
+        key === 'workspace.firstSend.uncertain' ? 'Delivery unconfirmed' : fallback };
+      side.activeChatId = 'native';
+      const row = list._newChatRow(); side.chats.append(row);
+      const samples = ['accepted', 'uncertain'].map(status => {
+        const firstSend = { intentId: 'draft', sessionId: 'native', status };
+        list._paintChatRow(row, { firstSend, title: 'Draft reply', state: status === 'accepted' ? 'completed' : 'waiting' }, false);
+        const button = row.querySelector('.ws-chat');
+        return { titleWidth: button.querySelector('.ws-chat-title').clientWidth,
+          dot: getComputedStyle(button.querySelector('.st-chat')).display, accessible: button.getAttribute('aria-label') };
+      });
+      row.remove(); side.activeChatId = ''; delete window.SoduWorkI18n;
+      return samples;`);
+    assert.ok(receipts.every(row => row.titleWidth > 0 && row.dot !== 'none'), JSON.stringify(receipts));
+    assert.match(receipts[1].accessible, /Delivery unconfirmed/);
+    report.cases.push('Selected first sends retain a title and status at minimum width with the full accessible label');
     const labels = ['整理出行计划，核对路线、交通和景点安排并保留已有记录',
       'Review the project requirements, implementation details and remaining verification steps',
       '旅行計画を整理して交通機関と観光地の詳細を確認してください',

@@ -282,7 +282,8 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
 .ws-task .ws-chat-title-text{display:inline-block;max-width:100%;vertical-align:top}
 .ws-task .ws-chat-title-text.is-scrolling{max-width:none;width:max-content;overflow:visible;text-overflow:clip}
 .ws-chat[data-history-content="missing"]::after,
-.ws-chat[data-history-content="first-send"]:is(.is-failed,.is-waiting)::after{content:attr(data-history-label);flex:none;font-size:12px;color:var(--ink-3);padding-left:4px}
+.ws-chat[data-history-content="first-send"]:is(.is-failed,.is-waiting)::after{content:attr(data-history-label);flex:none;font-size:12px;color:var(--ink-3);padding-left:4px;
+  max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 [data-first-send-record] [data-send-files]{overflow-wrap:anywhere;color:var(--ink-3)}
 .ws-chat-pin[hidden],.ws-chat-more[hidden],[data-first-send-record] [hidden]{display:none}
 .ws-chat-row:is(:hover,:focus-within,.has-chat-menu) .ws-chat:not(.is-active){background:var(--ws-row-hover)}
@@ -292,11 +293,9 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
   opacity:0;pointer-events:none;transition:opacity .12s ease}
 .ws-chat-row:has(.ws-chat.is-active) .ws-chat-actions{--chat-actions-bg:var(--ws-active)}
 .ws-chat-row:is(:hover,:focus-within) .ws-chat-actions,.ws-chat-row:has(.ws-chat.is-active) .ws-chat-actions{opacity:1;pointer-events:auto}
-.ws-chat-row:is(:hover,:focus-within,.has-chat-menu) .ws-chat,.ws-chat-row:has(.ws-chat.is-active) .ws-chat{padding-right:68px}
-.ws-chat-row:is(:hover,:focus-within,.has-chat-menu) .ws-chat .st-chat,
-.ws-chat-row:has(.ws-chat.is-active) .ws-chat .st-chat{display:none}
-/* Normal first sends have no row actions, even when selected or focused. */
-.ws-chat-row .ws-chat[data-history-content="first-send"]:is(.is-starting,.is-running,.is-completed){padding-right:6.5px}
+/* Leave the status visible when a receipt has no actions to replace it. */
+.ws-chat-row:is(:hover,:focus-within,.has-chat-menu,:has(.ws-chat.is-active)):has(.ws-chat-actions>button:not([hidden])) .ws-chat{padding-right:68px}
+.ws-chat-row:is(:hover,:focus-within,.has-chat-menu,:has(.ws-chat.is-active)):has(.ws-chat-actions>button:not([hidden])) .ws-chat .st-chat{display:none}
 .ws-chat-pin,.ws-chat-more,.ws-chat-archive,.ws-chat-delete{appearance:none;width:26px;height:26px;padding:0;border:0;
   border-radius:7px;background:transparent;color:var(--ink-4);display:grid;place-items:center;cursor:pointer;
   transition:background-color .12s ease,color .12s ease}
