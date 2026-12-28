@@ -354,24 +354,42 @@ if (typeof electron === 'string') {
         makeApp('recommended:third','团队知识库',{marketPolicy:{featured:true},coverUrl:${JSON.stringify(coverUrl)}}),
         makeApp('recommended:hidden','下架推荐',{listed:false,marketPolicy:{featured:true}}),
         makeApp('recommended:denied','无权限推荐',{permissions:{canUse:false},marketPolicy:{featured:true}})];
-      // Use a browser-encoded cover for the existing offer. URL-only records keep the fallback.
-      fixtureItems[0].marketPolicy.coverImage = document.createElement('canvas').toDataURL('image/webp');
       catalogError='';localStorage.setItem('soduwork-apps-favorites',JSON.stringify(['local:flow','local:library-fixture']));await SoduWorkApps.render(true);
     })()`);
     assert.equal(await js('document.querySelector(".appsx-section").dataset.appsSection'),'recommended');
     assert.equal(await js('document.querySelectorAll(".appsx-cover-card").length'),3);
-    win.setContentSize(1180,900);
-    await until(()=>js('innerWidth===1180'),'wide static pair');
-    await js(`(async()=>{fixtureItems[3]={...fixtureItems[3],marketPolicy:{...fixtureItems[3].marketPolicy,featured:false}};await SoduWorkApps.render(true)})()`);
-    const pair = await js(`(() => {
-      const cards = [...document.querySelectorAll('.appsx-cover-card')];
-      const grid = cards[0].parentElement;
-      return {widths:cards.map(card=>card.offsetWidth), track:grid.clientWidth,
-        end:cards.at(-1).getBoundingClientRect().right-grid.getBoundingClientRect().right};
-    })()`);
-    assert.equal(pair.widths.length,2,JSON.stringify(pair));
-    assert.ok(Math.abs(pair.widths[0]-pair.widths[1])<=1 && Math.abs(pair.end)<1, JSON.stringify(pair));
-    await js(`(async()=>{fixtureItems[3]={...fixtureItems[3],marketPolicy:{...fixtureItems[3].marketPolicy,featured:true}};await SoduWorkApps.render(true)})()`);
+    // Short recommendation rows keep the ordinary grid tracks, even when only one is occupied.
+    for (const count of [1, 2, 3]) {
+      await js(`(async()=>{
+        const ids = ['recommended:new','recommended:library-fixture','recommended:third'];
+        fixtureItems = fixtureItems.map(item => {
+          const index = ids.indexOf(item.pluginId);
+          if (index < 0) return item;
+          return {...item,marketPolicy:{...item.marketPolicy,featured:index < ${count}}};
+        });
+        await SoduWorkApps.render(true);
+      })()`);
+      for (const width of [390, 1040, 2400]) {
+        win.setContentSize(width, 900);
+        await until(()=>js('innerWidth===' + width), 'static recommendation resize');
+        const layout = await js(`(() => {
+          const grid = document.querySelector('[data-apps-section=recommended] .appsx-grid');
+          const reference = document.querySelector('[data-apps-section=favorites] .appsx-card');
+          const cards = [...grid.querySelectorAll('.appsx-cover-card')].map(card => card.getBoundingClientRect());
+          const bounds = grid.getBoundingClientRect();
+          return { count:cards.length, carousel:!!document.querySelector('.sw-rec-bar'),
+            aligned:Math.abs(cards[0].left - bounds.left) < 1,
+            matches:cards.every(card=>Math.abs(card.width - reference.getBoundingClientRect().width) < 1),
+            trailing:bounds.right - cards.at(-1).right };
+        })()`);
+        const context = JSON.stringify({ count, width, layout });
+        assert.equal(layout.count, count, context);
+        assert.ok(!layout.carousel && layout.aligned && layout.matches, context);
+        if (width === 2400) assert.ok(layout.trailing > 1, context);
+        if (width === 1040 && count === 2) assert.ok(Math.abs(layout.trailing) < 1, context);
+      }
+    }
+    report.cases.push('One to three recommendations share normal card widths and leave unused columns on the right.');
     win.setContentSize(800,900);
     await until(()=>js('innerWidth===800'),'narrow static recommendations');
     assert.ok(await js('!document.querySelector(".sw-rec-bar") && document.querySelectorAll(".appsx-cover-card:not([inert])").length===3'));
@@ -391,12 +409,10 @@ if (typeof electron === 'string') {
     for(const width of [320,680,800,1180,1600,2400]) {
       win.setContentSize(width,900);await until(()=>js('innerWidth==='+width),'shared grid resize');await delay(70);
       const geometry=await js(`(()=>{const grids=['recommended','favorites'].map(key=>document.querySelector('[data-apps-section="'+key+'"] .appsx-grid'));return grids.map(grid=>({columns:getComputedStyle(grid).gridTemplateColumns,width:grid.querySelector('.appsx-card').getBoundingClientRect().width,available:grid.clientWidth,gap:parseFloat(getComputedStyle(grid).columnGap)}))})()`);
-      const [recommendations, ordinary] = geometry;
-      const columns = recommendations.available > 840 ? 3 : 1;
-      assert.equal(recommendations.columns.split(' ').length, columns, 'static columns at '+width);
-      assert.ok(Math.abs(recommendations.width*columns + (columns-1)*recommendations.gap-recommendations.available)<1, 'recommendations fill the row at '+width);
-      const normalColumns = ordinary.columns.split(' ').length;
-      assert.ok(Math.abs(ordinary.width-Math.min(680,(ordinary.available-(normalColumns-1)*ordinary.gap)/normalColumns))<1,'ordinary card width cap at '+width);
+      assert.equal(geometry[0].columns.split(' ').length,geometry[1].columns.split(' ').length,'recommended and ordinary cards share column count at '+width);
+      assert.ok(Math.abs(geometry[0].width-geometry[1].width)<1,'same card width at '+width);
+      const columns=geometry[0].columns.split(' ').length;
+      assert.ok(Math.abs(geometry[0].width-Math.min(680,(geometry[0].available-(columns-1)*geometry[0].gap)/columns))<1,'fill available width until cap at '+width);
     }
     win.setContentSize(1180,900);await delay(70);
     const beforeStarActions=await js('({opened:opened.length,installs:installs.length})');
@@ -409,7 +425,7 @@ if (typeof electron === 'string') {
     await until(()=>js('[...document.querySelectorAll(".appsx-cover img")].every(img=>img.complete&&img.naturalWidth>0)'),'cover images loaded');
     assert.equal(await js('[...document.querySelectorAll(".appsx-cover-desc")].every(p=>p.clientHeight<=38)'),true);
     assert.equal(await js('[...document.querySelectorAll("[data-apps-section=recommended] .appsx-card-txt b,[data-apps-section=favorites] .appsx-card-txt b")].filter(e=>e.textContent==="示例资料库").length'),2);
-    const rec=await js(`(()=>{const card=[...document.querySelectorAll('.appsx-cover-card')].find(c=>c.textContent.includes('示例资料库')),info=card.querySelector('.appsx-cover-info').getBoundingClientRect(),button=card.querySelector('.appsx-set').getBoundingClientRect(),star=card.querySelector('.appsx-fav').getBoundingClientRect(),open=card.querySelector('.appsx-card-open').getBoundingClientRect(),copy=card.querySelector('.appsx-cover-desc').getBoundingClientRect();return {inside:button.left>=info.left&&button.right<=info.right&&button.top>=info.top&&button.bottom<=info.bottom,twoRows:Math.abs(star.top-button.top)<1&&star.right<=button.left&&open.top>=button.bottom&&open.left>=copy.right,action:card.querySelector('.appsx-card-open').textContent}})()`);
+    const rec=await js(`(()=>{const card=[...document.querySelectorAll('.appsx-cover-card')].find(c=>c.textContent.includes('示例资料库')),info=card.querySelector('.appsx-cover-info').getBoundingClientRect(),button=card.querySelector('.appsx-set').getBoundingClientRect(),star=card.querySelector('.appsx-fav').getBoundingClientRect(),open=card.querySelector('.appsx-card-open').getBoundingClientRect(),copy=card.querySelector('.appsx-cover-copy').getBoundingClientRect();return {inside:button.left>=info.left&&button.right<=info.right&&button.top>=info.top&&button.bottom<=info.bottom,twoRows:Math.abs(star.top-button.top)<1&&star.right<=button.left&&open.top>=button.bottom&&open.left>=copy.right,action:card.querySelector('.appsx-card-open').textContent}})()`);
     assert.equal(rec.inside,true);assert.equal(rec.twoRows,true);assert.equal(rec.action,'打开即用');
     const recommendedActions=await js(`(()=>{const buttons=[...document.querySelectorAll('.appsx-cover-card .appsx-card-open')];return buttons.map(button=>{const style=getComputedStyle(button);return {label:button.textContent,accessibleLabel:button.getAttribute('aria-label'),icon:!!button.querySelector('svg'),background:style.backgroundColor,color:style.color,borderRadius:style.borderRadius,height:button.getBoundingClientRect().height}})})()`);
     assert.ok(recommendedActions.length>=2);
@@ -523,36 +539,24 @@ if (typeof electron === 'string') {
     report.cases.push('Every installed app settings dialog exposes removal; removal uninstalls the personal app and refreshes the catalog.');
     win.setContentSize(1180,900);await delay(50);
     assert.equal(await js('getComputedStyle(document.querySelector("[data-apps-section=recommended] .appsx-grid")).gridTemplateColumns.split(" ").length'),3);
-    assert.equal(await js('getComputedStyle(document.querySelector(".appsx-cover-card")).maxWidth'),'none');
-    assert.equal(await js('getComputedStyle(document.querySelector(".appsx-cover")).maxHeight'),'252px');
+    assert.equal(await js('getComputedStyle(document.querySelector(".appsx-cover-card")).maxWidth'),'680px');
+    assert.equal(await js('getComputedStyle(document.querySelector(".appsx-cover-card")).maxHeight'),'340px');
     fs.writeFileSync(path.join(out,'recommended.png'),(await win.webContents.capturePage()).toPNG());
     win.setContentSize(1600,900);await delay(50);
     assert.equal(await js('getComputedStyle(document.querySelector("[data-apps-section=recommended] .appsx-grid")).gridTemplateColumns.split(" ").length'),3);
     assert.equal(await js(`(()=>{const grid=document.querySelector('[data-apps-section=recommended] .appsx-grid'),card=grid?.querySelector('.appsx-cover-card');return Boolean(grid&&card)&&Math.abs(card.getBoundingClientRect().left-grid.getBoundingClientRect().left)<1})()`),true,'multiple recommendations stay left aligned on wide screens');
-    const coverLayout=await js(`(() => {
-      const card = document.querySelector('.appsx-cover-card:has(.appsx-cover img)');
-      const cover = card.querySelector('.appsx-cover'), info = card.querySelector('.appsx-cover-info');
-      const rect = card.getBoundingClientRect(), image = cover.getBoundingClientRect(), text = info.getBoundingClientRect();
-      return { fillsWidth:Math.abs(rect.width-image.width-2)<1, separate:image.bottom<=text.top && text.bottom<=rect.bottom,
-        titleSize:getComputedStyle(card.querySelector('b')).fontSize, fit:getComputedStyle(cover.querySelector('img')).objectFit,
-        blur:getComputedStyle(info).backdropFilter };
-    })()`);
-    assert.deepEqual(coverLayout,{fillsWidth:true,separate:true,titleSize:'17px',fit:'contain',blur:'none'});
+    const coverLayout=await js(`(()=>{const card=document.querySelector('.appsx-cover-card'),c=card.getBoundingClientRect(),cover=card.querySelector('.appsx-cover').getBoundingClientRect(),info=card.querySelector('.appsx-cover-info'),i=info.getBoundingClientRect(),style=getComputedStyle(info);return {coverFills:Math.abs(c.width-cover.width-2)<1&&Math.abs(c.height-cover.height-2)<1,bottomOverlay:Math.abs(c.bottom-i.bottom-1)<1&&i.top>c.top,titleSize:getComputedStyle(card.querySelector('b')).fontSize,blur:style.backdropFilter,background:style.backgroundColor}})()`);
+    assert.equal(coverLayout.coverFills,true);assert.equal(coverLayout.bottomOverlay,true);
+    assert.equal(coverLayout.titleSize,'24px');assert.ok(coverLayout.blur.includes('blur(18px)'));
     report.coverLayout=coverLayout;
     fs.writeFileSync(path.join(out,'recommended-wide.png'),(await win.webContents.capturePage()).toPNG());
-    await js(`document.querySelector('[data-apps-section=recommended]').style.width='800px'`);await delay(50);
-    assert.equal(await js('getComputedStyle(document.querySelector("[data-apps-section=recommended] .appsx-grid")).gridTemplateColumns.split(" ").length'),1,'columns follow container width even in a wide window');
+    await js(`document.querySelector('[data-apps-section=recommended]').style.width='900px'`);await delay(50);
+    assert.equal(await js('getComputedStyle(document.querySelector("[data-apps-section=recommended] .appsx-grid")).gridTemplateColumns.split(" ").length'),2,'columns follow container width even in a wide window');
     await js(`document.querySelector('[data-apps-section=recommended]').style.width=''`);
     await js(`(async()=>{fixtureItems=[fixtureItems.find(x=>x.pluginId==='recommended:new')].filter(Boolean);await SoduWorkApps.render(true)})()`);
     win.setContentSize(1600,900);await delay(50);
     assert.equal(await js(`(()=>{const grid=document.querySelector('[data-apps-section=recommended] .appsx-grid'),card=grid?.querySelector('.appsx-cover-card');return Boolean(grid&&card)&&Math.abs(card.getBoundingClientRect().left-grid.getBoundingClientRect().left)<1})()`),true,'single recommendation stays left aligned on wide screens');
-    const single = await js(`(() => {
-      const row = document.querySelector('[data-apps-section=recommended] .appsx-grid');
-      return { width:row.clientWidth, card:row.firstElementChild.offsetWidth,
-        gap:row.querySelector('.appsx-cover').getBoundingClientRect().left-row.querySelector('.appsx-cover-info').getBoundingClientRect().right };
-    })()`);
-    assert.ok(Math.abs(single.width-single.card)<1 && single.gap>=-0.1,JSON.stringify(single));
-    report.cases.push('A single recommendation fills the row with the cover beside its copy.');
+    report.cases.push('A single recommendation and multiple recommendations remain left aligned on wide screens.');
     win.setContentSize(390,850);await delay(50);
     assert.equal(await js('getComputedStyle(document.querySelector("[data-apps-section=recommended] .appsx-grid")).gridTemplateColumns.split(" ").length'),1);
     assert.equal(await js('appsPanel.scrollWidth>innerWidth'),false);
@@ -560,7 +564,7 @@ if (typeof electron === 'string') {
     assert.equal(await js('appsBody.scrollWidth>appsBody.clientWidth'),false,'narrow recommendation content has no horizontal overflow');
     win.webContents.invalidate();await delay(160);
     fs.writeFileSync(path.join(out,'recommended-narrow.png'),(await win.webContents.capturePage()).toPNG());
-    report.cases.push('Static covers stay separate from the title, description and actions. Narrow panels stack recommendations.');
+    report.cases.push('Recommendation covers fill the card, 24px titles and two-line descriptions float in a translucent blurred bottom panel; wide containers use three columns, medium containers use two, narrow containers use one.');
     const refreshCalls=await js('catalogCalls');await js('SoduWorkApps.close();SoduWorkApps.open()');
     await until(()=>js('catalogCalls>'+refreshCalls),'reopen fetches current recommendations');
     report.cases.push('Recommendations include authorized uninstalled apps, retain overlap with Common for starred installed apps while My excludes starred apps, exclude unlisted/denied entries; star and settings share the upper right row above matching Open App text buttons; Open App adds, synchronizes and opens when needed; declared settings validate required fields and numeric bounds while preserving hidden credentials; reopening refetches.');

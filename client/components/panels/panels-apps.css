@@ -191,44 +191,6 @@ html[data-desk-panel] .appsx-search input:focus-visible { outline: none; box-sha
 .appsx-cover-desc{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin:6px 0 0;height:38px;min-height:38px;line-height:19px;font-size:var(--ui-font-12-5, 12.5px);color:var(--ink-2)}
 [data-apps-section="recommended"] .appsx-grid{row-gap:18px;overflow:hidden}
 
-/* One to three recommendations share the row without changing the mounted carousel. */
-[data-apps-section="recommended"] .appsx-grid:not(:has(> :nth-child(4))) {
-  grid-template-columns:minmax(0,1fr);
-  & > .appsx-cover-card {
-    --appsx-card-radius:16px;
-    max-width:none; min-height:0; max-height:none; aspect-ratio:auto; flex-direction:var(--cover-layout,column);
-  }
-  & .appsx-cover {
-    position:relative; inset:auto; width:var(--cover-width,100%); aspect-ratio:2.4; max-height:252px;
-    border-radius:0; background:var(--bg-1);
-  }
-  & .appsx-cover img { object-fit:contain }
-  & .appsx-cover-info {
-    position:static; flex:1; min-width:0; gap:12px; padding:clamp(14px,2cqw,26px); background:var(--bg-0);
-    border:0; backdrop-filter:none; align-content:center;
-  }
-  & :is(.appsx-cover-copy,.appsx-cover-actions) { display:contents }
-  & .appsx-cover-meta .appsx-card-txt b { font-size:var(--ui-font-17,17px); font-weight:600 }
-  & .appsx-cover-tools { grid-area:1/2; justify-content:flex-end }
-  & .appsx-cover-desc { grid-column:var(--open-column,1); margin:0; height:auto; min-height:0; overflow-wrap:anywhere }
-  & .appsx-card-open {
-    grid-column:var(--open-column,2); justify-self:var(--open-edge,end); white-space:nowrap; padding:7px 12px;
-    color:var(--action-on-primary,var(--on-accent,white)); background:var(--action-primary,var(--accent));
-  }
-  @container apps-list (width > 840px) {
-    grid-auto-flow:column; grid-auto-columns:minmax(0,1fr);
-  }
-  @container apps-list (554px < width <= 840px) {
-    & > .appsx-cover-card { --cover-layout:row-reverse; --cover-width:46%; --open-column:1/-1; --open-edge:start }
-  }
-  @container apps-list (width > 554px) {
-    & > .appsx-cover-card:only-child { --cover-layout:row-reverse; --cover-width:54%; --open-column:1/-1; --open-edge:start }
-  }
-  @container apps-list (width >= 1640px) {
-    &:has(> :nth-child(2):last-child) > .appsx-cover-card { --cover-layout:row-reverse; --cover-width:50%; --open-column:1/-1; --open-edge:start }
-  }
-}
-
 /* Application settings overlay. */
 .appsx-mask {
   position: fixed; inset: 0; z-index: 96; display: none;
