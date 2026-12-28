@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import automation_models as am, models, realtime
 from app.api import plugins
 from app.api.plugins import PluginVersionTrustRequest
-from app.services import mate_messages, plugin_lifecycle_notifications as notices
+from app.services import mate_messages, plugin_access, plugin_installed, plugin_lifecycle_notifications as notices
 from tests.sqlite_schema import create_fresh_sqlite_schema
 
 
@@ -73,6 +73,74 @@ class PluginLifecycleNotificationTests(unittest.IsolatedAsyncioTestCase):
 
     async def all_rows(self):
         return list(await self.session.scalars(select(models.MateMessage)))
+
+    async def restrict_renamed_release(self):
+        plugin = await self.session.get(am.Plugin, "plugin")
+        current = await self.session.get(am.PluginVersion, "current")
+        plugin.name = "Private release"
+        current.manifest = {"name": plugin.name}
+        current.created_by = "other"
+        current.visibility = "users"
+        self.session.add(am.PluginAudience(plugin_id=plugin.id, version_id=current.id,
+            org_id=plugin.org_id, principal_type="user", principal_id="consumer", created_by="admin"))
+        publisher = await self.session.scalar(select(am.PluginInstallation).where(
+            am.PluginInstallation.user_id == "publisher"))
+        publisher.enabled = False
+        await self.session.commit()
+        return plugin
+
+    async def test_installed_errors_never_name_a_different_restricted_release(self):
+        await self.restrict_renamed_release()
+        old = await self.session.get(am.PluginVersion, "old")
+        old.manifest = {"name": "Fixture method", "entrypoints": {"conversation": False}}
+        await self.session.commit()
+
+        async def resolve(user):
+            return await plugin_installed.resolve(self.session, "consumer-team", user, ["plugin"])
+
+        with self.assertRaisesRegex(ValueError, "^《Fixture method》尚未安装"):
+            await resolve("uninstalled")
+        with self.assertRaisesRegex(ValueError, "^《Fixture method》只支持需求"):
+            await resolve("older-consumer")
+        old.manifest = {"name": "Fixture method"}
+        installed = await self.session.scalar(select(am.PluginInstallation).where(
+            am.PluginInstallation.user_id == "older-consumer"))
+        installed.setup_state = "needs_setup"
+        await self.session.commit()
+        with self.assertRaisesRegex(ValueError, "^《Fixture method》需要先在插件页"):
+            await resolve("older-consumer")
+        old.visibility = "users"
+        await self.session.commit()
+        with self.assertRaisesRegex(ValueError, "^该插件没有授权"):
+            await resolve("older-consumer")
+        with self.assertRaisesRegex(ValueError, "^该插件尚未安装"):
+            await resolve("uninstalled")
+        await self.policy(installation="installed_by_default")
+        with self.assertRaisesRegex(ValueError, "^该插件尚无获准使用的版本"):
+            await resolve("other")
+        await self.policy(installation="not_available")
+        with self.assertRaisesRegex(ValueError, "^该插件仅供受控需求"):
+            await resolve("older-consumer")
+
+    async def test_unpublish_and_revoke_use_the_recipients_own_release_name(self):
+        await self.restrict_renamed_release()
+        await self.policy(installation="not_available")
+        titles = {row.recipient_id: notices.public_metadata(row)["textMessage"]["params"]["name"]
+                  for row in await self.all_rows()}
+        self.assertEqual(titles, {"older-consumer": "Fixture method", "publisher": "Fixture method",
+                                  "consumer": "Private release", "other": "Private release"})
+        await plugins.trust_version("old", PluginVersionTrustRequest(trusted=False), self.admin, self.session)
+        revoked = [notices.public_metadata(row) for row in await self.all_rows()
+                   if notices.context(row)["pluginEvent"] == "revoked"]
+        self.assertEqual(len(revoked), 2)
+        for notice in revoked:
+            self.assertEqual(notice["textMessage"]["params"], {"name": "Fixture method", "version": "1.0.0"})
+
+    async def test_original_creator_without_access_does_not_receive_a_private_version_identifier(self):
+        plugin = await self.restrict_renamed_release()
+        await plugin_access.save(self.session, plugin, {"edit": {"mode": "none"}}, self.admin.id)
+        await plugins.trust_version("current", PluginVersionTrustRequest(trusted=False), self.admin, self.session)
+        self.assertEqual({row.recipient_id for row in await self.all_rows()}, {"consumer", "other"})
 
     async def test_unpublish_is_durable_for_publishers_and_current_installers_and_retries_deduplicate(self):
         self.publish.side_effect = ConnectionError("isolated transport unavailable")
