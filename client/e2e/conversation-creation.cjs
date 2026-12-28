@@ -1831,6 +1831,9 @@ if (typeof electron === 'string') {
     await js('WorkspaceHost.open("skills", {}); void 0');
     await click('[data-cap-tab="connections"]');
     const row = '[data-connection-key="personal:legacy-pg"]';
+    // The compact directory shows names only. Expand it to check the saved tags.
+    await click('[data-mine-expand][aria-expanded="false"]');
+    await until('document.querySelector(' + JSON.stringify(row + ' .connector-row-tags') + ')?.checkVisibility()');
     await click(row + ' [data-connection-manage]');
     assert.match(await js('document.querySelector(' + JSON.stringify(row) + ').innerText'), /财务.*周报/s);
     const field = name => 'document.querySelector("[data-connector-field=' + name + ']")';
