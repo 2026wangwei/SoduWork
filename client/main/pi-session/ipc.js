@@ -372,6 +372,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     notify: handle => _push(BrowserWindow, handle, { kind: 'delivery-sync' }, handle.snapshot()) });
   _cloudHandoff = require('../conversation/cloud-handoff-ipc').install({ app, ipcMain, session,
     identityOf: sendIdentityOf || identityOf,
+    onHistoryHidden: (ids, taskId, identity) => _sharedHistory.deleteCloudCaches(ids, { taskId, identity }),
     assertOwner: (identity, handle) => {
       if (localForks.marked(handle.sessionId)) throw Error('聊天分支仅可在本机继续。');
       memories.assertOwner(identity, handle.sessionId);
@@ -380,7 +381,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
   _cloudHandoff.onSynchronized(presence => {
     for (const win of BrowserWindow.getAllWindows()) {
       try { if (!win.isDestroyed()) win.webContents.send('pi-session-event', {
-        kind: 'settled', sessionId: presence.id, ref: '', presence, cloudSynchronized: true,
+        kind: presence.deleted ? 'history-lifecycle' : 'settled', sessionId: presence.id, ref: '', presence, cloudSynchronized: true,
       }); } catch (_) { /* A closing renderer does not own cloud execution. */ }
     }
     _companionActivity?.cloud(presence);

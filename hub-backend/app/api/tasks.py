@@ -1695,6 +1695,8 @@ async def ai_say_task(
     d = ev_row.detail or {}
     from ..services import conversation_handoffs, cloud_turn_selection
     handoff = await conversation_handoffs.dispatch_record(session, tid)
+    if handoff and t.origin == "cloud-conversation" and handoff.history_hidden:
+        raise HTTPException(409, "云端会话已从历史中删除，请重新同步")
     raw_selection = body.get("executionSelection")
     ctx = await cloud_turn_selection.prepare(session, client, ctx, handoff, raw_selection)
     ref = d.get("ref") or d.get("issueId", "")
@@ -1742,6 +1744,13 @@ async def ai_say_task(
         if not runner or "turnFiles1" not in getattr(runner, "caps", []):
             raise HTTPException(409, "原执行机离线或尚未支持追加文件，请更新并连接执行机后重试")
         ctx = {**ctx, "_turnFiles": turn_files}
+    # Recheck immediately before admission. A second device can hide history
+    # while this one prepares its model, attachments and selected skills.
+    if handoff and t.origin == "cloud-conversation":
+        from ..services.cloud_execution_sync import lock_history
+        handoff = await lock_history(session, client, handoff, ref)
+        if handoff.history_hidden:
+            raise HTTPException(409, "云端会话已从历史中删除，请重新同步")
     if body.get("messageId") is not None:
         from ..services import conversation_message_receipts
         r = await conversation_message_receipts.send(

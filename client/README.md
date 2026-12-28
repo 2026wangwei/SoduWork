@@ -335,6 +335,8 @@ For older Qwen chats, the desktop can also use the matching local Qwen receipt t
 
 When a previously saved Pi archive is shortened or rewritten, the desktop preserves the last verified local copy. You can continue in a new chat while transfer and execution from the original archive remain paused. Restoring the original archive, optionally with appended records, enables verification again.
 
+Deleting a finished cloud chat from Recent tasks hides it for the current account on a Hub that supports history hiding. Other devices apply the change on sync, including after a reinstall. The task, execution record and deliverables remain available. With an older Hub, a synced chat can only be hidden on this device. Deleting a local copy alone leaves the cloud chat visible.
+
 Conversation project synchronization shares only verified cloud members and their project name. Projects containing only local conversations stay on the desktop. Mixed projects retain their local members and folders when cloud membership changes or its remote project is deleted; native IDs, encoded device references, local titles and workspace paths are not uploaded as project members.
 
 When a saved reply contains a screenshot gallery, the desktop matches each relative path against the conversation’s file index. A missing or ambiguous match displays an unavailable preview. Verified primary outputs appear with the relevant reply or under **Chat output** when the index identifies only the conversation.

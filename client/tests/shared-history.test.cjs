@@ -463,6 +463,23 @@ for (const operation of ['archive', 'restore', 'delete']) {
     assert.deepEqual((await f.history.list()).items, []);
   });
 }
+test('remote hide only retires an automatic cloud cache for the matching account and task', async t => {
+  const f = setup(t), actor = f.identityOf();
+  const row = { id: 'cloud-sync-remote', taskId: 'task-one', title: 'Remote chat', cloud: true, location: 'cloud' };
+  await f.history.capture({ historyRow: () => row, snapshot: () => ({
+    messages: [{ role: 'assistant', text: 'Synthetic history' }],
+  }) }, actor);
+  const [copy] = (await f.history.page()).chats;
+  assert.equal(copy.displayCloudSourceId, row.id);
+  const clear = (taskId, identity) => f.history.deleteCloudCaches([row.id], { taskId, identity });
+  await assert.rejects(clear(row.taskId, identity('two')), /账号或服务已切换/);
+  assert.deepEqual(await clear('another-task', actor), []);
+  assert.equal((await f.store.get(copy.id)).deleted, false);
+  assert.deepEqual(await clear(row.taskId, actor), [copy.id]);
+  assert.deepEqual(await clear(row.taskId, actor), []);
+  assert.equal((await f.store.get(copy.id)).deleted, true);
+});
+
 test('ordinary local lifecycle cannot publish completion after signout', async t => {
   const f = setup(t), deliveries = [], mutate = f.store.lifecycle.bind(f.store);
   f.store.lifecycle = async (...args) => { const result = await mutate(...args); f.identity = null; return result; };
