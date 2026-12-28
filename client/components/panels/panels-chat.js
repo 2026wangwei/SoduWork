@@ -1216,6 +1216,8 @@
       }
       if (!current()) return false;
     }
+    if (chatId && !_snap?.openBlocked && entryRequest === _entryRequest)
+      global.WorkspaceShell?.markChatRead?.(String(chatId));
     if (inputFiles.length) _rememberConversationDraft(_sessionId);
     if (previewInput) global.ChatWorkbench?.openInput(previewInput);
     if (inputTitle && _sessionId && _api()?.renameHistory) {

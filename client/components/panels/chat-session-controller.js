@@ -1649,7 +1649,7 @@
           throw Error(result?.row?.reason || result?.reason || '请在侧栏查看首条消息的状态');
         if (!currentSendScope()) return false;
         if (result.row.sessionId) {
-          if (result.row.status === 'accepted') markSent?.(result.row.sessionId, open.sidebarProjectId);
+          if (result.row.status === 'accepted') markSent?.(result.row.sessionId, open.sidebarProjectId, result.row);
           ctx._moveConversationDraft(intentId, result.row.sessionId);
           if (currentSendView() && ctx._draftKey === intentId) {
             ctx._draftKey = result.row.sessionId;
@@ -1665,6 +1665,7 @@
           return true;
         }
         if (!await _ensure(undefined, '', intentId, attemptId)) return true;
+        if (currentSendView()) global.WorkspaceShell?.markChatRead?.(result.row.sessionId);
         // Completion may have arrived before this renderer subscribed to the handle.
         let accepted = result.row.status === 'accepted' && !result.workflowRun;
         if (currentSendView() && ctx._submissionDrafts?.has(attemptId)) {

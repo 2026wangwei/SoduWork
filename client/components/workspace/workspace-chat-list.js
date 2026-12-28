@@ -70,6 +70,75 @@
     return String(api?.taskStorageKey?.('tasks') || '');
   }
   let historyOwner = accountOwner(), historyEpoch = 0;
+  const COMPLETION_NOTICE_STORAGE_PREFIX = 'soduwork_completion_notice_v1:';
+  const RUNNING_STORAGE_PREFIX = 'soduwork_observed_runs_v1:';
+  const MAX_COMPLETION_NOTICES = 200;
+  let observedRuns = new Set(), readableChat = '';
+  let completionNoticeScope = '', completionNoticeIds = new Set();
+  function completionNoticeKey(id) {
+    const value = String(id || '');
+    return value ? (canonicalLocalId(value) || value) : '';
+  }
+  function loadCompletionNotices() {
+    const next = accountOwner();
+    if (next === completionNoticeScope) return;
+    completionNoticeScope = next;
+    readableChat = '';
+    function read(prefix) {
+      try {
+        const values = next && JSON.parse(global.localStorage?.getItem(prefix + next) || '[]');
+        if (Array.isArray(values)) return new Set(values.slice(-MAX_COMPLETION_NOTICES).map(completionNoticeKey).filter(Boolean));
+      } catch (_) { /* Keep this account usable without storage. */ }
+      return new Set();
+    }
+    completionNoticeIds = read(COMPLETION_NOTICE_STORAGE_PREFIX);
+    observedRuns = read(RUNNING_STORAGE_PREFIX);
+  }
+  function persistCompletionNotices() {
+    if (!completionNoticeScope) return;
+    try {
+      for (const [prefix, ids] of [[COMPLETION_NOTICE_STORAGE_PREFIX, completionNoticeIds], [RUNNING_STORAGE_PREFIX, observedRuns]]) {
+        while (ids.size > MAX_COMPLETION_NOTICES) ids.delete(ids.values().next().value);
+        global.localStorage?.setItem(prefix + completionNoticeScope, JSON.stringify([...ids]));
+      }
+    } catch (_) { /* Private browsing or a full store should not block history rendering. */ }
+  }
+  function hasCompletionNotice(id) {
+    loadCompletionNotices();
+    const key = completionNoticeKey(id);
+    return Boolean(key && completionNoticeIds.has(key));
+  }
+  // Selection is optimistic: only the transcript can acknowledge a successful open.
+  function markChatRead(id) {
+    loadCompletionNotices();
+    if (!id || historyOwner !== completionNoticeScope || !selectedChat(id) && !cloudSelection()(id)) return;
+    readableChat = ctx.activeChatId;
+    if (completionNoticeIds.delete(completionNoticeKey(id))) {
+      persistCompletionNotices();
+      ctx.renderChats?.();
+    }
+  }
+  function observeResults(rows) {
+    loadCompletionNotices();
+    if (!completionNoticeScope || historyOwner !== completionNoticeScope) return;
+    let dirty = false, selectedCloud;
+    for (const row of rows) {
+      // Metadata-only patches default to completed in chatState; they are not receipts.
+      if (!row?.id || row.pending || !(row.state || row.status)) continue;
+      const key = completionNoticeKey(row.id), state = ctx.chatState(row);
+      if (['starting', 'running', 'waiting'].includes(state)) {
+        if (!observedRuns.has(key)) { observedRuns.add(key); dirty = true; }
+        if (completionNoticeIds.delete(key)) dirty = true;
+      } else if (observedRuns.delete(key)) {
+        dirty = true;
+        if (!['completed', 'idle', 'done'].includes(row.state || row.status)) continue;
+        if (ctx.active === 'create' && readableChat && readableChat === ctx.activeChatId &&
+            (selectedChat(row.id) || (selectedCloud ??= cloudSelection())(row.id))) continue;
+        completionNoticeIds.add(key);
+      }
+    }
+    if (dirty) persistCompletionNotices();
+  }
   let historyViewReady = false, initialHistoryPending = new Set();
   let authState = global.SoduWorkAPI?.clientAuthSnapshot?.()?.state;
   let recoveringSelection = null;
@@ -435,6 +504,7 @@
     const next = accountOwner();
     if (next === historyOwner) return false;
     historyOwner = next;
+    loadCompletionNotices();
     resetHistoryView(supportsDeviceHistory());
     return true;
   }
@@ -780,6 +850,7 @@ function updateChatState(event) {
     }
     const before = ctx.chatItems[index];
     const nextState = ctx.chatState(row);
+    observeResults([{ ...row, id }]);
     const merged = { ...before, ...row };
     if (ctx.chatState(before) === nextState && before.title === row.title && before.live === row.live &&
       JSON.stringify(displayedHarnesses(before)) === JSON.stringify(displayedHarnesses(merged)) &&
@@ -902,7 +973,10 @@ function bindTitleScroll(row, title, text) {
       if (returning) {
         const returningAnimation = animation;
         animation.onfinish = () => {
-          if (animation === returningAnimation) { animation.cancel(); animation = null; }
+          if (animation === returningAnimation) {
+            animation.cancel(); animation = null;
+            if (!active) text.classList.remove('is-scrolling');
+          }
         };
       }
     };
@@ -929,6 +1003,7 @@ function bindTitleScroll(row, title, text) {
       const from = animation && !immediate ? position() : 0;
       animation?.cancel(); animation = null;
       if (from && !motion?.matches && row.isConnected) move(from, 0, true);
+      else text.classList.remove('is-scrolling');
     }
     function reduced() { if (motion.matches) stop(true); }
     function update() {
@@ -937,6 +1012,7 @@ function bindTitleScroll(row, title, text) {
       motion ??= global.matchMedia?.('(prefers-reduced-motion: reduce)');
       if (active || motion?.matches) return;
       if (!observer && global.ResizeObserver) observer = new global.ResizeObserver(schedule);
+      text.classList.add('is-scrolling');
       active = true; observer?.observe(title); observer?.observe(text);
       motion?.addEventListener('change', reduced); schedule();
     }
@@ -952,7 +1028,7 @@ function _newChatRow() {
     const row = document.createElement('div');
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'ws-task ws-chat';
-    const dot = document.createElement('i'); dot.className = 'st-chat';
+    const dot = document.createElement('i'); dot.className = 'st-chat'; dot.setAttribute('aria-hidden', 'true');
     const title = document.createElement('span'); title.className = 'ws-chat-title';
     const titleText = document.createElement('span'); titleText.className = 'ws-chat-title-text';
     title.appendChild(titleText);
@@ -1129,7 +1205,8 @@ function _paintChatLocale(button) {
     const firstStatus = copy.firstSend && global.WorkspaceFirstSends.status(copy.firstSend);
     button.dataset.historyContent = firstStatus ? 'first-send' : missing ? 'missing' : '';
     button.dataset.historyLabel = firstStatus || (missing ? historyText('workspace.history.bodyMissing', '正文缺失') : '');
-    const status = firstStatus || (missing ? historyText('workspace.history.metadataOnly', '仅剩标题，正文缺失')
+    const status = firstStatus || (copy.completionNotice ? historyText('workspace.history.newResult', '有新结果')
+      : missing ? historyText('workspace.history.metadataOnly', '仅剩标题，正文缺失')
       : copy.offlineCloudCache ? historyText('workspace.history.cloudCache', '本地缓存（只读）')
       : ctx.wsT('chat.state.' + copy.state, ctx.CHAT_STATE[copy.state]));
     // The title is user data. Translate only the surrounding status, and keep
@@ -1159,6 +1236,7 @@ function _paintChatRow(row, c, isPinned, selectedCloudCache = cloudSelection()) 
     const state = ctx.chatState(c);
     const label = c.title || '未命名对话';
     const b = row.querySelector('.ws-chat');
+    const completionNotice = state === 'completed' && hasCompletionNotice(id) && !selected;
     const linked = Boolean(c.taskId || (Array.isArray(c.taskIds) && c.taskIds.length) ||
       c.collaboration || c.mode === 'goal');
     const canDelete = Boolean(id) && !c.pending &&
@@ -1171,7 +1249,7 @@ function _paintChatRow(row, c, isPinned, selectedCloudCache = cloudSelection()) 
     const view = { id, key: ctx._chatUiKey(c), slot: c.displaySlotId || id, isPinned, linked,
       canDelete, canFork, pending: !!c.pending, forkId: c.forkId, title: c.title, state,
       harnesses: harnesses.map(harnessName).join('、'), draftHarness: draft, firstSend: c.firstSend,
-      offlineCloudCache: c.offlineCloudCache, historyContentState: c.historyContentState };
+      offlineCloudCache: c.offlineCloudCache, historyContentState: c.historyContentState, completionNotice };
     if (sameRow(b._localeChat, view) && b.classList?.contains('is-active') === selected) return;
     const dot = b.querySelector('.st-chat');
     const pin = row.querySelector('.ws-chat-pin');
@@ -1180,7 +1258,7 @@ function _paintChatRow(row, c, isPinned, selectedCloudCache = cloudSelection()) 
     row.className = 'ws-chat-row' + (isPinned ? ' is-pinned' : '') + (menuOpen ? ' has-chat-menu' : '');
     row.dataset.chatKey = view.key;
     b.className = 'ws-task ws-chat is-' + state + (c.pending ? ' is-pending' : '') +
-      (selected ? ' is-active' : '');
+      (selected ? ' is-active' : '') + (completionNotice ? ' is-completion-notice' : '');
     if (c.forkId) b.dataset.forkId = c.forkId;
     else delete b.dataset.forkId;
     b.dataset.chatId = id; b.dataset.firstSend = c.firstSend?.intentId || ''; b.disabled = !id && !c.firstSend && !c.forkId;
@@ -1683,6 +1761,7 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
         ...ctx._reconcileChats(currentAccount, items.filter(row => !isLocalId(row.id)), Date.now(),
           { limit: accountHistoryLimit(currentAccount) })];
     } else ctx.chatItems = ctx._reconcileChats(ctx.chatItems, items, Date.now(), { limit: accountHistoryLimit(ctx.chatItems) });
+    observeResults(ctx.chatItems);
     renderChats();
   }
 
@@ -1704,6 +1783,7 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
       const index = accountRows.findIndex(row => row.id === item.id);
       if (index >= 0) accountRows[index] = { ...accountRows[index], ...item };
     }
+    observeResults([item]);
     if (!localReady) ctx.chatItems = next;
     else if (local) ctx.chatItems = [...next, ...ctx.chatItems.filter(row => !isLocalId(row.id))];
     else ctx.chatItems = [...ctx.chatItems.filter(row => isLocalId(row.id)), ...next];
@@ -1722,6 +1802,7 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
   function setActiveChat(id) {
     const next = String(id || '');
     if (ctx.activeChatId === next) return;
+    readableChat = '';
     ctx.activeChatId = next;
     global.ChatChrome?.refreshRuntimes?.();
     global.WorkspaceNavigation?.chatChanged(next);
@@ -1734,9 +1815,10 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
       button.classList.toggle('is-active', selected);
       button.setAttribute('aria-current', selected ? 'page' : 'false');
     }
+    if (completionNoticeIds.size) ctx.renderChats?.();
   }
 
-  return { isDeviceHistory, prefetchLocalHistory, mountFirstSend: (id, host) => firstSends?.mount(id, host), setChats, upsertChat, removeChat, setActiveChat, chatRuntimes, pinStorageKey, legacyPinnedIds, pinnedIds, togglePinned, forgetPinned, deleteHistoryChat, archiveHistoryChat, rememberChatName, updateChatState, renameChat, closeChatMenu, openChatRename, chatMenuItem, _newChatRow, _paintChatLocale, _paintChatRow, _syncChatList, renderChats, subscribeConversationPresence, refreshConversationHistory, refreshLocalHistory };
+  return { isDeviceHistory, prefetchLocalHistory, markChatRead, acceptFirstSend: firstSends?.accept, mountFirstSend: (id, host) => firstSends?.mount(id, host), setChats, upsertChat, removeChat, setActiveChat, chatRuntimes, pinStorageKey, legacyPinnedIds, pinnedIds, togglePinned, forgetPinned, deleteHistoryChat, archiveHistoryChat, rememberChatName, updateChatState, renameChat, closeChatMenu, openChatRename, chatMenuItem, _newChatRow, _paintChatLocale, _paintChatRow, _syncChatList, renderChats, subscribeConversationPresence, refreshConversationHistory, refreshLocalHistory };
   }
   global.WorkspaceChatList = { create };
 })(window);

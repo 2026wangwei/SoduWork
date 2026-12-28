@@ -38,6 +38,31 @@ function fixture({ associations, ack, fileProject, associationState, hasHistory,
     get pane() { return pane; } };
 }
 const settled = () => new Promise(resolve => setImmediate(resolve));
+test('accepted receipt replaces a stale opening row before history repaints, without merging identical titles', async () => {
+  const f = fixture(), a = { intentId: 'a', attemptId: 'first', title: '做一个网站', at: 1, status: 'opening' };
+  const b = { ...a, intentId: 'b' };
+  await f.render([a, b]);
+  const stale = f.render([a, b]);
+  f.model.accept({ ...a, sessionId: 'real', status: 'accepted' });
+  await stale;
+  const recent = [{ id: 'real', title: a.title, at: 2 }];
+  f.place(f.list(recent), { recent, pinned: [], projects: new Map() }, row => row.at);
+  assert.deepEqual(recent.map(row => row.id || row.localId), ['real', 'b']);
+  await f.render([{ ...a, sessionId: 'real', status: 'failed' }, b]);
+  assert.equal(f.list().find(row => row.localId === 'a').state, 'failed');
+});
+test('receipt before first snapshot only binds its own attempt', async () => {
+  const f = fixture(), finish = f.hold();
+  const row = { intentId: 'a', attemptId: 'first', status: 'sending', title: 'A' };
+  const receipt = { ...row, sessionId: 'real', status: 'accepted' };
+  f.model.accept(receipt);
+  finish([row]);
+  await settled();
+  assert.equal(f.list([{ id: 'real' }]).length, 0);
+  await f.render([{ ...row, attemptId: 'retry' }]);
+  f.model.accept(receipt);
+  assert.equal(f.list()[0].state, 'running');
+});
 test('first sends keep their folder before, during and after native allocation, without reversing a manual move', async () => {
   const f = fixture(), intent = { intentId: 'intent', title: 'Same title', at: 5, sidebarProjectId: 'origin' };
   const original = { id: 'native', title: intent.title, historyAliasIds: ['segment'], at: 5 };
