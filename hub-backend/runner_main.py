@@ -14,6 +14,7 @@ import platform
 import re
 import shutil
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -1536,6 +1537,23 @@ class Runner:
                     self._outbox_blocked = bool(full or getattr(self, "_capture_failed", False)
                                                or getattr(self, "_capture_pending", []))
                     self._admission_wake.set()
+            elif message.get("code") == "DELIVERY_FORBIDDEN":
+                stream = message.get("streamId")
+                key = (stream, message["deliverySeq"])
+                # A duplicate NACK arriving after cooldown but before the next
+                # send must not defer the same attempt a second time.
+                if not isinstance(stream, str) or not self._delivery_attempts.get(key, (0, 0))[0]:
+                    return
+                try:
+                    delay = await asyncio.to_thread(self._event_outbox.defer_forbidden, message)
+                except (OSError, sqlite3.Error) as exc:
+                    # Keep the normal in-memory transport retry on storage failures.
+                    log.warning("Runner event backoff could not be saved: %s", type(exc).__name__)
+                    return
+                if delay:
+                    self._delivery_attempts[key] = (0, time.monotonic() + delay)
+                    log.warning("Runner event DELIVERY_FORBIDDEN retained stream=%.8s seq=%d retrySeconds=%d",
+                                stream, key[1], delay)
             else:
                 log.warning("Runner event delivery awaits reconciliation: %s", str(message.get("code") or "")[:80])
             return
