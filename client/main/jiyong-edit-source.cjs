@@ -18,7 +18,7 @@ async function prepare({app,identityOf,fetchImpl,pluginId,cwd,readOnly}) {
   const bound = {pluginId,origin:require('../core/plugin-package-page.cjs').origin(pluginId)};
   const owner = store.scope(bound);
   const personal = require('./personal-plugins'), access = require('./plugin-source-access');
-  const source = enterprise ? await require('./enterprise-edit-media.cjs').hydrate({ app, identityOf, fetchImpl }, pluginId) : null;
+  const source = enterprise ? await require('./enterprise-edit-media.cjs').hydrate({ app, identityOf, fetchImpl, allowInline:true }, pluginId) : null;
   const installed = source ? { template:source.draft.template, localDraft:source.draft, version:source.draft.version,
     key:source.draft.key, checksum:personal.build(source.draft).checksum } : personal.get(app,pluginId);
   if (!installed.localDraft || installed.template !== 'app') throw Error('本机即用源码不可用');
@@ -40,7 +40,7 @@ async function prepare({app,identityOf,fetchImpl,pluginId,cwd,readOnly}) {
     fs.mkdirSync(path.dirname(target),{recursive:true});
     fs.writeFileSync(target,Buffer.from(file.content,'base64'),{flag:'wx',mode:0o600});
   }
-  if (draft.sharedMedia) {
+  if (Object.keys(draft.sharedMedia || {}).length) {
     await require('./app-resource-cache.cjs').request({ action:'restore-edit-media', profile:app.getPath('userData'),
       destination:root, key:draft.key, sharedMedia:draft.sharedMedia, sourcePluginId:draft.sourcePluginId });
     if (store.scope(bound) !== owner) throw Error('SoduWork 账号已变化，请重新发起修改');

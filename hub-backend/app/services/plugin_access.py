@@ -10,9 +10,10 @@ import json
 import logging
 import time
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 
-from .. import automation_models as am, models
+from .. import automation_models as am
+from .. import models
 from . import plugin_audience, rbac, workflow_contracts
 
 PREFIX = "plugin_access_policy:"
@@ -84,7 +85,12 @@ async def save(session, plugin, body, actor_id):
     value = {"configured": True, "orgId": plugin.org_id, "updatedBy": actor_id}
     for action in ("use", "edit"):
         raw = body.get(action, before[action])
-        if not isinstance(raw, dict) or raw.get("mode") not in MODES:
+        # A departed member in an unchanged rule must not prevent revoking
+        # the other permission. Membership is still checked on every use.
+        if raw == before[action]:
+            value[action] = before[action]
+            continue
+        if not isinstance(raw, dict) or not isinstance(raw.get("mode"), str) or raw["mode"] not in MODES:
             raise ValueError("权限范围必须是沿用现有范围、全组织、指定人员、指定团队或禁止")
         mode = raw["mode"]
         users = []
@@ -94,7 +100,8 @@ async def save(session, plugin, body, actor_id):
             else:
                 users = plugin_audience.ids(raw.get("userIds"))
                 active = set((await session.execute(select(models.User.id).where(
-                    models.User.id.in_(users), models.User.is_active.is_(True)))).scalars())
+                    models.User.id.in_(users), models.User.is_active.is_(True),
+                    models.User.account_deleted_at.is_(None)))).scalars())
                 if not users or set(users) != active:
                     raise ValueError("指定人员中包含无效或停用账号，且至少需要选择一位成员")
         orgs = (await plugin_audience.validate_org_units(session, plugin.org_id, raw.get("orgUnitIds"))
@@ -110,28 +117,25 @@ async def save(session, plugin, body, actor_id):
     return public(value)
 
 
-async def decisions(session, plugins, user_id):
+async def decisions(session, plugins, user_id, *, policy_rows=None):
     values = list(plugins)
-    policy_rows = await policies(session, [p.id for p in values])
+    if policy_rows is None:
+        policy_rows = await policies(session, [p.id for p in values])
     user = await session.get(models.User, user_id) if user_id else None
-    active = bool(user and user.is_active)
+    active = bool(user and user.is_active and not user.account_deleted_at)
     ancestors = await rbac.ancestor_org_ids(session, user.org_id) if active and user.org_id else set()
-    company_scope = await rbac.company_org_ids(session, user) if active else set()
+    company_scope = await rbac.company_org_ids_for_org(session, user.org_id) if active else set()
     role = await session.get(models.Role, user.role_id) if active and user.role_id else None
     manages = bool(active and (user.is_super or role and "plugin.manage" in (role.permissions or [])))
     managed_orgs = await rbac.scope_org_ids(session, user) if manages else set()
     result = {}
     for plugin in values:
         policy = policy_rows.get(plugin.id, public())
-        # ``organization`` means every member of the company that owns the
-        # plugin.  Keep targeted team/user rules on the plugin subtree, but
-        # do not let the catalog's old department boundary defeat a company-
-        # wide grant for sibling departments.
-        in_scope = bool(active and (plugin.org_id is None
-                                    or company_scope is None
-                                    or plugin.org_id in company_scope))
-        manager = bool(manages and (user.is_super or plugin.org_id is not None
-                                   and plugin.org_id in managed_orgs))
+        # Employee grants follow company membership. Management stays on the
+        # administrator's subtree even when a sibling department can edit.
+        in_scope = bool(active and (plugin.org_id is None or plugin.org_id in company_scope))
+        manager = bool(in_scope and manages and (
+            user.is_super or plugin.org_id is not None and plugin.org_id in managed_orgs))
 
         def matches(rule):
             mode = rule["mode"]
@@ -143,7 +147,7 @@ async def decisions(session, plugins, user_id):
         use = policy["use"]
         edit = policy["edit"]
         result[plugin.id] = {
-            "useOverride": None if use["mode"] == "inherit" else matches(use),
+            "useOverride": None if use["mode"] == "inherit" and (in_scope or not user_id) else matches(use),
             "canEdit": manager or (in_scope and plugin.created_by == user_id
                                    if edit["mode"] == "inherit" else matches(edit)),
         }
@@ -190,24 +194,40 @@ async def assert_draft_edit(session, user_id, org_id, body):
         await require_edit(session, existing, user_id)
 
 
-async def assert_task_use(session, plugin_id, task):
-    """Revalidate explicit mutable policy at dispatch/retry, not just selection."""
-    policy = await get(session, plugin_id)
-    if policy["use"]["mode"] == "inherit":
-        return
+async def task_user_id(session, task):
+    """Use the current device account only when it still owns the saved task."""
+    from . import task_access
+
+    client_id = getattr(task, "owner_client_id", None)
+    client = await session.get(models.Client, client_id, populate_existing=True) if client_id else None
+    user_id = str(client.user_ref or "") if client else ""
+    # Prospective assignments do not have a frozen owner until insertion.
+    if (isinstance(task, models.Task) and inspect(task).has_identity
+            and (task.owner_user_id or user_id) and not task_access.is_owner(task, client)):
+        raise PluginUseDenied("需求所属账号已变化，请重新确认执行设备和负责人")
+    return user_id
+
+
+async def assert_task_use(session, plugin_id, task, *, version):
+    """Revalidate the effective grant against the pinned version on dispatch and retry."""
+    if version is None or version.plugin_id != plugin_id:
+        raise PluginUseDenied("无法验证插件版本的使用权限")
     plugin = await session.get(am.Plugin, plugin_id)
     if plugin is None:
-        raise ValueError("插件已经不存在")
-    client = await session.get(models.Client, str(getattr(task, "owner_client_id", "") or ""))
-    user_id = str(client.user_ref or "") if client else ""
-    decision = (await decisions(session, [plugin], user_id))[plugin_id]
-    if not decision["useOverride"]:
+        raise PluginUseDenied("插件已经不存在")
+    user_id = await task_user_id(session, task)
+    # Even an inherited company grant can expire while the task is queued.
+    access = await plugin_audience.allowed_version_ids(session, [version.id], user_id, plugins=[plugin])
+    if not plugin_audience.visible(version, access):
         raise PluginUseDenied("这个插件的使用权限已被管理员收回，不能继续执行")
 
 
 async def assert_run_use(session, run):
     task = await session.get(models.Task, run.task_id)
-    await assert_task_use(session, run.plugin_id, task)
+    if task is None:
+        raise PluginUseDenied("无法验证需求负责人")
+    version = await session.get(am.PluginVersion, run.plugin_version_id)
+    await assert_task_use(session, run.plugin_id, task, version=version)
 
 
 async def notify(session, plugin, updated_at, *, recommendations=False):

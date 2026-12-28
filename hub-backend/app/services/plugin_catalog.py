@@ -147,9 +147,13 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
     """
     visible_orgs = (set(visible_org_ids) if visible_org_ids is not None
                     else ({org_id} if org_id else set()))
+    # Discover employee plugins company-wide, but advertise only bindings
+    # the task resolver can inherit from this department or its ancestors.
+    from . import plugin_access, rbac
+    binding_orgs = visible_orgs & await rbac.ancestor_org_ids(session, org_id) if org_id else set()
     q = select(am.PluginBinding).where(am.PluginBinding.enabled.is_(True))
-    if visible_orgs:
-        q = q.where((am.PluginBinding.org_id.in_(visible_orgs)) |
+    if binding_orgs:
+        q = q.where((am.PluginBinding.org_id.in_(binding_orgs)) |
                     am.PluginBinding.org_id.is_(None))
     else:
         q = q.where(am.PluginBinding.org_id.is_(None))
@@ -163,8 +167,6 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
         plugin_query = plugin_query.where(am.Plugin.org_id.is_(None))
     plugin_rows = list((await session.execute(plugin_query)).scalars().all())
     plugins = {row.id: row for row in plugin_rows}
-    from . import plugin_access
-    access = await plugin_access.decisions(session, plugin_rows, user_id)
     plugin_ids = set(plugins)
     candidate_versions = list((await session.execute(select(am.PluginVersion).where(
         am.PluginVersion.plugin_id.in_(plugin_ids or {"__none__"}),
@@ -173,7 +175,8 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
     ).order_by(am.PluginVersion.created_at.desc(),
                am.PluginVersion.id.desc()))).scalars().all())
     allowed_versions = await plugin_audience.allowed_version_ids(
-        session, {row.id for row in candidate_versions}, user_id)
+        session, {row.id for row in candidate_versions}, user_id, plugins=plugin_rows)
+    access = allowed_versions.decisions
     latest_by_plugin = {}
     candidate_versions.sort(key=_version_key, reverse=True)
     for version in candidate_versions:
@@ -211,7 +214,7 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
             ui = _public_ui(manifest)
             entrypoints = plugin_ui_contracts.effective_entrypoints(
                 entrypoints, ui, has_workflow=has_workflow, jiyong=manifest.get('jiyong'))
-            audience_mode = plugin_audience.normalize(version.visibility)
+            audience_mode = allowed_versions.mode(version)
             provenance = _provenance(version)
             policy = policies.get(plugin.id)
             market_policy = plugin_marketplace.public_policy(policy)
@@ -507,7 +510,12 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
             })
         for version in own_versions:
             plugin = own_plugins.get(version.plugin_id)
-            if not plugin or plugin.org_id != org_id:
+            if not plugin:
+                continue
+            # Keep receipts in the submitter's original department, even when
+            # an authorized edit belongs to another department's plugin.
+            submitted_org = (version.provenance or {}).get("_submittedOrgId", plugin.org_id)
+            if submitted_org != org_id or (plugin.org_id is not None and plugin.org_id not in visible_orgs):
                 continue
             manifest = product_brand.manifest_display(version)
             report = dict(version.capability_report or {})

@@ -716,8 +716,10 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
                          ("1.0.1", "quarantined", False))
         self.assertEqual((await self.session.get(am.PluginVersion, pending["id"])).created_by, "author")
         listing = (await self.http.get(catalog, headers=author)).json()
+        # Receipts follow the department that submitted each version, even after a device change.
+        expected_receipts = {pending["id"]} if move_to else {version_id, pending["id"]}
         self.assertEqual({row["versionId"] for row in listing["submissions"] if row["pluginId"] == plugin_id},
-                         set() if move_to else {version_id, pending["id"]})
+                         expected_receipts)
         current, = [row for row in listing["items"] if row["pluginId"] == plugin_id]
         self.assertEqual(current["versionId"], version_id)
         self.assertEqual((await self.http.get(source, headers=author)).json()["draft"], restored)
@@ -730,6 +732,10 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
             response = await self.http.post(f"{review}/{action}", json=data)
             self.assertEqual(response.status_code, 200, response.text)
         listing = (await self.http.get(catalog, headers=author)).json()
+        receipts = {row["versionId"]: row for row in listing["submissions"] if row["pluginId"] == plugin_id}
+        self.assertEqual(set(receipts), expected_receipts)
+        self.assertEqual(receipts[pending["id"]]["trustState"], "approved")
+        self.assertNotIn("_submittedOrgId", receipts[pending["id"]]["provenance"])
         active, = [row for row in listing["items"] if row["pluginId"] == plugin_id]
         self.assertEqual(active["versionId"], pending["id"])
         self.assertEqual(active["provenance"]["signatureFingerprint"], signer["fingerprint"])

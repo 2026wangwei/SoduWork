@@ -175,6 +175,41 @@ test('review submission uploads the signed archive from the selected local versi
   assert.equal(checks, 2);
 });
 
+test('enterprise app editing loads inline resources only with current edit authorization', async t => {
+  const { app, dir, body } = fixture(t, 0);
+  const profile = app('editor'), pluginId = 'inline-app', cwd = path.join(dir, 'workspace');
+  const settings = require('../main/app-settings-store.cjs');
+  settings.configure({app: profile, ownerOf: () => 'editor-user'});
+  t.after(() => settings.configure(undefined));
+  const edit = require('../main/jiyong-edit-source.cjs');
+  const draft = { ...body, sourcePluginId: pluginId };
+  delete draft.sharedMedia;
+  draft.resources[0].content = '<p>Inline</p>';
+  let denied = false;
+  const deps = {
+    app: profile, cwd, pluginId,
+    identityOf: () => ({hub:'https://fixture.invalid', clientId:'editor', session:'fixture'}),
+    fetchImpl: async url => {
+      assert.equal(new URL(url).pathname, '/api/v1/plugins/inline-app/draft');
+      return denied ? new Response(null, {status:403}) : Response.json({pluginId, versionId:'v1', draft});
+    },
+  };
+  await assert.rejects(require('../main/enterprise-edit-media.cjs').hydrate(deps, pluginId, 'v1'), /共享媒体/);
+  for (const versionId of [undefined, null, 12]) {
+    await assert.rejects(edit.prepare({ ...deps, fetchImpl: async () => Response.json({ pluginId, versionId, draft }) }),
+      /版本已变化/);
+  }
+  const source = await edit.prepare(deps);
+  assert.equal(source.baseline.sourcePluginId, pluginId);
+  assert.equal(source.baseline.baseVersionId, 'v1');
+  const edited = JSON.parse(fs.readFileSync(source.draft));
+  assert.equal(edited.version, '1.0.1');
+  assert.equal(edited.baseVersionId, 'v1');
+  assert.equal(fs.readFileSync(path.join(path.dirname(source.draft), 'ui/index.html'), 'utf8'), '<p>Inline</p>');
+  denied = true;
+  await assert.rejects(edit.prepare(deps), /权限/);
+});
+
 test('enterprise edit copies verify the authorized version and keep source media isolated', async t => {
   const { app, dir, body } = fixture(t, 16), owner = app('enterprise'), source = 'source-app';
   const identity = { hub:'https://fixture.invalid', clientId:'device', session:'fixture' };
