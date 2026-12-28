@@ -1,6 +1,6 @@
 'use strict';
 
-const { conversationTranscriptEntries, piDisplayReply } = require('./conversation-transcript.cjs');
+const { conversationTranscriptEntries, entriesDigest, piDisplayReply } = require('./conversation-transcript.cjs');
 
 function assistantRun(messages, start) {
   const parts = [];
@@ -87,6 +87,17 @@ function withTranscript(data, dialogue, recoveredInputs, piDisplayRanges) {
 
   const extra = dialogue.slice(matched).map(({ role, text }) => ({ role, text }));
   const conflict = index < visible.length;
+  // Pi commits an assistant message at the end of the stream. SQLite can
+  // already hold a single provisional reply after the last native receipt.
+  // Keep coverage incomplete: only desktop admission can verify the old writer.
+  const draft = piHistory && data.coverage.complete && !conflict && !consumed && matched > 0 &&
+    extra.length === 1 && extra[0].role === 'assistant' && dialogue[matched].done === false &&
+    extra[0].text.trim() && native.findLast(message => message.role === 'user')?.turnOutcome?.kind === 'interrupted';
+  if (draft) {
+    // Live handles render blocks, while passive history can also render text.
+    extra[0].done = false;
+    extra[0].blocks = [{ kind: 'text', text: extra[0].text, done: false }];
+  }
   const unconfirmedUserTail = !conflict && !consumed && matched > 0 && extra.length === 1 &&
     extra[0].role === 'user' && extra[0].text.trim() && dialogue[matched - 1].role === 'assistant';
   if (conflict) {
@@ -99,6 +110,7 @@ function withTranscript(data, dialogue, recoveredInputs, piDisplayRanges) {
   }
   return { ...data, snapshot: { ...data?.snapshot, messages: [...native, ...extra], tools: data?.snapshot?.tools || [] },
     ...(conflict ? { transcriptConflict: true } : { transcriptAhead: matched > 0 || consumed > 0 }),
+    ...(draft ? { piDraftDigest: entriesDigest(dialogue, true) } : {}),
     coverage: { ...data?.coverage, complete: false }, ...(unconfirmedUserTail ? { unconfirmedUserTail: true } : {}) };
 }
 
