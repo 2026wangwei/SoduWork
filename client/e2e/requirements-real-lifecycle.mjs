@@ -328,7 +328,8 @@ try {
     await shot(phase + '-prefilled');
     await click('#nchatSend');
   } else if (phase === 'evaluate') {
-    await detail(); await click('[data-rq-execution] > summary');
+    await detail(); await click('[data-rq-tab="delivery"]');
+    await click('[data-rq-execution] > summary');
     await page.waitFor(() => document.querySelector('[data-tev-start]'), null, 20000);
     await reveal('[data-tev-start]'); await click('[data-tev-start]');
     await fill('[data-tev-form] [name="summary"]', '真实界面完成创建、承接、交付、打回、返工和通过，同一需求保留完整证据。');
@@ -343,6 +344,7 @@ try {
     await detail();
     record.detailText = await page.run(() => document.querySelector('.rq-detail').textContent);
     assert.ok(record.detailText.includes('已完成'));
+    await click('[data-rq-tab="delivery"]');
     await click('[data-rq-execution] > summary');
     await page.waitFor(summary => document.querySelector('.rq-detail .tev-evaluation')?.textContent.includes(summary), expected.summary, 20000);
     await reveal('.rq-detail .tev-evaluation');

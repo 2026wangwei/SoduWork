@@ -311,13 +311,11 @@ app.whenReady().then(async()=>{
   assert.notEqual(await js('document.querySelector("#rqDetailTitle").textContent'),'');
   assert.equal(await js('document.querySelector(".rq-detail-eyebrow").textContent'),'需求详情');
   assert.equal(await js('document.querySelectorAll("#detailPanel,#progInput,#dksInput").length'),0);
-   await click('.rq-detail-more summary');
-   await click('[data-rq-comments-open]');
-   await until('!!document.querySelector("[data-rq-evidence-modal]:not([hidden])")&&document.querySelector("[data-rq-comment-list]").textContent!=="正在加载活动记录…"');
-   assert.ok(await js('document.querySelectorAll("[data-rq-comment-list] .tfd-timeline li").length>0'), 'activity includes the real Hub task events');
-   assert.doesNotMatch(await js('document.querySelector("[data-rq-comment-list]").textContent'), /部分记录未能加载|agent:conversation|release[. ·]+candidate/);
-   await click('[data-rq-evidence-close]');
-   await until('!!document.querySelector(".rq-detail")&&!document.querySelector("[data-rq-evidence-modal]:not([hidden])")');
+  await click('[data-rq-tab="activity"]');
+  await until('!!document.querySelector("[data-rq-panel=activity]:not([hidden]) [data-rq-comment-list] .tfd-timeline li")');
+  assert.doesNotMatch(await js('document.querySelector("[data-rq-comment-list]").textContent'), /部分记录未能加载|agent:conversation|release[. ·]+candidate/);
+  await click('[data-rq-tab="content"]');
+  await until('!!document.querySelector("[data-rq-panel=content]:not([hidden])")');
   await click('[data-rq-dismiss]');
   assert.equal(await js('!!document.querySelector("#historyBoard.show")'),true);
   assert.deepEqual(await js('fixtureErrors'),[]);

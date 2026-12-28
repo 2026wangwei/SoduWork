@@ -60,6 +60,64 @@ app.whenReady().then(async () => {
       const n=document.createElement('link');n.rel='stylesheet';n.href=href;
       const timer=setTimeout(()=>reject(Error('CSS timeout: '+href)),8000);
       n.onload=()=>{clearTimeout(timer);resolve()};n.onerror=()=>{clearTimeout(timer);reject(Error(href))};document.head.append(n)}))).then(()=>true)`);
+    const note = [
+      '## 需求背景', '',
+      '交付手册目前只介绍了手动接单。需要补充**自动接单**的操作路径，让执行者知道何时会自动接单，以及如何处理已有的 Issue。', '',
+      '## 修改范围', '',
+      '- 在 `docs/issue-workflow.md` 的「接单流程」下新增「自动接单」小节。',
+      '- 说明自动接单的触发条件、操作步骤及未触发时的处理方式。',
+      '- 若已存在对应的 Issue，直接在原 Issue 下继续处理，避免重复创建。', '',
+      '## 完成标准', '',
+      '- [x] 手册中已包含自动接单路径和已有 Issue 的处理建议。',
+      '- [ ] 本次变更仅涉及 `docs/issue-workflow.md`。',
+      '- [ ] 运行 `node scripts/verify.mjs`，所有检查通过。', '',
+      '<!-- soduwork-auto-delivery-20261209-batch2:3 -->',
+    ].join('\n');
+    win.webContents.setZoomFactor(1); win.setContentSize(1200, 940);
+    await js(`document.documentElement.dataset.theme='vivid';
+      const sample={...tasks.find(t=>t.id==='delivering-0'), id:'document', title:'在交付手册补上自动接单路径',
+        ai:{name:'测试电脑 · Pi',state:'running'}, createdByName:'项目成员',note:${JSON.stringify(note)},
+        acceptanceCriteria:['运行 \`node scripts/verify.mjs\`，所有检查通过。']};
+      tasks.push(sample);
+      SoduWorkAPI.listAttachments=async()=>[
+        {id:'m',role:'input',name:'接单流程说明.md',size:4200},
+        {id:'p',role:'input',name:'自动接单流程图.png',size:190464},
+        {id:'o',role:'output',name:'issue-workflow.md',size:8632}];
+      RequirementsBoard.render(true);RequirementsDetail.open('document')`);
+    const selectedTab = () => js(`document.querySelector('[data-rq-tab][aria-selected=true]').dataset.rqTab`);
+    assert.equal(await selectedTab(), 'content');
+    const documentState = await js(`(()=>{
+      const drawer=document.querySelector('.rq-detail'), r=drawer.getBoundingClientRect();
+      const read=drawer.querySelector('.rq-reading');
+      return {edges:[r.top,innerWidth-r.right,innerHeight-r.bottom], clean:!read.textContent.includes('soduwork-auto-delivery'),
+        headings:read.querySelectorAll('h2').length, boxes:read.querySelectorAll('input[type=checkbox]:disabled').length,
+        checked:read.querySelectorAll('input:checked').length, code:read.querySelectorAll('code').length,
+        duplicate:!!drawer.querySelector('.rq-detail-criteria'), shown:[...drawer.querySelectorAll('[data-rq-file]')].filter(n=>n.checkVisibility()).map(n=>n.dataset.rqFile)};
+    })()`);
+    assert.deepEqual(documentState, {edges:[0,0,0],clean:true,headings:3,boxes:3,checked:1,code:3,duplicate:false,shown:['m','p']});
+    await shot('markdown-content');
+    await click('[data-rq-source]');
+    assert.equal(await js(`document.querySelector('.rq-raw').innerText.trim()`), note.split('<!--')[0].trim());
+    await click('[data-rq-source]');
+    await click('[data-rq-properties]');
+    assert.ok(await js(`document.querySelector('#rqProperties').checkVisibility()`));
+    await click('[data-rq-properties]');
+    await click('[data-rq-expand]');
+    assert.equal(await js(`document.querySelector('.rq-detail').clientWidth===innerWidth`), true);
+    await click('[data-rq-expand]');
+    await click('[data-rq-tab=content]');
+    await js(`document.querySelector('[data-rq-tab=content]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));void 0`);
+    assert.equal(await selectedTab(), 'delivery');
+    assert.equal(await js(`document.querySelector('[data-rq-file=o]').checkVisibility() && !document.querySelector('[data-rq-file=m]').checkVisibility()`), true);
+    await js(`Object.assign(sample,{status:'done',canReview:true,ai:{name:'测试电脑 · Pi',state:'done'}});
+      RequirementsDetail.open('document')`);
+    assert.equal(await selectedTab(), 'delivery');
+    await shot('markdown-delivery');
+    await js(`document.querySelector('[data-tfd-approval-note]').value='review draft';void 0`);
+    await click('[data-rq-tab=content]'); await click('[data-rq-tab=delivery]');
+    assert.equal(await js(`document.querySelector('[data-tfd-approval-note]').value`), 'review draft');
+    await click('[data-rq-dismiss]');
+    report.checks.push('Flush edges, readable Markdown, clean source, separate files, keyboard navigation and retained review draft');
     await js(`tasks=[{id:'detail-design',title:'完善客户服务流程与多底座协作插件的需求管理、验收和资料归档体验',
       note:'保留客户原始背景和验收依据。\\n'+Array.from({length:12},(_,i)=>'第 '+(i+1)+' 项背景：梳理业务参与者、处理流程和最终交付文件。').join('\\n'),
       tags:['客户体验','跨团队协作','超长标签CustomerExperienceAndRequirementManagementWithoutWhitespace','验收检查'],

@@ -104,7 +104,8 @@ app.whenReady().then(async()=>{
   win=new BrowserWindow({show:false,width:1280,height:800,webPreferences:{preload:path.join(client,'preload.js'),session:isolated,offscreen:true,nodeIntegration:false,contextIsolation:true,sandbox:true,backgroundThrottling:false}});
   await win.loadURL(desk);await until(()=>js(`document.querySelectorAll('[data-rq-file]').length===${files.length}`),'cards rendered');
   files.find(f=>f.id==='pdf00001').body=await win.webContents.printToPDF({pageSize:'A4'});
-  await js("document.querySelector('[data-rq-file]').closest('details').open=true");
+  await click('[data-rq-tab="content"]');
+  assert.equal(await js(`document.querySelector('[data-rq-material-group="input"] [data-rq-file]').checkVisibility()`),true);
   await checkDownloadWarnings();
   for(const f of previewFiles){
     await js('toasts.length=0');const o=opened.length,v=viewers.length;
@@ -166,6 +167,7 @@ app.whenReady().then(async()=>{
     SoduWorkAPI.taskTrace=async()=>({delivery:{artifact:{id:'version-2'},manifest:{files:[{id:'html0001'},{id:'mark0001'},{id:'text0001'}]}}});
     RequirementsDetail.close();RequirementsDetail.open('fixture-task')`);
   await until(()=>js("!!document.querySelector('[data-rq-bundle-download]')"),'automatic bundle card');
+  await click('[data-rq-tab="delivery"]');
   const count=saves.length;
   await click('.rq-material-download[data-rq-bundle-download]');
   await until(()=>saves.length===count+1&&fs.existsSync(saves.at(-1))&&fs.readFileSync(saves.at(-1)).equals(bundleBytes),'native bundle save');
@@ -209,6 +211,7 @@ app.whenReady().then(async()=>{
   files.push(storedBundle);
   await js(`RequirementsDetail.close();SoduWorkAPI.listAttachments=async()=>[{id:'zip00001',filename:'完整产出-review.zip',role:'output',taskId:'fixture-task',artifactVersionId:'version-2',url:'/api/v1/attachments/zip00001?ticket=${ticket}'}];RequirementsDetail.open('fixture-task')`);
   await until(()=>js("!!document.querySelector('[data-rq-download=zip00001]')"),'stored ZIP card');
+  await click('[data-rq-tab="delivery"]');
   assert.equal(await js("!!document.querySelector('[data-rq-bundle-download]')"),false);
   await click('[data-rq-download=zip00001]');
   await until(()=>js("document.querySelector('[data-rq-file-id=zip00001] [data-rq-download-status]').textContent.includes('文件已保存')"),'stored ZIP receipt');
@@ -222,6 +225,7 @@ app.whenReady().then(async()=>{
     SoduWorkAPI.getTask=async id=>({id,title:'Archived work',status:'done',archivedAt:1,reviewedAt:1,canViewExecution:true});
     SoduWorkAPI.taskTrace=async()=>({});RequirementsDetail.open('fixture-task')`);
   await until(()=>js("!!document.querySelector('[data-rq-download=\"text0001\"]')"),'archived output card');
+  await click('[data-rq-tab="delivery"]');
   const archivedSaves=saves.length;
   await click('[data-rq-download="text0001"]');
   await until(()=>saves.length===archivedSaves+1&&fs.existsSync(saves.at(-1)),'archived output saved');

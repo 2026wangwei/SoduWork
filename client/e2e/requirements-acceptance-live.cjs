@@ -61,6 +61,7 @@ app.whenReady().then(async()=>{
     assert.equal(await drawerCount(), 0, 'A successful HTTP submission closes the executor drawer');
     const reviewer=await open('sender');
     await reviewer.js(`RequirementsDetail.open('empty-delivery')`);
+    assert.equal(await reviewer.js(`document.querySelector('[data-rq-tab="delivery"]').getAttribute('aria-selected')`),'true');
     assert.equal(await reviewer.js(`document.querySelectorAll('[data-tfd-acceptance-mode]').length`),2);
     await reviewer.click('[data-tfd-approval-action="approve"]');
     for(let i=0;i<50;i++) {task=(await call('/api/v1/tasks/empty-delivery','sender')).body;if(task.reviewedAt&&task.status==='done')break;await wait(100);}
@@ -105,6 +106,7 @@ app.whenReady().then(async()=>{
     assert.deepEqual(await reviewer.js(`Array.from(document.querySelectorAll('[data-rq-material-group="output"] [data-rq-file-id]'),n=>n.dataset.rqFileId).filter(Boolean).sort()`),['site-css','site-doc','site-html','site-notes']);
     assert.equal(await reviewer.js(`!!document.querySelector('[data-rq-bundle-download]')`),true);
     assert.equal(await reviewer.js(`document.querySelector('[data-rq-material-group="output"]').textContent.includes('final-hero.png')`),false);
+    await reviewer.click('[data-rq-tab="delivery"]');
     await reviewer.click('[data-rq-material-group="output"]>summary');
     const downloadPath=path.join(output,'review-delivery.zip');
     const downloaded=new Promise((resolve,reject)=>{

@@ -69,9 +69,12 @@ app.whenReady().then(async()=>{
     runtimeInputs:prepared.attachments.map(f=>({name:f.name,mimeType:f.mimeType,sha256:hash(f.data),sourceAttachmentIds:f.evidenceMeta?.sourceAttachmentIds,zipEntries:f.mimeType==='application/zip'?zipNames(f.data):undefined}))};
    evidence.rounds.push(record);
    await js(`(async()=>{await Store.refreshTasks();await RequirementsDetail.open(${JSON.stringify(id)})})()`);
+   await click('[data-rq-tab="delivery"]');
    record.visibleCurrent=await js(`document.querySelector('[data-rq-material-group="output"]').textContent`);
    record.visibleFiles=await js(`Array.from(document.querySelectorAll('[data-rq-material-group="output"] [data-rq-file-id]'),e=>e.dataset.rqFileId)`);
-   await click('[data-rq-material-group="output"]>summary');await shot(scenario.key+'-round-'+round);
+   if(await js(`!document.querySelector('[data-rq-material-group="output"]').open`))await click('[data-rq-material-group="output"]>summary');
+   assert.equal(await js(`document.querySelector('[data-rq-material-group="output"] [data-rq-file-id]').checkVisibility()`),true);
+   await shot(scenario.key+'-round-'+round);
    await js('RequirementsDetail.close(true)');
    if(round===1)await json('/approvals/'+context.approvalId+'/decision','POST',{decision:'reject',note:'The amount in paragraph two is incorrect. Please revise it to 20.'});
    else {

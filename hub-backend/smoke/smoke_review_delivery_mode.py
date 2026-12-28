@@ -53,7 +53,7 @@ async def seed():
         session.add(am.Plugin(id="plugin-review-mode", key="review-mode", name="Review delivery", enabled=True))
         session.add(am.PluginVersion(
             id="version-review-mode", plugin_id="plugin-review-mode",
-            version="1.0.0", checksum="review-mode", trust_state="approved",
+            version="1.0.0", checksum="review-mode", trust_state="approved", enabled=True,
             workflow=WORKFLOW))
         session.add(am.WorkflowRun(
             id="run-review-mode", task_id="task-review-mode",

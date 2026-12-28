@@ -5,6 +5,12 @@
   const tx = value => global.SoduWorkI18n?.translateText?.(value) || value;
   const wired = new WeakSet(), composing = new WeakSet(), visibilityWired = new WeakSet();
   const sectionPaths = {
+    delivery: '<path d="M12 2Q8 5 4 5v7q0 6 8 10 8-4 8-10V5q-4 0-8-3Zm-3.5 10 2.4 2.4 4.9-5"/>',
+    activity: '<path d="M3 4v5h5M3 9a9 9 0 1 1 1 8M12 7v5l3 2"/>',
+    expand: '<path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/>',
+    code: '<path d="M7 7l-5 5 5 5m10-10 5 5-5 5m-4-13-3 16"/>',
+    stack: '<path d="M3 7l9-4 9 4-9 4z M3 12l9 4 9-4M3 17l9 4 9-4"/>',
+    chat: '<path d="M6 4h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-6 3v-4a3 3 0 0 1-1-2V7q0-3 3-3ZM7.5 10h9m-9 4h5"/>',
     content: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h5"/>',
     criteria: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 12 3 3 5-6"/>',
     settings: '<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',

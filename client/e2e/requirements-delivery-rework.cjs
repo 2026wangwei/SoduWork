@@ -29,6 +29,8 @@ app.whenReady().then(async () => {
     };
     for (const scenario of scenarios) {
       await js(`RequirementsDetail.open(${JSON.stringify(scenario.taskId)})`);
+      await click('[data-rq-tab="delivery"]');
+      assert.equal(await js(`document.querySelector('[data-rq-material-group="output"] .rq-material').checkVisibility()`), true);
       const current = await js(`document.querySelector('[data-rq-material-group="output"]').textContent`);
       assert.ok(current.includes('report.html'));
       assert.equal(current.includes('report.txt'), scenario.keepOriginal === true);

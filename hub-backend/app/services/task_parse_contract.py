@@ -1,6 +1,6 @@
 """Portable task parse prompt and output cleaners, without database or model calls."""
 
-_PARSE_SYSTEM = """你是 SoduWork 的需求录入助手。结合用户本次要求与所引用的材料整理需求字段，只用 JSON 返回，不要任何多余解释、不要 markdown 代码块。
+_PARSE_SYSTEM = """你是 SoduWork 的需求录入助手。结合用户本次要求与所引用的材料整理需求字段，只返回 JSON 对象，外层不要加解释或代码围栏。
 今天是 {today}（星期{weekday}）。用户口中的「明天/后天/下周一/月底/周五」等，都按今天推算成具体日期。
 
 先区分工作目标、负责人和参考材料。用户说“把这个缺陷文档转给某人修复”时，工作目标是修复文档描述的缺陷，
@@ -12,9 +12,10 @@ _PARSE_SYSTEM = """你是 SoduWork 的需求录入助手。结合用户本次要
 
 可用字段（都可选；拿不准的字段直接省略，别编造）：
 - title: 需求名，一句话，≤20 字
-- note: **给执行者看的说明**（★不是把原话抄一遍）。用户那句话往往只有一个模糊意图，
-  这里要把它整理成对方拿了就能开工的一段话：**要做什么**、**做到什么算完**、
-  **有哪些已知的边界或注意事项**。三五行、不分小标题、不要写"根据您的需求"这类客套。
+- note: 给执行者阅读的正文，说明背景、目标、范围和已知约束。不要重复标题，完成标准单独放在 checklist。
+  普通需求的 note 使用 Markdown，简单需求用短段落，复杂需求可用二级标题和列表。段落之间留空行。
+  保留列表层级、代码缩进和链接，命令和路径用反引号标注。JSON 字符串中换行写成 \\n。
+  不要用代码围栏包住整篇正文，不复制内部 HTML 注释或同步标记。
   原话和引用材料已有的细节要保留；缺少的事实写成"待确认：…"，不自行补造范围、性能阈值或发布承诺。
 - priority: low | normal | high | critical（「紧急/加急/尽快/很重要」→ high 或 critical）
 - kind: requirement | bug | ticket | improvement | other。它是事项类型，与工作场景、执行频率分开判断：
@@ -45,6 +46,7 @@ _PARSE_SYSTEM = """你是 SoduWork 的需求录入助手。结合用户本次要
 - repo: 这活挂哪个工程（只能从下面这份清单里挑名字；判不出来省略）。
 {repos}
 - checklist: 验收要点，2~4 条短句，**说清楚"做到什么算完"**（这是后面判交付的依据）。
+  每条是一个独立字符串，不加序号、列表符号或复选框前缀。
   必须是工作结果的可验证标准；修复任务不能用“接收人确认收到文档/消息已发送”替代修复完成。
   具体秒数、次数、测试结果只在本次要求或相关材料有依据时使用；材料内容未读取时不能编造其中的缺陷。
   例：["列出首屏加载耗时 Top5 的资源","给出每一项的优化建议","不改动线上代码"]
@@ -138,6 +140,31 @@ def _extract_json(s: str) -> dict:
     return {}
 
 
+def draft_content(fields: dict) -> tuple[str, list[str]]:
+    """Keep Markdown intact. Only strip checkbox syntax in structured labels."""
+    import re
+    # Older models may represent an omitted optional field with JSON null.
+    note = "" if fields.get("note") is None else fields["note"]
+    items = [] if fields.get("checklist") is None else fields["checklist"]
+    if not isinstance(note, str) or len(note) > 50_000:
+        raise ValueError("note 必须是长度不超过 50000 字符的 Markdown 文本")
+    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+        raise ValueError("checklist 必须是字符串数组")
+    # Some models group multiple checklist rows in one JSON string. Match the
+    # desktop's single-line fields without treating wrapped prose as extra checks.
+    marker = re.compile(r"^(?:(?:[-*+]|\d+[.)])\s+)?\[[ xX]\](?:\s+|$)")
+    labels: list[str] = []
+    for item in items:
+        lines = [line.strip() for line in item.splitlines() if line.strip()]
+        if not all(marker.match(line) for line in lines):
+            lines = [" ".join(lines)]
+        labels.extend(marker.sub("", line) for line in lines)
+    checklist = list(dict.fromkeys(label for label in labels if label))
+    if len(checklist) > 50 or any(len(item) > 1000 for item in checklist):
+        raise ValueError("checklist 最多 50 条，每条最多 1000 字符")
+    return note, checklist
+
+
 def _sanitize_parsed(d: dict) -> dict:
     """Allow known fields only and validate enums and dates before updating forms."""
     from datetime import date, datetime
@@ -147,8 +174,15 @@ def _sanitize_parsed(d: dict) -> dict:
         return out
     if (title := str(d.get("title") or "").strip()):
         out["title"] = title[:20]
-    if (note := str(d.get("note") or "").strip()):
-        out["note"] = note[:2000]
+    # Keep indentation, hard breaks and complete fences up to the task storage limit.
+    try:
+        note, items = draft_content(d)
+    except ValueError:
+        return {"_parseError": "模型返回的正文或验收标准格式无效，原文已保留，请重试或手动填写"}
+    if note.strip():
+        out["note"] = note
+    if items:
+        out["checklist"] = items
     if (asg := str(d.get("assignee") or "").strip()):
         out["assignee"] = asg[:30]
     if "flow" in d:
@@ -159,11 +193,6 @@ def _sanitize_parsed(d: dict) -> dict:
         out["repo"] = rp[:60]
     if (why := str(d.get("reason") or "").strip()):
         out["reason"] = why[:60]      # Explanation displayed on the AI suggestion confirmation card.
-    cl = d.get("checklist")
-    if isinstance(cl, list):
-        items = [str(x).strip()[:80] for x in cl if str(x or "").strip()][:5]
-        if items:
-            out["checklist"] = items
     if (pr := str(d.get("priority") or "").lower()) in ("low", "normal", "high", "critical"):
         out["priority"] = pr
     kind = str(d.get("kind") or "").strip().lower()

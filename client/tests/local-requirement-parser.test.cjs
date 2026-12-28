@@ -76,7 +76,7 @@ function rendererParser(parser, getLocale) {
     setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0,
     localStorage: { getItem: key => values.get(key) ?? null,
       setItem: (key, value) => values.set(key, String(value)), removeItem: key => values.delete(key) },
-    SoduWorkI18n: { getLocale },
+    Requirements: require('../core/requirements.js'), SoduWorkI18n: { getLocale },
     soduWorkAPI: { conversationSession: { localRequirementParse: parser } },
     fetch: () => assert.fail('private parsing must not contact Hub') };
   box.window = box;
@@ -396,4 +396,39 @@ test('the local parser rejects hosted model references before any network reques
   assert.equal(result.ok, false);
   assert.equal(result.code, 'APP_AI_LOCAL_MODEL_REQUIRED');
   assert.equal(called, false);
+});
+
+test('local requirement JSON supports Markdown inside note without trimming or clipping it', async () => {
+  const requests = [];
+  const markdown = '    node scripts/verify.mjs\n\n## 范围\n\n- 仅改 `docs/issue-workflow.md`  \n  其余保留。  ';
+  let note = markdown, checklist = ['验证'.repeat(180)];
+  const api = rendererParser(async request => {
+    requests.push(request);
+    return { ok: true, text: JSON.stringify({ title: '交付手册', note, checklist }) };
+  });
+  const parsed = await api.parseTaskText('交付手册', 'local:test');
+  assert.equal(parsed.note, markdown);
+  assert.deepEqual(Array.from(parsed.checklist), checklist);
+  assert.match(requests[0].instructions, /note 使用 Markdown/);
+  assert.match(requests[0].instructions, /不超过50000字/);
+  assert.match(requests[0].instructions, /验收要点仅放入 checklist/);
+  note = 'x'.repeat(3999) + '📎';
+  assert.equal((await api.parseTaskText('交付手册', 'local:test')).note, note);
+  note = 'x'.repeat(50001);
+  const overflow = await api.parseTaskText('交付手册', 'local:test');
+  assert.match(overflow._parseError, /长度上限.*原文已保留/);
+  assert.equal(overflow.note, undefined);
+  note = '交付手册';
+  const long = '📎'.repeat(1000);
+  checklist = ['- [ ] ' + long + '\n- [X] 第二项', long];
+  assert.deepEqual(Array.from((await api.parseTaskText('交付手册', 'local:test')).checklist), [long, '第二项']);
+  checklist = [Array.from({length:51}, (_, i) => '- [ ] ' + i).join('\n')];
+  assert.match((await api.parseTaskText('交付手册', 'local:test'))._parseError, /长度上限/);
+  checklist = ['📎'.repeat(1001)];
+  assert.match((await api.parseTaskText('交付手册', 'local:test'))._parseError, /长度上限/);
+  checklist = [{}];
+  assert.match((await api.parseTaskText('交付手册', 'local:test'))._parseError, /格式无效/);
+  note = '  automation  ';
+  assert.equal((await api.parseTaskText('daily', 'local:test', [], {kind:'automation'})).note, 'automation');
+  assert.doesNotMatch(requests.at(-1).instructions, /note 使用 Markdown/);
 });

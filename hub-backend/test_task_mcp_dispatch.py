@@ -83,6 +83,13 @@ class TaskMcpDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["flowStarted"])
         self.assertEqual(result["warn"], "")
 
+    async def test_malformed_markdown_fields_cannot_create_garbled_tasks(self):
+        for fields in ({"note": {"body": "bad"}}, {"checklist": "xyz"}, {"checklist": [{"label": "test"}]}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                await self.create_assigned(**fields)
+        self.create.assert_not_awaited()
+        self.dispatch.assert_not_awaited()
+
 
 class TaskMcpWorkflowCatalogTests(unittest.IsolatedAsyncioTestCase):
     async def test_visible_binding_can_be_selected_and_persisted_once(self):
@@ -191,6 +198,24 @@ class TaskMcpReceiptTests(unittest.IsolatedAsyncioTestCase):
                 models.Task, models.McpTaskCreateReceipt, automation.WorkflowRun,
                 models.TaskNotificationOutbox,
             )]
+
+    async def test_proposal_and_saved_task_keep_markdown_separate_from_acceptance(self):
+        from app.services import ai_local, ai_remote
+        note = "    example()\n\n## 修改范围\n\n- 更新 `docs/issue-workflow.md`  \n  - 自动接单\n"
+        check = "`node scripts/verify.mjs` 通过"
+        checks = [check, "范围符合要求"]
+        args = {"title": "补充交付手册", "note": note, "checklist": ["- [ ] " + check + "\n- [x] 范围符合要求", check]}
+        proposed = await task_mcp._call_tool("task_propose", args, object(), object())
+        self.assertEqual(proposed["proposal"]["note"], note)
+        self.assertEqual(proposed["proposal"]["checklist"], checks)
+        for request in (args, {**args, "idempotencyKey": "markdown"}):
+            created = await self.call(request)
+            async with self.sessions() as session:
+                task = await session.get(models.Task, created["id"])
+                self.assertEqual(task.note, note)
+                self.assertEqual(task.acceptance_criteria, checks)
+                self.assertEqual(ai_remote._task_payload(task)["acceptanceCriteria"], checks)
+                self.assertEqual(ai_local._compose(task, {}).count(check), 1)
 
     async def test_key_replay_preserves_one_task_and_notification(self):
         args = {"title": "Fixture requirement", "note": "Fixture context", "idempotencyKey": "once"}

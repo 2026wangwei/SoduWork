@@ -583,6 +583,8 @@ async def trust_version(
     if not enabled and previous_state == "approved" and was_enabled:
         notices = await plugin_lifecycle_notifications.create(
             session, plugin, user, "revoked", version=version)
+    counts = await plugin_audience.counts(session, [version.id])
+    result = plugin_service.version_api(version, audience_count=counts.get(version.id, 0))
     audit.add(session, user, "plugin." + decision,
                     "plugin_version", version.id, f"{plugin.name} {version.version}",
                     {"pluginId": plugin.id, "versionId": version.id,
@@ -590,8 +592,6 @@ async def trust_version(
                      "checksum": version.checksum, "capabilities": version.capability_report or {},
                      "evaluationGate": gate or {},
                      "reviewMode": review_mode})
-    counts = await plugin_audience.counts(session, [version.id])
-    result = plugin_service.version_api(version, audience_count=counts.get(version.id, 0))
     await session.commit()
     await plugin_lifecycle_notifications.publish(session, notices)
     if was_published != enabled:
