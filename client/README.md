@@ -359,6 +359,8 @@ Right-click a desktop companion or static orb to open companion settings or hide
 
 Animated desktop companions work while a chat, collaborative task or automation is running, even when you switch conversations or minimize the workspace. The companion celebrates success briefly, shows an exclamation mark on failure and returns to standby on cancellation. Opening completed history does not replay these reactions. With no open work, the usual inactivity and nap settings apply.
 
+Read-only task records and tasks whose execution you cannot view do not trigger the working animation by themselves. Live execution events still update the companion. The unread count reflects notifications.
+
 On Windows, Linux and macOS, the pet and shortcut dock stay on the primary display and can be dragged within its work area, clear of the Dock, menu bar and taskbar. On first display, the pet sits at the bottom-right with a 24 px margin from the right and bottom edges; the shortcut dock sits at the right edge, vertically centered. Valid saved positions on the primary display are restored. Legacy positions on another display and out-of-bounds positions fall back inside the primary work area. Display and resolution changes keep both widgets within that area; automatic position corrections preserve unrelated preferences.
 
 Enable the desktop companion in General settings to keep it on top, including when SoduWork or another application is full screen. Maximizing SoduWork or entering full screen hides the shortcut dock. Restoring the workspace brings the dock back if enabled.

@@ -624,7 +624,7 @@ function _onPetActionClick(e) {
 function updatePet() {
   if (!pet) return;
   const unfinished = tasks.filter(t => t.status === 'todo' || t.status === 'doing');
-  const doing = tasks.filter(t => t.status === 'doing');
+  const doing = tasks.some(t => t.status === 'doing' && globalThis.CompanionActivity?.canReportTaskWork(t) !== false);
   const allDone = tasks.length > 0 && unfinished.length === 0;
 
   const remind = cfg.remind && cfg.remind !== 'off' && unfinished.length > 0;
@@ -638,7 +638,7 @@ function updatePet() {
   renderPetSVG(cfg.gender);
 
   /* Static orbs keep their existing task and reminder behavior. */
-  const soduWorkState = allDone ? 'complete' : (doing.length ? 'working' : (unfinished.length ? 'ready' : 'resting'));
+  const soduWorkState = allDone ? 'complete' : (doing ? 'working' : (unfinished.length ? 'ready' : 'resting'));
   if (globalThis.CompanionActivity) globalThis.CompanionActivity.sync(tasks);
   else globalThis.CompanionHost?.sync(soduWorkState);
   if (typeof SoduWorkPetSkin !== 'undefined' && SoduWorkPetSkin.setState) {
