@@ -541,8 +541,10 @@
     if (publish) publish.addEventListener('click', async function () {
       const label = this.textContent;
       this.disabled = true; this.textContent = '正在准备…';
-      try { await openPersonalPublish(item, ctx); }
+      const canOpen = () => !layer.hidden && layer.querySelector('#capPersonalPublish') === publish;
+      try { await openPersonalPublish(item, ctx, canOpen); }
       catch (error) {
+        if (!canOpen()) return;
         ctx.say(ctx.errorText(error, '没有读取到企业成员或插件版本'));
         this.disabled = false; this.textContent = label;
       }
@@ -584,7 +586,9 @@
         const detail = result && result.plugin || {};
         if (!detail.localDraft) throw new Error('没有读取到当前插件版本');
         if (typeof ctx.createWithAgent !== 'function') throw new Error('插件开发助手暂不可用');
-        await ctx.createWithAgent(detail.localDraft, item.pluginId);
+        // A local revision may already have been approved since this draft was saved.
+        const { baseVersionId, ...localDraft } = detail.localDraft;
+        await ctx.createWithAgent(localDraft, item.pluginId);
       } catch (error) {
         ctx.say(ctx.errorText(error, '没有打开插件改进会话'));
         this.disabled = false;
@@ -679,9 +683,9 @@
       });
     });
   }
-  async function openPersonalPublish(item, ctx) {
+  async function openPersonalPublish(item, ctx, canOpen) {
     return global.SoduWorkPluginPublication.openPersonalPublish(item, ctx, {
-      api: SoduWorkAPI, copyText, load,
+      api: SoduWorkAPI, copyText, load, canOpen,
     });
   }
   function detailGroup(title, rows, empty) {

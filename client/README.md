@@ -16,6 +16,10 @@ The desktop checks, previews and installs personal skills and plugins on this de
 
 New personal skills belong to the current account on this device. Existing Hub skills remain available. Local chats still respect company policy. Publishing a plugin for company review requires a separate submission.
 
+After a clean reinstall or a move to another computer, sign in to the same Hub account. With edit permission, keep the original plugin or app identifier and use a new version number. The desktop signs the update with a device-local key. The Hub calculates the fingerprint from the submitted public key. If the key is new, an administrator must verify and register it before approving the update. The published version stays available during review.
+
+The review dialog shows the publishing account and the registration status of this device's key. An upgrade from a shared device key creates a separate key for each Hub account on this installation. The old key file stays on disk. An administrator may need to register the new key once. See [publisher identity and version checks](../docs/plugin-authoring.en.md#publisher-identity-and-version-checks).
+
 Try “Connect to Gmail”. Choose permissions, then sign in or enter credentials in the private setup card. Feishu and WeCom keep QR sign-in. Check the verification result before enabling the connection. Some services can only verify the configuration.
 
 New personal connections marked **Local** use the Runner on this computer for tests and tool calls. The desktop encrypts settings and credentials separately for each Hub, account and device. The system key store protects the encryption key. If it is unavailable, unlock it and retry. The client will not upload these settings to the Hub as a fallback. **Organization** connections and their authorization remain on the Hub, including personal keys entered for those services.

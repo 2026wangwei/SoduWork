@@ -72,8 +72,6 @@ async def _employee(session, client, plugin_id):
     versions = (await session.execute(select(am.PluginVersion).where(
         am.PluginVersion.plugin_id == plugin.id).order_by(
         am.PluginVersion.created_at.desc(), am.PluginVersion.id.desc()))).scalars().all()
-    from ..services.plugin_catalog import _version_key
-    versions.sort(key=_version_key, reverse=True)
     allowed = await plugin_audience.allowed_version_ids(
         session, [v.id for v in versions], actor.user_id, plugins=[plugin])
     can_use = bool(plugin.enabled and any(v.enabled and v.trust_state == "approved"
@@ -92,11 +90,7 @@ async def _editable_version(session, client, plugin_id):
     actor, plugin, versions, permissions = await _employee(session, client, plugin_id)
     if not permissions["canEdit"]:
         raise HTTPException(403, "你没有这个插件的编辑改进权限，或权限已被管理员收回")
-    # Prefer the published version; a creator can also continue their own
-    # quarantined initial submission without needing a publication first.
-    version = next((v for v in versions if v.enabled and v.trust_state == "approved"), None)
-    version = version or next((v for v in versions if v.created_by == actor.user_id
-                               and v.trust_state == "quarantined"), None)
+    version = plugin_access.editable_version(versions, actor.user_id)
     if version is None:
         raise HTTPException(409, "插件没有可供编辑的版本")
     return plugin, version

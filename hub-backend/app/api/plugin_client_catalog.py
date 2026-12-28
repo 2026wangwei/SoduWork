@@ -10,6 +10,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     Response,
     UploadFile,
@@ -115,6 +116,7 @@ async def client_plugin_catalog(
     session: AsyncSession = Depends(get_session),
 ):
     actor = await _client_actor(session, client)
+    # The desktop catalog uses company visibility even for users with a global admin role.
     visible_orgs = await rbac.company_org_ids_for_org(session, actor.org_id)
     return await plugin_service.client_catalog(
         session, actor.org_id, actor.id, actor.user_id,
@@ -544,6 +546,53 @@ async def client_plugin_audience_candidates(
     return await plugin_audience.candidates(session, actor.org_id)
 
 
+@router.get("/plugins/publisher-identity")
+async def client_publisher_identity(
+    source_plugin_id: str = Query("", alias="sourcePluginId", max_length=64),
+    client: Client = Depends(current_client),
+    session: AsyncSession = Depends(get_session),
+):
+    """Resolve the account from the session and trust scope from the editable source."""
+    actor = await _client_actor(session, client)
+    org_id, base = actor.org_id, None
+    if source_plugin_id:
+        source = await session.get(am.Plugin, source_plugin_id)
+        if source is None:
+            raise HTTPException(403, "原插件不存在或没有编辑权限")
+        try:
+            await plugin_access.require_edit(session, source, actor.user_id)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        org_id = source.org_id
+        base = await plugin_access.edit_base_id(session, source.id, actor.user_id)
+    return {
+        "publisherId": actor.user_id,
+        "publisherName": actor.display_name,
+        "orgId": org_id,
+        "baseVersionId": base,
+        "keys": await plugin_signatures.account_keys(session, actor.user_id, org_id),
+        "capabilities": {"deviceSigning": True, "cloudSigning": False},
+    }
+
+
+async def _check_publication(session, actor, body, draft, *, submitting=False):
+    source = await plugin_access.assert_draft_edit(session, actor.user_id, actor.org_id, draft)
+    publisher = body.get("publisher") if isinstance(body.get("publisher"), dict) else {}
+    if any(item.get("signerKind", "device") != "device" for item in (body, publisher)):
+        raise HTTPException(400, "当前仅支持设备签名，云端签名需要单独授权")
+    base = body.get("baseVersionId")
+    if base is None:
+        return  # Older desktop clients do not send a base version.
+    if not source or not isinstance(base, str) or not base:
+        raise HTTPException(400, "请指定原插件和基准版本")
+    if submitting:
+        # Serialize the final check with approval and revocation of the source version.
+        from ..services import plugin_lifecycle_notifications
+        await plugin_lifecycle_notifications.lock_plugin(session, source)
+    if base != await plugin_access.edit_base_id(session, source.id, actor.user_id):
+        raise HTTPException(409, "原插件版本已变化，请刷新并核对最新版本后再提交")
+
+
 @router.post("/plugins/personal-publish")
 async def client_publish_personal_plugin(
     body: dict = Body(default_factory=dict),
@@ -582,7 +631,7 @@ async def publish_personal_archive(file: UploadFile = File(...), metadata: str =
 
 async def _publish_snapshot(session, actor, body, draft, package=None, parsed=None):
     try:
-        await plugin_access.assert_draft_edit(session, actor.user_id, actor.org_id, draft)
+        await _check_publication(session, actor, body, draft, submitting=True)
         visibility = plugin_audience.normalize(body.get("visibility"))
         publisher = body.get("publisher") if isinstance(body.get("publisher"), dict) else None
         if parsed is None:
@@ -597,6 +646,7 @@ async def _publish_snapshot(session, actor, body, draft, package=None, parsed=No
             source_name=str(draft.get("name") or draft.get("key") or "personal-plugin"),
             publisher_candidate=publisher,
             source_plugin_id=str(draft.get("sourcePluginId") or ""))
+        # An editor may now belong to a different department than the source plugin.
         proof = await plugin_signatures.inspect(session, parsed, out["plugin"]["orgId"])
         preview = plugin_packages.public_summary(parsed, proof)
     except PermissionError as exc:
@@ -614,6 +664,7 @@ async def _publish_snapshot(session, actor, body, draft, package=None, parsed=No
         session, actor, "plugin.personal_publish", "plugin", plugin["id"], plugin["name"],
         {"template": str(draft.get("template") or ""), "state": "quarantined",
          "visibility": visibility, "audienceCount": count,
+         "publisherId": actor.user_id, "baseVersionId": body.get("baseVersionId"),
          "publisherKeyId": str(dict(publisher or {}).get("keyId") or "")[:64],
          "publisherCandidate": bool(publisher)})
     return {"ok": True, "created": out["created"], "plugin": plugin,
@@ -631,7 +682,7 @@ async def client_plugin_signing_payload(
     actor = await _client_actor(session, client)
     draft = body.get("draft") if isinstance(body.get("draft"), dict) else {}
     try:
-        await plugin_access.assert_draft_edit(session, actor.user_id, actor.org_id, draft)
+        await _check_publication(session, actor, body, draft)
         parsed = plugin_packages.parse(plugin_drafts.build(draft))
         payload = plugin_signatures.prepare_payload(
             parsed, body.get("keyId"), body.get("signedAt"))

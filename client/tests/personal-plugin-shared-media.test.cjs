@@ -115,7 +115,9 @@ test('review submission uploads the signed archive from the selected local versi
   const profile = app('publisher');
   const item = personal.create(profile, (await choose(file, profile)).body).plugin;
   const handlers = new Map();
-  const account = { hub: 'https://hub.example.org', clientId: 'author-device', session: 'fixture-session' };
+  const login = (uid, revision) => ({ hub:'https://hub.example.org', clientId:'author-device',
+    session:Buffer.from(JSON.stringify({ typ:'device', cid:'author-device', uid, revision })).toString('base64url') + '.fixture' });
+  let account = login('author', 1);
   let uploads = 0;
   personal.install({ app: profile, identityOf: () => account,
     ipcMain: { handle: (id, handler) => handlers.set(id, handler) },
@@ -127,18 +129,50 @@ test('review submission uploads the signed archive from the selected local versi
       const metadata = JSON.parse(body.get('metadata'));
       assert.equal(metadata.visibility, 'users');
       assert.deepEqual(metadata.userIds, ['viewer']);
-      assert.ok(metadata.publisher.keyId);
+      assert.equal(metadata.baseVersionId, 'original-version');
+      const { keyId, publicKey } = publisher;
+      assert.deepEqual(metadata.publisher, { keyId, publicKey });
       const packed = Buffer.from(await body.get('file').arrayBuffer());
       assert.ok(packed.includes(Buffer.from('soduwork/signature.json')));
       assert.ok(packed.includes(Buffer.from(name)));
       return Response.json({ ok: true, visibility: 'users', audienceCount: 1 });
     },
   });
+  const publisher = (await handlers.get('personal-plugin-publisher-identity')()).identity;
   const submit = options => handlers.get('personal-plugin-publish-archive')(null, item.pluginId, options);
   await assert.rejects(submit({ checksum: 'stale' }), /版本已变化/);
-  const result = await submit({ checksum: item.checksum, visibility: 'users', userIds: ['viewer'] });
+  await assert.rejects(submit({ checksum: item.checksum, publisherKeyId: 'old-device' }), /发布身份已变化/);
+  account = login('other', 1);
+  await assert.rejects(submit({ checksum:item.checksum, publisherKeyId:publisher.keyId }), /发布身份已变化/);
+  account = login('author', 2);
+  const result = await submit({ checksum: item.checksum, visibility: 'users', userIds: ['viewer'],
+    publisherKeyId:publisher.keyId, baseVersionId:'original-version' });
   assert.deepEqual(result, { ok: true, visibility: 'users', audienceCount: 1 });
   assert.equal(uploads, 1);
+
+  let reads = 0;
+  await assert.rejects(require('../main/personal-plugin-publication.cjs').submit({
+    app:profile, identityOf:() => ++reads < 3 ? account : login('other', 2),
+    access:{ ids:async () => {} },
+    signArchive:() => assert.fail('a switched account must not sign with the original key'),
+    fetchImpl:async () => assert.fail('a switched account must not submit this archive'),
+  }, item.pluginId, { checksum:item.checksum, publisherKeyId:publisher.keyId }), /当前账号已变化/);
+
+  const auth = require('../main/device-auth-request');
+  const lifetime = new AbortController();
+  auth.setRequestAdmission(value => ({ identity: value, signal: lifetime.signal }));
+  t.after(() => auth.setRequestAdmission(null));
+  let checks = 0;
+  await assert.rejects(require('../main/personal-plugin-publication.cjs').submit({
+    app: profile, identityOf: () => account,
+    access: { ids: async () => { if (++checks === 2) lifetime.abort(); } },
+    signArchive: (draft, publisher, contentChecksum, identity) => personal.signPayload(profile, {
+      schema: 'soduwork.plugin-signature/v1', algorithm: 'Ed25519', keyId: publisher.keyId,
+      signedAt: new Date().toISOString(), pluginKey: draft.key, version: draft.version, contentChecksum,
+    }, identity),
+    fetchImpl: async () => assert.fail('an archive cannot outlive the original login'),
+  }, item.pluginId, { checksum: item.checksum }), /当前账号已变化/);
+  assert.equal(checks, 2);
 });
 
 test('enterprise app editing loads inline resources only with current edit authorization', async t => {
@@ -161,9 +195,16 @@ test('enterprise app editing loads inline resources only with current edit autho
     },
   };
   await assert.rejects(require('../main/enterprise-edit-media.cjs').hydrate(deps, pluginId, 'v1'), /共享媒体/);
+  for (const versionId of [undefined, null, 12]) {
+    await assert.rejects(edit.prepare({ ...deps, fetchImpl: async () => Response.json({ pluginId, versionId, draft }) }),
+      /版本已变化/);
+  }
   const source = await edit.prepare(deps);
   assert.equal(source.baseline.sourcePluginId, pluginId);
-  assert.equal(JSON.parse(fs.readFileSync(source.draft)).version, '1.0.1');
+  assert.equal(source.baseline.baseVersionId, 'v1');
+  const edited = JSON.parse(fs.readFileSync(source.draft));
+  assert.equal(edited.version, '1.0.1');
+  assert.equal(edited.baseVersionId, 'v1');
   assert.equal(fs.readFileSync(path.join(path.dirname(source.draft), 'ui/index.html'), 'utf8'), '<p>Inline</p>');
   denied = true;
   await assert.rejects(edit.prepare(deps), /权限/);
@@ -199,19 +240,44 @@ test('enterprise edit copies verify the authorized version and keep source media
   settings.configure({app:owner,ownerOf:() => 'editor-user'});
   t.after(() => settings.configure(undefined));
   const workspace = path.join(dir,'editor');
-  const sourceCopy = await require('../main/jiyong-edit-source.cjs').prepare({ ...deps, pluginId:source, cwd:workspace });
+  const editor = require('../main/jiyong-edit-source.cjs');
+  const sourceCopy = await editor.prepare({ ...deps, pluginId:source, cwd:workspace });
+  assert.equal(sourceCopy.baseline.baseVersionId, 'v1');
   assert.deepEqual(fs.readFileSync(path.join(path.dirname(sourceCopy.draft),name)), Buffer.alloc(16));
   const edited = JSON.parse(fs.readFileSync(sourceCopy.draft));
   assert.equal(edited.version,'1.0.1');
+  assert.equal(edited.baseVersionId, 'v1');
   const collected = require('../main/plugin-resources').collect(edited, sourceCopy.draft, workspace);
-  const inheritedDraft = require('../main/jiyong-edit-source.cjs').reconcile({
+  delete collected.baseVersionId;
+  const inheritedDraft = editor.reconcile({
     app:owner, cwd:workspace, file:sourceCopy.draft, body:collected,
   });
   assert.equal(inheritedDraft.sourcePluginId,source);
-  const item = personal.create(owner, remote).plugin;
+  assert.equal(inheritedDraft.baseVersionId, 'v1');
+  assert.equal(editor.historicalBody(owner, { ...collected, baseVersionId:'v2' }, sourceCopy.baseline).baseVersionId, 'v1');
+  const item = personal.create(owner, inheritedDraft).plugin;
+  assert.equal(personal.get(owner, item.pluginId).localDraft.baseVersionId, 'v1');
   const inherited = personal.exportDraft(owner,item.pluginId);
   assert.equal(inherited.sourcePluginId, source);
+  assert.equal(inherited.baseVersionId, undefined);
   assert.deepEqual(inherited.sharedMedia, body.sharedMedia);
+  const file = path.join(dir, 'signed-edit.soduwork-plugin');
+  await personal.writeArchive(owner, file, item.localDraft, contentChecksum => ({ contentChecksum }));
+  assert.equal(fs.readFileSync(file).includes(Buffer.from('baseVersionId')), false);
+
+  const cwd = path.join(dir, 'next-edit');
+  const local = await editor.prepare({ ...deps, pluginId:item.pluginId, cwd, fetchImpl:async url => {
+    assert.match(url, /\/plugins\/source-app\/permissions$/);
+    return Response.json({ canEdit:true });
+  } });
+  const next = JSON.parse(fs.readFileSync(local.draft));
+  assert.equal(next.sourcePluginId, source);
+  assert.equal(next.baseVersionId, undefined);
+  const candidate = editor.reconcile({ app:owner, cwd, file:local.draft, body: {
+    ...require('../main/plugin-resources').collect(next, local.draft, cwd), description:'Local change', baseVersionId:'v1',
+  } });
+  assert.equal(candidate.baseVersionId, undefined);
+  assert.equal(personal.create(owner, candidate).plugin.localDraft.baseVersionId, undefined);
 });
 
 test('archived draft installation stages only media with matching conversation receipts', async t => {

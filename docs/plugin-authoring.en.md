@@ -28,6 +28,14 @@ The management UI handles candidate import, quarantine, evaluation, review, publ
 
 An author may explicitly upload a personal plugin for all organization members or selected members. Hub repeats preflight and creates an immutable candidate in quarantine. Uploading does not alter the personal copy. First publication from a client signs the package with an Ed25519 key held in system secure storage. A candidate public key may verify that package without becoming trusted. Administrators must compare Key ID and SHA-256 fingerprints, register the publisher explicitly, then independently review and enable the version.
 
+### Publisher identity and version checks
+
+The Hub account identifies the publisher of a personal submission. Each desktop installation uses a separate signing key for that account and Hub. A reviewer registers the verified key for the submitting account in the source plugin's trust scope. Revoking one registration leaves other keys and already approved versions intact. Migration `0105_plugin_publisher_owner` keeps existing registrations unassigned. The administrator who registered a historical key may differ from its owner.
+
+Use `GET /api/v1/plugins/publisher-identity` with the authenticated device session. For updates, supply `sourcePluginId`. The Hub checks edit permission and returns the account's key IDs, fingerprints, registration states and current editable version. Private keys stay on the device. The profile reports `cloudSigning: false`. A mobile client connected to a desktop can use that desktop's signing flow. A cloud service would require separate authorization before it could sign. A login alone does not authorize cloud signing.
+
+When updating an existing plugin or app, keep the `versionId` returned with the editable draft. Send it as `baseVersionId` alongside the draft when preparing a signature and submitting for review, or in the upload metadata for shared media. If the source changes, the Hub returns HTTP 409. Reload the source and reconcile edits before signing again. Older clients can omit the field. The stored package supplies the published source and resources. Unsaved work and local app data stay on the originating device.
+
 My submissions retains each submitted version and its review history when a newer version is submitted. Each record opens that exact version, including its earlier review decisions and feedback. Unpublishing a listed plugin sends an in-app notice to its publishers and accounts with an active installation. Revoking a version notifies its publishers and accounts with that version installed. Notices are saved with the change and remain available after reconnecting; retrying an unchanged operation does not send another notice. Plugin notices follow the recipient's account and company scope.
 
 - Personal identity is `local:<uuid>`, stored in the current client profile.

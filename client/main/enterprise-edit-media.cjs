@@ -3,8 +3,12 @@ const fs = require('node:fs/promises'), path = require('node:path'), os = requir
 const { fetchWithDeviceAuthRetry, accountScopeKey, grantLifetime } = require('./device-auth-request');
 const contract = require('../core/plugin-shared-media.cjs');
 
+function validId(id) {
+  return typeof id === 'string' && /^[a-zA-Z0-9_:-]{1,64}$/.test(id);
+}
+
 async function hydrate({ app, identityOf, fetchImpl, allowInline = false }, pluginId, versionId) {
-  if (![pluginId, ...(versionId === undefined ? [] : [versionId])].every(id => typeof id === 'string' && /^[a-zA-Z0-9_:-]{1,64}$/.test(id)))
+  if (!validId(pluginId) || (versionId !== undefined && !validId(versionId)))
     throw Error('请选择有效的企业插件版本');
   const identity = await identityOf?.(app);
   if (!identity?.hub || !identity.clientId || !identity.session) throw Error('请先登录以编辑企业插件');
@@ -34,9 +38,10 @@ async function hydrate({ app, identityOf, fetchImpl, allowInline = false }, plug
     parts.push(chunk);
   }
   const result = JSON.parse(Buffer.concat(parts).toString('utf8'));
-  const body = result.draft;
-  if ((versionId && result.versionId !== versionId) || !/^[a-zA-Z0-9_:-]{1,64}$/.test(result.versionId) || result.pluginId !== pluginId || body?.sourcePluginId !== pluginId ||
-      body.template !== 'app') throw Error('企业插件版本已变化，请刷新后重试');
+  const body = result?.draft;
+  if (!validId(result?.versionId) || (versionId && result.versionId !== versionId) ||
+      result.pluginId !== pluginId || body?.sourcePluginId !== pluginId || body.template !== 'app')
+    throw Error('企业插件版本已变化，请刷新后重试');
   versionId = result.versionId;
   require('./personal-plugins').build(body);
   const entries = Object.entries(contract.normalize(body.sharedMedia));

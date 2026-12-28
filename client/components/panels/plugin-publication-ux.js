@@ -259,6 +259,19 @@
     return layer;
   }
 
+  function deviceEnrollment(profile, publisher) {
+    const keys = Array.isArray(profile?.keys) ? profile.keys.filter(row =>
+      row?.signerKind === 'device' && row.keyId === publisher.keyId) : [];
+    if (keys.some(row => row.status === 'revoked')) {
+      return { blocked: true, label: '本机公钥已撤销，请联系管理员' };
+    }
+    if (keys.some(row => !/^[a-f0-9]{64}$/.test(row.fingerprint) || row.fingerprint !== publisher.fingerprint)) {
+      return { blocked: true, label: '本机公钥与登记指纹不符，请联系管理员' };
+    }
+    return { blocked: false, label: keys.some(row => row.status === 'active')
+      ? '本机公钥已登记' : '本机公钥未登记，提交后由管理员核对' };
+  }
+
   // Search the full directory, rendering only one batch at a time. Selections
   // belong to the dialog so filtering or changing scope never drops an ID.
   function bindAudiencePicker(layer, items, teams) {
@@ -310,11 +323,13 @@
     const SoduWorkAPI = opts.api || global.SoduWorkAPI;
     const copyText = opts.copyText;
     const load = opts.load;
+    const taskScope = SoduWorkAPI.taskStorageKey?.('ops');
+    const inScope = () => taskScope === SoduWorkAPI.taskStorageKey?.('ops') && (!opts.isCurrent || opts.isCurrent());
     const [detailResult, peopleResult, publisherResult] = await Promise.all([
       SoduWorkAPI.personalPlugin(item.pluginId), SoduWorkAPI.pluginAudienceCandidates(),
       SoduWorkAPI.personalPluginPublisherIdentity(),
     ]);
-    if (opts.isCurrent && !opts.isCurrent()) return;
+    if (!inScope() || (opts.canOpen && !opts.canOpen())) return;
     const detail = detailResult && detailResult.plugin || {};
     let draft = detail.localDraft || {};
     const application = opts.application === true || draft.template === 'app';
@@ -324,6 +339,14 @@
     const people = peopleResult?.items || [];
     const orgUnits = peopleResult?.orgUnits || [];
     if (!draft.name || !draft.version) throw new Error(application ? '应用版本不完整，请重新安装后再提交审核' : '个人插件版本不完整，请重新安装后再上传');
+    const profile = await SoduWorkAPI.pluginPublisherIdentity?.(draft.sourcePluginId, taskScope);
+    if (!inScope() || (opts.canOpen && !opts.canOpen())) return;
+    // The account supplies enrollment status only. The local signer stays pinned to the preview.
+    const baseVersionId = draft.sourcePluginId && (draft.baseVersionId || profile?.baseVersionId);
+    let enrollment = deviceEnrollment(profile, publisher);
+    const account = profile ? '<b>发布账号</b><em><span data-user-content>' +
+      h(profile.publisherName || profile.publisherId) + '</span> · <span id="capPublisherStatus" role="status">' +
+      h(enrollment.label) + '</span></em>' : '';
     const layer = ctx.openModal(opts.application ? '申请上架' : '上传到企业', item.name + ' · v' + item.version,
       (global.SoduWorkPluginMakerUtils ? global.SoduWorkPluginMakerUtils.resourceMarkup(draft.resources) : '') +
       '<section class="cap-publish-summary"><span><small>\u63d0\u4ea4\u7248\u672c</small><b>' + h(draft.name) + ' \u00b7 v' + h(draft.version) + '</b></span><span><small>' + (draft.template === 'app' ? '开发者' : '作者') + '</small><b>' + h(authorName) + '</b></span></section>' +
@@ -331,7 +354,7 @@
       (draft.template === 'app' ? '<p class="cap-governance-note">修改分类会保存为新版本；提交后由管理员审核，按所选范围开放。</p>' : '<p class="cap-governance-note"><b>本地版本不会改变。</b>上传的是当前不可变快照，先进入企业隔离区；管理员审核发布后，才按下面的范围可用。</p>') +
       '<section class="cap-publisher-proof"><span><b>本机发布身份</b><em>私钥由系统安全存储保护，只上传签名与公钥</em>' +
         '<code title="' + h(publisher.fingerprint || '') + '">' + h(publisher.keyId || '') +
-        ' · ' + h(String(publisher.fingerprint || '').slice(0, 16)) + '…</code></span>' +
+        ' · ' + h(String(publisher.fingerprint || '').slice(0, 16)) + '…</code>' + account + '</span>' +
         '<button class="btn-mini" id="capCopyPublisher">复制登记信息</button></section>' +
       '<div class="cap-audience-options">' +
         '<label class="on"><input type="radio" name="capAudience" value="organization" checked><span><b>全公司</b><em>审核发布后，全体成员可发现和使用</em></span></label>' +
@@ -376,9 +399,11 @@
     const selectedUsers = people.length ? bindAudiencePicker(layer, people, false) : [];
     const selectedUnits = orgUnits.length ? bindAudiencePicker(layer, orgUnits, true) : [];
     layer.querySelector('#capPublishCancel').addEventListener('click', ctx.closeModal);
-    layer.querySelector('#capPublishDo').addEventListener('click', async function () {
-      const current = () => (!opts.isCurrent || opts.isCurrent()) && !layer.hidden && layer.querySelector('#capPublishDo') === this;
-      if (!current()) return;
+    const submit = layer.querySelector('#capPublishDo');
+    submit.disabled = enrollment.blocked;
+    submit.addEventListener('click', async function () {
+      const current = () => inScope() && !layer.hidden && layer.querySelector('#capPublishDo') === this;
+      if (this.disabled || enrollment.blocked || !current()) return;
       const mode = layer.querySelector('input[name="capAudience"]:checked').value;
       const userIds = mode === 'users' ? [...selectedUsers] : [];
       const orgUnitIds = mode === 'org_units' ? [...selectedUnits] : [];
@@ -387,6 +412,27 @@
       this.disabled = true; this.textContent = '正在上传…';
       const categoryControl=layer.querySelector('#capPublishAppCategory');if(categoryControl)categoryControl.disabled=true;
       try {
+        if (profile) {
+          // Recheck revocation before signing or saving any category change. Keep the original revision.
+          const latest = await SoduWorkAPI.pluginPublisherIdentity(draft.sourcePluginId, taskScope);
+          if (!current()) return;
+          if (latest?.publisherId !== profile.publisherId || latest?.orgId !== profile.orgId) {
+            ctx.closeModal();
+            ctx.say('当前账号或设备已切换，请重新打开后再操作');
+            return;
+          }
+          if (draft.sourcePluginId && (baseVersionId || null) !== (latest.baseVersionId || null)) {
+            ctx.closeModal();
+            ctx.say('原版本已变化，请重新获取最新版本并核对修改后再提交');
+            return;
+          }
+          enrollment = deviceEnrollment(latest, publisher);
+          layer.querySelector('#capPublisherStatus').textContent = enrollment.label;
+          if (enrollment.blocked) {
+            this.textContent = '提交审核';
+            return;
+          }
+        }
         const category = layer.querySelector('#capPublishAppCategory');
         if (category && draft.appCategory !== category.value) {
           const saved = await global.soduWorkAPI.personalPlugins.updateMetadata(item.pluginId,{author:authorName,appCategory:category.value,expectedChecksum:detail.checksum});
@@ -398,13 +444,14 @@
         let result;
         if (Object.keys(draft.sharedMedia || {}).length) {
           result = await global.soduWorkAPI.personalPlugins.publishArchive(item.pluginId, {
-            checksum: detail.checksum, visibility: mode, userIds, orgUnitIds,
+            checksum: detail.checksum, visibility: mode, userIds, orgUnitIds, publisherKeyId: publisher.keyId,
+            ...(baseVersionId ? { baseVersionId } : {}),
           });
         } else {
-          const signed = await SoduWorkAPI.signPersonalPluginDraft(draft);
+          const signed = await SoduWorkAPI.signPersonalPluginDraft(draft, publisher.keyId, taskScope, baseVersionId);
           if (!current()) return;
           result = await SoduWorkAPI.publishPersonalPlugin(
-            draft, mode, userIds, orgUnitIds, signed.signature, signed.identity);
+            draft, mode, userIds, orgUnitIds, signed.signature, signed.identity, taskScope, baseVersionId);
         }
         if (!current()) return;
         const proof = result && result.preview && result.preview.signature || {};
@@ -426,7 +473,9 @@
   // Receipts come from the authenticated catalog, never infer a submission from a local click.
   function personalSubmission(item, rows) {
     if (!item?.personal || !item.key || !item.version) return null;
-    return (rows || []).filter(row => row.key === item.key && row.version === item.version)
+    const source = item.sourcePluginId || item.localDraft?.sourcePluginId;
+    return (rows || []).filter(row => row.key === item.key && row.version === item.version &&
+      (!source || row.pluginId === source))
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))[0] || null;
   }
 
