@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     # auto: upgrade/adopt at startup (single-instance/dev); check: release job migrates first.
     db_migration_mode: str = "auto"
     proxy_usage_shadow_enabled: bool = False
+    # Optional exact (provider id, model id) pairs for managed Pi search.
+    zhipu_web_search_models: list[tuple[str, str]] = Field(default_factory=list, max_length=128)
     # Enable before transcript migration; old peers then cannot refill Hub bodies.
     # Rolling upgrades keep legacy reads until every endpoint has acknowledged.
     soduwork_conversation_metadata_only: bool = False

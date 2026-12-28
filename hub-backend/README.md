@@ -6,6 +6,12 @@ Command examples use `sh start.sh` on macOS/Linux. On Windows, use `.\start.cmd`
 
 Hub provides identity, authorization, execution governance, plugins, shared materials, and desktop connectivity. It uses FastAPI and asynchronous SQLAlchemy with PostgreSQL; local development can use SQLite.
 
+## Optional native web search for Pi
+
+Hub operators can enable [Zhipu Web Search in Chat](https://docs.bigmodel.cn/cn/guide/tools/web-search) for an exact, platform-funded OpenAI-compatible route. Set `ZHIPU_WEB_SEARCH_MODELS` to a JSON array of provider ID and upstream model ID pairs, for example `[["provider-id","model-id"]]`, then restart Hub. The default is an empty list. Enable only routes whose Chat Completions API accepts the Zhipu web search tool and returns structured `web_search` records. Search and model calls can incur charges.
+
+The desktop sends a short public query to the selected route with its existing Pi ticket. Hub rechecks the route at dispatch. Private local models and personal credentials are excluded. When the provider returns no usable source records, the desktop can fall back to Browser Use if permitted.
+
 ## Changing account email settings
 
 Only a super administrator can save the platform's SMTP settings. To set or change the SMTP host or sender address, enter the current administrator login password. API clients send it as `currentPassword` in the same `PUT /api/v1/admin/mail-settings` request. The separate `password` field is the SMTP provider's credential. A save that retains the same host and sender address does not need a new confirmation.

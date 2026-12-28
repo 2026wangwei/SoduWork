@@ -9,6 +9,12 @@ FastAPI + SQLAlchemy(async) + PostgreSQL（本地开发可回退 SQLite）。
 
 模块职责与状态归属见[首版范围](../docs/release-scope.md)。
 
+## Pi 可选的原生联网搜索
+
+Hub 管理员可以为平台付费的 OpenAI 兼容服务启用[智谱对话联网搜索](https://docs.bigmodel.cn/cn/guide/tools/web-search)。将 `ZHIPU_WEB_SEARCH_MODELS` 设置为由服务商 ID 和上游模型 ID 配对组成的 JSON 数组，例如 `[["provider-id","model-id"]]`，然后重启 Hub。默认为空列表。请只启用已确认在 Chat Completions 接口支持智谱联网搜索工具并返回结构化 `web_search` 记录的组合。搜索和模型调用都可能产生费用。
+
+桌面端使用本轮 Pi 票据，向所选服务发送简短的公开检索词。Hub 在转发前再次检查服务与模型。该配置不适用于本地模型和个人凭据。服务商未返回可用来源时，桌面端可以在授权范围内改用 Browser Use。
+
 ## 更改账号邮件设置
 
 平台 SMTP 设置仅由超级管理员保存。首次设置或更改 SMTP 主机、发件地址时，需输入当前管理员的登录密码。API 客户端在同一个 `PUT /api/v1/admin/mail-settings` 请求中通过 `currentPassword` 提交登录密码，另一个字段 `password` 用于邮件服务商的 SMTP 授权凭据。主机和发件地址与已保存值相同时，无需再次确认。
