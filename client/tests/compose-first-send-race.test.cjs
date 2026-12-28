@@ -420,6 +420,22 @@ test('a new app generation request can finish after switching to another new con
   assert.equal(admitted[0].open.modelName, 'fixture-model'); assert.equal(f.calls.length, 0);
 });
 
+test('attaching an empty first-send handle waits for the first rendered body before marking it read', async t => {
+  const reads = [], frames = [];
+  const f = fixture(t, { firstSendApi: {
+    async startFirstSend() { return { ok: true, row: { title: 'Draft' } }; },
+    async waitFirstSend() { return { ok: true, row: { status: 'accepted', sessionId: 'native' } }; },
+    async attachFirstSend() { return { ok: true, ref: 'handle', sessionId: 'native', snapshot: { messages: [] } }; },
+  } });
+  f.g.WorkspaceShell = { markChatRead: id => reads.push(id) };
+  f.type('Draft'); await f.submit();
+  assert.deepEqual(reads, []);
+  f.g.requestAnimationFrame = fn => frames.push(fn);
+  f.receive({ ref: 'handle', kind: 'snapshot', snapshot: { messages: [{ role: 'assistant', text: 'Answer' }] } });
+  frames.forEach(fn => fn());
+  assert.deepEqual(reads, ['native']);
+});
+
 test('an ordinary first send attaches the exact admitted handle when its view remains active', async t => {
   let intentId, attached, admitted;
   const saved = deferred();

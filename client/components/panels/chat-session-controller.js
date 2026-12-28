@@ -736,7 +736,7 @@
       const followUpGuard = firstIntentId && ctx._sendPreflight?.followUpGuard;
       // A live event may replace the empty opening snapshot before the
       // initial refresh replies. Acknowledge only the first readable frame.
-      const firstBody = before => chatId && !firstIntentId && (!before?.messages?.length || before.historyRecovery?.bodyMissing) &&
+      const firstBody = before => (chatId || firstIntentId) && (!before?.messages?.length || before.historyRecovery?.bodyMissing) &&
         ctx._snap?.messages?.length && !ctx._snap.historyRecovery?.bodyMissing;
       const acknowledgeBody = () => {
         if (epoch === ctx._viewEpoch && activeRef === ctx._ref && readScope === ctx._draftScopeEpoch &&
@@ -1687,7 +1687,7 @@
           return true;
         }
         if (!await _ensure(undefined, '', intentId, attemptId)) return true;
-        if (currentSendView()) global.WorkspaceShell?.markChatRead?.(result.row.sessionId);
+        if (currentSendView()) _markTranscriptRead(result.row.sessionId);
         // Completion may have arrived before this renderer subscribed to the handle.
         let accepted = result.row.status === 'accepted' && !result.workflowRun;
         if (currentSendView() && ctx._submissionDrafts?.has(attemptId)) {
