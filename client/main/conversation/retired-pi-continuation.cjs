@@ -134,7 +134,7 @@ function interruptedBeforeLaunch(archive, callIds, draft = false) {
   // Reconcile the exact outstanding set, including any results already written.
   // An earlier unfinished batch, fork or task cannot establish a clean boundary.
   const seen = new Set(), calls = new Set(), pending = new Map();
-  let parentId = null, hasUser = false, afterCutoff = false, retryErrorId = null;
+  let parentId = null, hasUser = false, needsPrompt = false, retryErrorId = null;
   for (let index = 1; index < entries.length; index++) {
     const entry = entries[index];
     if (typeof entry?.id !== 'string' || !entry.id || seen.has(entry.id) || entry.parentId !== parentId) return false;
@@ -157,7 +157,15 @@ function interruptedBeforeLaunch(archive, callIds, draft = false) {
     if (draft && hasUser && message.role === 'assistant' && message.stopReason === 'error' &&
         typeof message.errorMessage === 'string' && message.errorMessage &&
         Array.isArray(message.content) && message.content.length === 0) {
-      retryErrorId = entry.id;
+      // The last failed attempt has no context edit when Pi exhausts its
+      // retries. Only a visible new user turn may follow that empty failure.
+      // Process it normally below, including the parent and nonblank checks.
+      const next = entries[index + 1];
+      if (next?.type === 'message' && next.message?.role === 'user' &&
+          require('../pi-session/event-stream').visibleUser(next.message.content)) {
+        hasUser = false;
+        needsPrompt = true;
+      } else retryErrorId = entry.id;
       continue;
     }
     if (message.errorMessage) return false;
@@ -169,10 +177,10 @@ function interruptedBeforeLaunch(archive, callIds, draft = false) {
       continue;
     }
     if (message.role === 'user') {
-      if (afterCutoff && !(typeof message.content === 'string' ? message.content.trim() :
+      if (needsPrompt && !(typeof message.content === 'string' ? message.content.trim() :
           Array.isArray(message.content) && message.content.some(block => block?.type === 'text' &&
             typeof block.text === 'string' && block.text.trim()))) return false;
-      afterCutoff = false;
+      needsPrompt = false;
       hasUser = true;
       continue;
     }
@@ -183,7 +191,7 @@ function interruptedBeforeLaunch(archive, callIds, draft = false) {
     // before accepting the next batch, and never retire a truncated tool.
     if (message.stopReason === 'length' && message.content.length &&
         message.content.every(block => block?.type === 'text' || block?.type === 'thinking')) {
-      afterCutoff = true;
+      needsPrompt = true;
       hasUser = false;
       continue;
     }

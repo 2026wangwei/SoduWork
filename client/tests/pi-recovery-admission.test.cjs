@@ -69,7 +69,7 @@ test('reopening an interrupted Pi answer keeps the visible draft and sends only 
 
 async function interruptedAfterPiRetry(t, variant = 'retry') {
   const chat = await archivedPiChat(t, { replies: [] });
-  const { original, f, id, file } = chat;
+  const { original } = chat;
   const append = message => original.appendMessage({ ...message, timestamp: Date.now() });
   const call = id => ({ type: 'toolCall', name: 'read', id, arguments: { path: 'delivery.txt' } });
   const read = id => {
@@ -101,7 +101,11 @@ async function interruptedAfterPiRetry(t, variant = 'retry') {
   answer('Plain text.');
   ask('Summarize the delivery.');
   read('last-read');
-  const partial = 'The saved delivery contains';
+  return checkpointPiDraft(t, chat, dialogue, 'The saved delivery contains');
+}
+
+async function checkpointPiDraft(t, chat, dialogue, partial) {
+  const { f, id, file } = chat;
   dialogue.push({ role: 'assistant', text: partial, done: false });
   const store = f.installed.deviceHistory.store;
   const row = await store.get(id);
@@ -152,6 +156,91 @@ test('a Pi context edit cannot hide ambiguous work before an interrupted draft',
       const { f, file, archiveBytes, admissions, openView, continueChat, close } = await interruptedAfterPiRetry(t, variant);
       const view = await openView();
       assert.equal(view.ok, true, view.reason);
+      assert.equal(view.snapshot.execution.canContinueOnDevice, false);
+      await close(view.ref);
+      assert.equal((await continueChat()).ok, false);
+      assert.deepEqual(admissions, []);
+      assert.deepEqual(f.turns, []);
+      assert.deepEqual(fs.readFileSync(file), archiveBytes);
+    });
+  }
+});
+
+async function interruptedAfterManualRetry(t, variant = 'manual') {
+  const chat = await archivedPiChat(t, { replies: [] });
+  const { original } = chat;
+  const append = message => original.appendMessage({ ...message, timestamp: Date.now() });
+  const fail = (content = []) => append({ role: 'assistant', stopReason: 'error', errorMessage: 'HTTP 503', content });
+  const autoRetry = () => original.appendContextEdit(fail(), null);
+  const write = { type: 'toolCall', name: 'write', id: 'retry-write',
+    arguments: { path: 'delivery.txt', content: 'Unsuccessful replacement.' } };
+  const dialogue = [{ role: 'user', text: 'Save the delivery.' }];
+
+  // Pi exhausts its automatic retries. The last error stays in the journal
+  // without a context edit, followed by a new user turn.
+  for (let attempt = 0; attempt < 6; attempt++) autoRetry();
+  fail(variant === 'tool in error' ? [{ ...write, id: 'unconfirmed' }] : []);
+  const retry = variant === 'hidden continuation' ? require('../main/pi-session/output-continuation').continuationPrompt(1, 'length')
+    : variant === 'blank user' ? '  \t ' : '重试';
+  append({ role: 'user', content: [{ type: 'text', text: retry }] });
+  if (variant !== 'hidden continuation') dialogue.push({ role: 'user', text: retry });
+  append({ role: 'assistant', stopReason: 'toolUse', content: [write] });
+  append({ role: 'toolResult', toolName: write.name, toolCallId: write.id, isError: true,
+    content: [{ type: 'text', text: 'Write failed.' }] });
+  for (let attempt = 0; attempt < 3; attempt++) autoRetry();
+  const answer = 'The original delivery is unchanged.';
+  append({ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: answer }] });
+  const question = 'Describe the original delivery.';
+  append({ role: 'user', content: question });
+  dialogue.push({ role: 'assistant', text: answer }, { role: 'user', text: question });
+  return checkpointPiDraft(t, chat, dialogue, 'The original delivery begins');
+}
+
+test('an exhausted Pi retry followed by a manual retry preserves a later interrupted answer', async t => {
+  const { f, id, file, artifact, archiveBytes, admissions, openView, continueChat, close, partial } =
+    await interruptedAfterManualRetry(t);
+  const view = await openView();
+  assert.equal(view.ok, true, view.reason);
+  assert.equal(view.sessionId, id);
+  assert.equal(view.snapshot.execution.canContinueOnDevice, true, JSON.stringify(view.snapshot.historyRecovery));
+  assert.notEqual(view.snapshot.execution.canForkOnDevice, true, 'A later admission error must not redirect Enter');
+  assert.equal(view.snapshot.messages.at(-1).text, partial);
+  assert.deepEqual(view.snapshot.tools.map(tool => [tool.name, tool.state]), [['write', 'done'], ['write', 'error']]);
+  await close(view.ref);
+  const resumed = await continueChat();
+  assert.equal(resumed.ok, true, resumed.reason);
+  assert.equal(resumed.sessionId, id);
+  const handle = f.bridge.get(resumed.ref), nativeId = handle.nativeSessionId;
+  assert.notEqual(nativeId, id);
+  assert.deepEqual(admissions, []);
+  assert.deepEqual(f.turns, []);
+  const next = 'Summarize only.';
+  const sent = await f.send(handle, next, f.event);
+  assert.equal(sent.ok, true, sent.reason);
+  await close(resumed.ref);
+  const after = await openView();
+  assert.equal(after.ok, true, after.reason);
+  assert.equal(after.sessionId, id);
+  assert.deepEqual(after.snapshot.messages.filter(m => m.text).map(m => m.text), [
+    'Save the delivery.', '重试', 'The original delivery is unchanged.', 'Describe the original delivery.',
+    partial, next, 'Fixture reply: ' + next,
+  ]);
+  await close(after.ref);
+  assert.deepEqual(admissions, [{ sessionId: nativeId, started: true }]);
+  assert.deepEqual(f.turns, [{ adapter: 'pi', text: next }]);
+  assert.deepEqual(fs.readFileSync(file), archiveBytes);
+  assert.equal(fs.readFileSync(artifact, 'utf8'), 'Delivered exactly once.\n');
+});
+
+test('an unedited Pi error requires an empty failure and a visible, nonblank new user turn', async t => {
+  for (const variant of ['blank user', 'hidden continuation', 'tool in error']) {
+    await t.test(variant, async t => {
+      const { f, file, archiveBytes, admissions, openView, continueChat, close, partial } =
+        await interruptedAfterManualRetry(t, variant);
+      const view = await openView();
+      assert.equal(view.ok, true, view.reason);
+      assert.equal(view.snapshot.messages.at(-1).text, partial);
+      assert.equal(view.snapshot.messages.some(m => m.historyTranscriptBoundary), false);
       assert.equal(view.snapshot.execution.canContinueOnDevice, false);
       await close(view.ref);
       assert.equal((await continueChat()).ok, false);
@@ -232,6 +321,10 @@ test('a Pi transcript ahead of its journal must be a draft from a previous, excl
     assert.equal(view.ok, true, view.reason);
     assert.equal(view.snapshot.execution.canContinueOnDevice, false);
     assert.equal(view.snapshot.messages.at(-1).text, partial);
+    if (options.draft !== false) {
+      assert.notEqual(view.snapshot.execution.canForkOnDevice, true, 'An unverified Pi draft stays in this chat');
+      assert.equal(view.snapshot.historyRecovery.reasonCode, 'HISTORY_INCOMPLETE');
+    }
     await close(view.ref);
     assert.equal((await continueChat()).ok, false);
     assert.deepEqual(admissions, []);

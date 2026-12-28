@@ -41,7 +41,10 @@ function recordInterruptedPi(profile) {
     { type: 'message', id: 'failed', parentId: 'first', message: { role: 'assistant', stopReason: 'error',
       errorMessage: 'HTTP 502', content: [] } },
     { type: 'context_edit', id: 'omit', parentId: 'failed', targetId: 'failed', replacement: null },
-    { type: 'message', id: 'retry', parentId: 'omit', message: { role: 'assistant', stopReason: 'stop',
+    { type: 'message', id: 'exhausted', parentId: 'omit', message: { role: 'assistant', stopReason: 'error',
+      errorMessage: 'HTTP 503', content: [] } },
+    { type: 'message', id: 'manual', parentId: 'exhausted', message: { role: 'user', content: '重试' } },
+    { type: 'message', id: 'retry', parentId: 'manual', message: { role: 'assistant', stopReason: 'stop',
       content: [{ type: 'text', text: '是 Markdown 笔记。' }] } },
     { ...entries[3], parentId: 'retry' },
     { type: 'message', id: 'read', parentId: 'question', message: { role: 'assistant', stopReason: 'toolUse',
@@ -53,9 +56,10 @@ function recordInterruptedPi(profile) {
   const identity = require('../tests/helpers/platform-session-fixture.cjs').identity();
   const store = require('../main/conversation/replica-store.cjs').create(path.join(profile, 'legacy.sqlite'));
   try {
-    const [row] = store.register([{ id: streamingPi, path: file, cwd, count: 6, adapterId: 'pi',
+    const [row] = store.register([{ id: streamingPi, path: file, cwd, count: 8, adapterId: 'pi',
       workOwner: require('../main/conversation/runtime-segments').scope(identity), creator: { account: 'one', hub: identity.hub } }]);
-    const messages = [{ role: 'user', text: '确认笔记格式' }, { role: 'assistant', text: '是 Markdown 笔记。' },
+    const messages = [{ role: 'user', text: '确认笔记格式' }, { role: 'user', text: '重试' },
+      { role: 'assistant', text: '是 Markdown 笔记。' },
       { role: 'user', text: '检查已保存的笔记' }, { role: 'assistant', text: '先检查文件。' },
       { role: 'assistant', text: partialReply, done: false }];
     assert.ok(store.saveConversationTranscript(streamingPi, messages, {
@@ -547,6 +551,7 @@ if (typeof electron === 'string') {
     await enter(streamingPi);
     const stream = [...handles.values()].find(handle => handle.sessionId === streamingPi).snapshot();
     assert.equal(stream.execution.canContinueOnDevice, true, JSON.stringify(stream.historyRecovery));
+    assert.notEqual(stream.execution.canForkOnDevice, true);
     assert.equal(stream.execution.continuationAccess.mode, 'standard');
     await checkComposer();
     assert.equal(await js('document.querySelector("#nchatInput").placeholder'), '接着说…');
