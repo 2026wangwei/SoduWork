@@ -69,6 +69,7 @@ async function checkConnectionTags() {
  });
  const edit=async(key,tags)=>{
    const selector='[data-connection-key="'+key+'"]';
+   await expandMine();
    await click(selector+' summary');
    await click(selector+' [data-edit-connection-tags]');
    await fill('[data-connection-tags]',tags);
@@ -113,6 +114,7 @@ async function checkConnectionTags() {
  assert.deepEqual(await js('tagWrites'),[{id:'figma-1',tags:['设计','产品'],originalTags:[]}]);
  assert.deepEqual(await js('secondary.tags'),['运营','华东']);
  // Personal connector names can be changed from the directory without exposing credentials.
+ await expandMine();
  await click('[data-connection-key="personal:figma-1"] summary');
  await click('[data-connection-key="personal:figma-1"] [data-edit-connection-name]');
  await wait('document.querySelector("[data-connection-name]")?.value === "Figma 工作账号"');
@@ -144,6 +146,7 @@ async function checkConnectionTags() {
  await fill('#capSearch','');
  await js('document.querySelector("#capContent").scrollTop=0');
  await shot('multiple-accounts');
+ await expandMine();
  await click('[data-connection-key="personal:figma-1"] .connector-row-tags');
  assert.equal(await js('document.querySelectorAll("[data-tags-preview] .connector-tag").length'),2);
  await shot('edit-tags');
@@ -155,6 +158,7 @@ async function checkConnectionTags() {
  assert.equal(await js('document.querySelectorAll(".connector-account-choice").length'),2);
  await click('[data-connector-another]');
  assert.equal(await js('newAccounts.pop().provider'),'feishu');
+ await expandMine();
  await click('[data-connection-key="personal:custom-1"] summary');
  await click('[data-add-connection="personal:custom-1"]');
  assert.equal(await js('newAccounts.pop().assetId'),'custom-1');
@@ -168,7 +172,9 @@ async function checkConnectionTags() {
      return new Promise(resolve => { window.finishOldWrite = () => resolve({ok:true,personal:[{id,tags}]}); });
    };
  });
- await click('[data-connection-key="personal:figma-1"] .connector-row-tags');
+ await expandMine();
+ await click('[data-connection-key="personal:figma-1"] summary');
+ await click('[data-connection-key="personal:figma-1"] [data-edit-connection-tags]');
  await fill('[data-connection-tags]','old-session');
  await click('[data-tags-save]');
  await wait('typeof window.finishOldWrite === "function"');
@@ -198,6 +204,7 @@ async function checkNativeUninstall() {
  await js('window.uninstallAttempts=0');
  await wait(`document.querySelector('${row}')`);
  for(const action of ['cancel','confirm']){
+   await expandMine();
    await click(row+' summary');
    assert.equal(await js(`document.querySelector('${row} [data-discard-connection]').getClientRects().length`),0);
    await click(row+' [data-uninstall-connection]');
@@ -237,6 +244,7 @@ async function checkSystemCopyDeletion() {
  await wait('document.querySelectorAll("[data-connection-key]").length===2');
  assert.equal(await page(selector => !!document.querySelector(selector+' .danger'),first),false);
  for (const action of ['cancel','confirm']) {
+   await expandMine();
    await click(copy+' summary');
    await click(copy+' .danger');
    assert.deepEqual(await js('removedCopies'),[]);
@@ -325,7 +333,52 @@ async function checkCreationEntries() {
  assert.ok(await js('creators[0].contextPrompts[0].endsWith("Test skill")'));
  report.checks.push('主按钮直接创建，导入仍可用，个人技能仅引用完整版本');
 }
+async function expandMine(){
+ if(await js('document.querySelector("[data-mine-expand]")?.getAttribute("aria-expanded")==="false"'))await click('[data-mine-expand]');
+}
+async function checkFoldLimits(){
+ const before = await js('selectionWrites');
+ for (const total of [12,13,18]) {
+   await page(total => {
+     const content = document.querySelector('#capContent');
+     const {personal} = content._connectorContext.getMcp();
+     const extra = total - content.querySelectorAll('[data-connection-key]').length;
+     // Reuse the existing catalog in memory, without saving or creating accounts.
+     for (const item of catalog.mcpTemplates.slice(-extra)) personal.push({...personal[0], id:item.key, name:item.name});
+     content._connectorUpdate();
+   },total);
+   assert.equal(await count(),12);
+   assert.equal(await js('Number(document.querySelector("[data-connection-choice] span").textContent)'),total);
+   assert.equal(await js('document.querySelector("[data-mine-more]").hidden'),total===12);
+   await click(total===12?'[data-mine-expand]':'[data-mine-more]');
+   assert.equal(await count(),total);
+   await click('#commonConnectors .connector-overflow');
+   for (const id of ['myConnections','commonConnectors']) {
+     const metrics=await page(id=>{
+       const grid=document.getElementById(id);
+       grid.scrollTop=grid.scrollHeight;
+       const last=[...grid.children].filter(node=>!node.hidden).at(-1);
+       return {scrolled:grid.scrollTop>0, rows:Math.round(grid.clientHeight/last.offsetHeight),
+         reached:Math.abs(grid.getBoundingClientRect().bottom-last.getBoundingClientRect().bottom)<2};
+     },id);
+     assert.deepEqual(metrics,{scrolled:id==='commonConnectors'||total>12,rows:4,reached:true});
+   }
+   await click('[data-mine-expand]');
+   assert.equal(await count(),12);
+   assert.ok(await js('document.querySelector("#commonConnectors").scrollTop>0'));
+   await click('[data-library-expand]');
+   await page(total=>{
+     const content=document.querySelector('#capContent');
+     content._connectorContext.getMcp().personal.splice(-(total-5));
+     content._connectorUpdate();
+   },total);
+   assert.equal(await count(),5);
+ }
+ assert.equal(await js('selectionWrites'),before);
+ report.checks.push('The two four-row grids scroll independently at the 12/13/18 boundaries without selection writes');
+}
 async function checkGeometry(width,columns){
+ await expandMine();
  win.setContentSize(width,780);await delay(80);
  if(await js('document.querySelector("[data-library-expand]").getAttribute("aria-expanded")==="false"'))await click('[data-library-expand]');
  const geometry=await page(()=>{
@@ -341,17 +394,18 @@ async function checkGeometry(width,columns){
    ordered:mine.getBoundingClientRect().bottom<=common.getBoundingClientRect().top,
    noSeparateSearch:!document.querySelector('[data-connector-search]')};
  });
- assert.equal(geometry.mine.columns,1,JSON.stringify(geometry));
+ assert.equal(geometry.mine.columns,columns,JSON.stringify(geometry));
  assert.equal(geometry.common.columns,columns,JSON.stringify(geometry));
  assert.ok(geometry.ordered&&geometry.noSeparateSearch,JSON.stringify(geometry));
  assert.ok(geometry.documentWidth<=geometry.width+1,JSON.stringify(geometry));
  for(const grid of [geometry.mine,geometry.common]){
-  assert.ok(grid.fits&&!grid.ownScroll,JSON.stringify(geometry));
+  assert.ok(grid.fits,JSON.stringify(geometry));
+  assert.equal(grid.ownScroll, grid.cards.length > 4 * columns, JSON.stringify(geometry));
   assert.ok(grid.cards.every(card=>card.left>=0&&card.right<=geometry.width+1),JSON.stringify(geometry));
  }
- assert.deepEqual(geometry.scrollParents,['capContent'],'两区应共用页面滚动，不增加内嵌滚动：'+JSON.stringify(geometry));
+ assert.deepEqual(geometry.scrollParents,['capContent'],'Only the shared catalog should scroll outside the two grids: '+JSON.stringify(geometry));
  await page(()=>{document.querySelector('#capContent').scrollTo({top:0,behavior:'instant'});});
- await wait('document.querySelector("[data-connection-group=all]").getBoundingClientRect().top>=document.querySelector("#capContent").getBoundingClientRect().top-1');
+ await wait('document.querySelector("[data-connection-choice]").getBoundingClientRect().top>=document.querySelector("#capContent").getBoundingClientRect().top-1');
  if(width===1180||width===390)await shot('connections-'+(width===1180?'wide':'narrow'));
  if(width===1180){
   await fill('#capSearch','客户服务');
@@ -389,10 +443,11 @@ app.whenReady().then(async()=>{try{
  assert.ok(initial.titles[0].startsWith('我的连接器')&&initial.titles[1].startsWith('常用连接器'),JSON.stringify(initial));
  assert.equal(await modalClosed(),true);
  report.checks.push('页面直接展示我的连接器与常用连接器，原生和企业来源正确且飞书去重');
- assert.equal(await js('document.querySelectorAll(".connector-library-card:not([hidden])").length'),7);
- await click('[data-connection-group=disabled]');
+ assert.equal(await js('document.querySelectorAll(".connector-library-card:not([hidden])").length'),12);
+ await checkFoldLimits();
+ await click('[data-connection-choice]');await click('[data-connection-group=disabled]');
  assert.equal(await count(),1);assert.equal(await js('document.querySelector(".connector-quick").textContent'),'启用');
- await click('[data-connection-group=all]');assert.equal(await count(),5);
+ await click('[data-connection-choice]');await click('[data-connection-group=all]');assert.equal(await count(),5);
  assert.equal(await js('!!document.querySelector(".connector-mine.has-check-time")'),false);
  await page(()=>{
   nativeStates.feishu.checkedAt='2026-01-14T06:00:00Z';
@@ -401,7 +456,7 @@ app.whenReady().then(async()=>{try{
  await click('.connector-refresh');
  await wait('document.querySelector(".connector-mine.has-check-time")&&document.querySelector("[data-connection-group=attention] span").textContent==="1"');
  await shot('connections-initial');
- await click('[data-connection-group=attention]');
+ await click('[data-connection-choice]');await click('[data-connection-group=attention]');
  assert.equal(await count(),1);
  assert.equal(await js('document.querySelector(".connector-row-name").textContent'),'客户服务');
  assert.equal(await js('document.querySelector(".connector-quick").textContent'),'重新授权');
@@ -447,6 +502,7 @@ app.whenReady().then(async()=>{try{
  assert.equal(await js('connectionData.enabledCompany.filter(x=>x==="CRM").length'),1);assert.equal(await count(),6);
  report.checks.push('企业添加失败可原位重试，重复点击不增加写入或重复连接');
  await js('window.beforeRow=document.querySelector("[data-connection-key=\\"personal:figma-1\\"]");window.beforeCatalog=document.querySelector("[data-template=connector-figma]")');
+ await expandMine();
  await click('[data-connection-key="personal:figma-1"] summary');await click('[data-toggle-mcp="figma-1"]');
  await wait('connectionData.personal.find(x=>x.id==="figma-1").enabled');
  assert.equal(await js('beforeRow===document.querySelector("[data-connection-key=\\"personal:figma-1\\"]")&&beforeCatalog===document.querySelector("[data-template=connector-figma]")'),true);
@@ -454,6 +510,7 @@ app.whenReady().then(async()=>{try{
  const wecom='[data-connection-key="native:wecom"]';
  assert.equal(await js('!!document.querySelector("#capRemoteSlot .im-remote-open")'),true);
  assert.equal(await js('!!document.querySelector(".im-remote")'),false);
+ await expandMine();
  await click(wecom+' summary');await click('[data-wecom-chat-settings]');
  await wait('document.querySelector(".im-unavailable")?.hidden===false');
  await fill('#capSearch','');

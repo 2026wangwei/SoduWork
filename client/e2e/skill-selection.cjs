@@ -126,14 +126,17 @@ app.whenReady().then(async () => {
   report.checks.push('Two columns use the active appearance color and follow theme changes immediately');
   const names = () => js('Array.from(document.querySelectorAll("[data-skill]"), el => el.dataset.skill)');
   for (const [scope, name] of [['personal', 'frontend-design'], ['company', 'team-plans'], ['local', 'browser-use']]) {
+    await click('.cap-skill-scope');
     await click('[data-skill-scope="' + scope + '"]');
     assert.deepEqual(await names(), [name]);
   }
+  await click('.cap-skill-scope');
   await click('[data-skill-scope="builtin"]');
   assert.equal((await names()).length, 42);
   await click('[data-skill-enabled-only]');
   assert.equal((await names()).length, 41);
   assert.equal((await names()).includes('fixture-30'), false);
+  await click('.cap-skill-scope');
   await click('[data-skill-scope="personal"]');
   await click('[data-skill="frontend-design"]');
   assert.deepEqual(await names(), []);
@@ -148,6 +151,7 @@ app.whenReady().then(async () => {
   assert.ok(await js('held.capContent.scrollWidth <= held.capContent.clientWidth'));
   await js('held.capSearch.value = "office"; held.capSearch.dispatchEvent(new Event("input"));');
   assert.deepEqual(await names(), ['office']);
+  await click('.cap-skill-scope');
   await click('[data-skill-scope="personal"]');
   assert.deepEqual(await names(), []);
   await click('[data-skill-clear]');

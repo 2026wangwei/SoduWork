@@ -33,6 +33,9 @@ async function click(selector) {
 }
 const mcpRow = id => '[data-connection-key="personal:' + id + '"]';
 async function mcpAction(id, selector) {
+  if (await page.run(() => document.querySelector('[data-mine-expand]').getAttribute('aria-expanded') === 'false')) {
+    await click('[data-mine-expand]');
+  }
   await click(mcpRow(id) + ' .connector-row-menu>summary');
   await page.waitFor(s=>document.querySelector(s)?.open,mcpRow(id) + ' .connector-row-menu');
   await click(mcpRow(id) + ' ' + selector);
@@ -60,7 +63,13 @@ try {
   await page.call('Page.addScriptToEvaluateOnNewDocument',{source:
     `window.__SODUWORK_TEST_HUB_CONFIG__={allowSwitch:true};
      localStorage.setItem('soduwork_work_hub_environment_v1','development');localStorage.setItem('soduwork_work_development_hub_url_v1',${JSON.stringify(base)});
-     window.soduWorkAPI={deviceAuthBootstrap:async()=>({ok:true,stored:true,clientId:'device-alice',session:${JSON.stringify(tokens.alice)},expiresIn:1800})};`});
+     window.soduWorkAPI={
+       deviceAuthBootstrap:async()=>({ok:true,stored:true,clientId:'device-alice',user:{id:'alice'},session:${JSON.stringify(tokens.alice)},expiresIn:1800}),
+       personalConnector:async action=>{
+         if (action !== 'list') throw Error('Expected an HTTP change to the existing server record');
+         return {personal:[]};
+       }
+     };`});
   await page.call('Page.navigate',{url:base+'/fixture/client'});
   await delay(500);
   if (page.ws.readyState !== WebSocket.OPEN) {
@@ -68,6 +77,13 @@ try {
     page = await CdpPage.connect(await until(async () => (await listPages(debug)).find(p => p.url === base+'/fixture/client')));
     page.runtimeErrors.push(...prior);
   }
+  // The standalone panel has no desktop shell to restore the signed-in device.
+  async function restoreAccount() {
+    await page.waitFor(() => !!window.SoduWorkAPI?.registerClient);
+    await page.run(async () => { await SoduWorkAPI.registerClient(); });
+    await page.waitFor(() => !!SoduWorkAPI.clientAuthSnapshot().user?.id);
+  }
+  await restoreAccount();
   await click('[data-cap-tab="skills"]'); await idle();
   await page.waitFor(()=>!!document.querySelector('[data-remove-skill="my-method"]'));
   check('custom Skill has delete; builtin has toggle but no delete',await page.run(()=>!!document.querySelector('[data-skill="builtin-method"]')&&!document.querySelector('[data-remove-skill="builtin-method"]')));
@@ -109,7 +125,11 @@ try {
   await mcpAction(own.id,'button.danger'); await click('[data-delete-confirm]');
   await page.waitFor(id=>document.querySelector('#capModalLayer')?.hidden&&!document.querySelector('[data-connection-key="personal:'+id+'"]'),own.id);
   check('custom MCP deleted without removing builtin',(await api('GET','/mcp-servers')).personal.length===1);
-  await page.call('Page.reload'); await click('[data-cap-tab="connections"]');
+  await page.call('Page.reload');
+  await page.waitFor(() => !!document.querySelector('[data-cap-tab="connections"]'));
+  await restoreAccount();
+  await click('[data-cap-tab="connections"]');
+  await page.waitFor(() => !!document.querySelector('[data-connection-key]'));
   check('deletion persists after reload',await page.run(id=>!document.querySelector('[data-connection-key="personal:'+id+'"]'),own.id));
   await page.call('Emulation.setDeviceMetricsOverride',{width:680,height:760,deviceScaleFactor:1,mobile:false});
   await shot('03-builtin-retained-small-screen');

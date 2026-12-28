@@ -199,7 +199,8 @@
   function pinnedCards(pins) {
     return '<header class="cap-pin-heading"><h3><svg viewBox="0 0 24 24" aria-hidden="true">' +
       '<path d="m15 3 6 6-3 1-4 5-1 5-9-9 5-1 5-4z M8 16l-5 5"/></svg>常用</h3>' +
-      '<button type="button" id="capPluginPins">管理常用</button></header>' +
+      '<button type="button" id="capPluginPins" title="管理常用"><svg viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path d="m4 15 11-11 5 5-11 11H4z M13 6l5 5"/></svg>编辑</button></header>' +
       (pins.length ? '<div class="cap-library-pins">' + pins.map((item, index) =>
         '<article class="cap-plugin-card cap-library-pick">' +
         '<span class="cap-pin-art" aria-hidden="true">' + (global.SoduWorkCapabilityArt?.image(index) || '') + '</span>' +
@@ -252,7 +253,9 @@
       '</span></div></article>';
   }
   function render(content, query, ctx) {
+    const actions = content.closest?.('.cap-hub')?.querySelector('#capActions');
     if (catalog.error) {
+      if (actions) content.closest('.cap-hub').querySelector('.cap-hub-actions').append(actions);
       content.innerHTML = '<div class="cap-empty"><b>插件目录没有加载成功</b>' +
         h(catalog.error) + '<br><button class="btn-mini primary" id="capPluginRetry">重试</button></div>';
       content.querySelector('#capPluginRetry').addEventListener('click', async function () {
@@ -277,13 +280,22 @@
     const pins = eligible.length ? libraryPins(eligible, key) : [];
     const remaining = view.items.filter(item => !pins.includes(item));
     content.innerHTML = '<section class="cap-plugin-library" aria-label="我的插件">' + catalogWarning() +
-      (eligible.length ? pinnedCards(pins) : '') +
-      presentation.libraryToolbar(view, catalog.submissions || [], { list: listView, hasPins: !!pins.length }) +
+      (eligible.length ? pinnedCards(pins) : '<header class="cap-pin-heading"><h3>全部插件</h3></header>') +
+      presentation.libraryToolbar(view, catalog.submissions || [], { list: listView, hasPins: !!pins.length, hasShelf: !!eligible.length }) +
       (view.filtered && view.items.length ? '<div class="cap-library-summary"><span role="status" aria-live="polite">' +
         '找到 ' + view.items.length + ' 个插件</span><button type="button" id="capPluginClear">清除筛选</button></div>' : '') +
       (remaining.length ? '<div class="cap-plugin-grid' + (listView ? ' is-list' : '') + '">' +
         remaining.map(card).join('') + '</div>' : view.items.length ? '' : presentation.libraryEmpty(view, ICON.plugin)) +
       '</section>';
+    if (actions) content.querySelector('.cap-pin-heading').append(actions);
+    content.querySelectorAll('[data-clear-plugin-filter]').forEach(button => {
+      button.onclick = () => {
+        const key = button.dataset.clearPluginFilter;
+        libraryFilters[key] = key === 'category' ? '' : 'all';
+        render(content, query, ctx);
+        content.querySelector('#capPluginFilter')?.focus({ preventScroll: true });
+      };
+    });
     content.querySelector('#capPluginPins')?.addEventListener('click', () =>
       managePins(eligible, pins, key, ctx, () => render(content, query, ctx)));
     content.querySelector('#capPluginLayout')?.addEventListener('click', () => {
@@ -292,7 +304,9 @@
     });
     [['capPluginSource', 'source'], ['capPluginCategory', 'category'], ['capPluginStatus', 'status']].forEach(([id, key]) => {
       content.querySelector('#' + id)?.addEventListener('change', event => {
-        libraryFilters[key] = event.target.value; render(content, query, ctx);
+        libraryFilters[key] = event.target.value;
+        render(content, query, ctx);
+        content.querySelector('#capPluginFilter')?.focus?.({ preventScroll: true });
       });
     });
     content.querySelector('#capPluginClear')?.addEventListener('click', () => {

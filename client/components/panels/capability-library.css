@@ -45,8 +45,11 @@
   display:flex; align-items:center; gap:8px; margin:0; color:var(--cap-ink);
   font-size:var(--ui-font-16,16px); font-weight:600; line-height:1.45;
 }
-.cap-hub .cap-pin-heading svg { color:var(--cap-muted) }
-.cap-hub :is(.cap-pin-heading button,:where(#capPluginLayout),.cap-market-toggle,.cap-pin-use) {
+.cap-hub .cap-pin-heading > h3 svg { color:var(--cap-muted) }
+.cap-hub .cap-pin-heading { justify-content:flex-start }
+.cap-hub .cap-pin-heading #capActions { margin-inline-start:auto }
+.cap-hub .cap-pin-heading #capPluginPins svg { width:15px; height:15px }
+.cap-hub :is(.cap-pin-heading > button,:where(#capPluginLayout),.cap-market-toggle,.cap-pin-use) {
   display:inline-flex; align-items:center; justify-content:center; gap:5px;
   padding:5px 8px; border:0; border-radius:8px; background:transparent;
   color:var(--cap-muted); font-size:var(--library-small); cursor:pointer;
@@ -94,17 +97,29 @@
 .cap-pin-options small { flex:none; color:var(--ink-3); margin-left:auto; font-size:inherit }
 
 /* Filters stay available without repeating their labels on each card. */
-.cap-hub .cap-library-toolbar { flex-wrap:nowrap }
 .cap-hub .cap-library-toolbar h3,.cap-hub .cap-library-records { flex:none }
-.cap-hub .cap-library-filters {
-  display:grid; grid-template-columns:repeat(3,minmax(0,auto)); justify-content:end; gap:4px;
+.cap-hub .cap-library-toolbar :is(#capPluginFilter,[data-clear-plugin-filter]) {
+  display:inline-flex; align-items:center; gap:6px; max-width:100%; padding:5px 8px;
+  font:var(--library-small)/1.4 var(--font-ui); color:var(--cap-muted);
+  border:0; border-radius:8px; background:transparent; cursor:pointer;
 }
-.cap-hub .cap-library-select>span { display:none }
+.cap-hub #capPluginFilter { margin-inline-start:auto }
+.cap-hub #capPluginFilter svg { width:16px; height:16px; stroke:currentColor; stroke-width:1.7; fill:none }
+.cap-hub .cap-library-toolbar :is(#capPluginFilter:has(small),[data-clear-plugin-filter]) {
+  color:var(--cap-primary); background:var(--cap-subtle);
+}
+.cap-hub [data-clear-plugin-filter] span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:12em }
+.cap-hub .cap-filter-panel:popover-open {
+  display:grid; gap:6px; padding:12px; width:min(296px,90vw);
+  position-area:bottom span-left; justify-self:end;
+}
+.cap-hub .cap-filter-panel .cap-library-select { display:flex; align-items:center; justify-content:space-between; gap:8px }
+.cap-hub .cap-filter-panel .cap-library-select > span { display:block; color:var(--cap-muted); font-size:var(--library-small) }
 .cap-hub .cap-library-select select,.cap-hub .cap-library-records.btn-mini {
   border:0; box-shadow:none; background:transparent; color:var(--cap-muted); cursor:pointer;
   font-size:var(--library-small); min-height:32px; height:auto; padding:5px 6px;
 }
-.cap-hub .cap-library-select select { width:auto; max-width:min(100%,12em); field-sizing:content }
+.cap-hub .cap-filter-panel .cap-library-select select { min-width:0; width:60%; justify-content:space-between; border-radius:8px; background:var(--cap-tint) }
 .cap-hub .cap-library-select select:has(option:not(:first-child):checked) {
   color:var(--cap-primary); background:var(--cap-subtle);
 }
@@ -219,13 +234,47 @@
 .cap-hub .cap-market .cap-dir-connect:disabled {
   color:var(--ink-4); background:var(--bg-2); cursor:default;
 }
+/* Static recommendations keep copy and actions clear of the cover image. */
 .cap-hub .cap-market-static {
-  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr)); gap:14px; margin-bottom:28px;
+  display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:18px; margin-bottom:28px;
 }
-.cap-hub .cap-market .cap-market-static .cap-market-hero { margin:0; padding:22px; min-width:0 }
-.cap-hub .cap-market .cap-market-static .cap-directory-copy { max-width:76% }
-.cap-hub .cap-market-static .cap-market-art { width:45%; opacity:.65 }
-.cap-hub .cap-market-static .cap-market-art img { mask-image:linear-gradient(to right,transparent,#000 70%) }
+.cap-hub .cap-market .cap-market-static .cap-market-hero {
+  display:grid; grid-template-columns:32px minmax(0,1fr); gap:10px; align-items:center; align-content:start;
+  border:1px solid var(--cap-line); border-radius:16px; margin:0; padding:0 16px 16px; min-width:0; min-height:0;
+  background:var(--cap-paper);
+}
+.cap-hub .cap-market-static .cap-market-hero .cap-market-art {
+  display:block; position:relative; inset:auto; grid-column:1/-1; align-self:stretch; width:auto; height:auto;
+  margin:0 -16px 4px; aspect-ratio:2.4; max-height:252px; background:var(--cap-tint); overflow:hidden;
+}
+.cap-hub .cap-market-static .cap-market-hero .cap-market-art img {
+  inset:0; width:100%; height:100%; max-width:none; object-fit:contain; mask-image:none; opacity:1;
+}
+.cap-hub .cap-market-static .cap-market-hero .cap-plugin-brand { width:32px; height:32px; border-radius:9px }
+.cap-hub .cap-market-static .cap-market-hero .cap-directory-copy { display:contents }
+.cap-hub .cap-market-static .cap-market-hero .cap-directory-copy>b { min-width:0; font-size:var(--ui-font-17,17px) }
+.cap-hub .cap-market-static .cap-market-hero .cap-directory-copy>span {
+  grid-column:1/-1; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+  white-space:normal; overflow-wrap:anywhere; overflow:hidden;
+}
+.cap-hub .cap-market-static .cap-market-hero .cap-directory-meta { display:flex }
+.cap-hub .cap-market-static .cap-market-hero .cap-dir-connect.primary { margin:0; height:32px; padding:0 12px }
+.cap-hub .cap-market-static .cap-dir-connect svg { display:none }
+@container cap-library (max-width:840px) {
+  .cap-hub .cap-market-static { grid-auto-flow:row; grid-template-columns:minmax(0,1fr) }
+}
+@container cap-library (width > 554px) {
+  .cap-hub .cap-market .cap-market-static .cap-market-hero:only-child {
+    grid-template-columns:32px minmax(0,1fr) 54%; align-content:center; padding:0 0 0 clamp(18px,3cqw,48px);
+    grid-template-rows:1fr auto auto 1fr; min-height:202px;
+    & .cap-market-art { grid-area:1/3/-1/4; margin:0; width:100%; min-height:100% }
+    & .cap-plugin-brand { grid-row:2 }
+    & .cap-directory-copy>b { grid-area:2/2; font-size:var(--ui-font-20,20px) }
+    & .cap-directory-copy>span { grid-area:3/1/4/3 }
+    & .cap-market-footer { grid-area:4/1/5/3; align-self:start; padding:6px 0 18px; justify-content:start }
+    & .cap-directory-meta { flex:none; max-width:48% }
+  }
+}
 .cap-hub .cap-market-carousel { position:relative; margin-bottom:28px }
 .cap-hub .cap-market-carousel .cap-market-hero { margin-bottom:0 }
 @container cap-library (max-width:900px) {
@@ -245,15 +294,6 @@
   .cap-hub .cap-market-art { width:45% }
   .cap-hub .cap-market-art img { width:100%; mask-image:linear-gradient(to right,transparent,#000 45%) }
 }
-@container cap-library (480px < width <= 640px) {
-  .cap-hub .cap-library-toolbar:not(:lang(zh)) { display:grid; grid-template-columns:minmax(0,1fr) auto auto }
-  .cap-hub .cap-library-toolbar:not(:lang(zh)) h3 { grid-column:1/-1 }
-}
-@container cap-library (max-width:480px) {
-  .cap-hub .cap-library-toolbar { flex-wrap:wrap }
-  .cap-hub .cap-library-records { margin-left:auto }
-  .cap-hub .cap-library-filters { order:1; flex-basis:100% }
-}
 @container cap-library (max-width:420px) {
   .cap-hub .cap-market .cap-market-hero .cap-directory-copy { max-width:100% }
   .cap-hub .cap-market-art { display:none }
@@ -261,5 +301,5 @@
     display:block; width:100%; height:132px;
   }
   .cap-hub .cap-market-art img { mask-image:linear-gradient(to top,transparent,#000 34%) }
-  .cap-hub .cap-market .cap-market-hero:has(img) { padding-top:132px }
+  .cap-hub .cap-market-results > .cap-market-hero:has(img) { padding-top:132px }
 }

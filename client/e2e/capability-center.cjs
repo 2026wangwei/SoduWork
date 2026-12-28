@@ -191,14 +191,19 @@ if (typeof electron === 'string') {
       })()`), selector + ' should match the default skill title and description typography');
     };
     const checkFilters = async () => {
+      assert.equal(await js('document.querySelector("#capPluginFilters").getClientRects().length'), 0);
+      await click('#capPluginFilter');
       assert.ok(await js(`(() => {
         const rect = selector => document.querySelector(selector).getBoundingClientRect();
         const filters = ['#capPluginSource', '#capPluginCategory', '#capPluginStatus'].map(rect);
         const requests = rect('#capPluginSubmissions');
-        const gap = requests.left - filters.at(-1).right;
-        return gap >= 0 && gap <= 16 && filters.every(r => r.width > 0 && Math.abs(r.top - requests.top) < 4) &&
+        const gap = requests.left - rect('#capPluginFilter').right;
+        const panel = rect('#capPluginFilters');
+        return gap >= 0 && gap <= 16 && filters.every((r,i) => r.width > 0 && r.left >= panel.left &&
+          r.right <= panel.right && r.top >= panel.top && r.bottom <= panel.bottom && (!i || filters[i-1].bottom <= r.top)) &&
           Math.abs(rect('#capPluginLayout').right - rect('.cap-library-toolbar').right) < 2;
-      })()`), 'plugin filters should sit next to My requests on the right');
+      })()`), 'the three original filters should open next to My requests without overlapping');
+      await click('#capPluginFilter');
     };
     const activeBar = '.sw-rec-dot[aria-current=true]';
     const checkBars = async () => {
@@ -300,6 +305,7 @@ if (typeof electron === 'string') {
         await click('#capPluginLayout');
         await checkRows('.cap-plugin-grid.is-list');
         await click('#capPluginLayout');
+        await click('#capPluginFilter');
         await js(`const source = document.getElementById('capPluginSource');
           source.value = 'personal'; source.dispatchEvent(new Event('change'))`);
         await click('#capPluginClear');
@@ -314,9 +320,12 @@ if (typeof electron === 'string') {
         await click('[data-library-expand]');
         await until('document.querySelector(".connector-library-grid.compact")');
         await js('document.getElementById("capContent").scrollTop = 0');
+        await click('[data-connection-choice]');
         await click('[data-connection-group=attention]');
         assert.match(await js('document.getElementById("capContent").innerText'), /Gmail/);
+        await click('[data-connection-choice]');
         await click('[data-connection-group=all]');
+        await click('[data-mine-expand]');
         await click('.connector-row-menu summary');
         await click('[data-edit-connection-tags]');
         for (const id of skins) {
@@ -334,7 +343,9 @@ if (typeof electron === 'string') {
         await until(`document.querySelector('[data-tags-save]:disabled') &&
           getComputedStyle(document.querySelector('[data-tags-save]')).backgroundImage === 'none'`);
         await click('#capModalClose');
-        await click('.im-remote-open');
+        assert.equal(await js('document.querySelector(".im-remote-open").getClientRects().length'), 0);
+        // Existing robot settings can still launch this dialog programmatically.
+        await js('document.querySelector(".im-remote-open").click()');
         await until('document.querySelector(".im-unavailable")?.getClientRects().length');
         await checkAction('.im-unavailable .primary', 'box-biz');
         assert.doesNotMatch(await js('document.querySelector("#capModalBody").innerText'), /IM_ENABLED|deployment.json/);
@@ -342,10 +353,16 @@ if (typeof electron === 'string') {
         await click('#capModalClose');
       } else if (tab === 'skills') {
         await checkRows('.cap-skill-list');
+        assert.ok(await js(`(() => {
+          const help = document.querySelector('[data-skill-enabled-only] + #capSkillHelp');
+          return help && !help.textContent.trim() && help.title === '如何获得技能？' &&
+            help.getBoundingClientRect().left >= help.previousElementSibling.getBoundingClientRect().right;
+        })()`));
         await click('#capSkillHelp');
         assert.ok(await js('!document.querySelector("#capModalLayer").classList.contains("cap-hub-drawer")'));
         await until('document.querySelector("#capSkillSourcesImport")');
         await click('#capSkillSourcesClose');
+        await click('.cap-skill-scope');
         await click('[data-skill-scope=personal]');
         await click('[data-skill-enabled-only]');
         assert.equal(await js('document.querySelectorAll(".cap-skill-card").length'), 1);
@@ -437,6 +454,29 @@ if (typeof electron === 'string') {
         await click('.sw-rec-play');
         await until('document.querySelector(".sw-rec-play")?.title === "Resume slideshow"');
         await js("SoduWorkI18n.setLocale('zh-CN'); void 0");
+        for (const count of [1, 2, 3, 4]) {
+          await js(`window.fixtureData.pluginCatalog.items.filter(item => item.pluginId.startsWith('example-'))
+            .forEach((item, index) => { item.marketPolicy.featured = index < ${count}; });
+            window.dispatchEvent(new Event('soduwork-plugin-policy'));void 0`);
+          if (count === 4) {
+            await until('document.querySelectorAll(".sw-rec-dot").length === 4');
+            continue;
+          }
+          await until('document.querySelectorAll(".cap-market-static .cap-market-hero").length === ' + count);
+          assert.ok(await js(`(() => {
+            const grid = document.querySelector('.cap-market-static');
+            const cards = [...grid.children];
+            const bounds = grid.getBoundingClientRect();
+            return !document.querySelector('.cap-market-carousel') && cards.every(card => {
+              const box = card.getBoundingClientRect();
+              const art = card.querySelector('.cap-market-art').getBoundingClientRect();
+              const action = card.querySelector('button').getBoundingClientRect();
+              return Math.abs(box.width-cards[0].offsetWidth)<1 && box.left>=bounds.left-1 && box.right<=bounds.right+1 &&
+                action.width>0 && action.bottom<=box.bottom && (art.bottom<=action.top || art.left>=action.right);
+            }) && Math.abs(cards.at(-1).getBoundingClientRect().right-bounds.right)<1;
+          })()`), 'static marketplace geometry at ' + count);
+          await capture('market-static-' + count);
+        }
         await click('[data-cap-tab="plugins"]');
         await until('document.querySelector(".cap-tab.on").dataset.capTab === "plugins"');
       }
