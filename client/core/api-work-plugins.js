@@ -174,8 +174,9 @@
         mark(true);
         return { ...result, draft: { ...result.draft, baseVersionId: versionId } };
       },
-      async enterprisePluginPermissions(pluginId) {
-        const result = await jfetch('/plugins/' + encodeURIComponent(pluginId) + '/permissions', { cache: 'no-store' });
+      async enterprisePluginPermissions(pluginId, options) {
+        const query = options?.includeInstallation ? '?includeInstallation=true' : '';
+        const result = await jfetch('/plugins/' + encodeURIComponent(pluginId) + '/permissions' + query, { cache: 'no-store' });
         mark(true); return result;
       },
       async resolveConversationPlugins(pluginIds, projectId, conversationId) {

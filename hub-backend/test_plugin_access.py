@@ -1319,7 +1319,12 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
         listing = (await self.http.get("/api/v1/plugins/catalog")).json()["items"][0]
         self.assertEqual(listing["conversationName"], "Restricted edition")
         self.assertEqual(listing["conversationVersionId"], "restricted-v2")
+        check = "/api/v1/plugins/permission-plugin/permissions?includeInstallation=true"
+        self.assertTrue((await self.http.get(check)).json()["installedVersionAvailable"])
         await self.save(edit={"mode": "none"})
+        self.assertEqual((await self.http.get(check)).json(), {
+            "pluginId": self.plugin.id, "canUse": True, "canEdit": False,
+            "installed": True, "installedVersionAvailable": False})
         result = await self.http.get("/api/v1/plugins/catalog")
         item = next(row for row in result.json()["items"] if row["pluginId"] == self.plugin.id)
         self.assertEqual(item["versionId"], self.version.id)

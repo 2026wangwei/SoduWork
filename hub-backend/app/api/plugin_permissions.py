@@ -13,6 +13,8 @@ from ..services import (
     file_io,
     plugin_access,
     plugin_audience,
+    plugin_installations,
+    plugin_marketplace,
     plugin_packages,
     rbac,
 )
@@ -82,14 +84,26 @@ async def _employee(session, client, plugin_id):
 
 
 @router.get("/{plugin_id}/permissions")
-async def employee_permissions(plugin_id: str, client=Depends(current_client),
+async def employee_permissions(plugin_id: str,
+                               include_installation: bool = Query(False, alias="includeInstallation"),
+                               client=Depends(current_client),
                                session: AsyncSession = Depends(get_session)):
     actor, plugin, versions, allowed = await _employee(session, client, plugin_id)
     can_edit = allowed.decisions[plugin.id]["canEdit"]
-    can_use = bool(plugin.enabled and any(v.enabled and v.trust_state == "approved"
-                                         and plugin_audience.visible(v, allowed) for v in versions))
+    usable_ids = {v.id for v in versions if plugin.enabled and v.enabled and v.trust_state == "approved"
+                  and plugin_audience.visible(v, allowed)}
     permissions = plugin_access.employee_permissions(
-        versions, actor.user_id, can_use=can_use, can_edit=can_edit)
+        versions, actor.user_id, can_use=bool(usable_ids), can_edit=can_edit)
+    if include_installation:
+        # A visible update cannot authorize a preview of a revoked, pinned release.
+        rows = await plugin_installations.by_plugin(session, actor.user_id, [plugin_id])
+        installation = rows.get(plugin_id)
+        policies = await plugin_marketplace.by_plugin(session, [plugin_id])
+        policy = plugin_marketplace.public_policy(policies.get(plugin_id))
+        installed = bool(installation and installation.enabled
+                         and policy["installation"] != plugin_marketplace.NOT_AVAILABLE)
+        permissions.update(installed=installed, installedVersionAvailable=bool(
+            installed and installation and installation.version_id in usable_ids))
     return {"pluginId": plugin_id, **permissions}
 
 
