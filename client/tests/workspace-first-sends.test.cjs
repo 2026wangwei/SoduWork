@@ -51,6 +51,38 @@ test('accepted receipt replaces a stale opening row before history repaints, wit
   await f.render([{ ...a, sessionId: 'real', status: 'failed' }, b]);
   assert.equal(f.list().find(row => row.localId === 'a').state, 'failed');
 });
+test('a confirmed receipt survives a delayed list and journal compaction during a sidebar click', async () => {
+  for (const status of ['sending', 'accepted', 'uncertain']) {
+    const f = fixture({ hasHistory: id => id === 'native' });
+    const row = { intentId: 'i', attemptId: 'a', status: 'sending', title: 'Draft' };
+    const receipt = { ...row, status: 'accepted', sessionId: 'native', confirmed: true, attachmentNames: [], acceptedAt: 123 };
+    const draft = { ...row, sessionId: 'native', status, text: 'private draft', attachmentNames: ['old.txt'] };
+    await f.render([draft]);
+    const stale = f.render([draft]);
+    f.model.accept(receipt);
+    await stale;
+    const finish = f.hold();
+    f.model.show(row.intentId);
+    assert.equal(f.pane.querySelector('.nbubble').textContent, '');
+    assert.equal(f.pane.querySelector('[data-send-files]').textContent, '');
+    finish([]);
+    await settled();
+    assert.deepEqual(f.opened, ['native']);
+  }
+});
+test('a confirmed receipt clears stale inputs from a record already on screen without routing a retry', async () => {
+  const f = fixture({ hasHistory: () => true });
+  const draft = { intentId: 'i', attemptId: 'a', sessionId: 'native', status: 'sending', text: 'private draft' };
+  await f.render([draft]);
+  const finish = f.hold();
+  f.model.show('i');
+  f.model.accept({ intentId: 'i', attemptId: 'a', sessionId: 'native', status: 'accepted', confirmed: true });
+  assert.equal(f.pane.querySelector('.nbubble').textContent, '');
+  finish([{ ...draft, attemptId: 'retry' }]);
+  await settled();
+  assert.deepEqual(f.opened, []);
+  assert.equal(f.list()[0].state, 'running');
+});
 test('receipt before first snapshot only binds its own attempt', async () => {
   const f = fixture(), finish = f.hold();
   const row = { intentId: 'a', attemptId: 'first', status: 'sending', title: 'A' };

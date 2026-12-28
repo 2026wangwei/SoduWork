@@ -96,8 +96,10 @@
         .map(row => {
           const prior = previous?.get(row.intentId);
           // A delayed snapshot must not move the same attempt back to startup.
-          if (prior?.status === 'accepted' && prior.attemptId === row.attemptId &&
-              (row.status === 'opening' || row.status === 'sending')) return [row.intentId, prior];
+          if (prior?.status === 'accepted' && prior.attemptId === row.attemptId) {
+            if (row.status === 'opening' || row.status === 'sending') return [row.intentId, prior];
+            if (prior.confirmed && !row.confirmed && row.sessionId === prior.sessionId) return [row.intentId, prior];
+          }
           return [row.intentId, row];
         }));
       if (detail?.pane.isConnected && detail.scope === scope) detail.paint(rows.get(detail.id), true);
@@ -111,10 +113,15 @@
       const row = loadedOwner === owner() && rows.get(receipt.intentId);
       // The composer can receive the native ID before an older list read returns.
       // Bind the existing placeholder before recordSend repaints the sidebar.
-      if (row && ['opening', 'sending'].includes(row.status) &&
-          (!row.attemptId || row.attemptId === receipt.attemptId)) {
-        rows.set(row.intentId, { ...row, sessionId: receipt.sessionId, status: 'accepted' });
-      } else if (!row) {
+      if (row) {
+        if (row.attemptId && row.attemptId !== receipt.attemptId || row.sessionId && row.sessionId !== receipt.sessionId) return;
+        const confirmed = receipt.confirmed && !row.confirmed && ['accepted', 'uncertain'].includes(row.status);
+        if (!confirmed && !['opening', 'sending'].includes(row.status)) return;
+        // A confirmed receipt deliberately omits the original private inputs.
+        rows.set(row.intentId, receipt);
+        if (detail?.id === row.intentId && detail.scope === loadedOwner && detail.pane.isConnected)
+          detail.paint(receipt, false);
+      } else {
         // Seed the same-attempt guard even if the first list read is still pending.
         if (loadedOwner !== owner()) { rows.clear(); loadedOwner = owner(); }
         rows.set(receipt.intentId, receipt);
