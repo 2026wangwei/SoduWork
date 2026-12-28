@@ -599,7 +599,7 @@
   }
   // Older pages use the same reply presentation as the live transcript.
   function _historyMessageHtml(snapshot, index, final, lastTool, turnPlugins, folded = false) {
-    const message = snapshot.messages[index], owner = _messageOwner(index, snapshot);
+    const message = markdown.tableMessages(snapshot, true)[index], owner = _messageOwner(index, snapshot);
     if (message.role === 'user') return userMessageHtml(message, owner === '0' ? ctx._sessionOptions : {});
     const blocks = message.blocks || [];
     const text = blocks.slice(lastTool + 1).filter(block => block.kind === 'text').map(block => block.text).join('\n\n');
@@ -925,7 +925,7 @@
     const stick = scrollState ? scrollState.follow : _nearBottom(scroll);
 
     const parts = [];
-    const allMessages = Array.isArray(ctx._snap.messages) ? ctx._snap.messages : [];
+    const allMessages = Array.isArray(ctx._snap.messages) ? markdown.tableMessages(ctx._snap) : [];
     // Keep the reader's older page mounted while new messages arrive below it.
     // Never shrink an explicitly widened window; cap automatic growth only.
     const historyStart = Number(ctx._snap.history?.messageStart) || 0;

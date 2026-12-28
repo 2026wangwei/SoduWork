@@ -633,6 +633,93 @@ function setupRender({ earlyTool = false } = {}) {
   return { renderer, ctx, list, sandbox };
 }
 
+test('Pi retains a length boundary on the first resumed text in both live and replayed snapshots', () => {
+  const stream = require('../main/pi-session/event-stream');
+  const control = require('../main/pi-session/output-continuation').continuationPrompt(1, 'length');
+  const entries = [
+    { role: 'user', content: 'List the entries.' },
+    { role: 'assistant', stopReason: 'length', content: [{ type: 'text', text: '| N | Name |\n|---|---|\n| 1 | A |' }] },
+    { role: 'user', content: control },
+    { role: 'assistant', stopReason: 'stop', content: [{ type: 'thinking', thinking: 'Next row' },
+      { type: 'text', text: '| 2 | B |' }] },
+  ];
+  const live = stream.create(), restored = stream.create();
+  for (const message of entries) live.push({ type: 'message_end', message });
+  require('../main/pi-session/history-seed').seed(restored, { state: { messages: structuredClone(entries) } });
+  for (const acc of [live, restored]) {
+    const blocks = acc.snapshot().messages.at(-1).blocks;
+    assert.deepEqual(blocks.filter(b => b.piLengthContinuation).map(b => b.text), ['| 2 | B |']);
+    assert.equal(blocks[0].text, entries[1].content[0].text);
+    assert.equal(acc.uiSnapshot({ messageLimit: 1 }).messages[0].blocks.at(-1).piLengthContinuation, undefined);
+  }
+});
+
+function renderPiTable({ history, completeLink, boundary, streaming = false }) {
+  const { renderer, ctx, list, sandbox } = setupRender();
+  vm.runInNewContext(markedSource, sandbox);
+  sandbox.DOMPurify = { sanitize: html => html };
+  const row = n => '| ' + n + ' | Entry ' + n + ' |';
+  const prefix = ['| Number | Reference |', '| --- | --- |',
+    ...Array.from({ length: 137 }, (_, i) => row(i + 1)),
+    '| 138 | [查看](https://example.test/%E4%B'].join('\n');
+  const tail = (completeLink ? '8%AD) |\n' : '') +
+    Array.from({ length: 62 }, (_, i) => row(i + 139)).join('\n');
+  const first = { kind: 'text', text: prefix, done: true };
+  const thought = { kind: 'thinking', text: 'Checking the remaining rows.', done: true };
+  const last = { kind: 'text', text: tail, done: !streaming };
+  const assistant = { role: 'assistant', scope: 'normal', sourceAgent: { agentId: 'pi' } };
+  const messages = [{ role: 'user', text: 'List all 200 entries.' }];
+  if (history) {
+    messages.push({ ...assistant, done: true, stopReason: 'length', blocks: [first] });
+    if (boundary === 'user') messages.push({ role: 'user', text: 'Start a separate answer.' });
+    messages.push({ ...assistant, done: true, stopReason: 'stop', continuation: boundary !== 'manual',
+      sourceAgent: boundary === 'run' ? { agentId: 'pi', runId: 'other' } : assistant.sourceAgent, blocks: [thought, last] });
+  } else {
+    const blocks = [first, thought];
+    if (boundary === 'tool') blocks.push({ kind: 'toolcall', toolCall: { id: 'check', name: 'read' }, done: true });
+    blocks.push({ ...last, piLengthContinuation: true });
+    messages.push({ ...assistant, done: !streaming, stopReason: streaming ? 'length' : 'stop', blocks });
+  }
+  ctx._pending = '';
+  ctx._sessionOptions = {};
+  ctx._snap = { status: streaming ? 'streaming' : 'idle', adapterId: 'pi', localReplica: history,
+    messages, tools: boundary === 'tool' ? [{ id: 'check', name: 'read', state: 'done', after: 1 }] : [],
+    execution: { running: streaming } };
+  const before = structuredClone(ctx._snap);
+  renderer._render();
+  assert.deepEqual(ctx._snap, before, 'Markdown rendering must leave the source transcript intact');
+  return list.innerHTML;
+}
+
+for (const shape of ['streaming', 'settled', 'history']) {
+  for (const completeLink of [false, true]) {
+    test('Pi ' + shape + ' table survives a length continuation ' +
+      (completeLink ? 'finishing a split link' : 'starting at the next row'), () => {
+      const html = renderPiTable({ history: shape === 'history', streaming: shape === 'streaming', completeLink });
+      const tables = html.match(/<table\b[^>]*>[\s\S]*?<\/table>/g) || [];
+      assert.equal(tables.length, 1);
+      const rows = tables[0].match(/<tr>\s*<td>[\s\S]*?<\/tr>/g) || [];
+      assert.equal(rows.length, 200);
+      for (const n of [138, 139, 200]) assert.ok(rows[n - 1].includes('<td>' + n + '</td>'));
+      assert.equal((html.match(/Checking the remaining rows\./g) || []).length, 1);
+      if (completeLink) assert.match(rows[137], /href="https:\/\/example\.test\/%E4%B8%AD"/);
+      else {
+        assert.doesNotMatch(rows[137], /<a\b/, 'a truncated URL must not become an active link');
+        assert.match(rows[137], /链接不完整/);
+      }
+    });
+  }
+}
+
+for (const boundary of ['user', 'tool', 'run', 'manual']) {
+  test('Pi table continuation cannot cross a ' + boundary + ' boundary', () => {
+    const html = renderPiTable({ history: boundary !== 'tool', completeLink: true, boundary });
+    assert.equal(html.includes('<td>139</td>'), false);
+    assert.equal(html.includes('href="https://example.test/%E4%B8%AD"'), false);
+    assert.ok(html.includes('Entry 200'));
+  });
+}
+
 test('a permission can mask a Pi question without answering, duplicating or reviving it on another view', async () => {
   const { sandbox, renderer, ctx } = setupRender();
   const prompts = [], sent = [], closed = [];

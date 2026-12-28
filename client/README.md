@@ -293,6 +293,8 @@ HTML script order defines dependencies. When splitting scripts, verify resource 
 
 Desktop Markdown keeps single tildes literal, so ranges such as `3~5` and `7~14` in one paragraph retain their separators. Use `~~text~~` for strikethrough. The shared `core/markdown.js` configuration applies to conversation history, streamed replies, read-aloud text extraction and Markdown previews; saved source text is unchanged.
 
+When Pi reaches its output limit in a Markdown table and automatically continues with more rows, the desktop displays them in the same table. If the model skips the end of a web link, the cell shows “Incomplete link”. The original response stays unchanged.
+
 Double-star bold also supports punctuation next to Chinese, Japanese and Korean text, such as `**注意：**这里` and `这是**“重点”**内容`. Code spans, code blocks, escaped stars and link destinations keep their original Markdown meaning.
 
 Conversation automation drafts accept relative delays such as `五分钟后` (in five minutes). The execution instant is anchored to the message submission time and retained when later messages only refine the work. Missing, invalid or ambiguous times require clarification instead of defaulting to daily 18:00. Incomplete task descriptions remain drafts. Users can cancel creation, continue refining the same card, or return to ordinary chat. After creation, explicit edit requests prepare changes for confirmation and update the original schedule ID; cancelling an edit keeps the saved configuration. Disabling stops future automatic runs, while closing the card only dismisses its view. Run `node e2e/automation-sheet-layout.cjs /absolute/evidence/directory` for isolated Electron form and conversation-routing checks using synthetic parser and schedule APIs.
