@@ -150,14 +150,14 @@ source commit; do not move the published tag or claim the modified build has the
 original release's SHA. The workflow must be present on the default branch before
 GitHub exposes its manual entry.
 
-Inputs are `default_hub_url` (empty means `https://service.soduwork.ai`) and
+For a custom build, inputs are `default_hub_url` (empty means `https://service.soduwork.ai`) and
 `artifact_label` (a short lowercase label such as `cn`, used only for downloads).
 It builds one environment, six desktop installers across four native jobs, reusing
 the public quality, binary-review, signing and installation acceptance gates.
 The existing `public-release` reviewer environment controls signing jobs. Original
 installer basenames, app identities, data directories, version and update trust
 remain unchanged. Native acceptance checks the installed candidate's default Hub;
-existing user-selected addresses continue to take precedence. The version must
+existing user-selected addresses continue to take precedence. A custom build must
 already have a stable Release with `release-manifest.json` and `release-notes.json`.
 Preflight verifies both assets against their published digests, checks the notes
 against the release manifest, and shares the same inputs with all native jobs.
@@ -343,7 +343,7 @@ References: [GitLab migration](https://docs.github.com/en/actions/tutorials/migr
 
 Run **On-demand client packages** on the protected maintenance branch whose series matches the client version (for example, `release1.14.x`). Select `artifact_label=all` and leave the custom URL and legacy patch SHA empty. Source checks, security and release notes run once. Four native builds per environment start from the dispatch commit. Each receipt binds the output bytes to that environment's default Hub. Single-target builds keep their existing input and artifact contracts.
 
-For an already published stable version, leave `notes_baseline` empty. To build a new untagged version, enter the latest applicable **published stable tag's version**. Preflight uses reviewed notes if present, otherwise it generates and validates the four translations once using the Draft release provider configuration. All targets share this record. An unavailable provider or invalid evidence stops the build before signing. The notes baseline may differ from the version installed on users' devices. Update version files and native acceptance baselines first. The formal Draft release workflow also accepts the matching protected slashless maintenance branch.
+Leave `notes_baseline` empty for `stage`, `aws`, `intranet` or `all` on the matching protected maintenance branch. Preflight reuses published notes for a tagged stable version. For an untagged version it selects the latest published desktop ancestor using the **Draft release** rules. An optional `notes_baseline` without the leading v must match that ancestor. Preflight verifies the published manifest, then uses reviewed `docs/releases/X.Y.Z.json` if present or generates and validates four translations once with the Draft release provider. Every native job receives the resolved baseline and the same target notes. A failed provider or invalid evidence stops new-version builds before signing. The notes baseline may differ from the installed version used for upgrade tests. Update version files and native acceptance baselines first.
 
 Building alone is the default. To promote, set `publish=true` and `upgrade_from` to the installed stable version. Stage uploads all six accepted files, enables them, checks public downloads and signed device updates, and installs both live arm64 DMGs on macOS with one test profile. Stage can start as soon as its four native builds finish. After stage acceptance, dispatch **On-demand client packages** again on the same protected branch and commit. Set `promote_run_id` to the original Actions run ID (the numeric ID in its URL), and `artifact_label` to `aws`, `intranet` or `all`. The second dispatch checks the stage upgrade and selected target jobs and reads the original signed installers. Keep the maintenance branch at the accepted commit through promotion. A failed activation can leave some files enabled; retry the failed jobs against the same accepted run. Existing rows must match immutable file metadata. Inspect each environment's publication artifact and activation status before declaring the rollout complete.
 
@@ -361,7 +361,7 @@ For an existing successful Draft release, select `artifact_label=all` and enter 
 Use the operator's own GitHub login with repository write access and permission to dispatch Actions workflows. Signing and promotion use the repository's existing GitHub environments. Their designated reviewers approve protected jobs when GitHub asks. Keep credentials in the configured secret stores.
 
 1. Fetch the protected maintenance branch and record its SHA. Check that the desktop package, lockfile and version file agree on the intended version. For an update use a version higher than the installed release. Include version changes in the last development PR if convenient.
-2. Open **Actions → On-demand client packages → Run workflow**, choose the protected branch and enter `artifact_label=all`. Leave the custom Hub URL and patch SHA empty. For an untagged version supply the published ancestor as `notes_baseline`, without the leading v. Check existing runs for the same SHA before dispatch.
+2. Open **Actions → On-demand client packages → Run workflow**, choose the protected branch and enter `artifact_label=all`. Leave the custom Hub URL and patch SHA empty. Leave `notes_baseline` empty to detect the published ancestor automatically. Check existing runs for the same SHA before dispatch.
 3. For installers only, leave `publish=false`. For a rollout with stage acceptance, set `publish=true` and set `upgrade_from` to the currently installed stage version at build dispatch. This produces the stage publication and upgrade evidence required for later promotion. A build-only run cannot subsequently supply that evidence.
 4. Record the Actions run ID and commit. Check all four native jobs per requested target and the six installers per environment. For stage publication also check the stage receipt and live upgrade result. Report failures by job and step. Rerun only failed jobs when appropriate.
 5. Wait for the release owner's stage sign-off. On the same protected branch and commit, dispatch the same workflow with `promote_run_id` set to the original stage-verified run ID and `artifact_label` set to the approved production targets. Confirm the download page and signed update checks for each target before reporting publication.

@@ -14,6 +14,14 @@ from build import download, native
 from release import ROOT, SHARDS, VERSION, release_branch, api, expected, fingerprint, policy, read, require, validate_linux_signing, write
 
 
+ENVIRONMENTS = ("stage", "aws", "intranet")
+
+
+def maintenance_ref(version, ref):
+    branch = release_branch(version)
+    return ref in ("refs/heads/" + branch, "refs/heads/" + branch.replace("/", ""))
+
+
 def package_context(env=None, root=ROOT):
     env = dict(os.environ if env is None else env)
     repo = env.get("GITHUB_REPOSITORY", "")
@@ -28,7 +36,7 @@ def package_context(env=None, root=ROOT):
     require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", label), "Artifact label must be a short lowercase slug")
     target = label.removesuffix("-patch")
     patch_build = label.endswith("-patch")
-    known_target = target in ("stage", "aws", "intranet")
+    known_target = target in ENVIRONMENTS
     require(not patch_build or known_target, "Unknown patch environment")
     if known_target:
         origin = env.get(f"SODUWORK_{target.upper()}_HUB_URL", "")
@@ -47,9 +55,7 @@ def package_context(env=None, root=ROOT):
         require(result.stdout == origin.removesuffix("/"), "Requested Hub differs from the selected environment")
     notes_base = env.get("SODUWORK_NOTES_BASELINE", "")
     if notes_base:
-        branch = release_branch(version)
-        require(known_target and not patch_build and env["GITHUB_REF"] in
-                ("refs/heads/" + branch, "refs/heads/" + branch.replace("/", "")),
+        require(known_target and not patch_build and maintenance_ref(version, env["GITHUB_REF"]),
                 "Reviewed release notes require a matching maintenance branch")
         require(re.fullmatch(VERSION, notes_base) and tuple(map(int, notes_base.split("."))) <
                 tuple(map(int, version.split("."))), "Expected an older published notes baseline")
@@ -68,19 +74,17 @@ def plan_builds(env=None, root=ROOT):
     env = dict(os.environ if env is None else env)
     label = env.get("SODUWORK_ARTIFACT_LABEL", "custom")
     if label != "all":
-        require(not env.get("SODUWORK_NOTES_BASELINE"), "Explicit notes baseline requires all targets")
         return [package_context(env, root)]
     require(not env.get("SODUWORK_DEFAULT_HUB_URL"), "All targets use their configured Hub origins")
     contexts = [package_context({**env, "SODUWORK_ARTIFACT_LABEL": name}, root)
-                for name in ("stage", "aws", "intranet")]
+                for name in ENVIRONMENTS]
     require(len({ctx["defaultHubUrl"] for ctx in contexts}) == 3, "Configure three distinct Hub origins")
     version = contexts[0]["version"]
     previous = env.get("SODUWORK_UPGRADE_FROM")
     if previous:
         require(re.fullmatch(VERSION, previous) and tuple(map(int, previous.split("."))) <
                 tuple(map(int, version.split("."))), "Expected an older installed client version")
-    branch = release_branch(version)
-    require(env["GITHUB_REF"] in ("refs/heads/" + branch, "refs/heads/" + branch.replace("/", "")),
+    require(maintenance_ref(version, env["GITHUB_REF"]),
             "Use the matching protected maintenance branch for multi-environment packages")
     return contexts
 
@@ -131,6 +135,18 @@ def bundle_published_notes(ctx, folder, root=ROOT):
             "manifestSha256": hashlib.sha256((folder / "release-manifest.json").read_bytes()).hexdigest()}
 
 
+def resolve_notes_context(ctx, ref, root=ROOT):
+    """Only named environments on the matching maintenance branch can generate notes."""
+    import release_notes
+    if ("patchBaseVersion" in ctx or ctx["artifactLabel"] not in ENVIRONMENTS
+            or not maintenance_ref(ctx["version"], ref)):
+        return ctx
+    if api("/git/ref/tags/v" + ctx["version"], optional=True) is not None:
+        return ctx
+    tag, _ = release_notes.previous(ctx, root)
+    return {**ctx, "patchBaseVersion": tag.removeprefix("v")}
+
+
 def prepare_notes(ctx, folder, root=ROOT):
     import release_notes
     if "patchBaseVersion" not in ctx:
@@ -141,7 +157,10 @@ def prepare_notes(ctx, folder, root=ROOT):
     base = {**ctx, "version": ctx["patchBaseVersion"]}
     fetch_published_notes(base, folder)
     manifest = verify_published_notes(base, folder)
-    notes = release_notes.generate(ctx, folder / "patch-notes.json", root)
+    file = folder / "patch-notes.json"
+    if os.environ.get("GITHUB_RUN_ATTEMPT", "1") != "1":
+        release_notes.restore(ctx, file)
+    notes = release_notes.generate(ctx, file, root)
     require(notes["previousTag"] == manifest["tag"] and notes["previousCommit"] == manifest["commit"]
             and notes.get("status") != "unavailable", "Patch notes must describe the published baseline to HEAD")
 
@@ -225,7 +244,7 @@ def main():
         ctx = contexts[0]
         preflight(ctx)
         if os.environ.get("SODUWORK_UPGRADE_FROM"):
-            for target in ("stage", "aws", "intranet"):
+            for target in ENVIRONMENTS:
                 require(api("/environments/client-release-" + target)["name"] == "client-release-" + target,
                         "Configure all three deployment environments before publishing")
         folder = ROOT / "release-evidence/published-notes"
@@ -236,11 +255,14 @@ def main():
             require(len(contexts) == 3 and "patchBaseVersion" not in ctx, "Select all targets and omit notes_baseline for a draft")
             source, accepted_origin = draft_packages.prepare(ctx, folder, draft_id)
         else:
+            ctx = resolve_notes_context(ctx, os.environ["GITHUB_REF"])
             prepare_notes(ctx, folder)
         export_package_notes(ctx, folder, folder.parent / "release-notes.json")
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
                 print(f"package_commit={source}\naccepted_origin={accepted_origin}", file=stream)
+                if ctx["artifactLabel"] in ENVIRONMENTS:
+                    print("notes_baseline=" + ctx.get("patchBaseVersion", ""), file=stream)
                 targets = [{"label": c["artifactLabel"], "origin": c["defaultHubUrl"]} for c in contexts]
                 stream.write("targets=" + json.dumps(targets) + "\n")
                 stream.write(f"version={ctx['version']}\nlabel={ctx['artifactLabel']}\ndefault_hub_url={ctx['defaultHubUrl']}\n")
