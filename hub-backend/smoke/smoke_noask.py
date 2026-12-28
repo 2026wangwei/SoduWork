@@ -147,7 +147,7 @@ chk("目录权限拒绝被识别为可恢复的工作区阻断",
 
 resumed = []
 _real_resume = local_stream._resume
-local_stream._resume = lambda ref, text, cfg=None: resumed.append(text) or {"ok": True}
+local_stream._resume = lambda ref, text, cfg=None, **options: resumed.append(text) or {"ok": True}
 try:
     def _run_once(last_say, **extra):
         ref = str(uuid.uuid4())

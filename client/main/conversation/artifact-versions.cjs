@@ -29,17 +29,65 @@ function unassignedTurn(row) {
   return prefix + digest(JSON.stringify([row.source.sessionId, row.metadata.relative, row.stamp]));
 }
 
+// Consume comments and quoted strings before looking for executable links.
+const navigationTokens = new RegExp([
+  /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)/,
+  /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/,
+  /\b(?:location(?:\.href)?\s*=|location\.(?:assign|replace)\s*\(|window\.open\s*\()\s*(\S[^;\n<>]{0,255}?\.html?)(?:[?#][^"'`\n]*)?["'`]/,
+].map(pattern => pattern.source).join('|'), 'gi');
+
+// A generated site may navigate without a literal href. Treat a single
+// computed filename segment as a wildcard, never the entire directory tree.
+function navigationReferences(text, ext, refs) {
+  if (!/\b(?:location|window\.open|download)\b/i.test(text)) return;
+  function scan(script) {
+    for (const [, value] of script.matchAll(navigationTokens)) {
+      if (!value) continue;
+      const literal = /^["'`]([^"'`$]+)$/.exec(value);
+      const computed = /^`([^`$]*)\$\{[^{}\/]+\}([^`$\/]*\.html?)$/i.exec(value) ||
+        /^(?:["']([^"']*)["']\s*\+\s*)?[\w$.]+\s*\+\s*["']([^"'\/]*\.html?)$/i.exec(value);
+      if (!literal && !computed) continue;
+      const url = literal ? literal[1] : (computed[1] || '') + '*' + computed[2];
+      if (/^(?:[a-z][\w+.-]*:|\/\/)/i.test(url)) continue;
+      refs.push(computed ? { url, computed: true } : { url });
+    }
+  }
+  if (!/^\.html?$/.test(ext)) return scan(text);
+  const html = require('./delivery-package').htmlDependencyText(text);
+  for (const [, script] of html.matchAll(/<script\b[^>]*>([\s\S]*?)(?:<\/script\s*>|$)/gi)) scan(script);
+  for (const [, tag, attrs] of html.matchAll(/<([a-z][\w:-]*)\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>/gi)) {
+    let download = false, href;
+    for (const [, name, quoted, single, bare] of attrs.matchAll(/([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+      const value = quoted ?? single ?? bare ?? '';
+      if (/^on\w+$/i.test(name)) scan(value);
+      if (/^href$/i.test(name)) href = value;
+      if (/^download$/i.test(name)) download = true;
+    }
+    if (/^a$/i.test(tag) && download && href && !/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(href)) refs.push(href);
+  }
+}
+
+// HTML pages with embedded media can still reference separate assets.
+// Bound both the initial scan and any reads of frozen legacy entries.
+function dependencyLimit(name) {
+  return (/\.html?$/i.test(name) ? 8 : 4) * 1024 * 1024;
+}
+
 // These references can only select from the host's committed inventory.
 function dependencies(name, bytes) {
-  if (bytes.length > 4 * 1024 * 1024) return [];
+  if (bytes.length > dependencyLimit(name)) return [];
   const ext = path.posix.extname(name).toLowerCase();
   let refs;
   if (/^\.(?:html?|css|m?js|svg|md|markdown)$/.test(ext)) {
     const { dependencyText, references } = require('./delivery-package');
-    try { refs = references(dependencyText(bytes, name), ext, false, true); } catch (_) { return []; }
+    try {
+      const text = dependencyText(bytes, name);
+      refs = references(text, ext, false, true);
+      if (/^\.(?:html?|m?js)$/.test(ext)) navigationReferences(text, ext, refs);
+    } catch (_) { return []; }
   } else if (require('./device-history-plugins.cjs').candidate(name) && ext === '.json') {
     try {
-      const parsed = JSON.parse(bytes.toString('utf8'));
+      const parsed = require('../pi-session/plugin-draft-candidates').parseJson(bytes);
       refs = [...(parsed.resources || []).filter(row => typeof row?.path === 'string' && !Object.hasOwn(row, 'content')).map(row => row.path),
         ...Object.keys(require('../../core/plugin-shared-media.cjs').normalize(parsed.sharedMedia))];
       const editRoot = /^(jiyong-development\/[^/]+)\//.exec(name)?.[1];
@@ -56,7 +104,7 @@ function dependencies(name, bytes) {
     if (!token || token.length > 500 || token.includes('\\')) continue;
     const value = typeof ref === 'string' ? token : { ...ref, url: token };
     result.set(JSON.stringify(value), value);
-    if (result.size >= 4000) break;
+    if (result.size >= MAX_FILES) break;
   }
   return [...result.values()];
 }
@@ -95,13 +143,31 @@ function dependencyLookup(root, byName) {
 }
 
 // Resolve URLs against the spelling used by the referring document, including its archived aliases.
-function dependencyNodes(webRoot, requested, documentDir, refs) {
+function dependencyNodes(webRoot, requested, documentDir, refs, pages) {
   if (/\.html?$/i.test(requested)) documentDir = path.posix.dirname(requested);
   const { dependencyTarget } = require('./delivery-package');
-  return refs.filter(ref => typeof ref === 'string' || typeof ref?.url === 'string').map(ref => {
+  const nodes = [], matched = new Set();
+  for (const ref of refs) {
+    if (typeof ref !== 'string' && typeof ref?.url !== 'string') continue;
     const target = dependencyTarget(webRoot, requested, ref, documentDir);
-    return { target, documentDir: ref.worker ? path.posix.dirname(target) : documentDir };
-  });
+    if (!ref.computed) {
+      nodes.push({ target, documentDir: ref.worker ? path.posix.dirname(target) : documentDir });
+      continue;
+    }
+    // Computed paths can only match pages already frozen in this turn.
+    const parts = target.split('*');
+    if (!pages || parts.length !== 2) continue;
+    const [prefix, suffix] = parts;
+    for (const page of pages) {
+      const name = page.relative;
+      if (!matched.has(name) && name.length > prefix.length + suffix.length && name.startsWith(prefix) &&
+          name.endsWith(suffix) && !name.slice(prefix.length).includes('/')) {
+        matched.add(name);
+        nodes.push({ target: name, documentDir });
+      }
+    }
+  }
+  return nodes;
 }
 
 // The archive receipt, not a filename supplied by the model, identifies the bytes.
@@ -137,8 +203,7 @@ function record(archive, prior, history, dependencyRows) {
       versions.push({ turnId, relative, versionId: versionId(turnId, relative, file.sha256),
         generation: file.generation || archive.generation, sha256: file.sha256, stamp: file.stamp,
         ...(file.sharedMedia ? { sharedMedia:true } : {}),
-        metadata: row.metadata, source, resource, aliases: [],
-        ...(evidence || source.workingNote ? { deliveryDependency: false } : {}) });
+        metadata: row.metadata, source, resource, aliases: [] });
     }
   }
   add(history.items, false);
@@ -159,15 +224,6 @@ function record(archive, prior, history, dependencyRows) {
         if (!row || row.source.sessionId !== source.sessionId) continue;
         add([row], true, source);
         const canonical = row.metadata.relative, turnId = source.turnId;
-        // A verified document may actually embed a capture (e.g. an image in a report).
-        // Include that dependency in its working copy, while retaining the image's evidence role.
-        if ((recordedEvidence(row.metadata) || row.source.workingNote) && !screenshots.isReserved(canonical)) {
-          const i = indices.get(turnPath(turnId, canonical)), version = versions[i];
-          if (version && version.sha256 === committed.get(canonical)?.sha256 && !version.deliveryDependency) {
-            versions[i] = { ...version, deliveryDependency: true };
-            metadataChanged = true;
-          }
-        }
         const alias = turnPath(turnId, target);
         if (target !== canonical && !indices.has(alias) && !aliasOwners.has(alias)) {
           const index = indices.get(turnPath(turnId, canonical)), version = versions[index];
@@ -278,7 +334,7 @@ async function pinLegacyDeliveries(profile, id, history, guard, snapshot) {
     const file = receipts.get(row.metadata.relative);
     if (row.source?.sessionId !== id || !file || !same(row.stamp, file.sourceStamp)) continue;
     let refs = file.dependencies;
-    if (!refs && row.metadata.size <= 4 * 1024 * 1024 && /\.(?:html?|css|m?js|svg|md|markdown)$/i.test(file.relative)) {
+    if (!refs && row.metadata.size <= dependencyLimit(file.relative) && /\.(?:html?|css|m?js|svg|md|markdown)$/i.test(file.relative)) {
       guard();
       let bytes;
       try { bytes = await storage().readVersion(root, file.relative, file.stamp); }
@@ -560,33 +616,69 @@ async function existingCopies(workspace, destination, versions, guard) {
   return copies;
 }
 
-// Old versions predate the per-file dependency flag. Recover it only from this
-// turn's frozen bytes, never from the latest generation's same-named document.
-async function workingCopyVersions(profile, id, turn, requestedVersionId, authorize) {
-  const included = new Set(turn.filter(row => row.deliveryDependency || row.versionId === requestedVersionId ||
-    (!recordedEvidence(row.metadata) && (!row.source?.workingNote || row.resource))));
-  const unknown = new Set(turn.filter(row => !included.has(row) && row.deliveryDependency === undefined && !screenshots.isReserved(row.relative)));
-  if (!unknown.size) return [...included];
+// The archive also keeps non-deliveries for history and manual export. An
+// older deliveryDependency flag may refer to an unselected document, so
+// resolve references from the selected roots and their own frozen bytes.
+async function workingCopyVersions(profile, id, turn, files, requestedVersionId, authorize) {
+  const entries = turn.filter(row => requestedVersionId ? row.versionId === requestedVersionId :
+    !row.resource && !row.source?.workingNote && !recordedEvidence(row.metadata) &&
+    (row.metadata.primary !== false || row.source?.legacyFinal) && row.metadata.role !== 'supporting');
+  if (!entries.length || entries.length === turn.length) return entries;
+  const included = new Set(entries);
   const byName = new Map(turn.map(row => [row.relative, row]));
   for (const row of turn) for (const alias of row.aliases || []) if (!byName.has(alias)) byName.set(alias, row);
   const refs = new Map();
-  for (const entry of turn.filter(row => !row.resource && included.has(row) && !recordedEvidence(row.metadata))) {
+  const pages = turn.filter(row => !row.source?.workingNote && !recordedEvidence(row.metadata) && /\.html?$/i.test(row.relative));
+  // Older HTML and script receipts omit downloads and page navigation.
+  // Reuse other content receipts only when they match this frozen version.
+  for (const file of files || []) {
+    const row = byName.get(file.relative);
+    if (row && row.relative === file.relative && file.sha256 === row.sha256 && file.dependencies?.length &&
+        !/\.html?$/i.test(row.relative) && !(pages.length > 1 && /\.m?js$/i.test(row.relative))) refs.set(row, file.dependencies);
+  }
+  async function read(row) {
+    await authorize();
+    const original = await proof(profile, id, row);
+    const bytes = await storage().readVersion(original.root, row.relative, original.stamp);
+    if (!bytes || digest(bytes) !== row.sha256) throw Error('成果原件已变化');
+    return bytes;
+  }
+  // An app's selected UI page may be the only primary file. Its frozen
+  // package manifest declares the shared media and other required assets.
+  for (const row of turn) {
+    if (included.has(row) || !frozenManifest.test(row.relative) || recordedEvidence(row.metadata) ||
+        row.metadata.size > dependencyLimit(row.relative)) continue;
+    const dir = path.posix.dirname(row.relative);
+    if (!entries.some(entry => /^ui\/.+\.html?$/i.test(path.posix.relative(dir, entry.relative)))) continue;
+    const bytes = await read(row);
+    let body;
+    try { body = require('../pi-session/plugin-draft-candidates').parseJson(bytes); } catch (_) { continue; }
+    if (body?.template !== 'app' || !require('./draft-page-preview.cjs').declarations(body).some(member =>
+      member.entry && included.has(byName.get(path.posix.join(dir, member.name))))) continue;
+    refs.set(row, dependencies(row.relative, bytes));
+    included.add(row);
+    entries.push(row);
+  }
+  for (const entry of entries) {
     const webRoot = path.posix.dirname(entry.relative), pending = [{ target: entry.relative, documentDir: webRoot }];
     const seen = new Set([JSON.stringify([entry.relative, webRoot])]);
-    while (pending.length && unknown.size) {
+    while (pending.length && included.size < turn.length) {
       const { target: requested, documentDir } = pending.pop(), row = byName.get(requested);
-      if (row.metadata.size > 4 * 1024 * 1024 || !/\.(?:html?|css|m?js|svg|md|markdown|json)$/i.test(row.relative)) continue;
-      if (!refs.has(row)) {
-        await authorize();
-        const original = await proof(profile, id, row);
-        const bytes = await storage().readVersion(original.root, row.relative, original.stamp);
-        if (!bytes || digest(bytes) !== row.sha256) throw Error('成果原件已变化');
-        refs.set(row, dependencies(row.relative, bytes));
+      if (!refs.has(row) && row.metadata.size <= dependencyLimit(row.relative) &&
+          (/\.(?:html?|css|m?js|svg|md|markdown)$/i.test(row.relative) || frozenManifest.test(row.relative))) {
+        refs.set(row, dependencies(row.relative, await read(row)));
       }
-      for (const node of dependencyNodes(webRoot, requested, documentDir, refs.get(row))) {
+      const targets = dependencyNodes(webRoot, requested, documentDir, refs.get(row) || [], pages);
+      if (row === entry && Array.isArray(row.metadata.handoffFiles)) {
+        for (const target of row.metadata.handoffFiles) {
+          const member = byName.get(target);
+          if (member && !recordedEvidence(member.metadata)) targets.push({ target, documentDir: webRoot });
+        }
+      }
+      for (const node of targets) {
         const dependency = byName.get(node.target), visit = JSON.stringify([node.target, node.documentDir]);
         if (!dependency || seen.has(visit) || seen.size >= MAX_FILES || screenshots.isReserved(dependency.relative)) continue;
-        if (unknown.delete(dependency)) included.add(dependency);
+        included.add(dependency);
         seen.add(visit);
         pending.push(node);
       }
@@ -618,7 +710,7 @@ async function exportTurn({ profile, id, archive, turnId, workspace, workspaceKe
   const ordinary = path.join(base, 'turn-' + digest(turnId).slice(0, 24));
   let destination = ordinary;
   await authorize();
-  const versions = await workingCopyVersions(profile, id, turn, requestedVersionId, authorize);
+  const versions = await workingCopyVersions(profile, id, turn, archive.files, requestedVersionId, authorize);
   if (!versions.length) return [];
   const existing = await existingCopies(workspace, ordinary, versions, authorize);
   if (existing) {

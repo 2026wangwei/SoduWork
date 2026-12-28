@@ -325,8 +325,10 @@ try:
                 first_manifest = delivery_manifest.build(first_rows, source_ref=ref)
 
                 time.sleep(0.03)
-                io.open(os.path.join(round_ws, "index.html"), "w", encoding="utf-8").write(
-                    "<!doctype html><html><body>new</body></html>")
+                # The edit belongs to the resumed turn, after its workspace baseline.
+                def edit_site(*_args, **_kwargs):
+                    Path(round_ws, "index.html").write_text(
+                        "<!doctype html><html><body>new</body></html>", encoding="utf-8")
                 from app.services import local_stream
                 old_profile = local_stream._PROFILES["pi"]
                 old_spawn = local_stream._spawn
@@ -334,7 +336,7 @@ try:
                     **old_profile, "bin": lambda: "pi", "own_session": True,
                     "resume": lambda _sid, _mode, _ws, _cfg: [],
                 }
-                local_stream._spawn = lambda *_args, **_kwargs: None
+                local_stream._spawn = edit_site
                 try:
                     resumed = local_stream._resume(ref, "按验收意见继续修改", {})
                 finally:

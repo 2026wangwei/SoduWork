@@ -3,7 +3,7 @@
 // Select delivery roots, never delete workspace history. Dependency collection
 // still owns the complete file set required to use each selected root.
 const path = require('node:path');
-const processRoles = new Set(['process', 'evidence', 'preview', 'verification', 'input', 'internal']);
+const { processRoles } = require('../../core/named-deliverables');
 const normalize = value => String(value || '').replace(/\\/g, '/').normalize('NFC');
 function text(message) {
   if (message?.role === 'assistant') {

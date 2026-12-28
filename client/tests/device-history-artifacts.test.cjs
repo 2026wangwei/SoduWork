@@ -1774,7 +1774,7 @@ test('Pi and Runner bind mixed final file references to current bytes in live an
     const since = Date.now() - 2000;
     f.write(unchanged, 'prior');
     const before = await journal.snapshot(f.cwd);
-    const files = [image, pdf, sheet, media, custom, helper, ...excludes, 'slides.pptx'];
+    const files = [image, pdf, sheet, media, custom, helper, ...excludes, 'slides.pptx', 'review-data.csv'];
     for (const name of files) f.write(name, name);
     f.write('index.html', '<img src="assets/portrait.png">');
     const proof = journal.compare(before, await journal.snapshot(f.cwd), { turnId: 'current-turn' });
@@ -1783,7 +1783,7 @@ test('Pi and Runner bind mixed final file references to current bytes in live an
       { role: 'assistant', stopReason: 'toolUse', blocks: [{ kind: 'text', text: 'See `intermediate.png`.' }, { kind: 'toolcall' }] },
       { role: 'assistant', done: true, blocks: [{ kind: 'text', text: [
         '已生成图片，保存为 `小女孩.png`（PNG 格式）。 [Report](report.pdf)',
-        '另有：表 格.xlsx、voice.wav 和 `model.stl`。',
+        '另有：表 格.xlsx、voice.wav、`model.stl`、`slides.pptx` 和 `index.html`。',
         'See `paint.py`, `earlier.png`, `assets/portrait.png`, `browser.png`, wrong/other.png and my-suffix.png.',
         '', '> `quoted.png`', '', '```', 'example.png', '```',
       ].join('\n') }] },
