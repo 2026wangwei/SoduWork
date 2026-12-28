@@ -293,6 +293,7 @@ app.add_middleware(
 
 
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{8,64}$")
+_DEFAULT_CSP = "default-src 'self'; script-src 'self'"
 
 
 @app.middleware("http")
@@ -330,7 +331,7 @@ async def request_observability(request: Request, call_next):
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "X-XSS-Protection": "1; mode=block",
-        "Content-Security-Policy": "default-src 'self'; script-src 'self'",
+        "Content-Security-Policy": _DEFAULT_CSP,
         "Referrer-Policy": "strict-origin-when-cross-origin",
         "Cache-Control": "no-store",
     }
@@ -477,6 +478,9 @@ def _mount_frontend() -> None:
         def file_response(self, full_path, *args, **kwargs):
             response = super().file_response(full_path, *args, **kwargs)
             name = Path(full_path).name
+            if name == "index.html":
+                # The admin UI renders normalized WebP cover snapshots as data URLs.
+                response.headers.setdefault("Content-Security-Policy", _DEFAULT_CSP + "; img-src 'self' data:")
             if name == "index.html" or "." not in name:
                 response.headers["Cache-Control"] = "no-cache"
             else:
