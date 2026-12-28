@@ -108,6 +108,7 @@
   // late A promise from running task-focus/toast work against B's view.
   let _chatOpenSeq = 0;
   let _pluginSelectTask = Promise.resolve();
+  let _pendingEntryPluginId = '';
   let _pluginSelectError = '';
   let _entryPluginEditId = "";
   let _entryContextPrompts = []; _entryPluginEditId = ""; // Entry-point materials go to the Agent without filling the user's composer.
@@ -474,6 +475,7 @@
   }
   function advanceStarterView() {
     _pluginMention?.dismissQuestions?.();
+    _pendingEntryPluginId = '';
     _composeViewSeq++;
     if (_submittingView !== null) {
       _submittingView = null;
@@ -568,6 +570,7 @@
     if (!current()) return false;
     if (!_accessExplicit && accessPreference) _mode = accessPreference.mode;
     if (_pluginSelectError) return false;
+    if (homeDraft && !homeDraft.isCurrent()) return false;
     const selectedPlugins = _pluginMention ? _pluginMention.selected() : [];
     const resolveSeq = ++_pluginResolveSeq;
     let initialPlugins = [];
@@ -582,10 +585,13 @@
         const prepared = await _pluginMention.resolve(
           chatId || '', (intentOptions && intentOptions.projectId) || '', text, {
             attachmentNames: _attachments ? _attachments.names() : [],
+            inputText: homeDraft?.text ?? text,
           });
         if (!prepared) return false;
         if (!current()) return false;
         initialPlugins = prepared.items;
+        // Keep explicit answers for retries. Inferred values belong to the submitted text only.
+        if (homeDraft) homeDraft = { ...homeDraft, plugins: _pluginMention.draft?.() };
         text = prepared.text || text;
       }
     } catch (error) {
@@ -789,7 +795,8 @@
     const submittedIdentities = submittedFiles.map(fileIdentity);
     const submittedSkills = _skillPicker?.selected() || [];
     const creators = global.SoduWorkCreation;
-    const chatMode = !creators || (_intent?.current?.(originalText)?.mode || 'chat') === 'chat';
+    const inChatMode = () => (_intent?.current?.(originalText)?.mode || 'chat') === 'chat';
+    const chatMode = !creators || inChatMode();
     const creation = creators?.prepare(context, originalText, submittedFiles,
       !_entryContextPrompts.length && chatMode && originalText === submittedInput);
     if (creation === false) return;
@@ -798,20 +805,33 @@
       global.petSay?.('请先退出创建再切换对话模式');
       return;
     }
-    const sameHomeDraft = () => {
-      const files = _attachments?.files?.() || [];
-      return (!creatorCurrent || creatorCurrent()) && (!creators || creators.current(context) === creation) && input?.value === submittedInput &&
-        files.length === submittedIdentities.length && files.every((file, i) => fileIdentity(file) === submittedIdentities[i]) &&
-        JSON.stringify(_skillPicker?.selected() || []) === JSON.stringify(submittedSkills);
-    };
     const message = creators?.submission?.(creation, originalText) ?? originalText;
     if (message === false) return;
     const typed = global.ComposeSkills?.submission?.(message, _skillPicker?.selected())?.text || message;
     const hasAttachments = Boolean(_attachments && _attachments.has());
-    if (!typed.trim() && !hasAttachments) return;
+    // A plugin-only send needs visible transcript text, never a synthetic field value.
+    const pluginOnly = !typed.trim() && !hasAttachments;
+    const pluginOnlyText = () => inChatMode() && !creation?.kind && global.ComposeExecution?.value() !== 'cloud'
+      ? _pluginMention?.pluginOnlyText?.() : '';
+    const pluginText = pluginOnly && pluginOnlyText();
+    if (pluginOnly && !pluginText) return;
+    const pluginSelection = () => {
+      const ids = (_pluginMention?.selected?.() || []).map(item => item.pluginId);
+      // A trial launched from the catalog may still be loading when Send is pressed.
+      if (_pluginMention?.select && _pendingEntryPluginId && !ids.includes(_pendingEntryPluginId)) ids.push(_pendingEntryPluginId);
+      return JSON.stringify(ids);
+    };
+    const submittedPlugins = pluginSelection();
+    const sameHomeDraft = () => {
+      const files = _attachments?.files?.() || [];
+      return (!creatorCurrent || creatorCurrent()) && (!creators || creators.current(context) === creation) && input?.value === submittedInput &&
+        files.length === submittedIdentities.length && files.every((file, i) => fileIdentity(file) === submittedIdentities[i]) &&
+        JSON.stringify(_skillPicker?.selected() || []) === JSON.stringify(submittedSkills) &&
+        submittedPlugins === pluginSelection() && (!pluginOnly || pluginOnlyText() === pluginText);
+    };
     if (!await _readyDirectoryPreferences() || !sameHomeDraft()) return;
     _menuSelectionSeq++;
-    const text = typed.trim() ? typed : '请查看并处理我附上的文件。';
+    const text = typed.trim() ? typed : pluginText || '请查看并处理我附上的文件。';
     const inputPreparation = {
       userText: typed,
       ...( !typed.trim() && submittedFiles.length ? { fallback: true } : {}),
@@ -854,6 +874,7 @@
         modelProviderId: selection.providerId || '' };
     };
     global.ComposeModelPicker?.retryUnavailableNativeCatalog?.();
+    if (pluginOnly && !sameHomeDraft()) return;
     const routed = await ComposeWorkActions.route({
       text, hasAttachments, attachments: _attachments, pluginMention: _pluginMention,
       bindingContext: { repoId: _workspace.repoId, projectId: _workspace.projectId,
@@ -870,7 +891,7 @@
       isCurrent: currentWorkEntry,
     });
     if (routed.handled) return; // The route owns early clearing and failure recovery.
-    if (!currentWorkEntry()) return;
+    if (!currentWorkEntry() || (pluginOnly && !sameHomeDraft())) return;
     const attachmentContext = routed.attachmentContext;
     const intent = _intent ? _intent.current(text) : { mode: 'chat' };
     if (['schedule', 'task'].includes(intent.mode) &&
@@ -1062,6 +1083,7 @@
       if (Array.isArray(q.initialFiles) && q.initialFiles.length) _attachments?.add(q.initialFiles, 'library');
       if (!q.initialPlugins?.length && q.pluginId && _pluginMention && typeof _pluginMention.select === 'function') {
         const selectionSeq = _pluginSelectSeq;
+        _pendingEntryPluginId = String(q.pluginId);
         const selection = Promise.resolve().then(() => {
           if (selectionSeq !== _pluginSelectSeq) return null;
           return _pluginMention.select(String(q.pluginId), () => selectionSeq === _pluginSelectSeq, { keepText: true });
@@ -1071,6 +1093,8 @@
           _pluginSelectError = String(error && error.message || '插件没有选中，请重试');
           if (typeof petSay === 'function') petSay(_pluginSelectError);
           return null;
+        }).finally(() => {
+          if (selectionSeq === _pluginSelectSeq) _pendingEntryPluginId = '';
         });
       }
     }

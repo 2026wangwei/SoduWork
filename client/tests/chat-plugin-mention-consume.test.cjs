@@ -222,7 +222,7 @@ function questionPicker(extra = {}) {
     inputs: [{ key: 'week', type: 'text', label: 'Week', required: true }] };
   const api = mention.create({ input: editor, host,
     catalog: async () => ({ items: [item, { ...item, builtIn: true, pluginId: 'local:creator' }] }),
-    submitPlugin: async () => { sent.push(await api.resolve('chat')); }, ...extra });
+    submitPlugin: () => sent.push(true), ...extra });
   const select = (id = item.pluginId) => api.select(id, () => true, { keepText: true });
   return { api, select, editor, events, item, prompts, sent };
 }
@@ -283,52 +283,127 @@ test('stopped and restored DSH scopes block delivery until explicitly reselected
   }
 });
 
-test('an empty message can submit personal plugin answers without copying field values into chat', async () => {
+const nextTick = () => new Promise(resolve => setImmediate(resolve));
+
+test('selection, reselection and draft restore never ask questions or send a turn', async () => {
   const { api, select, editor, prompts, sent } = questionPicker();
+  assert.equal(api.pluginOnlyText(), '');
   await select('local:creator');
-  assert.equal(prompts.length, 0);
+  assert.equal(api.pluginOnlyText(), '');
   api.clear();
   await select();
+  assert.ok(api.pluginOnlyText());
   await select();
-  assert.equal(prompts.length, 1);
-  assert.equal(prompts[0].questions[0].key, 'week');
-  assert.equal(prompts[0].anchor, host);
-  prompts[0].onAnswer({ week: 'private input' });
-  prompts[0].onAnswer({ week: 'duplicate' });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].text, '请根据我的回答执行插件。');
-  assert.deepEqual(sent[0].items[0].inputValues, { week: 'private input' });
-  assert.equal(editor.value, sent[0].text);
+  const draft = api.draft();
+  api.clear();
+  api.restore(draft);
+  await nextTick();
+  assert.equal(prompts.length, 0);
+  assert.equal(api.focusPendingQuestions(), false);
+  assert.equal(editor.value, '');
+  assert.deepEqual(sent, []);
   api.destroy();
 });
 
-test('skipping an optional question clears an earlier answer while preserving the other answers', async () => {
-  const { api, select, editor, prompts, item } = questionPicker();
-  item.inputs.push({ key: 'note', type: 'text', label: 'Note', required: false });
-  editor.value = 'Generate a report';
-  await select();
-  let waiting = api.resolve('chat');
-  prompts[0].onAnswer({ week: 'this week', note: 'previous draft' });
-  assert.equal((await waiting).items[0].inputValues.note, 'previous draft');
-  await select();
-  assert.equal(prompts[1].initialValues.note, 'previous draft');
-  waiting = api.resolve('chat');
-  prompts[1].onAnswer({ week: 'next week' });
-  assert.deepEqual((await waiting).items[0].inputValues, { week: 'next week' });
+test('inline installation leaves the composer ready for text without starting a question', async () => {
+  const plugin = { pluginId: 'shared', name: 'Shared', installed: false, organizationWide: true,
+    conversationUse: { available: false, code: 'install_required' },
+    inputs: [{ key: 'week', type: 'text', required: true }] };
+  const { api, select, editor, prompts, sent } = questionPicker({ catalog: () => ({ items: [plugin] }) });
+  const target = editor.ownerDocument.defaultView;
+  let install;
+  target.PluginUIHost = { mount() {} };
+  target.SoduWorkPluginInstallSetup = { openInline(_item, options) { install = options; return {}; } };
+  editor.value = 'Draft in progress';
+  await select(plugin.pluginId);
+  plugin.installed = true;
+  plugin.conversationUse = { available: true, code: 'ready' };
+  await install.reload();
+  await install.onInstalled(plugin);
+  assert.equal(api.selected()[0].pluginId, plugin.pluginId);
+  assert.equal(editor.value, 'Draft in progress');
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(sent, []);
   api.destroy();
 });
 
-test('sending while a question is open waits for the answer and never sends twice', async () => {
-  const { api, select, editor, prompts, sent } = questionPicker();
-  editor.value = 'Use this time range';
+test('a pending catalog load cannot ask about a replacement draft', async () => {
+  let finish;
+  const { api, prompts, item } = questionPicker({ catalog: () => new Promise(resolve => { finish = resolve; }) });
+  api.restore([{ pluginId: 'local:first' }]);
+  const waiting = api.resolve('chat', '', 'Make a report');
+  await nextTick();
+  api.restore([item]);
+  finish({ items: [item] });
+  assert.equal(await waiting, null);
+  assert.deepEqual(prompts, []);
+  assert.equal(api.selected()[0].pluginId, item.pluginId);
+  api.destroy();
+});
+
+test('a complete message, saved inputs and defaults skip questions, including optional fields', async () => {
+  const { api, select, item, editor, prompts, sent } = questionPicker();
+  item.inputs.push({ key: 'storyText', type: 'textarea', label: '故事文本', required: true },
+    { key: 'format', type: 'text', label: 'Format', required: true, default: 'short' },
+    { key: 'note', type: 'text', label: 'Note' });
   await select();
+  api.restore([{ ...item, inputValues: { week: 'next week' } }]);
+  editor.value = 'Two children discover a hidden library.';
+  const turn = await api.resolve('chat');
+  assert.equal(turn.text, editor.value);
+  assert.deepEqual(turn.items[0].inputValues, { storyText: editor.value, format: 'short', week: 'next week' });
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(sent, []);
+  api.destroy();
+});
+
+test('only Send asks for missing required fields and accepts a single answer for the pending turn', async () => {
+  const { api, select, item, editor, prompts, sent } = questionPicker();
+  item.inputs.push({ key: 'storyText', type: 'textarea', label: '故事文本', required: true },
+    { key: 'note', type: 'text', label: 'Note' });
+  await select();
+  editor.value = 'Two children discover a hidden library.';
+  assert.equal(prompts.length, 0);
   const waiting = api.resolve('chat');
-  prompts[0].onAnswer({ week: 'last week' });
+  await nextTick();
+  assert.equal(api.focusPendingQuestions(), true);
+  assert.equal(await api.resolve('chat'), null);
+  assert.equal(prompts.length, 1);
+  assert.deepEqual(prompts[0].questions.map(field => field.key), ['week']);
+  assert.equal(prompts[0].anchor, host);
+  prompts[0].onAnswer({ week: 'last week', note: 'not asked', storyText: 'not asked' });
+  prompts[0].onAnswer({ week: 'duplicate' });
   const turn = await waiting;
   assert.equal(turn.text, editor.value);
-  assert.equal(turn.items[0].inputValues.week, 'last week');
+  assert.deepEqual(turn.items[0].inputValues, { week: 'last week', storyText: editor.value });
+  assert.deepEqual(api.draft()[0].inputValues, { week: 'last week' });
+  assert.equal(api.focusPendingQuestions(), false);
   assert.equal(sent.length, 0);
+  api.destroy();
+});
+
+test('generated text cannot fill in for the story and cancelling leaves the draft editable', async () => {
+  const { api, select, item, editor, prompts, sent } = questionPicker();
+  item.inputs = [{ key: 'storyText', type: 'textarea', label: '故事文本', required: true }];
+  await select();
+  const prefix = '请使用「Report」完成下面的工作：\n\n';
+  const skillTurn = api.resolve('chat', '', '#example', { inputText: '' });
+  await nextTick();
+  assert.equal(prompts[0].questions[0].key, 'storyText');
+  prompts[0].onCancel();
+  assert.equal(await skillTurn, null);
+  editor.value = prefix;
+  const oldTrial = api.resolve('chat');
+  await nextTick();
+  prompts[1].onCancel();
+  assert.equal(await oldTrial, null);
+  assert.equal(editor.value, prefix);
+  editor.value += 'A fox in the forest.';
+  const turn = await api.resolve('chat');
+  assert.equal(turn.text, editor.value);
+  assert.equal(turn.items[0].inputValues.storyText, 'A fox in the forest.');
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(sent, []);
   api.destroy();
 });
 
@@ -339,6 +414,7 @@ test('cancelling, changing scope or removing the plugin settles pending sends an
     editor.value = 'Keep this draft';
     await select();
     const waiting = api.resolve('chat');
+    await nextTick();
     if (action === 'cancel') prompts[0].onCancel();
     if (action === 'view') view++;
     if (action === 'account') events.get('soduwork-data-scope-changed')();

@@ -1211,6 +1211,10 @@
       return false;
     }
     const entryInput = input?.value, entryRevision = input?.dataset?.editRevision;
+    const pluginSelection = () => JSON.stringify((ctx._pluginMention?.selected?.() || []).map(item => item.pluginId));
+    const composerSend = textOverride === null || textOverride === undefined;
+    const entryPlugins = composerSend && !sendOptions?.taskId ? pluginSelection() : null;
+    const samePlugins = () => entryPlugins === null || entryPlugins === pluginSelection();
     const accessEpoch = ctx._viewEpoch, sendScopeEpoch = ctx._draftScopeEpoch, sendOwnerScope = ctx._draftOwnerScope();
     const previousPreflight = ctx._sendPreflight;
     const ordinaryFirst = global.ChatSessionController?.ordinaryFirstSend?.(ctx, sendOptions);
@@ -1326,7 +1330,7 @@
           sendOptions?.onRefusal?.(error?.detail);
           if (ctx._runtimeBusy()) global.petSay?.(reason);
           else ctx._fail('这一轮没发出去', reason, starter ? { text: starter.text, files: starter.files || [],
-            skills: sendOptions.skills || [], plugins: sendOptions.plugins || [] } : null, preflightFailure);
+            skills: sendOptions.skills || [], plugins: starter.plugins || sendOptions.plugins || [] } : null, preflightFailure);
         }
         return false;
       } finally {
@@ -1403,8 +1407,18 @@
     let retainedRef = String(ctx._ref || '').trim(), retainedApi = retainedRef ? ctx._api() : null;
     const appAttachments = !useComposer && Array.isArray(sendOptions?.attachments) ? sendOptions.attachments : [];
     const attachmentNames = fromComposer ? ctx._messageAttachments.names() : appAttachments.length ? appAttachments.map(file => file.name) : ctx._pendingAttachmentNames.slice();
-    if (!typed.trim() && !attachmentNames.length) return false;
+    if (fromComposer && !samePlugins()) return false;
     const creators = global.SoduWorkCreation;
+    const pluginOnly = !typed.trim() && !attachmentNames.length;
+    if (pluginOnly) {
+      // Only an explicit ordinary chat send can supply a plugin-only turn.
+      if (!fromComposer || !composerSend || requestedTaskId || sendOptions?.taskExecution ||
+          sendOptions?.plugins?.length || draftRework || taskEntry || creators?.restricted?.(ctx) ||
+          ctx._sessionOptions.executionLocation === 'cloud' || ctx._snap?.execution?.cloud ||
+          ctx._sessionOptions.mode === 'goal' || ctx._sessionOptions.reworkSession) return false;
+      typed = ctx._pluginMention?.pluginOnlyText?.();
+      if (!typed) return false;
+    }
     const checkCreation = fromComposer && !requestedTaskId && !annotations.length && creators;
     // Annotations and task replies bypass creator selection but still carry user input.
     const sensitive = global.CreationCredentials?.sensitiveSubmission;
@@ -1415,8 +1429,8 @@
     const creation = checkCreation
       ? creators?.prepare(ctx, originalText, ctx._messageAttachments.files(),
         !draftRework && originalText === composerInput && !sendOptions?.inputPreparation && !sendOptions?.plugins?.length) : undefined;
-    if (creation === false) return false;
-    if (checkCreation) {
+    if (creation === false || (pluginOnly && creation?.kind)) return false;
+    if (checkCreation && !pluginOnly) {
       const message = creators.submission?.(creation, typed) ?? typed;
       if (message === false) return false;
       typed = composerText = message;
@@ -1439,6 +1453,7 @@
       (!input?.ownerDocument || input.ownerDocument.getElementById('nchatInput') === input);
     const sameInput = () => sameComposer() &&
       input?.value === composerInput && input?.dataset?.editRevision === composerRevision;
+    if (fromComposer && !creation?.kind && (!sameInput() || !samePlugins())) return false;
     let checkHistorySelection;
     if (ctx._snap?.execution?.canContinueOnDevice === true) {
       const previewRef = ctx._ref;
@@ -1537,7 +1552,9 @@
       } else if (!resolvedPlugins.length && selectedPlugins.length) {
         ctx._pluginResolveBusy = true;
         const prepared = await ctx._pluginMention.resolve(
-          ctx._sessionId || ctx._ref, ctx._sessionOptions.projectId || '', typed, { attachmentNames });
+          ctx._sessionId || ctx._ref, ctx._sessionOptions.projectId || '', typed, {
+            attachmentNames, inputText: sendTaskId ? typed : originalText,
+          });
         if (!prepared) return false;
         resolvedPlugins = prepared.items;
         typed = prepared.text || typed;
@@ -1553,6 +1570,8 @@
     if (sendOptions?.afterStarter && !sendOptions.afterStarter()) return false;
     const historyInputTaken = Boolean(composerPreflight?.restoreHistoryDraft);
     if (useComposer && !(historyInputTaken ? sameComposer() : sameInput())) return false;
+    if (pluginOnly && !resolvedPlugins.length) return false;
+    if (fromComposer && !checkHistorySelection && !creation?.kind && !samePlugins()) return false;
     if (checkHistorySelection && !checkHistorySelection()) return false;
     if (reworkSession) {
       const current = ctx._composerRework(useComposer);
@@ -1561,10 +1580,13 @@
     const text = typed.trim() ? typed : '请查看并处理我附上的文件。';
     const sentAt = Date.now();
     const markSent = global.WorkspaceShell?.captureChatSend?.(ctx._sessionId, sentAt);
-    const draftText = annotations.length || composerText.trim() ? composerText : text;
+    // Retrying a blank plugin prompt must not infer a field from a generated skill or attachment label.
+    const blankPluginDraft = fromComposer && !sendTaskId && resolvedPlugins.length && !originalText.trim();
+    const visibleDraft = annotations.length || composerText.trim() ? composerText : text;
+    const draftText = blankPluginDraft ? originalText : visibleDraft;
     const retrySource = useComposer && !sendTaskId && ctx._conversationDrafts?.get(sendDraftKey)?.firstSendRetry;
     const sentFiles = fromComposer ? ctx._messageAttachments.files() : []; const attachmentRefsPromise = fromComposer ? ctx._messageAttachments.refs(retainedApi || ctx._api()) : Promise.resolve(appAttachments);
-    const pluginDraft = fromComposer ? (ctx._pluginMention?.draft?.() || selectedPlugins) : [];
+    const pluginDraft = fromComposer ? (ctx._pluginMention?.draft?.() || selectedPlugins) : homeDraft?.plugins || [];
     const failedDraft = { text: homeDraft?.text ?? draftText, files: (homeDraft?.files || sentFiles).slice(), skills: skillSubmission.skills.slice(), plugins: resolvedPlugins.map(item =>
       ({ ...item, ...pluginDraft.find(draft => draft.pluginId === item.pluginId) })) };
     if (sendOptions?.taskId || draftRework || (sendTaskId && (pendingBrief || reworkSession))) failedDraft.requirement = {
