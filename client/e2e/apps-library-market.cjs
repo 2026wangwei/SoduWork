@@ -368,6 +368,52 @@ if (typeof electron === 'string') {
     await js('document.querySelector(".sw-rec-prev").click()');
     win.setContentSize(2400,900);
     await until(()=>js('document.querySelectorAll(".appsx-cover-card:not([inert])").length===3 && document.querySelectorAll(".sw-rec-dot").length===4'),'three visible cards and four destinations');
+    await js(`(async()=>{
+      // Exercise a long rail using only the existing recommendation in this isolated catalog.
+      const original = fixtureItems.at(-1);
+      for (let i=0;i<14;i++) fixtureItems.push({...original,pluginId:original.pluginId + '-' + i});
+      await SoduWorkApps.render(true);
+      window.railCards=[...document.querySelectorAll('.sw-rec-track > .appsx-cover-card')];
+    })()`);
+    const checkRail = async (index, columns) => {
+      const state = await js(`(()=>{
+        const cards=[...document.querySelectorAll('.sw-rec-track > .appsx-cover-card')];
+        const current=cards.findIndex(card=>card.classList.contains('sw-rec-current'));
+        const visible=cards.filter(card=>!card.inert);
+        return {current, same:cards.length===18 && cards.every((card,i)=>card===railCards[i]),
+          dots:document.querySelectorAll('.sw-rec-dot').length, interactive:visible.length,
+          boxes:cards.filter(card=>card.getClientRects().length).length,
+          ready:visible.every(card=>card.offsetWidth && card.querySelector('.appsx-card-open').offsetWidth),
+          depth:cards[current].style.transform.includes('rotateY')};
+      })()`);
+      assert.equal(state.current,index);
+      assert.ok(state.same && state.ready);
+      assert.equal(state.dots,18);
+      assert.equal(state.interactive,columns);
+      assert.ok(state.boxes<=columns+2, 'distant recommendations still have layout boxes: '+state.boxes);
+      assert.equal(state.depth,columns===3 && !await js("matchMedia('(prefers-reduced-motion: reduce)').matches"));
+    };
+    await checkRail(0,3);
+    await js("document.querySelector('.sw-rec-prev').click()");
+    await checkRail(17,3);
+    await js("document.querySelector('.sw-rec-next').click(); document.querySelectorAll('.sw-rec-dot')[9].click()");
+    await checkRail(9,3);
+    const beginDrag = () => js(`document.querySelector('.sw-rec-track').dispatchEvent(
+      new PointerEvent('pointerdown',{pointerId:7,clientX:300,bubbles:true}))`);
+    const lateRelease = () => js(`document.dispatchEvent(new PointerEvent('pointerup',{pointerId:7,clientX:80}))`);
+    await beginDrag();
+    await js('window.dispatchEvent(new Event("blur"))');
+    await lateRelease();
+    await checkRail(9,3);
+    await beginDrag();
+    win.setContentSize(800,900);
+    await until(()=>js('document.querySelectorAll(".appsx-cover-card:not([inert])").length===1'),'narrow rail');
+    await lateRelease();
+    await checkRail(9,1);
+    win.setContentSize(2400,900);
+    await until(()=>js('document.querySelectorAll(".appsx-cover-card:not([inert])").length===3'),'wide rail');
+    await checkRail(9,3);
+    await js('fixtureItems.splice(-14); delete window.railCards');
     await js('(async()=>{fixtureItems.pop();await SoduWorkApps.render(true)})()');
     assert.equal(await js('getComputedStyle(document.querySelector(".appsx-cover-card .appsx-app-ico")).borderRadius'),'50%');
     const recommendationGroups = await js(`Object.fromEntries([...document.querySelectorAll('.appsx-section')].map(section=>[section.dataset.appsSection,[...section.querySelectorAll('.appsx-card-txt b')].map(node=>node.textContent)]))`);

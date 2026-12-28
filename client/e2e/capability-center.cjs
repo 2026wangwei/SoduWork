@@ -460,6 +460,8 @@ if (typeof electron === 'string') {
       if (tab === 'market') {
         await click('.sw-rec-dot:nth-child(2)');
         await checkBars();
+        await until('document.querySelectorAll(".cap-market-hero:not([inert])").length === 1');
+        assert.equal(await js('[...document.querySelectorAll(".cap-market-hero")].filter(card=>card.offsetWidth).length'), 3);
         await until('document.querySelector(".sw-rec-current .cap-market-art img")?.naturalWidth === 1200');
         assert.ok(await js('document.querySelector(".sw-rec-bar").getBoundingClientRect().left > ' +
           'document.querySelector(".cap-market-hero.sw-rec-current button").getBoundingClientRect().right || ' +
