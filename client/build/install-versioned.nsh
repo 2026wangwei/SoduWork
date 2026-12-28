@@ -46,6 +46,17 @@ ${If} $0 == -1
   Quit
 ${EndIf}
 StrCpy $soduworkLock $0
+; A shortcut can observe progress as soon as this installer owns the lock.
+; Do not let an interrupted transaction supply the phase for this transaction.
+Delete "$soduWorkRoot\.soduwork-update-phase"
+Delete "$soduWorkRoot\.soduwork-update-phase.next"
+; Likewise discard the previous transaction's completion snapshot before the
+; first phase is published. Otherwise a new transaction can briefly render
+; 100% together with its old phase while the zero-progress snapshot is written.
+Delete "$soduWorkRoot\.soduwork-update-progress"
+Delete "$soduWorkRoot\.soduwork-update-progress.next"
+!insertmacro soduworkPhase "preparing"
+!insertmacro soduWorkProgress 0 0 0
 !insertmacro soduworkDetectPreviousInstall
 ; Record legacy continuity before touching the launcher or the uninstaller.
 ; A retained user profile alone cannot establish ownership of the old install.
@@ -76,16 +87,6 @@ ${If} ${FileExists} "$appExe"
   ${EndIf}
 ${EndIf}
 !insertmacro soduworkLog "staging"
-; Do not let an interrupted transaction supply the phase for this transaction.
-Delete "$soduWorkRoot\.soduwork-update-phase"
-Delete "$soduWorkRoot\.soduwork-update-phase.next"
-; Likewise discard the previous transaction's completion snapshot before the
-; first phase is published. Otherwise a new transaction can briefly render
-; 100% together with its old phase while the zero-progress snapshot is written.
-Delete "$soduWorkRoot\.soduwork-update-progress"
-Delete "$soduWorkRoot\.soduwork-update-progress.next"
-!insertmacro soduworkPhase "preparing"
-!insertmacro soduWorkProgress 0 0 0
 ; Persist the UI language the running client supplied via the environment so
 ; the observer and any shortcut opened mid-transaction render the same strings.
 ; A missing marker (legacy installers) keeps the default Chinese strings.

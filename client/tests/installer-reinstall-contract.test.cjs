@@ -27,6 +27,13 @@ test('enabled desktop/start-menu shortcuts use the exact upstream global', () =>
   assert.match(source, /!insertmacro addStartMenuLink \$keepShortcuts/);
   assert.match(source, /!insertmacro addDesktopLink \$keepShortcuts/);
 });
+// Exercise the same transaction reset that runs under the exclusive lock,
+// before registry checks or context writes can delay the first fresh snapshot.
+function progressReset() {
+  const reset = read('build/install-versioned.nsh').match(/StrCpy \$soduworkLock \$0\s+([\s\S]*?)!insertmacro soduworkDetectPreviousInstall/);
+  assert.ok(reset, 'reset progress immediately after taking the installation lock');
+  return reset[1];
+}
 test('installer phases publish atomically and discard stale transaction state', () => {
   const hook = read('build/installer.nsh');
   const install = read('build/install-versioned.nsh');
@@ -37,10 +44,11 @@ test('installer phases publish atomically and discard stale transaction state', 
   assert.match(phase[0], /phase-write-failed phase=\$\{phase\}/);
   assert.doesNotMatch(install, /!insertmacro soduWorkProgress 100\b/);
   assert.match(phase[0], /!if "\$\{phase\}" == "committed"\s+\$\{Else\}[\s\S]*?!insertmacro soduWorkProgress 100 0 0/);
-  assert.match(install, /Delete "\$soduWorkRoot\\\.soduwork-update-phase"/);
-  assert.match(install, /Delete "\$soduWorkRoot\\\.soduwork-update-phase\.next"/);
-  assert.match(install, /Delete "\$soduWorkRoot\\\.soduwork-update-progress"/);
-  assert.match(install, /Delete "\$soduWorkRoot\\\.soduwork-update-progress\.next"/);
+  const reset = progressReset();
+  assert.match(reset, /Delete "\$soduWorkRoot\\\.soduwork-update-phase"/);
+  assert.match(reset, /Delete "\$soduWorkRoot\\\.soduwork-update-phase\.next"/);
+  assert.match(reset, /Delete "\$soduWorkRoot\\\.soduwork-update-progress"/);
+  assert.match(reset, /Delete "\$soduWorkRoot\\\.soduwork-update-progress\.next"/);
 });
 test('blocked phase publication leaves progress at 99 until the next successful commit',
   { skip: process.platform !== 'win32' }, async t => {
@@ -63,6 +71,9 @@ Var soduWorkStartedAt
 Section
 StrCpy $soduWorkRoot "$EXEDIR"
 StrCpy $soduWorkStartedAt 0
+!insertmacro soduworkPhase "committed"
+${progressReset()}
+CopyFiles /SILENT "$EXEDIR\\.soduwork-update-progress" "$EXEDIR\\reset.txt"
 !insertmacro soduworkPhase "activating"
 !insertmacro soduWorkProgress 99 0 0
 CreateDirectory "$EXEDIR\\.soduwork-update-phase.next"
@@ -78,6 +89,7 @@ SectionEnd
     const result = spawnSync(exe, [], { windowsHide: true, timeout: 30000 });
     assert.equal(result.status, 0, result.error?.message);
     const snapshot = name => fs.readFileSync(path.join(dir, name), 'ascii');
+    assert.equal(snapshot('reset.txt'), '0|0|0');
     assert.equal(snapshot('blocked.txt'), '99|0|0');
     assert.equal(snapshot('.soduwork-update-phase'), 'committed');
     assert.equal(snapshot('.soduwork-update-progress'), '100|0|0');
