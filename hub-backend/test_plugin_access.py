@@ -879,6 +879,9 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
                 return user
 
         self.app.dependency_overrides[current_user] = employee_admin_identity
+        preview = await self.http.get("/api/v1/admin/plugins/permission-plugin/access-candidates",
+                                      params={"versionId": self.version.id})
+        self.assertEqual(preview.status_code, 403, preview.text)
         response = await self.http.patch("/api/v1/admin/plugins/permission-plugin/access-policy",
                                          json={"use": {"mode": "none"}})
         self.assertEqual(response.status_code, 403, response.text)

@@ -358,8 +358,8 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
     # A saved installation can outlive its grant. Only expose details from a
     # still-approved, visible version, including in upgrade comparisons.
     accepted_versions = {}
-    for plugin_id, installation in installation_rows.items():
-        accepted = versions.get(installation.version_id)
+    for plugin_id, saved_installation in installation_rows.items():
+        accepted = versions.get(saved_installation.version_id)
         if (accepted is not None and accepted.plugin_id == plugin_id
                 and plugin_audience.visible(accepted, allowed_versions)):
             accepted_versions[plugin_id] = accepted

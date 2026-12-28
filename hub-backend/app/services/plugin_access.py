@@ -11,6 +11,7 @@ import logging
 import time
 
 from sqlalchemy import inspect, select
+from sqlalchemy.orm import load_only
 
 from .. import automation_models as am
 from .. import models
@@ -117,6 +118,68 @@ async def save(session, plugin, body, actor_id):
     return public(value)
 
 
+def _manager_role(role):
+    return bool(role and "plugin.manage" in (role.permissions or []))
+
+
+async def _preview_managers(session, plugin, parents):
+    # A manager's subtree contains the owner exactly when the manager belongs
+    # to one of its ancestors. Platform plugins have no such department.
+    user = models.User
+    query = select(user.id).where(user.is_active.is_(True), user.account_deleted_at.is_(None))
+    managers = user.is_super.is_(True)
+    if plugin.org_id is not None:
+        query = query.where(user.org_id.in_(parents))
+        ancestors = await rbac.ancestor_org_ids(session, plugin.org_id, parents=parents)
+        roles = [role.id for role in await session.scalars(select(models.Role)) if _manager_role(role)]
+        managers = managers | (user.org_id.in_(ancestors) & user.role_id.in_(roles))
+    return set(await session.scalars(query.where(managers)))
+
+
+async def preview_candidates(session, plugin, version_id):
+    """Admin-only facts for previewing unsaved policies against one release."""
+    from .plugin_catalog import _version_key
+
+    v = am.PluginVersion
+    query = select(v).where(v.plugin_id == plugin.id).options(
+        load_only(v.id, v.version, v.created_at, v.visibility))
+    if version_id:
+        version = await session.scalar(query.where(v.id == version_id))
+        if version is None:
+            return None
+    else:
+        versions = await session.scalars(query.where(v.enabled.is_(True), v.trust_state == "approved"))
+        version = max(versions, key=_version_key, default=None)
+
+    result = await plugin_audience.candidates(session, plugin.org_id)
+    parents = {team["id"]: team["parentId"] for team in result["orgUnits"]}
+    manager_ids = await _preview_managers(session, plugin, parents)
+    visibility = plugin_audience.normalize(version.visibility) if version else ""
+    result.update(versionId=version.id if version else "", version=version.version if version else "",
+                  visibility=visibility)
+    people, teams = set(), set()
+    if version and visibility != plugin_audience.ORGANIZATION:
+        grant = am.PluginAudience
+        rows = await session.execute(select(grant.principal_type, grant.principal_id).where(
+            grant.version_id == version.id))
+        for kind, principal in rows:
+            if kind == "user":
+                people.add(principal)
+            elif kind == "org_unit":
+                teams.add(principal)
+    covered = set()
+    if teams:
+        for org in parents:
+            if teams.intersection(await rbac.ancestor_org_ids(session, org, parents=parents)):
+                covered.add(org)
+    for item in result["items"]:
+        item.update(isPluginManager=item["id"] in manager_ids,
+                    isCreator=item["id"] == plugin.created_by,
+                    inVersionAudience=(visibility == plugin_audience.ORGANIZATION
+                                       or item["id"] in people or item["orgId"] in covered))
+    return result
+
+
 async def decisions(session, plugins, user_id, *, policy_rows=None):
     values = list(plugins)
     if policy_rows is None:
@@ -126,7 +189,7 @@ async def decisions(session, plugins, user_id, *, policy_rows=None):
     ancestors = await rbac.ancestor_org_ids(session, user.org_id) if active and user.org_id else set()
     company_scope = await rbac.company_org_ids_for_org(session, user.org_id) if active else set()
     role = await session.get(models.Role, user.role_id) if active and user.role_id else None
-    manages = bool(active and (user.is_super or role and "plugin.manage" in (role.permissions or [])))
+    manages = bool(active and (user.is_super or _manager_role(role)))
     managed_orgs = await rbac.scope_org_ids(session, user) if manages else set()
     result = {}
     for plugin in values:

@@ -1,7 +1,7 @@
 """Administration and live employee checks for use/edit plugin access."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -55,10 +55,14 @@ async def update_access_policy(plugin_id: str, body: dict = Body(default_factory
 
 
 @admin_router.get("/{plugin_id}/access-candidates")
-async def access_candidates(plugin_id: str, user=Depends(require_perm("plugin.manage")),
+async def access_candidates(plugin_id: str, version_id: str = Query("", alias="versionId", max_length=64),
+                            user=Depends(require_perm("plugin.manage")),
                             session: AsyncSession = Depends(get_session)):
     plugin = await _managed(session, user, plugin_id)
-    return await plugin_audience.candidates(session, plugin.org_id)
+    result = await plugin_access.preview_candidates(session, plugin, version_id)
+    if result is None:
+        raise HTTPException(404, "插件版本不存在")
+    return result
 
 
 async def _employee(session, client, plugin_id):

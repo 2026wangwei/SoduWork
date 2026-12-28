@@ -85,7 +85,13 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         await self.db.commit()
         response = await self.http.get(ADMIN + "/access-candidates")
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), (await self.http.get("/api/v1/plugins/audience-candidates")).json())
+        employee = (await self.http.get("/api/v1/plugins/audience-candidates")).json()
+        # The publication picker must never expose manager or version facts.
+        self.assertEqual(response.json()["orgUnits"], employee["orgUnits"])
+        private = {"isPluginManager", "isCreator", "inVersionAudience"}
+        self.assertEqual([{k: v for k, v in row.items() if k not in private}
+                          for row in response.json()["items"]], employee["items"])
+        self.assertEqual(set(employee), {"items", "orgUnits"})
         people = {p["id"]: p for p in response.json()["items"]}
         self.assertEqual(len(people), 504)
         self.assertFalse({"outside", "disabled", "deleted"} & people.keys())
@@ -99,6 +105,73 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         await self.db.commit()
         self.assertEqual((await self.http.get(ADMIN + "/access-candidates")).status_code, 403)
         self.assertEqual((await self.http.patch(ADMIN + "/access-policy", json={"edit": ALL})).status_code, 403)
+
+    async def test_preview_matches_scoped_managers_and_frozen_team_membership(self):
+        self.db.add_all([
+            models.User(id="root", username="root", org_id="company", role_id="manager"),
+            models.User(id="sibling", username="sibling", org_id="sales", role_id="manager"),
+            models.User(id="child", username="child", org_id="subteam", role_id="manager"),
+            models.User(id="super", username="super", org_id="sales", is_super=True),
+        ])
+        await plugin_audience.replace(self.db, self.version, "org_units", [],
+                                      org_id="team", created_by="author", org_unit_ids=["sales"])
+        await self.db.commit()
+        await self.grant(ALL, ALL)
+        preview = (await self.http.get(ADMIN + "/access-candidates")).json()
+        self.assertEqual((preview["versionId"], preview["version"], preview["visibility"]),
+                         (self.version.id, "1.0.0", "org_units"))
+        rows = preview["items"]
+        self.assertEqual({row["id"] for row in rows if row["inVersionAudience"]},
+                         {"employee", "sibling", "super"})
+        self.assertEqual({row["id"] for row in rows if row["isPluginManager"]},
+                         {"admin", "root", "super"})
+        self.assertEqual({row["id"] for row in rows if row["isCreator"]}, {"author"})
+        for use, edit in ((NONE, NONE), (INHERIT, INHERIT)):
+            await self.grant(use, edit)
+            for row in rows:
+                access = await plugin_audience.allowed_version_ids(self.db, [self.version.id], row["id"])
+                editor = row["isPluginManager"] or (edit == INHERIT and row["isCreator"])
+                self.assertEqual(access.decisions[self.plugin.id]["canEdit"], editor, row)
+                self.assertEqual(plugin_audience.visible(self.version, access),
+                                 editor or (use == INHERIT and row["inVersionAudience"]), row)
+
+    async def test_preview_version_selection_and_foreign_version_rejection(self):
+        pending = am.PluginVersion(id="pending", plugin_id=self.plugin.id, version="3.0.0",
+                                   checksum="pending", created_by="employee")
+        self.db.add_all([
+            pending,
+            am.PluginVersion(id="published", plugin_id=self.plugin.id, version="2.0.0",
+                             checksum="published", trust_state="approved", enabled=True),
+            am.PluginVersion(id="foreign", plugin_id="other", version="1.0.0", checksum="other"),
+        ])
+        await plugin_audience.replace(self.db, pending, "users", ["employee"],
+                                      org_id="team", created_by="employee")
+        await self.db.commit()
+        url = ADMIN + "/access-candidates"
+        preview = (await self.http.get(url)).json()
+        self.assertEqual(preview["versionId"], "published")
+        self.assertTrue(all(row["inVersionAudience"] for row in preview["items"]))
+        pending_preview = (await self.http.get(url, params={"versionId": "pending"})).json()
+        self.assertEqual(pending_preview["versionId"], "pending")
+        self.assertEqual([row["id"] for row in pending_preview["items"] if row["inVersionAudience"]],
+                         ["employee"])
+        self.assertEqual([row["id"] for row in pending_preview["items"] if row["isCreator"]], ["author"])
+        for version_id in ("missing", "foreign"):
+            self.assertEqual((await self.http.get(url, params={"versionId": version_id})).status_code, 404)
+
+    async def test_platform_preview_without_a_published_release_requires_superuser(self):
+        self.plugin.org_id = None
+        self.version.enabled = False
+        self.employee.role_id = "manager"
+        await self.db.commit()
+        url = ADMIN + "/access-candidates"
+        self.assertEqual((await self.http.get(url)).status_code, 403)
+        (await self.db.get(models.User, "admin")).is_super = True
+        await self.db.commit()
+        preview = (await self.http.get(url)).json()
+        self.assertEqual((preview["versionId"], preview["version"], preview["visibility"]), ("", "", ""))
+        self.assertFalse(any(row["inVersionAudience"] for row in preview["items"]))
+        self.assertEqual([row["id"] for row in preview["items"] if row["isPluginManager"]], ["admin"])
 
     async def test_live_modes_override_the_version_and_label_without_widening_bindings(self):
         await plugin_audience.replace(self.db, self.version, "users", ["author"],
