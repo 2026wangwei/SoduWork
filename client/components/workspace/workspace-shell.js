@@ -345,7 +345,7 @@
 
   let root = null, active = '', nav = null, rail = null, recent = null, chats = null, pinnedChats = null, chatItems = [];
   // The chat list subscribes to account changes and needs the workspace state above.
-  const { isDeviceHistory, prefetchLocalHistory, mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, legacyPinnedIds,
+  const { isDeviceHistory, prefetchLocalHistory, markChatRead, acceptFirstSend, mountFirstSend, setChats, upsertChat, removeChat, setActiveChat, legacyPinnedIds,
     updateChatState, renameChat, closeChatMenu, _paintChatLocale, renderChats, chatRuntimes,
     subscribeConversationPresence, refreshConversationHistory } = global.WorkspaceChatList.create(chatContext);
   let openChatMenu = null;
@@ -909,9 +909,10 @@
     if (!api) return;
     let owner;
     try { owner = api.storageKey(global.SoduWorkAPI); } catch (_) { return; }
-    return (allocatedId = id, firstProject) => {
+    return (allocatedId = id, firstProject, receipt) => {
       try {
         if (!allocatedId || api.storageKey(global.SoduWorkAPI) !== owner) return;
+        if (receipt) acceptFirstSend?.(receipt);
         if (sidebarProjects) sidebarProjects.recordSend(allocatedId, at, firstProject);
         else {
           // The embedded composer shares storage with the desktop sidebar.
@@ -922,7 +923,7 @@
     };
   }
 
-  global.WorkspaceShell = { libraryCreateArt, mount, isDeviceHistory, prefetchLocalHistory, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, chatRuntimes, renameChat, captureChatSend,
+  global.WorkspaceShell = { libraryCreateArt, mount, isDeviceHistory, prefetchLocalHistory, mountFirstSend, setActive, setTasks, setChats, upsertChat, removeChat, setActiveChat, markChatRead, chatRuntimes, renameChat, captureChatSend,
                             searchChats: () => chatItems.filter(row => !row.pending).map(row => ({ ...row })),
                             searchProjects: () => sidebarProjects?.searchProjects() || [],
                             openSearchProject: id => sidebarProjects?.openSearchProject(id),

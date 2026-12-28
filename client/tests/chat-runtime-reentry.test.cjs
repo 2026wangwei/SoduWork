@@ -46,6 +46,7 @@ function fixture(runtime = 'opencode') {
   ctx.ctx = ctx;
   vm.createContext(ctx);
   vm.runInContext(section('  async function _ensure(chatId)', '  async function _ensureOnce(') +
+    require('./renderer-source.cjs').factoryFunction('chat-session-controller.js', 'ChatSessionController', '_markTranscriptRead') +
     section('  function _fail(', '  async function refreshHistory') +
     section('  async function enter(', '  function _paintOpening()') +
     section('  function sessionInfo()', '  function hasSession()'), ctx);
@@ -89,6 +90,31 @@ function deviceFixture() {
   });
   return { ctx, enter, requests, released, rendered, events, frames, opened };
 }
+
+test('only a readable device transcript acknowledges results for the owner who opened it', async () => {
+  for (const situation of ['missing', 'empty', 'blocked', 'owner', 'scope', 'readable']) {
+    const f = deviceFixture(), reads = [];
+    f.ctx.global.WorkspaceShell = { markChatRead: id => reads.push(id) };
+    const opening = f.enter('archive');
+    if (situation === 'owner') f.ctx._draftOwnerScope = () => 'another-account';
+    if (situation === 'scope') f.ctx._draftScopeEpoch++;
+    f.requests[0]({ snapshot: { devicePage: true, localReplica: true, openBlocked: situation === 'blocked',
+      historyRecovery: { bodyMissing: situation === 'missing' },
+      messages: situation === 'empty' ? [] : [{ role: 'assistant', text: 'Saved answer' }] } });
+    assert.equal(await opening, true);
+    assert.deepEqual(reads, situation === 'readable' ? ['archive'] : [], situation);
+  }
+});
+
+test('a late history read cannot acknowledge the conversation left behind', async () => {
+  const f = deviceFixture(), reads = [];
+  f.ctx.global.WorkspaceShell = { markChatRead: id => reads.push(id) };
+  const first = f.enter('old'), latest = f.enter('current');
+  f.requests[1]();
+  f.requests[0]();
+  assert.deepEqual(await Promise.all([first, latest]), [false, true]);
+  assert.deepEqual(reads, ['current']);
+});
 
 test('a burst of clicks on one pending device page shares a read, one mount and a single transcript paint', async () => {
   const f = deviceFixture();

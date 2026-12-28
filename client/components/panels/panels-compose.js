@@ -993,6 +993,8 @@
     // without opening another session or replaying the original task action.
     if (q.resumeComposer === true) {
       setTab();
+      const shell = global.WorkspaceShell;
+      if (p.dataset.stage === 'chat') shell?.markChatRead?.(shell.activeChatId, { resume: true });
       return true;
     }
     const chatOpenSeq = ++_chatOpenSeq;
