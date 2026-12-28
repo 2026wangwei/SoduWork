@@ -124,6 +124,25 @@ if (typeof electron === 'string') {
     await until('document.querySelector("#nchatMorePop")?.hidden===false');
   }
   async function closeMore() {if (await js('document.querySelector("#nchatMorePop")?.hidden===false')) await click('#nchatMore');}
+  async function checkAssignedPlugin(prefix) {
+    const row = '#' + prefix + 'MorePop [data-more-plugin="assigned"]';
+    const notify = 'dispatchEvent(new CustomEvent("soduwork-plugin-policy",{detail:{pluginId:"assigned"}}));void 0;';
+    const sends = await js('moreFixture.sends.length');
+    await js(`moreItems.push({pluginId:'assigned',name:'Shared report',installed:false,listed:true,
+      audienceLimited:true,permissions:{canUse:true,canEdit:false},versionId:'assigned-v1'});` + notify);
+    await click('#' + prefix + 'More');
+    await until('document.querySelector(' + JSON.stringify(row) + ')');
+    await click(row);
+    await until('document.querySelector("[data-plugin-install-card]")?.checkVisibility()');
+    await click('[data-plugin-install-card] [data-cap-install-close]');
+    await until('!document.querySelector("[data-plugin-install-card]")');
+    assert.equal(await js('moreFixture.sends.length'), sends);
+    await js('moreItems.pop();' + notify);
+    await click('#' + prefix + 'More');
+    await until('document.querySelectorAll("#' + prefix + 'MorePop [data-more-plugin]").length===25');
+    assert.equal(await js('!!document.querySelector(' + JSON.stringify(row) + ')'), false);
+    await click('#' + prefix + 'More');
+  }
   app.whenReady().then(async () => {
     session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']}, (_r, cb) => cb({cancel:true}));
     session.defaultSession.protocol.handle('file', request => {
@@ -162,6 +181,7 @@ if (typeof electron === 'string') {
       if (!baseline) await assertComposerAlignment('#cpMorePop');
       await shot('homepage-menu'); await click('#cpMore');
     });
+    if (!baseline) await check('Homepage offers installation for a targeted use grant', () => checkAssignedPlugin('cp'));
     if (!baseline) for (const boundary of ['new-chat', 'account', 'policy']) {
       await check('Homepage pending plugin choice cannot cross ' + boundary, async () => {
         await click('#cpMore'); await until('document.querySelectorAll("#cpMorePop [data-more-plugin]").length===25');
@@ -205,7 +225,11 @@ if (typeof electron === 'string') {
       if (!baseline) await assertComposerAlignment('#nchatMorePop');
       await shot('chat-menu');
     });
-    if (!baseline) await interactionCases();
+    if (!baseline) {
+      await closeMore();
+      await check('Active chat offers installation for a targeted use grant', () => checkAssignedPlugin('nchat'));
+      await interactionCases();
+    }
     report.uiErrors = await js('fixtureErrors');
     assert.deepEqual(report.uiErrors, []);
     report.ok = report.cases.every(row => row.ok);

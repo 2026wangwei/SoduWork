@@ -362,13 +362,14 @@ async def update_catalog_policy(
             session, plugin_id, plugin.org_id,
             body["sidebarRecommended"], str(user.id), commit=False, surface="sidebar")
     notices = []
-    if (plugin.enabled and before["installation"] != plugin_marketplace.NOT_AVAILABLE and
-            row.installation == plugin_marketplace.NOT_AVAILABLE):
+    refresh_catalog = False
+    if plugin.enabled and before["installation"] != row.installation:
         published_version = await session.scalar(select(am.PluginVersion.id).where(
             am.PluginVersion.plugin_id == plugin_id,
             am.PluginVersion.enabled.is_(True),
             am.PluginVersion.trust_state == "approved").limit(1))
-        if published_version:
+        refresh_catalog = published_version is not None
+        if refresh_catalog and row.installation == plugin_marketplace.NOT_AVAILABLE:
             notices = await plugin_lifecycle_notifications.create(
                 session, plugin, user, "unpublished")
     after = plugin_marketplace.public_policy(row)
@@ -383,9 +384,12 @@ async def update_catalog_policy(
          "afterSidebarRecommended": after_sidebar,
          "taskBindingsUnaffected": True})
     await session.commit()
-    if before_compose != after_compose or before_sidebar != after_sidebar:
-        await plugin_access.notify(session, plugin, None, recommendations=True)
     await plugin_lifecycle_notifications.publish(session, notices)
+    # The catalog refresh also reloads the compose and sidebar recommendations.
+    if refresh_catalog:
+        await plugin_access.notify(session, plugin, None, catalog=True)
+    elif before_compose != after_compose or before_sidebar != after_sidebar:
+        await plugin_access.notify(session, plugin, None, recommendations=True)
     return {**plugin_marketplace.public_policy(row, include_cover=True),
             "composeRecommended": after_compose, "sidebarRecommended": after_sidebar}
 
@@ -503,6 +507,7 @@ async def trust_version_publisher_candidate(
             session, version, plugin, user, body)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    counts = await plugin_audience.counts(session, [version.id])
     await audit.log(
         session, user, "plugin.publisher_candidate_trust",
         "plugin_publisher_key", row.id, row.publisher_name,
@@ -512,7 +517,7 @@ async def trust_version_publisher_candidate(
     return {
         "ok": True,
         "publisher": plugin_signatures.key_api(row),
-        "version": plugin_service.version_api(version),
+        "version": plugin_service.version_api(version, audience_count=counts.get(version.id, 0)),
     }
 
 
@@ -568,6 +573,7 @@ async def trust_version(
             "advisory": dict(
                 (version.capability_report or {}).get("qualitySummary") or {}),
         }
+    was_published = plugin.enabled and version.enabled and version.trust_state == "approved"
     try:
         await plugin_service.approve_version(
             session, version, enabled, user.display_name or user.username, commit=False)
@@ -584,9 +590,13 @@ async def trust_version(
                      "checksum": version.checksum, "capabilities": version.capability_report or {},
                      "evaluationGate": gate or {},
                      "reviewMode": review_mode})
+    counts = await plugin_audience.counts(session, [version.id])
+    result = plugin_service.version_api(version, audience_count=counts.get(version.id, 0))
     await session.commit()
     await plugin_lifecycle_notifications.publish(session, notices)
-    return plugin_service.version_api(version)
+    if was_published != enabled:
+        await plugin_access.notify(session, plugin, None, catalog=True)
+    return result
 
 
 @router.post("/versions/{version_id}/simulate")

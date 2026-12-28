@@ -42,6 +42,7 @@ export function PluginRiskConfirm({ request, busy, onClose, onConfirm }) {
     </> : revoking ? <>
       <li>{tx("新需求和自动化将不再选择这个版本。")}</li><li>{tx("需要恢复时必须重新完成质量门禁并明确启用。")}</li>
     </> : <>
+      <li>{tx('编辑者自动获得使用权限。单独授予使用权限不会开放编辑。')}</li>
       <li>{tx("建议先补充覆盖真实输入、异常路径和交付验收的评测用例。")}</li><li>{tx("本次越过质量门禁的决定会进入插件审计记录。")}</li>
     </>}</ul>
   </Modal>

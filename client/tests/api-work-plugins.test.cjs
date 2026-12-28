@@ -58,6 +58,15 @@ test('plugin methods read the current native bridge and task queue after initial
   assert.equal(calls.length, 1, 'resuming continues through the shared Hub transport');
 });
 
+test('enterprise previews can request a live check of the installed version separately from use access', async () => {
+  const f = runtime();
+  await f.api.enterprisePluginPermissions('a/b');
+  await f.api.enterprisePluginPermissions('a/b', { includeInstallation: true });
+  assert.match(f.calls[0].url, /a%2Fb\/permissions$/);
+  assert.match(f.calls[1].url, /a%2Fb\/permissions\?includeInstallation=true$/);
+  assert.equal(f.calls[1].options.cache, 'no-store');
+});
+
 test('enterprise drafts pin their fetched source version before editing, including frozen media results', async () => {
   const f = runtime();
   const snapshot = { pluginId: 'source', versionId: 'original', draft: { sourcePluginId: 'source' } };

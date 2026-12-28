@@ -146,6 +146,35 @@ async function call(method, path, body, timeout = REQUEST_TIMEOUT) {
     body: body != null ? JSON.stringify(body) : undefined }, timeout)
 }
 
+// Switching from settings to review can unmount the editor before its save
+// finishes. Wait for this login's writes, then read the Hub even after a conflict.
+const pendingPolicyWrites = new Map()
+const pluginPolicyPath = id => '/admin/plugins/' + encodeURIComponent(id) + '/access-policy'
+
+async function pluginAccessPolicy(id) {
+  const generation = authGeneration
+  const key = generation + ':' + id
+  while (pendingPolicyWrites.has(key)) {
+    await Promise.allSettled(pendingPolicyWrites.get(key))
+    if (generation !== authGeneration) throw authenticationChanged()
+  }
+  return call('GET', pluginPolicyPath(id))
+}
+
+async function updatePluginAccessPolicy(id, body) {
+  const key = authGeneration + ':' + id
+  const writes = pendingPolicyWrites.get(key) || new Set()
+  const request = call('PATCH', pluginPolicyPath(id), body)
+  writes.add(request)
+  pendingPolicyWrites.set(key, writes)
+  try {
+    return await request
+  } finally {
+    writes.delete(request)
+    if (!writes.size) pendingPolicyWrites.delete(key)
+  }
+}
+
 async function upload(path, file, timeout = 90000) {
   const fd = new FormData(); fd.append('file', file)
   return authenticatedData(path, { method: 'POST', body: fd }, timeout)
@@ -368,9 +397,10 @@ export const api = {
     new URLSearchParams({ targetVersionId })),
   applyPluginRollout: (id, body) => call(
     'POST', '/admin/plugins/' + id + '/rollout', body),
-  pluginAccessPolicy: (id) => call('GET', '/admin/plugins/' + encodeURIComponent(id) + '/access-policy'),
-  pluginAccessCandidates: (id) => call('GET', '/admin/plugins/' + encodeURIComponent(id) + '/access-candidates'),
-  updatePluginAccessPolicy: (id, body) => call('PATCH', '/admin/plugins/' + encodeURIComponent(id) + '/access-policy', body),
+  pluginAccessPolicy,
+  pluginAccessCandidates: (id, versionId) => call('GET', '/admin/plugins/' + encodeURIComponent(id) +
+    '/access-candidates' + (versionId ? '?versionId=' + encodeURIComponent(versionId) : '')),
+  updatePluginAccessPolicy,
   updatePluginCatalogPolicy: (id, body) => call(
     'PATCH', '/admin/plugins/' + encodeURIComponent(id) + '/catalog-policy', body),
   previewPluginCover: (id, body) => call(

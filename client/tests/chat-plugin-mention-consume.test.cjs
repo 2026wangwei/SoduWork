@@ -227,6 +227,149 @@ function questionPicker(extra = {}) {
   return { api, select, editor, events, item, prompts, sent };
 }
 
+test('an open slash picker refreshes targeted use grants and drops revoked install entries', async () => {
+  const plugin = { pluginId: 'shared', name: 'Shared helper', audienceLimited: true, listed: true,
+    permissions: { canUse: true, canEdit: false }, installed: false };
+  const panel = makeElement();
+  const calls = [];
+  let items = [];
+  const { api, events, editor } = questionPicker({ host: panel, catalog: ({ fresh }) => {
+    calls.push(fresh);
+    return { items };
+  } });
+  const signal = () => events.get('soduwork-plugin-policy')({
+    type: 'soduwork-plugin-policy', detail: { pluginId: plugin.pluginId },
+  });
+  const match = () => panel.children.at(-1).children.find(row => row.title.includes(plugin.name));
+  editor.value = '/Shared';
+  editor.selectionStart = editor.value.length;
+  editor.input();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(match(), undefined);
+  items = [plugin];
+  signal();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(match().dataset.installable, 'true');
+  assert.equal(match().disabled, false);
+  items = [];
+  signal();
+  assert.equal(match(), undefined);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(match(), undefined);
+  assert.equal(calls.at(-1), true);
+  assert.equal(editor.value, '/Shared');
+  assert.deepEqual(api.selected(), []);
+  api.destroy();
+  assert.equal(events.has('soduwork-plugin-policy'), false);
+});
+
+test('a revoked enterprise selection blocks sending until reauthorized without losing text or saved inputs', async () => {
+  const plugin = { pluginId: 'shared', name: 'Team report', version: '1.0', installed: true,
+    permissions: { canUse: true, canEdit: false }, inputs: [{ key: 'week', type: 'text', label: 'Week' }] };
+  const local = { pluginId: 'local:private', name: 'Private', personal: true };
+  const panel = makeElement();
+  let items = [plugin, local];
+  const { api, select, editor, events, prompts } = questionPicker({ host: panel, catalog: () => ({ items }) });
+  editor.value = 'Compile report';
+  await select(plugin.pluginId);
+  await select(local.pluginId);
+  api.restore([{ ...plugin, inputValues: { week: 'W2' } }, local]);
+  const signal = () => events.get('soduwork-plugin-policy')({
+    type: 'soduwork-plugin-policy', detail: { pluginId: plugin.pluginId },
+  });
+  items = [local];
+  signal();
+  assert.equal(api.selected()[0].conversationUse.available, false);
+  assert.equal(api.selected()[1].conversationUse.available, true);
+  await assert.rejects(api.resolve('chat'), /Team report.*权限/);
+  assert.equal(panel.children[0].children[0].children[2].textContent, '暂不可用');
+  assert.equal(editor.value, 'Compile report');
+  assert.deepEqual(api.draft()[0].inputValues, { week: 'W2' });
+  assert.equal(prompts.length, 0);
+  items = [plugin, local];
+  signal();
+  const result = await api.resolve('chat');
+  assert.deepEqual(result.items.map(item => item.pluginId), [plugin.pluginId, local.pluginId]);
+  assert.equal(result.items[0].inputValues.week, 'W2');
+  api.destroy();
+});
+
+test('reopening a saved draft after revocation cannot restore an enterprise grant', async () => {
+  const shared = { pluginId: 'shared', name: 'Team report', version: '1.0', installed: true,
+    permissions: { canUse: true, canEdit: false }, inputs: [{ key: 'week', type: 'text', label: 'Week' }] };
+  let items = [shared];
+  const { api, events, prompts } = questionPicker({ catalog: () => ({ items }) });
+  const signal = () => events.get('soduwork-plugin-policy')({
+    type: 'soduwork-plugin-policy', detail: { pluginId: shared.pluginId },
+  });
+  api.restore([{ ...shared, inputValues: { week: 'W2' } }]);
+  await nextTick();
+  const draft = api.draft();
+  api.clear();
+  items = [];
+  signal();
+  api.restore(draft);
+  await assert.rejects(api.resolve('chat'), /Team report.*权限/);
+  assert.equal(api.selected()[0].conversationUse.available, false);
+  assert.equal(api.draft()[0].scopeLabel, '暂不可用');
+  assert.equal(api.draft()[0].inputValues.week, 'W2');
+  items = [shared];
+  signal();
+  const turn = await api.resolve('chat');
+  assert.equal(turn.items[0].inputValues.week, 'W2');
+  assert.deepEqual(prompts, []);
+  api.destroy();
+});
+
+test('revoking one plugin while another collects inputs blocks the turn and preserves the answer', async () => {
+  const shared = { pluginId: 'shared', name: 'Team report', version: '1.0', installed: true,
+    permissions: { canUse: true, canEdit: false } };
+  const local = { pluginId: 'local:notes', name: 'Notes', version: '1.0', personal: true,
+    inputs: [{ key: 'week', type: 'text', label: 'Week', required: true }] };
+  let items = [shared, local];
+  const { api, select, events, prompts } = questionPicker({ catalog: () => ({ items }) });
+  const signal = () => events.get('soduwork-plugin-policy')({
+    type: 'soduwork-plugin-policy', detail: { pluginId: shared.pluginId },
+  });
+  await select(shared.pluginId);
+  await select(local.pluginId);
+  assert.deepEqual(prompts, []);
+  const pending = api.resolve('chat');
+  await nextTick();
+  assert.equal(prompts[0].title, local.name);
+  items = [local];
+  signal();
+  await nextTick();
+  prompts[0].onAnswer({ week: 'W2' });
+  await assert.rejects(pending, /Team report.*权限/);
+  items = [shared, local];
+  signal();
+  const turn = await api.resolve('chat');
+  assert.deepEqual(turn.items.map(row => row.pluginId), [shared.pluginId, local.pluginId]);
+  assert.equal(turn.items[1].inputValues.week, 'W2');
+  assert.equal(prompts.length, 1);
+  api.destroy();
+});
+
+test('an offline policy refresh cannot send or forget a restored enterprise selection', async () => {
+  const plugin = { pluginId: 'shared', name: 'Team report', installed: true };
+  let mode = 'offline';
+  const { api, events } = questionPicker({ catalog: () => {
+    if (mode === 'offline') throw Error('offline');
+    if (mode === 'partial') return { items: [], remoteError: 'offline' };
+    return { items: [plugin] };
+  } });
+  api.restore([plugin]);
+  events.get('soduwork-plugin-policy')({ type: 'soduwork-plugin-policy', detail: {} });
+  await assert.rejects(api.resolve('chat'), /Team report.*权限/);
+  assert.equal(api.draft()[0].pluginId, plugin.pluginId);
+  mode = 'partial';
+  await assert.rejects(api.resolve('chat'), /Team report.*权限/);
+  mode = 'online';
+  assert.equal((await api.resolve('chat')).items[0].pluginId, plugin.pluginId);
+  api.destroy();
+});
+
 test('the scoped DSH chip shows details in its own chat or the starter drawer without sending or clearing text', async () => {
   const choice = { pluginId: 'local:soduwork-dsh-scope-test', name: 'DSH · Notes', personal: true, builtIn: true };
   const myHost = makeElement();
