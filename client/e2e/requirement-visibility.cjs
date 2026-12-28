@@ -107,6 +107,7 @@ app.whenReady().then(async()=>{
       await js('RequirementsDetail.close();RequirementsDetail.open(calls.created[0])');
       await until("!!document.querySelector('#rqVisibilityReadHint')",'persisted detail');
       assert.equal(await js("document.querySelector('#rqVisibilityReadHint').textContent"),changed==='organization'?shared:related);
+      await click('[data-rq-properties]');
       await visibilityShot('detail-'+changed,'#rqVisibilityReadHint');
     }
     report.checks.push('Creation and editing switch company/related explanations immediately while preserving organization/related payloads and versioned save behavior');

@@ -88,9 +88,14 @@ app.whenReady().then(async()=>{
   await sender.fill('.cp-ck-t','交付 Markdown 文档并完成验收');
   assert.equal(await sender.js('document.querySelector("#cpVisibility").value'),'related');
   // This scenario explicitly verifies organization-visible delivery; new tasks stay private by default.
-  await sender.click('#cpVisibility');
-  for(const keyCode of ['End','Return'])for(const type of ['keyDown','keyUp'])
-    sender.win.webContents.sendInputEvent({type,keyCode});
+  if(process.platform==='darwin'){
+    // The native select menu is not visible in an offscreen macOS window.
+    await sender.js(`(()=>{const n=document.querySelector('#cpVisibility');n.value='organization';n.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  }else{
+    await sender.click('#cpVisibility');
+    for(const keyCode of ['End','Return'])for(const type of ['keyDown','keyUp'])
+      sender.win.webContents.sendInputEvent({type,keyCode});
+  }
   await sender.until('document.querySelector("#cpVisibility").value==="organization"');
   const input=path.join(output,'requirement-input.txt');fs.writeFileSync(input,'原始需求材料，不可丢失。');
   sender.win.webContents.debugger.attach('1.3');
@@ -110,9 +115,7 @@ app.whenReady().then(async()=>{
   const attachments=await recipient.js(`SoduWorkAPI.listAttachments(${JSON.stringify(id)})`);assert.equal(attachments.length,1);
   await recipient.click(`[data-rq-open="${id}"]`);await recipient.until('!!document.querySelector(".rq-detail-overview")');
   await recipient.until('!!document.querySelector("[data-rq-file]")');
-  if(await recipient.js('!!document.querySelector("[data-rq-material-group=input]:not([open])")'))
-    await recipient.click('[data-rq-material-group="input"]>summary');
-  await recipient.click('[data-rq-file]');await recipient.until('fixturePreviews.length===1');assert.equal(await recipient.js('fixturePreviews.length'),1);
+  await recipient.click('[data-rq-panel="content"] [data-rq-material-group="input"] [data-rq-file]');await recipient.until('fixturePreviews.length===1');assert.equal(await recipient.js('fixturePreviews.length'),1);
   const dispatch=await recipient.js(`SoduWorkAPI.dispatchToAI(${JSON.stringify(id)},{id:'local:pi',type:'agent'},'按完成标准交付',null,'',{strategy:'direct'})`);
   assert.equal(dispatch.ok,true);assert.equal((await recipient.js(`SoduWorkAPI.getTask(${JSON.stringify(id)})`)).status,'doing');
   const observations=await call('/e2e/observations');assert.equal(observations.dispatches.length,1);
@@ -133,7 +136,7 @@ app.whenReady().then(async()=>{
   await sender.click('[data-rq-scope="all"]');
   assert.equal(await sender.js('document.querySelector("#rqLane-delivered").hidden'),false);
   await sender.click(`[data-rq-open="${id}"]`);await sender.until('document.querySelectorAll("[data-rq-file]").length===2');
-  await sender.click('[data-rq-material-group="output"]>summary');
+  await sender.click('[data-rq-tab="delivery"]');
   await sender.click(`[data-rq-file="output-${id}"]`);await sender.until('fixturePreviews.at(-1)?.name==="delivery.md"');assert.equal(await sender.js('fixturePreviews.at(-1).name'),'delivery.md');
   await sender.click(`[data-rq-library="${id}:output-${id}"]`);
   await sender.until('!!document.querySelector(".library-save-action.is-saved")');

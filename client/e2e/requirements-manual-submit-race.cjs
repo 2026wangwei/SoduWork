@@ -65,7 +65,8 @@ app.whenReady().then(async()=>{
  for(const name of ['task-trace-view','task-trace-runtime','panels-forward-options'])await js(fs.readFileSync(path.join(__dirname,'../components/panels',name+'.js'),'utf8'));
  await win.webContents.insertCSS(fs.readFileSync(path.join(__dirname,'../components/panels/task-trace-view.css'),'utf8'));
  await js(`window.submitRequests=[];const original=window.fetch;window.fetch=async(...args)=>{const target=String(args[0]).endsWith('/submit-review');const row=target?{url:String(args[0]),method:args[1]?.method,body:args[1]?.body||'',started:performance.now()}:null;if(row)submitRequests.push(row);try{const response=await original(...args);if(row){row.elapsed=performance.now()-row.started;row.status=response.status;const data=await response.clone().json();row.response={ok:data.ok,already:data.already,stage:data.task?.requirementStage};}return response;}catch(error){if(row){row.elapsed=performance.now()-row.started;row.error=String(error);row.name=error.name;}throw error;}};void 0;`);
- await js(`RequirementsDetail.open(${JSON.stringify(id)})`);await click('[data-rq-execution]>summary');
+ await js(`RequirementsDetail.open(${JSON.stringify(id)})`);await click('[data-rq-tab="delivery"]');
+ await click('[data-rq-execution]>summary');
  await until(()=>js(`!!document.querySelector('[data-rq-trace] .tfd-root, [data-rq-trace] .tfd-journey, [data-rq-trace] [class]')`),'real trace mounted');
  report.traceMounted=await js(`document.querySelector('[data-rq-trace]').innerText.length>0`);
  report.slowSockets=await(await fetch(hub+'/e2e/slow-sockets',{method:'POST'})).json();assert.equal(report.slowSockets.registered,97);

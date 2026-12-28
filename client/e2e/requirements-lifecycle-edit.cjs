@@ -66,8 +66,7 @@ async function snapshot(label) {
     submit:!!document.querySelector('[data-rq-submit-review]'),materials:!!document.querySelector('[data-rq-add-files]'),
     file:document.querySelector('[data-rq-file]')?.textContent,
     outer:document.querySelector('[data-rq-execution]')?.open,
-    timeline:!document.querySelector('[data-rq-evidence-modal]')?.hidden,
-    evidenceTop:document.querySelector('.rq-evidence-modal .rq-detail-modal-body')?.scrollTop,
+    timeline:!!document.querySelector('[data-rq-panel=activity]:not([hidden])'),
     top:content.scrollTop,height:content.scrollHeight,viewport:content.clientHeight,
     patches:fixtureCalls.filter(x=>x[0]==='patch').length,chats:fixtureCalls.filter(x=>x[0]==='chat').length,
     traceReads:window.traceReads}})()`);
@@ -136,6 +135,7 @@ app.whenReady().then(async () => {
     await click('[data-rq-edit]');
     assert.equal(await js(`document.querySelector('#rqEditForm [name=title]').disabled`), false);
     await click('[data-rq-edit-cancel]');
+    await click('[data-rq-tab="delivery"]');
     await click('[data-rq-execution]>summary');
     await until(`document.querySelector('.tfd-hero h3')?.textContent==='等待开始'`, 'ready lifecycle');
     const ready = await snapshot('ready');
@@ -144,17 +144,16 @@ app.whenReady().then(async () => {
     await shotHero('ready');
     report.cases.push('Ready requirement remains editable and shows authoritative 1/4 lifecycle');
 
-    await click('.rq-detail-more>summary');
-    await click('[data-rq-comments-open]');
+    await click('[data-rq-tab="activity"]');
     await until(`document.querySelector('[data-rq-comment-list]')?.textContent.includes('版本 '+traceRevision)`, 'activity evidence');
-    await js(`document.querySelector('.rq-evidence-modal .rq-detail-modal-body').scrollTop+=900;void 0`);
+    await js(`document.querySelector('.rq-detail-content').scrollTop+=900;void 0`);
     const beforeTrace = await snapshot('before-trace-event');
     await js(`traceRevision++;window.dispatchEvent(new CustomEvent('soduwork-requirement-comment',{detail:{taskId:'lifecycle'}}));void 0`);
     await until(`document.querySelector('[data-rq-comment-list]')?.textContent.includes('版本 '+traceRevision)`, 'trace event');
     const afterTrace = await snapshot('after-trace-event');
     assert.equal(afterTrace.timeline, true); assert.equal(afterTrace.outer, true);
-    assert.ok(Math.abs(afterTrace.top - beforeTrace.top) <= 2, 'trace-only refresh preserves reading position');
-    assert.ok(Math.abs(afterTrace.evidenceTop - beforeTrace.evidenceTop) <= 2, 'activity refresh preserves reading position');
+    assert.ok(beforeTrace.top > 0, 'activity timeline has been scrolled');
+    assert.ok(Math.abs(afterTrace.top - beforeTrace.top) <= 2, 'activity refresh preserves reading position');
     report.cases.push('Task event refreshes real trace runtime while retaining expanded evidence and scroll');
 
     const beforeDoing = await snapshot('before-doing');
@@ -165,7 +164,7 @@ app.whenReady().then(async () => {
     assert.equal(doing.file, '需求背景与验收依据.md'); assert.equal(doing.outer, true);
     verify(doing.timeline === true, 'detail refresh retains the open activity evidence panel');
     verify(Math.abs(doing.top - beforeDoing.top) <= 2, 'detail refresh preserves reading position');
-    await click('[data-rq-evidence-close]');
+    await click('[data-rq-tab="delivery"]');
     await shotHero('doing');
     report.cases.push('Running execution removes editing and premature submission while retaining materials and evidence');
 
@@ -205,6 +204,7 @@ app.whenReady().then(async () => {
     await until(`window.manualRefreshFinished===true`, 'delayed board refresh');
     assert.equal(await js(`document.querySelector('.rq-detail-backdrop')===reviewingDrawer`), true);
     await js(`RequirementsBoard.refresh=originalBoardRefresh;SoduWorkAPI.submitTaskReview=acceptManualReview;void 0`);
+    await click('[data-rq-tab="delivery"]');
     await click('[data-rq-execution]>summary');
     await until(`document.querySelector('.tfd-hero h3')?.textContent==='等待验收'`, 'reviewing lifecycle');
     const reviewing = await snapshot('reviewing');
