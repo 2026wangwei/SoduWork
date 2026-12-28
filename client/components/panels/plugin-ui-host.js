@@ -265,6 +265,7 @@
           host.classList.remove('has-plugin-surface');
         }
         if (current === handle) current = null;
+        if (activeContribution?.handle === handle) activeContribution = null;
       },
     };
     current = handle;
@@ -320,14 +321,33 @@
     return accessRevision + ':' + (policyRevisions.get(pluginId) || 0);
   }
 
-  async function assertUse(pluginId) {
+  async function assertUse(pluginId, checkInstallation = true) {
     const id = text(pluginId, 120);
     if (id.startsWith('local:')) return;
     const request = accessVersion(id);
     if (!id || !global.SoduWorkAPI?.enterprisePluginPermissions) throw new Error('无法校验插件使用权限，请连接后台后重试');
-    const permissions = await global.SoduWorkAPI.enterprisePluginPermissions(id);
+    const permissions = await global.SoduWorkAPI.enterprisePluginPermissions(id,
+      checkInstallation ? { includeInstallation: true } : undefined);
     if (request !== accessVersion(id)) throw new Error('账号身份或插件权限已变化，请重新打开界面');
     if (permissions?.canUse !== true) throw new Error('你没有这个插件的使用权限，或权限已被管理员收回');
+    if (!checkInstallation) return;
+
+    // A grant for the newest release does not authorize a withdrawn installation.
+    if (permissions.installed === false) throw new Error('原插件已停用或无权使用');
+    if (permissions.installedVersionAvailable === false) throw new Error('已安装版本已失效，请升级后再使用。');
+    if (permissions.installed === true && permissions.installedVersionAvailable === true) return;
+
+    // Older Hubs omit installation state. Never use the cached picker catalog here.
+    const catalog = await global.SoduWorkAPI.pluginCatalog?.();
+    if (request !== accessVersion(id)) throw new Error('账号身份或插件权限已变化，请重新打开界面');
+    if (!Array.isArray(catalog?.items) || catalog.remoteError || catalog.error) {
+      throw new Error('无法校验插件使用权限，请连接后台后重试');
+    }
+    const installed = catalog.items.find(item => item?.pluginId === id && !item.personal);
+    if (installed && global.SoduWorkPluginAccess?.requiresUpgrade?.(installed)) {
+      throw new Error('已安装版本已失效，请升级后再使用。');
+    }
+    if (!usable(installed)) throw new Error('你没有这个插件的使用权限，或权限已被管理员收回');
   }
 
   // Native bridge requests carry only the installed ID. Recover the enterprise
@@ -336,7 +356,8 @@
     if (!pluginId.startsWith('local:')) return assertUse(pluginId);
     const result = await global.SoduWorkAPI.personalPlugin(pluginId);
     if (!result?.plugin?.enabled) throw new Error('即用已停用或卸载');
-    return assertUse(result.plugin.sourcePluginId || pluginId);
+    // A locally installed draft needs its source grant, not a second installation.
+    return assertUse(result.plugin.sourcePluginId || pluginId, false);
   }
 
   function inScope(item, context) {
@@ -471,7 +492,7 @@
     const authorized = async action => {
       const request = accessVersion(accessId);
       try {
-        await assertUse(accessId);
+        await assertUse(accessId, !contribution.sourcePluginId);
         if (!stopped) return await action();
       } catch (error) {
         if (!stopped && request === accessVersion(accessId)) {
@@ -521,10 +542,14 @@
     contribution = normalizedContribution(contribution, context && context.item) || contribution;
     if (!contribution) throw new Error('插件页面不存在');
     const accessId = contribution.sourcePluginId || contribution.pluginId;
-    await assertUse(accessId);
+    const checkInstallation = !contribution.sourcePluginId;
+    await assertUse(accessId, checkInstallation);
     if (contribution.source.kind === 'builtin') {
-      const result = await invoke(contribution.source.actionId, context || {});
-      if (current) activeContribution = { pluginId: accessId, handle: current };
+      // Built-ins mount before loading their data. Capture ownership now so
+      // a slow action cannot claim a different preview opened while it waits.
+      const previous = current;
+      const result = invoke(contribution.source.actionId, context || {});
+      if (current && current !== previous) activeContribution = { pluginId: accessId, checkInstallation, handle: current };
       return result;
     }
     const packaged = contribution.source.kind === 'package';
@@ -573,7 +598,7 @@
     const body = node('div', 'pui-dialog-web'); handle.content.append(body);
     surface = externalSurface(body, contribution, context || {},
       'plugin-' + Date.now().toString(36));
-    activeContribution = { pluginId: accessId, handle };
+    activeContribution = { pluginId: accessId, checkInstallation, handle };
     return handle;
   }
 
@@ -607,7 +632,7 @@
     const active = activeContribution;
     if (!active || pluginId && pluginId !== active.pluginId) return;
     const request = accessVersion(active.pluginId);
-    assertUse(active.pluginId).catch(() => {
+    assertUse(active.pluginId, active.checkInstallation).catch(() => {
       if (request === accessVersion(active.pluginId) && activeContribution === active) {
         active.handle.destroy(); activeContribution = null;
       }

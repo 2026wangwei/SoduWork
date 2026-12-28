@@ -102,9 +102,9 @@ if (!process.versions.electron) {
     assert.equal(await js('document.querySelector("#capEnterpriseInstall").disabled'), true);
     await js('pushRights({canUse:false,canEdit:false})');
     await wait('document.querySelector("[data-lifecycle]").dataset.lifecycle === "permissionDenied"', 'revocation refreshes lifecycle');
-    await js(`window.previewEffects=[];window.soduWorkAPI=window.soduWorkAPI||{};
-      soduWorkAPI.workPreview={show:async()=>{previewEffects.push('show');return {ok:true}},
-        updateBounds(){},onState:()=>()=>{},destroy:()=>previewEffects.push('destroy'),
+    await js(`window.previewEffects=[];window.shownTabs=[];window.destroyedTabs=[];window.soduWorkAPI=window.soduWorkAPI||{};
+      soduWorkAPI.workPreview={show:async({tabId})=>{shownTabs.push(tabId);previewEffects.push('show');return {ok:true}},
+        updateBounds(){},onState:()=>()=>{},destroy:tabId=>{destroyedTabs.push(tabId);previewEffects.push('destroy')},
         command:()=>previewEffects.push('command')};
       accessItem.installed=true;accessItem.dependencyReadiness={missingMcp:[]};
       accessItem.ui={contributions:[{id:'ui',slot:'task.detail.tab',source:{type:'external',url:'https://example.invalid/'}}]};
@@ -129,6 +129,27 @@ if (!process.versions.electron) {
     await new Promise(resolve => setTimeout(resolve,30));
     assert.equal(await js('Boolean(document.querySelector(".pui-layer-external"))'),true);
     checks.push('late older denial cannot close the currently authorized UI');
+    await js(`SoduWorkAPI.enterprisePluginPermissions=async(id,options)=>({...accessRights,
+        ...(options?.includeInstallation?{installed:accessItem.installed,installedVersionAvailable:accessItem.installedVersionAvailable}:{})});
+      accessItem.installedVersionAvailable=false;accessItem.updateAvailable=true;pushRights({canUse:true,canEdit:false})`);
+    await wait('!document.querySelector(".pui-layer-external,#capPluginOpenUI") && destroyedTabs.length===1',
+      'withdrawing only the installed release closes the enterprise preview despite a current grant');
+    assert.deepEqual(await js('destroyedTabs'), await js('shownTabs'));
+    assert.match(await js('destroyedTabs[0]'), /^plugin-.+/);
+    await js('accessItem.installedVersionAvailable=true;accessItem.updateAvailable=false;pushRights({canUse:true,canEdit:false})');
+    await wait('Boolean(document.querySelector("#capPluginOpenUI"))', 'a restored installation can be opened again');
+    await js('document.querySelector("#capPluginOpenUI").click()');
+    await wait('shownTabs.length===2', 'the restored use-only grant mounts a new preview');
+    await js(`window.currentPermissions=SoduWorkAPI.enterprisePluginPermissions;
+      SoduWorkAPI.enterprisePluginPermissions=async()=>{throw Error('offline')};pushRights({canUse:true,canEdit:false})`);
+    await wait('!document.querySelector(".pui-layer-external") && destroyedTabs.length===2',
+      'an unavailable authorization service cannot leave an active enterprise preview');
+    assert.deepEqual(await js('destroyedTabs'), await js('shownTabs'));
+    await js('SoduWorkAPI.enterprisePluginPermissions=currentPermissions;pushRights({canUse:true,canEdit:true})');
+    await wait('Boolean(document.querySelector("#capPluginOpenUI:not(:disabled)"))', 'the preview entry recovers when the Hub reconnects');
+    await js('document.querySelector("#capPluginOpenUI").click()');
+    await wait('shownTabs.length===3', 'reopening after a temporary outage succeeds');
+    await js('previewEffects.length=0');
     // A lost policy event cannot leave already-open UI commands authorized.
     await js(`accessRights={canUse:false,canEdit:true};document.querySelector('.pui-external-actions button').click()`);
     await wait('previewEffects.includes("destroy")', 'already-open UI reload checks current authority and destroys denied preview');
@@ -145,8 +166,29 @@ if (!process.versions.electron) {
       completeAccessCatalog({items:[structuredClone(accessItem)],submissions:[],categories:[]});`);
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(await js('document.querySelector("#capModalLayer").hidden'), true);
-    assert.deepEqual(await js('fixtureErrors'), []);
     checks.push('closed modal stays closed after delayed grant');
+    await js(`(async()=>{
+      PluginUIHost.registerAction({id:'fixture.action',command:'fixture',open:()=>new Promise(resolve=>{window.finishAction=resolve})});
+      window.pendingAction=PluginUIHost.openContribution({id:'builtin',slot:'task.detail.tab',
+        source:{type:'builtin',actionId:'fixture.action'}},{item:accessItem});
+    })()`);
+    await wait('typeof finishAction==="function"', 'an enterprise action may finish after another preview opens');
+    await js(`(async()=>{
+      const item={pluginId:'local:fixture',personal:true,enabled:true,installed:true};
+      await PluginUIHost.openContribution(accessItem.ui.contributions[0],{item});
+    })()`);
+    await wait('shownTabs.length===4', 'a local preview opens independently of enterprise authorization');
+    await js(`(async()=>{
+      finishAction();await pendingAction;
+      accessRights={canUse:false,canEdit:false};
+      dispatchEvent(new CustomEvent('soduwork-plugin-policy',{detail:{pluginId:accessItem.pluginId}}));
+      document.querySelector('.pui-external-actions button').click();
+    })()`);
+    await wait('previewEffects.includes("command") && !!document.querySelector(".pui-layer-external")',
+      'a non-visual enterprise action and its revocation leave the local preview usable');
+    assert.equal(await js('destroyedTabs.some(tabId=>!tabId || tabId===shownTabs.at(-1))'), false);
+    await js('PluginUIHost.closeCurrent()');
+    assert.deepEqual(await js('fixtureErrors'), []);
     console.log(JSON.stringify({ ok: true, checks }, null, 2));
     app.exit(0);
   }).catch(error => { console.error(error); app.exit(1); });

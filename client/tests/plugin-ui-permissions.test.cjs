@@ -53,6 +53,83 @@ test('normalized task contributions keep the source identity for fresh authoriza
   await s.host.openContribution(row,{});
   assert.deepEqual(s.effects,[['authorize','enterprise-ui'],['action']]);
 });
+test('live installation permissions block invalid bridge calls and recover without a catalog request', async () => {
+  const s = setup();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/panels/soduwork-app-bridge-host.js'), 'utf8'), s.context);
+  const request = { id: 'authorized-request', appId: 'plugin:enterprise-ui', method: 'notifications.send',
+    params: { recipientUserId: 'fixture', text: 'hello' } };
+  const permissions = { canUse: true, installed: true, installedVersionAvailable: false };
+  let catalogs = 0;
+  s.api.enterprisePluginPermissions = async (id, options) => {
+    assert.equal(id, s.item.pluginId);
+    assert.equal(options.includeInstallation, true);
+    return permissions;
+  };
+  s.api.pluginCatalog = async () => { ++catalogs; return { items: [s.item] }; };
+  const send = () => s.window.SoduWorkAppBridgeHost._handle(request);
+  assert.equal((await send()).ok, false);
+  permissions.installed = false;
+  permissions.installedVersionAvailable = true;
+  assert.equal((await send()).ok, false);
+  assert.deepEqual(s.effects, []);
+  permissions.installed = true;
+  assert.equal((await send()).ok, true);
+  assert.deepEqual(s.effects, [['notification']]);
+  assert.equal(catalogs, 0);
+});
+test('a legacy Hub grant for a platform plugin does not authorize a withdrawn installed release', async () => {
+  const s = setup();
+  Object.assign(s.item, { scope: 'platform', builtIn: true, installedVersionAvailable: true });
+  s.item.permissions.canUse = true;
+  s.api.pluginCatalog = async () => ({ items: [structuredClone(s.item)] });
+  const [row] = await s.host.contributions('task.detail.tab', {});
+  s.item.installedVersionAvailable = false;
+  await assert.rejects(s.host.openContribution(row, {}), /升级/);
+  await assert.rejects(s.host.assertUse(s.item.pluginId), /升级/);
+  assert.equal(s.effects.some(([action]) => action === 'action'), false);
+  s.item.installedVersionAvailable = true;
+  await s.host.openContribution(row, {});
+  assert.equal(s.effects.filter(([action]) => action === 'action').length, 1);
+});
+test('a partial or failed enterprise catalog cannot authorize a pending external action', async () => {
+  const s = setup();
+  s.item.permissions.canUse = true;
+  const external = { id: 'web', slot: 'task.detail.tab',
+    source: { type: 'external', url: 'https://example.invalid/', openMode: 'external' } };
+  const open = () => s.host.openContribution(external, { item: s.item });
+  const catalog = s.api.pluginCatalog;
+  s.api.pluginCatalog = async () => ({ items: [s.item], remoteError: 'offline' });
+  await assert.rejects(open());
+  s.api.pluginCatalog = async () => { throw Error('offline'); };
+  await assert.rejects(open());
+  s.api.pluginCatalog = async () => ({ items: [] });
+  await assert.rejects(open());
+  assert.equal(s.effects.some(([action]) => action === 'external'), false);
+  s.api.pluginCatalog = catalog;
+  await open();
+  assert.equal(s.effects.filter(([action]) => action === 'external').length, 1);
+});
+test('a policy change during the installation check cancels the old action', async () => {
+  const s = setup();
+  s.item.permissions.canUse = true;
+  let finish;
+  s.api.pluginCatalog = () => new Promise(resolve => { finish = resolve; });
+  const pending = s.host.openContribution(s.item.ui.contributions[0], { item: s.item });
+  await new Promise(resolve => setImmediate(resolve));
+  s.events['soduwork-plugin-policy']({ detail: { pluginId: s.item.pluginId } });
+  finish?.({ items: [s.item] });
+  await assert.rejects(pending, /身份|权限/);
+  assert.equal(s.effects.some(([action]) => action === 'action'), false);
+});
+test('a local draft needs its source grant but never an installed enterprise copy', async () => {
+  const s = setup();
+  Object.assign(s.item, { personal: true, pluginId: 'local:copy', sourcePluginId: 'enterprise-ui' });
+  s.api.pluginCatalog = async () => { throw Error('must not probe the remote installation'); };
+  s.api.personalPlugin = async () => ({ plugin: s.item });
+  await s.host.openContribution(s.item.ui.contributions[0], { item: s.item });
+  await s.host.assertUse(s.item.pluginId);
+  assert.deepEqual(s.effects, [['authorize', 'enterprise-ui'], ['action'], ['authorize', 'enterprise-ui']]);
+});
 test('native personal UI opens offline without enterprise authorization',async()=>{
   const s=setup();s.setAllowed(false);s.item.personal=true;s.item.pluginId='local:fixture';
   await s.host.openContribution(s.item.ui.contributions[0],{item:s.item});
@@ -82,6 +159,7 @@ test('an identity change during UI authorization prevents opening the old source
 
 test('account scope changes explicitly close independent apps while ordinary authorization leaves them intact',async()=>{
   const s=setup(), destroyed=[];
+  s.item.permissions.canUse = true;
   s.window.soduWorkAPI.workPreview={destroy:id=>destroyed.push(id)};
   await s.host.assertUse(s.item.pluginId);
   assert.deepEqual(destroyed,[]);
@@ -90,6 +168,7 @@ test('account scope changes explicitly close independent apps while ordinary aut
 });
 test('a different plugin policy change does not cancel a pending source authorization',async()=>{
   const s=setup();let release;
+  s.item.permissions.canUse = true;
   s.api.enterprisePluginPermissions=()=>new Promise(resolve=>{release=resolve;});
   const pending=s.host.openContribution(s.item.ui.contributions[0],{item:s.item});
   await new Promise(resolve=>setImmediate(resolve));
