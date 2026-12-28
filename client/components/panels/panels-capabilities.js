@@ -279,7 +279,7 @@
             '<input type="search" id="capSearch" value="' + h(query) + '" aria-label="' + h(searchHint()) + '" placeholder="' + h(searchHint()) + '"></label>' +
         '</div></div>' +
         '<div class="cap-hub-heading"><h1>' + titles[tab] + '</h1><div class="cap-hub-actions">' +
-          (tab === 'connections' ? '<div id="capRemoteSlot"></div>' : '') +
+          (tab === 'connections' ? '<div id="capRemoteSlot" hidden></div>' : '') +
           '<div class="cap-actions" id="capActions"></div>' +
         '</div></div>' +
         '<main class="cap-content" id="capContent"></main>' +
@@ -458,7 +458,7 @@
     const extensions = tab === 'plugins' && window.soduWorkAPI?.dshExtensions?.request &&
       document.documentElement.dataset.deskPanel === 'workspace' && window.__deskPanel !== 'preferences'
       ? '<button type="button" id="capDshExtensions" class="sw-btn" aria-haspopup="dialog">DSH 扩展</button>' : '';
-    actions.innerHTML = extensions + catalogRefreshAction + (
+    actions.innerHTML = catalogRefreshAction + extensions + (
       skillRefreshAction + saveState +
       '<div class="cap-add-wrap"><button class="btn-mini primary cap-add-button" id="capAddButton" ' +
         (guided || connection ? '' : 'aria-expanded="false" aria-controls="capAddMenu"') + '>' + ICON.plus +
@@ -674,6 +674,8 @@
     const content = document.getElementById('capContent');
     if (!content) return;
     if (tab !== 'connections') window.SoduWorkConnectorDirectory?.dispose();
+    // The same action nodes (including their handlers) move into the catalog toolbar.
+    const controls = document.getElementById('capActions');
     const section = tab === 'market' ? 'plugins' : tab;
     let error = loadErrors.get(section);
     let ready = displayCount(tab, 0) !== '—';
@@ -699,6 +701,9 @@
       ready = false;
       error = errorText(failure, '内容未能显示');
       content.textContent = '';
+    }
+    if (controls && !controls.isConnected) {
+      content.closest('.cap-hub')?.querySelector('.cap-hub-actions')?.append(controls);
     }
     if (error) {
       const notice = document.createElement('div');
@@ -747,28 +752,34 @@
       SoduWorkSkillCatalogSync.syncView(document, enabled, data.skills, runtimeSkills, skillController().state());
       return;
     }
+    const controls = document.getElementById('capActions');
+    const label = filters.find(([key]) => key === scope)[1];
     content._skillShape = shape;
     content.innerHTML =
       '<section class="cap-section cap-skill-section">' +
-        '<div class="cap-hub-tools"><div class="cap-hub-filters">' +
-          filters.map(([key, label]) => '<button type="button" data-skill-scope="' + key +
-            '" aria-pressed="' + (scope === key) + '">' + label + '</button>').join('') +
-        '</div><div class="cap-hub-filters cap-skill-options">' +
-          '<button type="button" data-skill-enabled-only aria-pressed="' + only + '">' +
-            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>仅看已启用</button>' +
-          '<button type="button" id="capSkillHelp" aria-haspopup="dialog" title="如何获得技能？" aria-label="如何获得技能？">' +
+        '<div class="cap-hub-tools"><div class="cap-skill-options">' +
+          '<button type="button" class="cap-skill-scope" popovertarget="capSkillScopes">' +
+            '<b>' + label + '</b><span>' + visible.length + '</span>' + ICON.chevron + '</button>' +
+          '<div id="capSkillScopes" class="cap-choice-list" popover>' +
+          filters.map(([key, name]) => '<button type="button" data-skill-scope="' + key +
+            '" aria-pressed="' + (scope === key) + '"><b>' + name + '</b></button>').join('') +
+          '</div><button type="button" data-skill-enabled-only aria-pressed="' + only + '">' +
+            '<i aria-hidden="true"></i>仅看已启用</button>' +
+        '<button type="button" id="capSkillHelp" aria-haspopup="dialog" title="如何获得技能？" aria-label="如何获得技能？">' +
             '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5 2.2c-1 .8-2 1-2 2.3m0 3h.01"/></svg></button>' +
         '</div></div><div class="cap-skill-count" role="status">可用技能 <em>' + visible.length + ' 项</em></div>' +
         (visible.length ? '<div class="cap-skill-list">' + visible.map(skillCard).join('') + '</div>'
           : available.length ? '<div class="cap-empty"><b>没有匹配的技能</b><button class="btn-mini" type="button" data-skill-clear>清除筛选</button></div>'
             : empty('还没有可用技能', '')) +
-      '</section>';
+        '</section>';
+    if (controls) content.querySelector('.cap-hub-tools').append(controls);
     content.querySelector?.('#capSkillHelp')?.addEventListener('click', openSkillSources);
     content.querySelectorAll('[data-skill-scope]').forEach(button => {
       button.onclick = () => {
+        button.closest('[popover]').hidePopover();
         content._skillScope = button.dataset.skillScope;
         renderSkills(content);
-        content.querySelector('[data-skill-scope][aria-pressed=true]')?.focus({ preventScroll: true });
+        content.querySelector('.cap-skill-scope')?.focus({ preventScroll: true });
       };
     });
     content.querySelector?.('[data-skill-enabled-only]')?.addEventListener('click', () => {

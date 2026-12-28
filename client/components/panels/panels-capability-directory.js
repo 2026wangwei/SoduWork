@@ -210,7 +210,7 @@
 
   function marketBanner(items) {
     if (!items.length) return '';
-    if (items.length === 1) return marketHero(items[0]);
+    if (items.length === 1 && !items[0].featured) return marketHero(items[0]);
     if (items.length <= 3) {
       return '<div class="cap-market-static">' + items.map(marketHero).join('') + '</div>';
     }

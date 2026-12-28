@@ -359,6 +359,38 @@ if (typeof electron === 'string') {
     })()`);
     assert.equal(await js('document.querySelector(".appsx-section").dataset.appsSection'),'recommended');
     assert.equal(await js('document.querySelectorAll(".appsx-cover-card").length'),3);
+    // Short recommendation rows keep the ordinary grid tracks, even when only one is occupied.
+    for (const count of [1, 2, 3]) {
+      await js(`(async()=>{
+        const ids = ['recommended:new','recommended:library-fixture','recommended:third'];
+        fixtureItems = fixtureItems.map(item => {
+          const index = ids.indexOf(item.pluginId);
+          if (index < 0) return item;
+          return {...item,marketPolicy:{...item.marketPolicy,featured:index < ${count}}};
+        });
+        await SoduWorkApps.render(true);
+      })()`);
+      for (const width of [390, 1040, 2400]) {
+        win.setContentSize(width, 900);
+        await until(()=>js('innerWidth===' + width), 'static recommendation resize');
+        const layout = await js(`(() => {
+          const grid = document.querySelector('[data-apps-section=recommended] .appsx-grid');
+          const reference = document.querySelector('[data-apps-section=favorites] .appsx-card');
+          const cards = [...grid.querySelectorAll('.appsx-cover-card')].map(card => card.getBoundingClientRect());
+          const bounds = grid.getBoundingClientRect();
+          return { count:cards.length, carousel:!!document.querySelector('.sw-rec-bar'),
+            aligned:Math.abs(cards[0].left - bounds.left) < 1,
+            matches:cards.every(card=>Math.abs(card.width - reference.getBoundingClientRect().width) < 1),
+            trailing:bounds.right - cards.at(-1).right };
+        })()`);
+        const context = JSON.stringify({ count, width, layout });
+        assert.equal(layout.count, count, context);
+        assert.ok(!layout.carousel && layout.aligned && layout.matches, context);
+        if (width === 2400) assert.ok(layout.trailing > 1, context);
+        if (width === 1040 && count === 2) assert.ok(Math.abs(layout.trailing) < 1, context);
+      }
+    }
+    report.cases.push('One to three recommendations share normal card widths and leave unused columns on the right.');
     win.setContentSize(800,900);
     await until(()=>js('innerWidth===800'),'narrow static recommendations');
     assert.ok(await js('!document.querySelector(".sw-rec-bar") && document.querySelectorAll(".appsx-cover-card:not([inert])").length===3'));

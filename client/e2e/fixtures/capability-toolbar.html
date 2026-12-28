@@ -57,6 +57,8 @@ window.SoduWorkCapabilityDirectory={renderMarket:content=>renderStub(content,'ä¼
 <script src="../../api.js"></script>
 <script>
 Object.assign(SoduWorkAPI, {
+  // This isolated catalog starts after the account restoration gate.
+  clientAuthSnapshot: () => ({ user: { id: document.title } }),
   capabilityCatalog: async () => structuredClone(catalog),
   myMcpServers: async () => ({ company: [], personal: [], enabledCompany: ['fixture-a', 'fixture-b', 'fixture-c'] }),
   setMySkills: async () => { writes++; },
