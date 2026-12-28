@@ -46,7 +46,7 @@ async def main():
         s.add(models.Task(id="t-qc", title="建站", status="doing", owner_client_id="c-qc",
                           project_id="p-qc", repo_id="r-qc"))
         s.add(am.PluginVersion(id="pv-qc", plugin_id="pl-qc", version="1", checksum="x",
-                               trust_state="approved",
+                               trust_state="approved", enabled=True,
                                workflow={"nodes": [
                                    {"key": "implement", "type": "ai",
                                     "outputs": [{"key": "code", "kind": "git", "required": True}]},
