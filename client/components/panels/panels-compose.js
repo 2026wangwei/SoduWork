@@ -235,14 +235,13 @@
     const current = () => request === _pluginsRequest && revision === WorkComposer.menuPluginRevision();
     const cached = WorkComposer.peekMenuPlugins();
     if (cached) {
-      _plugins = ChatPluginMention.normalizeCatalog(cached).filter(item => item.installed || item.personal);
+      _plugins = WorkComposer.menuPluginItems(cached);
       _renderMorePlugins();
     } else if (list) list.innerHTML = '<span class="wc-more-loading">正在加载插件…</span>';
     try {
       const result = await WorkComposer.loadMenuPlugins(force);
       if (!current()) return;
-      _plugins = global.ChatPluginMention ? ChatPluginMention.normalizeCatalog(result)
-        .filter(item => item.installed || item.personal) : [];
+      _plugins = WorkComposer.menuPluginItems(result);
     } catch (error) {
       if (!current()) return;
       _plugins = [];
@@ -993,6 +992,8 @@
     // without opening another session or replaying the original task action.
     if (q.resumeComposer === true) {
       setTab();
+      const shell = global.WorkspaceShell;
+      if (p.dataset.stage === 'chat') shell?.markChatRead?.(shell.activeChatId, { resume: true });
       return true;
     }
     const chatOpenSeq = ++_chatOpenSeq;

@@ -306,6 +306,7 @@ function sourceFixture(overrides = {}) {
     ShortcutBindings: require('../core/shortcut-bindings'),
     soduWorkAPI: {},
   };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/plugin-presentation.js'), 'utf8'), { window });
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/workspace/global-search-sources.js'), 'utf8'), { window });
   return { window, api: window.SoduWorkSearchSources, routes };
 }
@@ -316,6 +317,22 @@ test('catalog results separate installed apps, plugins, disabled entries and den
   const result = await f.api.createSources().find(source => source.id === 'catalog').load('');
   assert.deepEqual(Array.from(result.rows, row => [row.type, row.id]), [['apps', 'app'], ['plugins', 'plugin']]);
   assert.equal(result.partial, true);
+});
+test('search includes an assigned app before installation and opens it through the standard app flow', async () => {
+  const app = { pluginId: 'assigned', name: 'App', installed: false, audienceLimited: true, listed: true,
+    permissions: { canUse: true, canEdit: false }, ui: { contributions: [{ slot: 'workspace.navigation' }] } };
+  const f = sourceFixture({ pluginCatalog: async () => ({ items: [
+    app, { ...app, pluginId: 'unlisted', listed: false }, { ...app, pluginId: 'market', audienceLimited: false },
+    { ...app, pluginId: 'legacy-denied', permissions: { canUse: false, canEdit: true } },
+    { ...app, pluginId: 'editor', audienceLimited: false, permissions: { canUse: true, canEdit: true } },
+  ] }) });
+  const opened = [];
+  f.window.SoduWorkApps = { openById: id => opened.push(id) };
+  const result = await f.api.createSources().find(source => source.id === 'catalog').load('');
+  assert.deepEqual(Array.from(result.rows, row => [row.type, row.id]), [['apps', 'assigned'], ['apps', 'editor']]);
+  assert.deepEqual(opened, []);
+  await f.api.open(result.rows[0]);
+  assert.deepEqual(opened, ['assigned']);
 });
 test('library searches span folders, find note text and never parse binary documents', async () => {
   const reads = [], filters = [], f = sourceFixture({ listLibrary: async filter => { filters.push(filter); return { items: [

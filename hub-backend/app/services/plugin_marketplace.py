@@ -258,6 +258,11 @@ async def recommendation_targets(session: AsyncSession, plugin_ids, *, published
     return {key: recommendation_info(versions) for key, versions in grouped.items()}
 
 
+def legacy_cover_link(current: am.PluginCatalogPolicy | None, url: str) -> bool:
+    """Only a stored policy link without a snapshot qualifies for initial import."""
+    return bool(url and current and not current.cover_image and current.cover_url == url)
+
+
 async def prepare_policy_cover(session: AsyncSession, plugin_id: str, body: dict,
                                current: am.PluginCatalogPolicy | None) -> tuple[str, str | None] | None:
     """Resolve artwork before taking the lifecycle write lock. None preserves both fields."""
@@ -284,7 +289,11 @@ async def prepare_policy_cover(session: AsyncSession, plugin_id: str, body: dict
     if not upload and current and current.cover_image and current.cover_url == url:
         if not expected or expected == plugin_cover_images.digest(current.cover_image):
             return None
-    prepared = await plugin_cover_images.prepare(cover_upload=upload, cover_url=url)
+    prepared = await plugin_cover_images.prepare(
+        cover_upload=upload, cover_url=url, legacy_link=legacy_cover_link(current, url))
+    # Quick recommendations have no preview digest. Direct narrow imports to the editor.
+    if prepared["width"] < plugin_cover_images.MIN_WIDTH and not expected:
+        raise ValueError("重新预览")
     if expected and expected != plugin_cover_images.digest(prepared["coverImage"]):
         raise ValueError("链接中的图片已变化，请重新预览后保存")
     return url, prepared["coverImage"]

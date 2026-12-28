@@ -238,45 +238,64 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
 .ws-task i{width:7px;height:7px;border-radius:50%;flex:none;background:var(--s-todo)}
 .ws-task i.st-doing{background:var(--s-doing);box-shadow:0 0 0 3px rgba(245,165,36,.13)}
 .ws-task i.st-done{background:var(--s-done)}.ws-task i.st-cancel{background:var(--s-cancel)}
-/* Conversation indicators reflect active work or an action that needs attention. */
-:is(.ws-task,.app-chat-history-row) i.st-chat{background:transparent;box-shadow:none;border-radius:50%;flex:none}
-:is(.ws-task,.app-chat-history-row) i.st-chat-waiting{background:#d68a00;box-shadow:0 0 0 3px rgba(214,138,0,.13);animation:ws-chat-pulse-amber 2.2s ease-out infinite}
-:is(.ws-task,.app-chat-history-row) i.st-chat-failed{background:#d74b4b;box-shadow:0 0 0 3px rgba(215,75,75,.12)}
-@keyframes ws-chat-pulse-amber{0%,45%{box-shadow:0 0 0 3px rgba(214,138,0,.16)}100%{box-shadow:0 0 0 7px transparent}}
-@media(prefers-reduced-motion:reduce){:is(.ws-task,.app-chat-history-row) i:is(.st-chat-starting,.st-chat-running,.st-chat-waiting){animation:none}}
+:is(.ws-chat,.app-chat-history-row) i.st-chat{
+  display:none;flex:none;order:2;margin-left:auto;box-sizing:border-box;
+  width:7px;height:7px;border-radius:50%;background:var(--ws-chat-dot,transparent)
+}
+/* theme-allow: stable semantic colors distinguish confirmation, failure and unread results across themes. */
+.st-chat-waiting{--ws-chat-dot:#f7a623}
+:is(.ws-chat,.app-chat-history-row) i.st-chat-waiting{animation:ws-chat-breathe 2.2s ease-in-out infinite}
+@keyframes ws-chat-breathe{
+  0%,100%{box-shadow:0 0 0 1px color-mix(in srgb,var(--ws-chat-dot) 10%,transparent)}
+  50%{box-shadow:0 0 3px 4px color-mix(in srgb,var(--ws-chat-dot) 30%,transparent)}
+}
+/* theme-allow: failure must stay red across themes. */
+.st-chat-failed{--ws-chat-dot:#e22f39}
+/* theme-allow: unread results must stay green across themes. */
+.ws-chat.is-completion-notice .st-chat{--ws-chat-dot:#28a577}
+:is(.ws-chat,.app-chat-history-row) i.st-chat:is(.st-chat-waiting,.st-chat-failed),
+.ws-chat.is-completion-notice i.st-chat{display:block;margin-right:2.5px}
+/* A first-send receipt means accepted, not a completed conversation. */
+.ws-chat[data-history-content="first-send"] i.st-chat-completed,
+:is(.ws-chat,.app-chat-history-row) i.st-chat:is(.st-chat-starting,.st-chat-running){
+  display:block;width:11px;height:11px;margin-right:.5px;border:1.5px solid color-mix(in srgb,var(--accent) 68%,transparent);border-right-color:transparent;
+  animation:ws-chat-spinner 1.25s linear infinite
+}
+@keyframes ws-chat-spinner{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){
+  .ws-chat[data-history-content="first-send"] i.st-chat-completed,
+  :is(.ws-chat,.app-chat-history-row) i.st-chat:is(.st-chat-starting,.st-chat-running,.st-chat-waiting){animation:none}
+}
 .ws-chat{position:relative;border:1px solid transparent;transition:background-color .14s ease,border-color .14s ease,color .14s ease}
 .ws-chat-row .ws-chat{color:var(--ws-list-ink);cursor:default}
 .ws-chat-row{position:relative;height:var(--chat-row-height,32px);flex:none}
-.ws-chat-row .ws-chat{height:100%;min-height:0;max-height:none;padding:0 10px;
-  display:flex;align-items:center;gap:8px}
-:is(.ws-chat,.app-chat-history-row) .st-chat{display:none}
-:is(.ws-chat,.app-chat-history-row):is(.is-starting,.is-running,.is-waiting,.is-failed) .st-chat{display:block;width:8px;height:8px;box-sizing:border-box}
-.ws-chat.is-starting .st-chat,
-.ws-chat.is-running.is-active .st-chat{display:none}
-.ws-chat.is-running:not(.is-active) .st-chat{
-  display:block;width:6px;height:6px;box-sizing:border-box;flex:none;border-radius:50%;
-  background:var(--accent);box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 10%,transparent);
-  animation:ws-chat-status-pulse 1.7s ease-in-out infinite
-}
-.ws-chat[data-first-send]:not([data-first-send=""]).is-running .st-chat{display:none}
-.ws-chat.is-pending .st-chat{display:none}
-.ws-chat:is(.is-waiting,.is-failed) .st-chat{width:6px;height:6px}
-.app-chat-history-row:is(.is-starting,.is-running) .st-chat{display:block;width:10px;height:10px;border:1.5px solid color-mix(in srgb,var(--accent) 32%,transparent);border-top-color:var(--accent);animation:ws-chat-spin .82s linear infinite}
-@keyframes ws-chat-spin{to{transform:rotate(360deg)}}
+.ws-chat-row .ws-chat{height:100%;min-height:0;max-height:none;padding:0 6.5px 0 10px;
+  display:flex;align-items:center;gap:12px}
+.ws-chat-title,.ws-chat[data-history-content="first-send"]::after{order:1}
+.ws-chat.is-pending:where(:not([data-history-content="first-send"])) i.st-chat.st-chat-starting{display:none}
+.app-chat-history-row>span{order:1}
+.app-chat-history-row>time{order:3}
 .ws-chat .ws-chat-title{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-13, 13px))}
 .ws-chat-title{min-width:0;flex:1;line-height:1.35;white-space:nowrap}
-.ws-task span.ws-chat-title{overflow:clip;text-overflow:clip;white-space:nowrap}
-.ws-task .ws-chat-title-text{display:inline-block;width:max-content;max-width:none;overflow:visible;text-overflow:clip;vertical-align:top}
-.ws-chat[data-history-content="missing"]::after,.ws-chat[data-history-content="first-send"]::after{content:attr(data-history-label);flex:none;font-size:12px;color:var(--ink-3);padding-left:4px}
+.ws-task span.ws-chat-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Only the stationary title is ellipsized; the marquee needs its full intrinsic width. */
+.ws-task .ws-chat-title-text{display:inline-block;max-width:100%;vertical-align:top}
+.ws-task .ws-chat-title-text.is-scrolling{max-width:none;width:max-content;overflow:visible;text-overflow:clip}
+.ws-chat[data-history-content="missing"]::after,
+.ws-chat[data-history-content="first-send"]:is(.is-failed,.is-waiting)::after{content:attr(data-history-label);flex:none;font-size:12px;color:var(--ink-3);padding-left:4px;
+  max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 [data-first-send-record] [data-send-files]{overflow-wrap:anywhere;color:var(--ink-3)}
 .ws-chat-pin[hidden],.ws-chat-more[hidden],[data-first-send-record] [hidden]{display:none}
 .ws-chat-row:is(:hover,:focus-within,.has-chat-menu) .ws-chat:not(.is-active){background:var(--ws-row-hover)}
 .ws-chat-actions{--chat-actions-bg:var(--ws-row-hover);
-  position:absolute;z-index:2;right:5px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:2px;
+  position:absolute;z-index:2;right:2px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:2px;
   padding:2px;border-radius:9px;background:var(--chat-actions-bg);box-shadow:-6px 0 6px var(--chat-actions-bg);
   opacity:0;pointer-events:none;transition:opacity .12s ease}
 .ws-chat-row:has(.ws-chat.is-active) .ws-chat-actions{--chat-actions-bg:var(--ws-active)}
-.ws-chat-row:is(:hover,:focus-within) .ws-chat-actions{opacity:1;pointer-events:auto}
+.ws-chat-row:is(:hover,:focus-within) .ws-chat-actions,.ws-chat-row:has(.ws-chat.is-active) .ws-chat-actions{opacity:1;pointer-events:auto}
+/* Leave the status visible when a receipt has no actions to replace it. */
+.ws-chat-row:is(:hover,:focus-within,.has-chat-menu,:has(.ws-chat.is-active)):has(.ws-chat-actions>button:not([hidden])) .ws-chat{padding-right:68px}
+.ws-chat-row:is(:hover,:focus-within,.has-chat-menu,:has(.ws-chat.is-active)):has(.ws-chat-actions>button:not([hidden])) .ws-chat .st-chat{display:none}
 .ws-chat-pin,.ws-chat-more,.ws-chat-archive,.ws-chat-delete{appearance:none;width:26px;height:26px;padding:0;border:0;
   border-radius:7px;background:transparent;color:var(--ink-4);display:grid;place-items:center;cursor:pointer;
   transition:background-color .12s ease,color .12s ease}
@@ -324,15 +343,11 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
 /* Only the open running row gets the perimeter motion. Other running rows keep a quiet locator. */
 .ws-chat.is-active:is(.is-starting,.is-running){
   --ws-flow-base:color-mix(in srgb,var(--accent) 10%,var(--line));
-  --ws-flow-highlight:color-mix(in srgb,var(--accent) 58%,var(--line));
-  border-color:var(--ws-flow-base);animation:ws-chat-border-flow 1.8s linear infinite
+  --ws-flow-highlight:color-mix(in srgb,var(--accent) 46%,var(--line));
+  border-color:var(--ws-flow-base);animation:ws-chat-border-flow 2.4s ease-in-out infinite
 }
 .ws-chat.is-active.is-pending:is(.is-starting,.is-running){border-color:transparent;animation:none}
 .ws-chat.is-active:is(.is-starting,.is-running) .ws-chat-title{font-weight:560;color:var(--accent)}
-@keyframes ws-chat-status-pulse{
-  0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 8%,transparent);opacity:.76}
-  50%{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 13%,transparent);opacity:1}
-}
 @keyframes ws-chat-border-flow{
   0%,8%,100%{border-top-color:var(--ws-flow-base);border-right-color:var(--ws-flow-base);border-bottom-color:var(--ws-flow-base);border-left-color:var(--ws-flow-base)}
   15%{border-top-color:var(--ws-flow-highlight);border-right-color:var(--ws-flow-base);border-bottom-color:var(--ws-flow-base);border-left-color:var(--ws-flow-base)}
@@ -471,6 +486,10 @@ html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side-scroll{
   margin-right:calc(-1 * var(--ws-side-inset));
   padding-right:var(--ws-side-inset)
+}
+/* Let chat rows use half the inset without shifting section headers or the scrollbar. */
+html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-side-scroll .ws-chat-row{
+  margin-right:calc(var(--ws-side-inset) / -2)
 }
 /* Keep the resize hit area on the chat side so the scrollbar accepts drags. */
 html[data-desk-panel="workspace"][data-workspace-layout="conversation"] .ws-resizer{margin-left:0;width:6px}

@@ -185,7 +185,8 @@ export function PluginAudienceReview({ data, onRetry }) {
   const teams = items.length > 0 && items.every((item) => item.type === 'org_unit')
   return <section className="plugin-audience-review">
     <span className="plugin-audience-mark"><Icon name="shield" /></span>
-    <div className="plugin-audience-copy"><b>{tx("定向发布给 ")}{items.length} {teams ? tx("个团队") : tx("位成员")}</b><small>{teams ? tx("团队范围随当前不可变版本固化；所选团队及其下级组织成员可用") : tx("名单随当前不可变版本固化；停用账号仍保留在审计视图中")}</small></div>
+    <div className="plugin-audience-copy"><b>{tx('版本发布范围')} · {items.length} {teams ? tx("个团队") : tx("位成员")}</b>
+      <small>{tx('这是提交时的名单，实际使用范围以“使用配置”为准。')}</small></div>
     <div className="plugin-audience-people">
       {items.slice(0, 12).map((item) => <span className={item.active ? '' : 'is-inactive'} key={item.id}><i>{item.name.slice(0, 1)}</i><b>{item.name}</b>{item.type !== 'org_unit' && !item.active && <em>{tx("已停用")}</em>}</span>)}
       {items.length > 12 && <span className="is-more">{tx("还有 ")}{items.length - 12} {teams ? tx("个团队") : tx("人")}</span>}

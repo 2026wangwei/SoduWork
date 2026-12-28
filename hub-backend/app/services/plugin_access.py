@@ -11,6 +11,7 @@ import logging
 import time
 
 from sqlalchemy import inspect, select
+from sqlalchemy.orm import load_only
 
 from .. import automation_models as am
 from .. import models
@@ -101,6 +102,7 @@ async def save(session, plugin, body, actor_id):
                 users = plugin_audience.ids(raw.get("userIds"))
                 active = set((await session.execute(select(models.User.id).where(
                     models.User.id.in_(users), models.User.is_active.is_(True),
+                    models.User.org_id.is_not(None), models.User.org_id != "",
                     models.User.account_deleted_at.is_(None)))).scalars())
                 if not users or set(users) != active:
                     raise ValueError("指定人员中包含无效或停用账号，且至少需要选择一位成员")
@@ -117,6 +119,68 @@ async def save(session, plugin, body, actor_id):
     return public(value)
 
 
+def _manager_role(role):
+    return bool(role and "plugin.manage" in (role.permissions or []))
+
+
+async def _preview_managers(session, plugin, parents):
+    # A manager's subtree contains the owner exactly when the manager belongs
+    # to one of its ancestors. Platform plugins have no such department.
+    user = models.User
+    query = select(user.id).where(user.is_active.is_(True), user.account_deleted_at.is_(None))
+    managers = user.is_super.is_(True)
+    if plugin.org_id is not None:
+        query = query.where(user.org_id.in_(parents))
+        ancestors = await rbac.ancestor_org_ids(session, plugin.org_id, parents=parents)
+        roles = [role.id for role in await session.scalars(select(models.Role)) if _manager_role(role)]
+        managers = managers | (user.org_id.in_(ancestors) & user.role_id.in_(roles))
+    return set(await session.scalars(query.where(managers)))
+
+
+async def preview_candidates(session, plugin, version_id):
+    """Admin-only facts for previewing unsaved policies against one release."""
+    from .plugin_catalog import _version_key
+
+    v = am.PluginVersion
+    query = select(v).where(v.plugin_id == plugin.id).options(
+        load_only(v.id, v.version, v.created_at, v.visibility))
+    if version_id:
+        version = await session.scalar(query.where(v.id == version_id))
+        if version is None:
+            return None
+    else:
+        versions = await session.scalars(query.where(v.enabled.is_(True), v.trust_state == "approved"))
+        version = max(versions, key=_version_key, default=None)
+
+    result = await plugin_audience.candidates(session, plugin.org_id)
+    parents = {team["id"]: team["parentId"] for team in result["orgUnits"]}
+    manager_ids = await _preview_managers(session, plugin, parents)
+    visibility = plugin_audience.normalize(version.visibility) if version else ""
+    result.update(versionId=version.id if version else "", version=version.version if version else "",
+                  visibility=visibility)
+    people, teams = set(), set()
+    if version and visibility != plugin_audience.ORGANIZATION:
+        grant = am.PluginAudience
+        rows = await session.execute(select(grant.principal_type, grant.principal_id).where(
+            grant.version_id == version.id))
+        for kind, principal in rows:
+            if kind == "user":
+                people.add(principal)
+            elif kind == "org_unit":
+                teams.add(principal)
+    covered = set()
+    if teams:
+        for org in parents:
+            if teams.intersection(await rbac.ancestor_org_ids(session, org, parents=parents)):
+                covered.add(org)
+    for item in result["items"]:
+        item.update(isPluginManager=item["id"] in manager_ids,
+                    isCreator=item["id"] == plugin.created_by,
+                    inVersionAudience=(visibility == plugin_audience.ORGANIZATION
+                                       or item["id"] in people or item["orgId"] in covered))
+    return result
+
+
 async def decisions(session, plugins, user_id, *, policy_rows=None):
     values = list(plugins)
     if policy_rows is None:
@@ -126,7 +190,7 @@ async def decisions(session, plugins, user_id, *, policy_rows=None):
     ancestors = await rbac.ancestor_org_ids(session, user.org_id) if active and user.org_id else set()
     company_scope = await rbac.company_org_ids_for_org(session, user.org_id) if active else set()
     role = await session.get(models.Role, user.role_id) if active and user.role_id else None
-    manages = bool(active and (user.is_super or role and "plugin.manage" in (role.permissions or [])))
+    manages = bool(active and (user.is_super or _manager_role(role)))
     managed_orgs = await rbac.scope_org_ids(session, user) if manages else set()
     result = {}
     for plugin in values:
@@ -146,17 +210,27 @@ async def decisions(session, plugins, user_id, *, policy_rows=None):
 
         use = policy["use"]
         edit = policy["edit"]
-        result[plugin.id] = {
-            "useOverride": None if use["mode"] == "inherit" and (in_scope or not user_id) else matches(use),
-            "canEdit": manager or (in_scope and plugin.created_by == user_id
-                                   if edit["mode"] == "inherit" else matches(edit)),
-        }
+        can_edit = manager or (in_scope and plugin.created_by == user_id
+                               if edit["mode"] == "inherit" else matches(edit))
+        # Derive use on every read so revoking edit leaves only independent use grants.
+        use_override = can_edit or matches(use)
+        if not can_edit and use["mode"] == "inherit" and (in_scope or not user_id):
+            use_override = None
+        result[plugin.id] = {"useOverride": use_override, "canEdit": can_edit}
     return result
 
 
 async def require_edit(session, plugin, user_id):
     if not (await decisions(session, [plugin], user_id))[plugin.id]["canEdit"]:
         raise PermissionError("你没有这个插件的编辑改进权限，或权限已被管理员收回")
+
+
+def employee_permissions(versions, user_id, *, can_use, can_edit):
+    """Keep draft maintenance separate from permissions on a published release."""
+    permissions = {"canUse": can_use, "canEdit": can_use and can_edit}
+    if can_edit and not can_use and editable_version(versions, user_id) is not None:
+        permissions["canEditDraft"] = True
+    return permissions
 
 
 def editable_version(versions, user_id):
@@ -215,6 +289,8 @@ async def assert_task_use(session, plugin_id, task, *, version):
     plugin = await session.get(am.Plugin, plugin_id)
     if plugin is None:
         raise PluginUseDenied("插件已经不存在")
+    if not plugin.enabled or not version.enabled or version.trust_state != "approved":
+        raise PluginUseDenied("插件或指定版本未启用或未通过审核，不能继续执行")
     user_id = await task_user_id(session, task)
     # Even an inherited company grant can expire while the task is queued.
     access = await plugin_audience.allowed_version_ids(session, [version.id], user_id, plugins=[plugin])
@@ -230,9 +306,9 @@ async def assert_run_use(session, run):
     await assert_task_use(session, run.plugin_id, task, version=version)
 
 
-async def notify(session, plugin, updated_at, *, recommendations=False):
+async def notify(session, plugin, updated_at, *, recommendations=False, catalog=False):
     try:
-        await _notify(session, plugin, updated_at, recommendations=recommendations)
+        await _notify(session, plugin, updated_at, recommendations=recommendations, catalog=catalog)
     except Exception as exc:
         # Persistence is already committed. A notification outage must not
         # report a failed save or invite the user to overwrite it again.
@@ -240,19 +316,25 @@ async def notify(session, plugin, updated_at, *, recommendations=False):
             "插件权限已保存；设备通知暂不可用: %s", type(exc).__name__)
 
 
-async def _notify(session, plugin, updated_at, *, recommendations=False):
+async def _notify(session, plugin, updated_at, *, recommendations=False, catalog=False):
     from ..realtime import hub
     online = hub.online_devices()
     if not online:
         return
     query = select(models.Client.id).join(models.User, models.User.id == models.Client.user_ref).where(
-        models.Client.id.in_(online), models.User.is_active.is_(True))
+        models.Client.id.in_(online), models.Client.auth_state == "active", models.Client.revoked_at.is_(None),
+        models.User.is_active.is_(True), models.User.account_deleted_at.is_(None))
     if plugin.org_id:
         scope = await rbac.company_org_ids_for_org(session, plugin.org_id)
         query = query.where(models.User.org_id.in_(scope))
     devices = (await session.execute(query)).scalars().all()
-    event = ({"type": "plugins.recommendations"} if recommendations else
-             {"type": "plugins.policy", "pluginId": plugin.id, "updatedAt": updated_at})
+    if catalog:
+        # Company-wide invalidation must not identify a restricted release.
+        event = {"type": "plugins.policy"}
+    elif recommendations:
+        event = {"type": "plugins.recommendations"}
+    else:
+        event = {"type": "plugins.policy", "pluginId": plugin.id, "updatedAt": updated_at}
     results = await asyncio.gather(*(hub.publish(device, event) for device in devices),
                                    return_exceptions=True)
     if any(isinstance(result, BaseException) for result in results):

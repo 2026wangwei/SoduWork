@@ -22,8 +22,18 @@ class VersionAccess(set):
         self.policies = policies or {}
 
     def mode(self, version):
-        rule = self.policies.get(version.plugin_id, {}).get("use", {})
-        return normalize(version.visibility) if rule.get("mode", "inherit") == "inherit" else rule["mode"]
+        policy = self.policies.get(version.plugin_id, {})
+        mode = policy.get("use", {}).get("mode", "inherit")
+        if mode == "inherit":
+            mode = normalize(version.visibility)
+        if self.decisions.get(version.plugin_id, {}).get("canEdit") and mode != ORGANIZATION:
+            edit = policy.get("edit", {}).get("mode")
+            if edit in {ORGANIZATION, USERS, ORG_UNITS}:
+                return edit
+            # Creator and manager access alone is never company-wide.
+            if mode == "none":
+                return USERS
+        return mode
 
 
 def normalize(value) -> str:
@@ -57,6 +67,9 @@ async def candidates(session: AsyncSession, org_id: str | None) -> dict:
         scope = await rbac.company_org_ids_for_org(session, org_id)
         teams = teams.where(unit.id.in_(scope))
         members = members.where(user.org_id.in_(scope))
+    else:
+        # Even platform plugins require an organization-bound employee session.
+        members = members.where(user.org_id.is_not(None), user.org_id != "")
     orgs = {row.id: row for row in (await session.execute(teams)).all()}
 
     def path(org):

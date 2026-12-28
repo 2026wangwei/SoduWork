@@ -103,11 +103,19 @@
       ? item.ui.contributions : [];
     return contributions.some(row => row && row.slot === 'workspace.navigation');
   }
+  // Show assignments and editable releases before installation. Only Hub
+  // can authorize use, including for editors on older deployments.
+  function hasTargetedUse(item) {
+    return !item.personal && item.permissions?.canUse === true &&
+      (item.audienceLimited === true || item.permissions.canEdit === true) &&
+      item.enabled !== false && item.listed !== false && item.marketPolicy?.installation !== 'not_available';
+  }
   function managedPlugins(catalog) {
     const seen = new Set();
     const managed = (catalog.items || []).filter(item => {
       if (!item || !item.pluginId || isWorkspaceApp(item) ||
-          !(item.personal || item.installed || item.permissions?.canEdit === true) || seen.has(item.pluginId)) return false;
+          !(item.personal || item.installed || item.permissions?.canEdit === true || hasTargetedUse(item)) ||
+          seen.has(item.pluginId)) return false;
       seen.add(item.pluginId); return true;
     });
     const grouped = new Map(), hidden = new Set();
@@ -255,5 +263,5 @@
       if (event.key === 'Escape' && !menu.hidden) { toggle(false); button.focus(); event.preventDefault(); event.stopPropagation(); }
     });
   }
-  global.SoduWorkPluginPresentation = { tabs, detail, dialog, managedPlugins, libraryModel, libraryToolbar, libraryEmpty, records, addMenu, isWorkspaceApp };
+  global.SoduWorkPluginPresentation = { tabs, detail, dialog, managedPlugins, libraryModel, libraryToolbar, libraryEmpty, records, addMenu, isWorkspaceApp, hasTargetedUse };
 })(window);

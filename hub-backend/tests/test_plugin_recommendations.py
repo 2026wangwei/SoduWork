@@ -153,7 +153,7 @@ class RecommendationEndpointTests(unittest.IsolatedAsyncioTestCase):
                 User(id="admin-1", username="admin", is_super=True, role_id="", is_active=True),
                 User(id="emp-1", username="emp", is_super=False, role_id="", is_active=True,
                      org_id="org-1", display_name="员工甲"),
-                Client(id="desk-1", name="员工甲桌面", user_ref="emp-1"),
+                Client(id="desk-1", name="员工甲桌面", user_ref="emp-1", auth_state="active"),
                 _plugin("plain", "普通插件"),
                 _approved_version("plain", app=False),
                 _plugin("p-compose", "只开对话页"),
@@ -210,6 +210,14 @@ class RecommendationEndpointTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(send.await_count, 2)
             for call in send.await_args_list:
                 self.assertEqual(call.args, ("desk-1", {"type": "plugins.recommendations"}))
+
+    async def test_catalog_and_recommendation_changes_share_one_refresh(self):
+        from app.realtime import hub
+        with patch.object(hub, "online_devices", return_value={"desk-1"}), patch.object(hub, "publish") as send:
+            result = await self.patch_policy("p-both", {
+                "installation": "installed_by_default", "composeRecommended": True, "sidebarRecommended": True})
+            self.assertEqual(result.status_code, 200, result.text)
+            send.assert_awaited_once_with("desk-1", {"type": "plugins.policy"})
 
     async def patch_policy(self, plugin_id, body):
         return await self.client.patch(f"/api/v1/admin/plugins/{plugin_id}/catalog-policy",
@@ -306,6 +314,45 @@ class RecommendationEndpointTests(unittest.IsolatedAsyncioTestCase):
         replaced = await self.patch_policy("p-both", {"coverUpload": _upload(color="#bddddd")})
         self.assertNotEqual(replaced.json()["coverImage"], image)
         self.assertEqual(replaced.json()["coverUrl"], "")
+
+    @patch("app.services.plugin_cover_images._download", return_value=_png(size=(750, 400)))
+    async def test_narrow_legacy_link_requires_preview_and_only_applies_to_its_owner(self, download):
+        url = "https://example.org/previous.png"
+        async with self.sessions() as session:
+            session.add(am.PluginCatalogPolicy(plugin_id="plain", cover_url=url))
+            await session.commit()
+        endpoint = "/api/v1/admin/plugins/plain/cover-preview"
+        link = {"coverUrl": url}
+        preview = await self.client.post(endpoint, json=link)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        body = {**link, "featured": True, "coverDigest": preview.json()["coverDigest"]}
+        quick = await self.patch_policy("plain", {"featured": True})
+        self.assertEqual(quick.status_code, 422)
+        self.assertIn("重新预览", quick.json()["detail"])
+        for invalid in (link, {**body, "coverUrl": url + "?new"},
+                        {"coverUpload": _upload(size=(750, 400))}):
+            self.assertEqual((await self.patch_policy("plain", invalid)).status_code, 422)
+        self.assertEqual((await self.patch_policy("p-both", body)).status_code, 422)
+        download.return_value = _png(size=(750, 400), color="#aabbcc")
+        changed = await self.patch_policy("plain", body)
+        self.assertEqual(changed.status_code, 422)
+        self.assertIn("重新预览", changed.json()["detail"])
+        async with self.sessions() as session:
+            row = await plugin_marketplace.get(session, "plain")
+            self.assertEqual(row.cover_url, url)
+            self.assertFalse(row.cover_image)
+            self.assertFalse(row.featured)
+        for size in ((749, 400), (750, 450), (750, 319)):
+            download.return_value = _png(size=size)
+            self.assertEqual((await self.client.post(endpoint, json=link)).status_code, 422)
+        download.return_value = _png(size=(750, 400))
+        saved = await self.patch_policy("plain", body)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["coverImage"], preview.json()["coverImage"])
+        download.reset_mock()
+        self.assertEqual((await self.patch_policy("plain", body)).status_code, 200)
+        download.assert_not_awaited()
+        self.assertEqual((await self.client.post(endpoint, json=link)).status_code, 422)
 
     async def test_only_authorized_managers_may_request_previews(self):
         async def manager():

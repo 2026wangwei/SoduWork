@@ -120,14 +120,14 @@ test('history list distinguishes runtime state from selected row state', () => {
     }
     assert.equal(delivered.length, 6);
   }
-  /*
-   * Show status dots for running, waiting, or failed conversations only; completed, stopped,
-   * and archived history remains unlit.
-   */
+  // Ordinary completed rows stay unlit. Only unread results and pending receipts opt in.
   assert.match(css, /st-chat-running/);
   assert.match(css, /st-chat-waiting/);
   assert.match(css, /st-chat-failed/);
-  assert.doesNotMatch(css, /st-chat-completed/);
+  assert.match(css, /\.ws-chat\.is-completion-notice i\.st-chat\s*\{display:block/);
+  const receipts = css.match(/[^,{}\n]*\.st-chat-completed/g) || [];
+  assert.ok(receipts.length > 0);
+  for (const selector of receipts) assert.match(selector, /\[data-history-content="first-send"\]/);
   assert.doesNotMatch(css, /st-chat-archived/);
   assert.doesNotMatch(css, /\.ws-chat\.is-active i\.st-chat\{/);
 });

@@ -71,7 +71,7 @@ export function PublicationEvaluationPanel({
       <span className="evaluation-brief-count">
         <b>{completedCount}</b><small>/{gate.caseCount || cases.length}{tx(" 项完成")}</small>
       </span>
-      {!active && next && <button className="btn btn-primary"
+      {onStart && !active && next && <button className="btn btn-primary"
         disabled={busy === 'start:' + next.caseItem.key}
         onClick={() => begin(next.caseItem)}>
         <Icon name="activity" />
@@ -97,14 +97,14 @@ export function PublicationEvaluationPanel({
           run={run}
           busy={busy}
           needsSetup={needsSetup}
-          onStart={() => begin(caseItem)}
+          onStart={onStart ? () => begin(caseItem) : undefined}
           onAdvanced={() => setLaunchCase(caseItem)}
           onReview={onReview}
           onCancel={onCancel}
         />)}
       </div>
     </details>}
-    {launchCase && <EvaluationLaunchModal
+    {onStart && launchCase && <EvaluationLaunchModal
       version={version}
       caseItem={launchCase}
       busy={submitting || busy === 'start:' + launchCase.key}
@@ -178,7 +178,7 @@ function EvaluationCase({
       <b>{tx("这次验证没有启动成功")}</b><span>{friendlyError(run.error)}</span>
     </div>}
     <div className="evaluation-actions">
-      {!active && !ready && (!run || run.verdict !== 'passed') && <>
+      {onStart && !active && !ready && (!run || run.verdict !== 'passed') && <>
         <button className="btn btn-primary" disabled={busy === 'start:' + caseItem.key}
           onClick={onStart}>
           {busy === 'start:' + caseItem.key ? tx("正在启动…") :

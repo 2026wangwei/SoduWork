@@ -371,6 +371,8 @@ html[data-desk-panel="workspace"] #appsClose { display: none; }
 
 .appsx-card-txt .appsx-card-description { display:flex; align-items:center; gap:8px; min-width:0; }
 .appsx-card-description .appsx-source-tag { height:auto; padding:0; border:0; border-radius:0; background:transparent; }
+.appsx-access { flex:none; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink-2); }
+.appsx-act:focus-visible, .appsx-card-open:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
 .appsx-description-text { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
 
 .appsx-developer-field { display:flex; align-items:center; gap:16px; margin:18px 0; font-size:var(--ui-font-13, 13px); color:var(--ink-3); }

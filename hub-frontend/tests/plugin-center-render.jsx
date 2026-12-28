@@ -18,6 +18,7 @@ import '../src/dialog-layout.css'
 import '../src/screens/detail-layout.css'
 import '../src/layout-safety.css'
 import '../src/console-theme.css'
+import '../src/admin-polish.css'
 import './plugin-center-render.css'
 
 const params = new URLSearchParams(location.search)
@@ -46,7 +47,7 @@ const plugins = rows.map(([id, name, description, kind, ready], index) => {
   const version = {
     manifest: {}, reviewedEvaluations: { passed: 2, total: 3 },
     id: id + '-v1', version: '1.2.0', trustState: ready ? 'approved' : 'quarantined', enabled: ready,
-    visibility: 'org', createdAt: 1788314400000, provenance: { signatureState: id === 'contracts' ? 'unknown-key' : 'verified', publisherName: index % 2 ? '产品团队' : 'SoduWork 团队' },
+    visibility: 'organization', createdAt: 1788314400000, provenance: { signatureState: id === 'contracts' ? 'unknown-key' : 'verified', publisherName: index % 2 ? '产品团队' : 'SoduWork 团队' },
     capabilities: { permissionSummary: { runtime: ['files'] }, hasWorkflow: kind === 'workflow', executionMode: kind === 'workflow' ? 'workflow' : 'direct', skills: kind === 'connector' ? [] : ['frontend-design', 'delivery-check'], mcpServers: kind === 'connector' ? ['hr-service'] : [], runtime: ['files'], agentKinds: ['local:codex'], entrypoints: { conversation: true, task: true, automation: kind === 'workflow' } },
     workflow: { nodes: kind === 'workflow' ? [{ key: 'understand', name: '明确需求', type: 'ai' }, { key: 'deliver', name: '完成交付', type: 'ai' }, { key: 'verify', name: '检查成果', type: 'ai_review' }] : [] },
   }
@@ -162,7 +163,34 @@ api.updatePluginCatalogPolicy = async (id, patch) => {
   return structuredClone({ ...plugin.catalogPolicy, composeRecommended: composePlacements.get(id) === true })
 }
 api.pluginAccessPolicy = async () => ({ use: { mode: 'inherit' }, edit: { mode: 'inherit' }, updatedAt: 0 })
-api.pluginAccessCandidates = async () => ({ items: [], orgUnits: [] })
+const departments = [
+  { id: 'north', name: '华北', orgPath: '示例公司 / 华北' },
+  { id: 'north-dev', parentId: 'north', name: '开发', orgPath: '示例公司 / 华北 / 开发' },
+  { id: 'south', name: '华南', orgPath: '示例公司 / 华南' },
+  { id: 'south-dev', parentId: 'south', name: '开发', orgPath: '示例公司 / 华南 / 开发' },
+]
+const employees = [
+  ['reader', '陈晓', 'xiao.chen', 'north'], ['editor', '林思远', 'siyuan.lin', 'south-dev'],
+  ['north-member', '张文', 'wen.zhang', 'north-dev'], ['south-member', '张文', 'wen.zhang2', 'south-dev'],
+  ['author', '周宁', 'ning.zhou', 'north'], ['admin', '许安', 'an.xu', 'north'],
+].map(([id, name, username, orgId]) => ({
+  id, name, username, orgId, orgName: departments.find(team => team.id === orgId).name,
+  orgPath: departments.find(team => team.id === orgId).orgPath,
+  isCreator: id === 'author', isPluginManager: id === 'admin',
+}))
+api.pluginAccessCandidates = async (id, versionId) => {
+  const version = plugins.find(item => item.id === id).versions.find(item => item.id === versionId)
+  if (!version) throw new Error('Permission request must identify a version of the selected plugin')
+  return structuredClone({
+    versionId, version: version.version, visibility: version.visibility, orgUnits: departments,
+    items: employees.map(person => ({ ...person, inVersionAudience: version.visibility === 'users'
+      ? ['reader', 'north-member'].includes(person.id) : version.visibility === 'org_units'
+        ? person.orgId === 'south-dev' : true })),
+  })
+}
+api.pluginVersionAudience = async versionId => ({ items: versionId === 'contracts-old'
+  ? [{ ...departments[2], type: 'org_unit', active: true }]
+  : employees.filter(person => ['reader', 'north-member'].includes(person.id)).map(person => ({ ...person, active: true })) })
 api.pluginActivity = async () => ({ items: [], total: 0, summary: {}, governance: { items: [], total: 0 } })
 api.trustPluginVersion = async (id, enabled, _confirm, note) => {
   calls.push(['trust', id, enabled, note])
@@ -182,6 +210,7 @@ async function until(test) { for (let i = 0; i < 100; i++) { if (test()) return;
 function check(condition, label) { (condition ? checks : failures).push(label) }
 const q = (selector) => document.querySelector(selector)
 const all = (selector) => [...document.querySelectorAll(selector)]
+const accessCounts = () => all('.plugin-access-summary .access-totals strong').map(node => node.textContent).join('/')
 const button = (text, root = document) => [...root.querySelectorAll('button')].find((element) => element.textContent.trim() === text)
 async function click(element) { if (!element) throw new Error('Missing control: ' + [...document.querySelectorAll('button')].map(node => node.textContent.trim()).join(' | ')); element.focus(); element.click(); await pause() }
 async function select(label, optionText) {
@@ -225,12 +254,16 @@ function noOverflow() {
     const count = q('#plugin-catalog-tab-app[aria-selected="true"]') ? 4 : 5
     check(controls.length === count && controls.every((element) => element.getBoundingClientRect().width >= 100), 'narrow-screen filters remain usable, at least 100px wide: '+controls.map(element=>element.getBoundingClientRect().width).join(','))
   }
-  for (const element of all('.plugin-card, .plugin-detail-drawer, .plugin-description-facts, .plugin-review-callout, .plugin-catalog-controls, .plugin-preview-setup, .plugin-setup-field')) {
+  for (const element of all('.plugin-card, .plugin-detail-drawer, .plugin-description-facts, .plugin-review-callout, .plugin-catalog-controls, .plugin-preview-setup, .plugin-setup-field, .plugin-access-policy, .plugin-access-summary, .plugin-access-preview, .plugin-access-review')) {
     check(element.scrollWidth <= element.clientWidth + 2, 'content fits: ' + element.className + (element.scrollWidth > element.clientWidth + 2 ? ' ' + JSON.stringify([...element.querySelectorAll('*')].filter((child) => child.checkVisibility() && child.getBoundingClientRect().right > element.getBoundingClientRect().right + 2).map((child) => [child.className, child.getBoundingClientRect().width])) : ''))
     const rect = element.getBoundingClientRect()
     check(rect.left >= -1 && rect.right <= innerWidth + 1, 'element is not clipped by viewport: ' + element.className)
   }
   if (q('.plugin-title-copy')) check(q('.plugin-title-copy').getBoundingClientRect().width >= Math.min(240, innerWidth - 125), 'detail title has readable width')
+  for (const scroller of all('.plugin-access-policy .access-scroll')) {
+    const title = scroller.querySelector('table').getAttribute('aria-label')
+    check(scroller.scrollWidth <= scroller.clientWidth + 1, title + ' shows both grant columns without horizontal scrolling')
+  }
 }
 try {
   await until(() => all('.plugin-card').length === plugins.length - 1)
@@ -305,70 +338,199 @@ try {
     await click(button('使用配置', q('.plugin-detail-drawer'))); await pause()
     check(Boolean(q('.plugin-settings-panel')), 'configuration remains available')
     await click(button('运行记录', q('.plugin-detail-drawer'))); check(q('.plugin-runs-panel').textContent.includes('还没有运行记录'), 'empty run state uses real data')
+    plugins[0].latestVersion.capabilities.evaluationCases = [{ key: 'fresh', name: 'Fresh' }]
     await escape(); await open('prototype'); await click(button('审核与版本', q('.plugin-detail-drawer')))
-    await until(() => calls.some(([kind]) => kind === 'evaluation'))
+    await until(() => calls.some(([kind]) => kind === 'evaluation') && q('.evaluation-case'))
     check(Boolean(q('.plugin-lifecycle')), 'platform review retains strict evaluation')
+    check(Boolean(q('.evaluation-brief button') && q('.evaluation-actions .btn-primary')), 'super administrators may start system evaluations')
+    const scopeNote = q('.plugin-access-scope-note')
+    check(scopeNote.textContent.includes('“插件管理员”仅指超级管理员') && scopeNote.scrollHeight <= scopeNote.clientHeight + 1, 'system review explains the administrator role without truncation')
+    await click(button('使用配置', q('.plugin-detail-drawer')))
+    check(Boolean(q('.plugin-cover-actions') && q('.plugin-catalog-save')), 'super administrators retain system recommendations and catalog policy')
+    const editRule = q('[data-access-kind="edit"]')
+    await click(editRule.querySelector('.select-menu-trigger'))
+    await click(button('Hub 内所有企业成员', editRule))
+    check(editRule.textContent.includes('对本 Hub 内所有企业的成员开放'), 'system-wide edit grants warn about the cross-company scope')
+    await escape()
+    api.pluginAccessPolicy = async () => { throw new Error('Simulated permission read failure') }
+    await open('release'); await click(button('审核与版本', q('.plugin-detail-drawer')))
+    const meta = q('.plugin-title-meta').textContent
+    check(meta.includes('权限加载失败') && !meta.includes('Hub 内所有企业成员'), 'failed review permission reads never imply Hub-wide use')
+    await click(button('审核通过', q('.plugin-review-callout')))
+    await until(() => q('.modal-mask'))
+    check(q('.plugin-risk-list').textContent.includes('单独授予使用权限不会开放编辑'), 'platform approval explains edit access without promoting use-only members')
+    await escape()
+    await escape()
+    setUser({ id: 'company-admin', permissions: ['plugin.read', 'plugin.manage'] })
+    await open('prototype'); await click(button('审核与版本', q('.plugin-detail-drawer')))
+    await until(() => q('.evaluation-case'))
+    check(!q('.evaluation-brief button, .evaluation-actions button'), 'company administrators cannot start system evaluations or access advanced launch options')
+    await escape()
+    plugins.find(item => item.id === 'release').latestVersion.capabilities.evaluationCases = [{ key: 'live' }, { key: 'ready' }]
+    api.pluginEvaluations = async () => ({ gate: { caseCount: 2 }, items: [
+      { id: 'one', caseKey: 'live', state: 'running' },
+      { id: 'two', caseKey: 'ready', state: 'completed', verdict: 'pending', result: { contract: { ok: true } } },
+    ] })
+    await open('release'); await click(button('审核与版本', q('.plugin-detail-drawer')))
+    check(!q('.plugin-review-callout, .plugin-version-actions .primary'), 'company administrators cannot approve platform versions')
+    await until(() => q('.evaluation-case'))
+    check(Boolean(button('停止') && button('发现问题') && q('.plugin-rollout-panel')), 'company administrators retain evaluation cancel, review and rollout')
+    await click(button('使用配置', q('.plugin-detail-drawer')))
+    check(!q('.plugin-access-policy'), 'platform permissions are reserved for super administrators')
+    check(!q('.plugin-cover-actions, .plugin-catalog-save') && Boolean(q('.binding-zone button')), 'system catalog controls stay read-only without removing local binding controls')
+    setUser({ id: 'isolated-test-admin', isSuper: true })
     await escape(); await click(button('制作与上架说明')); await until(() => q('.modal-mask'))
     check(q('.modal-mask').textContent.includes('本机试用'), 'client-making and trial guide is accessible')
     await escape()
-  } else if (view === 'permissions') {
+  } else if (view === 'permissions' || view === 'permissions-teams' || view === 'permissions-long') {
     const saved = new Map()
     const initial = { use: { mode: 'inherit' }, edit: { mode: 'inherit' }, updatedAt: 0 }
+    Object.assign(appFixture.latestVersion, { visibility: 'users', audienceCount: 2 })
     api.pluginAccessPolicy = async id => structuredClone(saved.get(id) || initial)
-    api.pluginAccessCandidates = async () => ({
-      items: [
-        { id: 'north', name: '张文', username: 'north', orgPath: '示例公司 / 华北 / 开发' },
-        { id: 'south', name: '张文', username: 'south', orgPath: '示例公司 / 华南 / 开发' },
-      ],
-      orgUnits: [
-        { id: 'north-team', name: '开发', orgPath: '示例公司 / 华北 / 开发' },
-        { id: 'south-team', name: '开发', orgPath: '示例公司 / 华南 / 开发' },
-      ],
-    })
     api.updatePluginAccessPolicy = async (id, body) => {
-      saved.set(id, { use: body.use, edit: body.edit, updatedAt: body.expectedUpdatedAt + 1 })
+      check(body.expectedUpdatedAt === (saved.get(id)?.updatedAt || 0), 'save uses the loaded revision')
+      saved.set(id, structuredClone({ use: body.use, edit: body.edit, updatedAt: body.expectedUpdatedAt + 1 }))
       return structuredClone(saved.get(id))
     }
-    async function choose(kind, mode, query) {
+    const member = id => q(`.plugin-access-members tr[data-member-id="${id}"]`)
+    const grant = (id, kind) => member(id).querySelector(`input[data-grant="${kind}"]`)
+    const teamGrant = (id, kind) => q(`.plugin-access-teams tr[data-team-id="${id}"] input[data-grant="${kind}"]`)
+    const included = checkbox => checkbox.checked && checkbox.dataset.included === 'true'
+    const direct = checkbox => checkbox.checked && checkbox.dataset.included !== 'true'
+    const save = () => click(button('保存权限', q('.plugin-access-policy')))
+    async function choose(kind, mode) {
       const rule = q(`[data-access-kind="${kind}"]`)
       await click(rule.querySelector('.select-menu-trigger'))
       await click(button(mode, rule))
-      const search = rule.querySelector('[type="search"]')
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, query)
-      search.dispatchEvent(new Event('input', { bubbles: true })); await pause()
-      const matches = rule.querySelectorAll('.plugin-access-options label')
-      check(matches.length === 1 && matches[0].textContent.includes('示例公司 / 华南 / 开发'), 'department path disambiguates ' + kind)
-      await click(matches[0].querySelector('input'))
     }
-    for (const id of ['slides', 'contracts']) {
-      await open(id)
+    async function settings() {
       await click(button('使用配置', q('.plugin-detail-drawer')))
-      await until(() => q('[data-access-kind="use"]'))
-      await choose('use', '指定人员', '张文 华南')
-      await choose('edit', '指定团队 / 部门', '华南 开发')
-      check(q('.plugin-title-meta').textContent.includes('使用权限 · 全公司成员'), 'unsaved edits do not replace inherited scope')
-      await click(button('保存权限', q('.plugin-access-policy')))
-      check(saved.get(id)?.use.userIds.join() === 'south' && saved.get(id)?.edit.orgUnitIds.join() === 'south-team',
-        id + ' saves only the selected user and team')
-      check(q('.plugin-title-meta').textContent.includes('使用权限 · 指定人员'), 'saved use scope appears in drawer')
-      check(q('.plugin-release-channels').textContent.includes('使用权限 · 指定人员'), 'distribution summary follows saved access')
-      if (id === 'slides') {
-        const rule = q('[data-access-kind="use"]')
-        await click(rule.querySelector('.select-menu-trigger'))
-        await click(button('禁止成员使用此权限', rule))
-        await click(button('保存权限', q('.plugin-access-policy')))
-        check(q('.plugin-title-state').textContent.includes('已禁止成员使用'), 'denied version no longer advertises installation')
-        check(!q('.plugin-release-channels article').classList.contains('is-ready'), 'denial closes the employee channel')
-        check(q('.plugin-release-channels').textContent.includes('成员不能执行任务'), 'denial explains member workflow restrictions')
-      }
-      await escape()
+      await until(() => member('reader') && q('.plugin-access-summary'))
     }
-    await open('contracts')
-    await click(button('使用配置', q('.plugin-detail-drawer')))
-    await until(() => all('.plugin-access-options input:checked').length === 2)
-    check(q('.plugin-title-meta').textContent.includes('使用权限 · 指定人员'), 'reopening reads the saved use scope')
-    check(all('.plugin-access-options input:checked').every(box => box.parentElement.textContent.includes('华南')), 'reopening preserves both selections')
-    q('.plugin-access-policy').scrollIntoView({ block: 'center' })
+    async function preview(id) {
+      await click(member(id).querySelector('button[data-preview-member]'))
+      const panel = q('.plugin-access-preview')
+      check(panel.textContent.includes(employees.find(item => item.id === id).name), 'selecting ' + id + ' updates the client preview')
+      return panel.textContent
+    }
+    async function filterRows(table, text) {
+      const search = q(table + ' input[type="search"]')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, text)
+      search.dispatchEvent(new Event('input', { bubbles: true })); await pause()
+    }
+    async function openSearchMenu(section) {
+      const trigger = q(section + ' .select-menu-input')
+      trigger.scrollIntoView({ block: 'center' })
+      await click(trigger)
+      const menu = trigger.closest('.select-menu')
+      const action = menu.querySelector('.select-menu-input-action').getBoundingClientRect()
+      const field = trigger.getBoundingClientRect()
+      check(action.top >= field.top - 1 && action.bottom <= field.bottom + 1, section + ' arrow fits inside the input')
+      const popup = menu.querySelector('.select-menu-popover')
+      const box = popup.getBoundingClientRect()
+      check(box.width > 0 && box.left >= -1 && box.right <= innerWidth + 1 && box.top >= -1 && box.bottom <= innerHeight + 1, section + ' popup stays on screen')
+      check(popup.scrollWidth <= popup.clientWidth + 1, section + ' handles long labels without horizontal clipping')
+      return popup
+    }
+    if (view === 'permissions-long') {
+      employees[1].username = 'design.operations.accessibility.review'
+      employees[1].orgPath = '示例公司 / 华南 / 研发中心 / 企业应用 / 体验设计与多语言协作支持部'
+      await open('contracts'); await settings()
+      const filter = await openSearchMenu('.plugin-access-members')
+      await click(button('示例公司 / 华南', filter))
+      check(all('tr[data-member-id]').length === 2 && member('editor') && member('south-member'), 'a department filter includes descendants')
+      setLocale('en-US'); await pause()
+      const people = await openSearchMenu('.plugin-access-preview')
+      await click([...people.querySelectorAll('[role="option"]')].find(option => option.textContent.includes('林思远')))
+      check(member('editor').classList.contains('is-active'), 'preview selection highlights the matching directory row')
+      await openSearchMenu('.plugin-access-preview')
+    } else if (view === 'permissions-teams') {
+      await open('contracts'); await settings()
+      check(member('reader').textContent.includes('版本发布范围') && member('author').textContent.includes('原作者'), 'inheritance uses the immutable audience and original author')
+      check(member('admin').textContent.includes('插件管理员') && member('editor').textContent.includes('未授权'), 'managers retain access outside the version audience')
+      check(accessCounts() === '4/2', 'the inherited summary adds the author and administrator to two version recipients')
+      await filterRows('.plugin-access-members', '张文 华南')
+      check(all('tr[data-member-id]').length === 1 && member('south-member').textContent.includes('示例公司 / 华南 / 开发'), 'department path disambiguates members with the same name')
+      await filterRows('.plugin-access-members', '')
+      await choose('use', '指定人员')
+      await click(grant('reader', 'use'))
+      await choose('edit', '指定团队 / 部门')
+      await filterRows('.plugin-access-teams', '开发')
+      for (const [team, branch] of [['north-dev', '华北'], ['south-dev', '华南']]) {
+        const field = teamGrant(team, 'edit')
+        check(field.closest('tr').textContent.includes(branch) && field.getAttribute('aria-label').includes(branch),
+          'duplicate department names retain their branch in search and the checkbox label')
+      }
+      await filterRows('.plugin-access-teams', '华南 开发')
+      check(all('tr[data-team-id]').length === 1 && Boolean(teamGrant('south-dev', 'edit')), 'department path disambiguates teams with the same name')
+      await filterRows('.plugin-access-teams', '')
+      await click(teamGrant('south', 'edit'))
+      check(included(teamGrant('south-dev', 'edit')) && teamGrant('south-dev', 'edit').disabled, 'a parent edit grant reaches its child department')
+      check(included(grant('editor', 'use')) && !grant('north-member', 'use').checked, 'a team editor inherits use without granting the other branch')
+      check(accessCounts() === '4/3', 'direct users and editors are counted once')
+      await save()
+      const mixed = saved.get('contracts')
+      check(mixed.use.userIds.join() === 'reader' && mixed.edit.orgUnitIds.join() === 'south', 'mixed grants persist only the direct account and parent department')
+      await choose('use', '指定团队 / 部门')
+      await click(teamGrant('north-dev', 'use'))
+      check(included(teamGrant('south', 'use')) && included(teamGrant('south-dev', 'use')), 'editors also have use in the team table')
+      await save()
+      check(saved.get('contracts').use.orgUnitIds.join() === 'north-dev' && !saved.get('contracts').use.userIds.length, 'switching modes clears inactive accounts without materializing implied teams')
+      await preview('editor')
+    } else {
+      for (const id of ['slides', 'contracts']) {
+        await open(id); await settings()
+        await choose('use', '指定人员')
+        await choose('edit', '指定人员')
+        check(button('保存权限', q('.plugin-access-policy')).disabled, 'empty targeted grants block saving')
+        await click(grant('reader', 'use'))
+        await click(grant('editor', 'edit'))
+        check(direct(grant('reader', 'use')) && !grant('reader', 'edit').checked, 'use alone never enables editing')
+        check(included(grant('editor', 'use')), 'an edit grant is also shown in the use column')
+        check(accessCounts() === '3/2', 'summary includes the reader, editor and administrator')
+        check((await preview('reader')).includes('仅可使用'), 'a use-only client cannot edit')
+        check((await preview('editor')).includes('可使用和编辑'), 'the editor preview includes use')
+        if (id === 'slides') check(q('.plugin-title-meta').textContent.includes('使用权限 · 全公司成员'), 'drafts do not change the saved audience')
+        await save()
+        const policy = saved.get(id)
+        check(policy.use.userIds.join() === 'reader' && policy.edit.userIds.join() === 'editor', id + ' stores independent grants')
+        check(q('.plugin-release-channels').textContent.includes('使用权限 · 指定人员和编辑者'), 'distribution reflects saved rules')
+        if (id === 'slides') {
+          await click(grant('editor', 'use'))
+          await click(grant('editor', 'edit'))
+          check(direct(grant('editor', 'use')), 'separate use survives revoking edit')
+          await click(grant('editor', 'edit'))
+          await click(grant('editor', 'use'))
+          check(included(grant('editor', 'use')), 'removing separate use restores the included checkmark')
+          await click(grant('editor', 'edit'))
+          check(!grant('editor', 'use').checked, 'edit revocation removes implied use')
+          await click(grant('editor', 'edit'))
+          await choose('use', '不单独授予使用权限')
+          await save()
+          check(q('.plugin-title-state').textContent.includes('仅编辑者可使用'), 'editors retain use without direct grants')
+          check(q('.plugin-release-channels article').classList.contains('is-ready'), 'the listed version remains available to editors')
+          check(q('.plugin-release-channels').textContent.includes('使用权限 · 仅编辑者可使用'), 'distribution respects implied access')
+        }
+        await escape()
+      }
+      await open('contracts')
+      const savedPolicy = api.pluginAccessPolicy
+      let finishReview
+      api.pluginAccessPolicy = () => new Promise(resolve => { finishReview = resolve })
+      await click(button('审核与版本', q('.plugin-detail-drawer')))
+      await until(() => finishReview)
+      api.pluginAccessPolicy = savedPolicy
+      await settings()
+      finishReview(initial); await pause()
+      check(q('.plugin-title-meta').textContent.includes('使用权限 · 指定人员和编辑者'), 'a late review reply cannot override the reopened settings')
+      check(direct(grant('reader', 'use')) && direct(grant('editor', 'edit')) && included(grant('editor', 'use')), 'reopening restores direct and included grants')
+      await preview('editor')
+    }
+    if (view !== 'permissions-long') {
+      document.activeElement.blur()
+      const target = q(innerWidth > 720 ? '.plugin-access-policy' : view === 'permissions' ? '.plugin-access-preview' : '.plugin-access-teams')
+      q('.plugin-detail-drawer-body').scrollTop += target.getBoundingClientRect().top - q('.plugin-detail-tabs').getBoundingClientRect().bottom - 12
+    }
   } else if (view === 'catalog-tabs') {
     check(all('.plugin-card').length === 8 && !q('.plugin-app-tag'), 'default plugin tab excludes applications')
     await select('插件状态', '已推荐')
@@ -777,6 +939,7 @@ try {
     await escape()
     q('.plugin-detail-drawer-body').scrollTop = 0
   } else if (view === 'app-review') {
+    api.pluginAccessPolicy = async () => ({ use: { mode: 'users', userIds: ['reader'] }, edit: { mode: 'org_units', orgUnitIds: ['south'] } })
     await open('contracts'); const drawer = q('.plugin-detail-drawer')
     check(q('.plugin-title-copy .plugin-app-tag')?.textContent === '应用', 'selected application version has a detail tag')
     await click(q('.plugin-issue-list').closest('details').querySelector('summary'))
@@ -784,6 +947,16 @@ try {
     check(reviewRow.textContent.includes('核对发布身份') && reviewRow.textContent.includes(reviewDetail), 'review row shows the target and literal version summary')
     await click(reviewRow)
     check(q('.plugin-review-callout .plugin-app-tag')?.textContent === '应用', 'application review reuses the plugin review callout with a tag')
+    const meta = q('.plugin-title-meta').textContent
+    check(meta.includes('使用权限 · 指定人员和编辑者') && !meta.includes('全公司成员'), 'app review reads saved permissions before opening settings')
+    check(meta.includes('编辑改进权限 · 指定团队及其下级部门和插件管理员'), 'app review separates team editors from individual readers')
+    await until(() => q('.plugin-access-review .plugin-access-summary'))
+    const review = q('.plugin-access-review')
+    check(review.textContent.includes('已覆盖版本发布范围'), 'reviewers can tell when saved access overrides the original publication audience')
+    check(!review.querySelector('input[data-grant]'), 'review shows saved access without exposing draft controls')
+    const [users, editors] = all('.plugin-access-review .access-recipients')
+    check(accessCounts() === '4/3' && users.textContent.includes('陈晓') && users.textContent.includes('林思远'), 'review includes the direct reader and team editors')
+    check(!editors.textContent.includes('陈晓') && editors.textContent.includes('林思远') && editors.textContent.includes('许安'), 'review excludes the direct reader from editors and includes administrators')
     const disclosure = all('details').find(item => item.querySelector('summary')?.textContent.includes('版本记录与回退'))
     await click(disclosure.querySelector('summary'))
     const versionButtons = () => all('.plugin-version-main')
@@ -797,6 +970,7 @@ try {
     await escape()
     setLocale('en-US'); await pause()
     check(q('.plugin-title-copy .plugin-app-tag')?.textContent === 'App', 'application tag switches to English App')
+    check(q('.plugin-review-callout').textContent.includes('Edit access includes use.'), 'review access guidance switches languages')
     const stateNote = q('.plugin-title-state > span')
     check(stateNote.getBoundingClientRect().width >= Math.min(180, innerWidth - 100), 'review status remains readable beside the application identity')
   } else if (view === 'catalog-en') {
@@ -818,7 +992,34 @@ try {
   } else if (view === 'detail' || view === 'mobile-detail') {
     await open('slides')
   } else if (view === 'review' || view === 'nested') {
-    await open('contracts'); await click(button('审核与版本', q('.plugin-detail-drawer')))
+    Object.assign(appFixture.latestVersion, { visibility: 'users', audienceCount: 2 })
+    Object.assign(appFixture.versions[1], { visibility: 'org_units', audienceCount: 1 })
+    if (view === 'review') appFixture.latestVersion.provenance.signatureState = 'verified'
+    await open('contracts')
+    await click(button('使用配置', q('.plugin-detail-drawer')))
+    check(q('.plugin-audience-copy').textContent.includes('这是提交时的名单'), 'settings distinguish original recipients from live use grants')
+    await click(button('审核与版本', q('.plugin-detail-drawer')))
+    await until(() => q('.plugin-access-review .plugin-access-summary'))
+    check(q('.plugin-access-review').textContent.includes('沿用插件版本的发布范围'), 'review identifies inherited grants')
+    const history = q('.plugin-version-history').closest('details')
+    await click(history.querySelector('summary'))
+    await click(all('.plugin-version-main').find(item => item.textContent.includes('v1.1.0')))
+    check(q('.plugin-title-meta').textContent.includes('指定 1 个团队（含下级部门）和编辑者'), 'inherited permissions follow the reviewed version, not a previous audience response')
+    check(q('.plugin-access-review .access-recipients').textContent.includes('林思远'), 'older audience includes members of the selected department')
+    await click(all('.plugin-version-main').find(item => item.textContent.includes('v1.2.0')))
+    check(q('.plugin-title-meta').textContent.includes('指定 2 位成员和编辑者'), 'inherited use includes original members and editors')
+    check(!q('.plugin-access-review .access-recipients').textContent.includes('林思远') && accessCounts() === '4/2', 'switching back restores the version-specific recipients')
+    await click(history.querySelector('summary'))
+    await click(button('调整权限', q('.plugin-access-review')))
+    await until(() => q('.plugin-access-members'))
+    check(Boolean(q('.plugin-settings-panel')), 'review opens the permission editor for the selected version')
+    await click(button('审核与版本', q('.plugin-detail-drawer')))
+    await until(() => q('.plugin-access-review .plugin-access-summary'))
+    document.activeElement.blur()
+    if (innerWidth <= 720) {
+      const card = q('.plugin-access-review')
+      q('.plugin-detail-drawer-body').scrollTop += card.getBoundingClientRect().top - q('.plugin-detail-tabs').getBoundingClientRect().bottom - 12
+    } else q('.plugin-detail-drawer-body').scrollTop = 0
     if (view === 'nested') { await click(button('退回修改')); await until(() => q('.modal-mask')) }
   }
   await new Promise((resolve) => setTimeout(resolve, 350)); noOverflow()

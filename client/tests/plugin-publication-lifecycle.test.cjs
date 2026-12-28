@@ -38,7 +38,7 @@ async function submitCopy({ application = false, template = 'app', proof = 'trus
     }, publishPersonalPlugin: async (...args) => {
       probe.upload = args;
       if (fail) throw Error();
-      return { message: '插件已上传企业隔离区，管理员审核发布后按所选范围可用', preview: { signature: { state: proof } } };
+      return { message: '插件已上传企业隔离区，等待管理员审核发布', preview: { signature: { state: proof } } };
     } };
   const window = archiveCalls ? { soduWorkAPI: { personalPlugins: { publishArchive: async (...args) => {
     archiveCalls.push(args);
@@ -54,6 +54,48 @@ async function submitCopy({ application = false, template = 'app', proof = 'trus
   probe.disabled = button.disabled;
   return notices.at(-1);
 }
+
+test('plugin and app review explain that the requested audience does not grant editing rights', async () => {
+  for (const template of ['method', 'app']) {
+    const probe = {};
+    await submitCopy({ template, probe });
+    assert.match(probe.html, /编辑者自动获得使用权限/);
+    assert.match(probe.html, /只申请使用权限，实际范围以 Hub 设置为准/);
+    assert.doesNotMatch(probe.html, /只有选中的成员/);
+  }
+});
+
+test('a withdrawn installation cannot supply an old comparison or skip confirmation', async () => {
+  const window = { addEventListener() {} };
+  const vm = require('node:vm');
+  vm.runInNewContext(read('components/panels/plugin-access.js'), { window });
+  vm.runInNewContext(publication, { window });
+  const controls = {};
+  let opened, submitted = 0;
+  const ctx = {
+    openModal(_title, subtitle, html, footer) {
+      opened = { subtitle, html, footer };
+      return { querySelector(selector) {
+        return (controls[selector] = { addEventListener(event, fn) { this[event] = fn; } });
+      } };
+    },
+    closeModal() {},
+  };
+  const item = { name: 'Fixture', installed: true, installedVersionAvailable: false, version: '1.0.0',
+    installedVersion: '2.0.0', upgradeImpact: { level: 'safe', summary: 'stale summary' } };
+  window.SoduWorkPluginPublication.openUpgrade(item, ctx, () => { submitted++; });
+  assert.equal(opened.subtitle, 'Fixture · v1.0.0');
+  assert.match(opened.html, /已安装版本已失效/);
+  assert.match(opened.html, /无法比较已安装版本/);
+  assert.doesNotMatch(opened.html, /stale summary|系统已完成兼容性核对|未检测到/);
+  assert.match(opened.footer, /id="capUpgradeConfirm" disabled/);
+  await controls['#capUpgradeConfirm'].click();
+  assert.equal(submitted, 0);
+  controls['#capUpgradeConsent'].checked = true;
+  controls['#capUpgradeConsent'].change();
+  await controls['#capUpgradeConfirm'].click();
+  assert.equal(submitted, 1);
+});
 
 test('review displays the authenticated account and full device key match while keeping the original revision', async () => {
   const probe = {}, requests = [];

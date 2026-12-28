@@ -220,6 +220,10 @@
   }
 
   function normalizeConversationUse(item) {
+    // Explicit denial takes precedence over stale availability or installation state.
+    if (!item?.personal && item?.permissions?.canUse === false) {
+      return { available: false, code: 'permission_denied', label: '无使用权限', requiresProject: false, missingMcp: [] };
+    }
     const source = item && item.conversationUse;
     if (source && typeof source.available === 'boolean') {
       return {
@@ -257,7 +261,7 @@
   }
 
   function availability(item, projectId) {
-    const state = item && item.conversationUse || normalizeConversationUse(item);
+    const state = normalizeConversationUse(item);
     if (!state.available && state.code === 'project_required' && String(projectId || '').trim()) {
       return { ...state, available: true, code: 'ready_for_project',
         label: '\u5f53\u524d\u9879\u76ee' };

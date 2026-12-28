@@ -274,6 +274,7 @@
     "workspace.history.localError": "本机历史暂时无法读取",
     "workspace.history.accountError": "部分会话暂时无法读取",
     "workspace.history.loading": "正在加载…",
+    "workspace.history.newResult": "有新结果",
     "workspace.history.cloudCache": "本地缓存（只读）",
     "模型请求失败（HTTP {status}）：{detail}": "模型请求失败（HTTP {status}）：{detail}",
     "所选 Linux 执行机的 CPU 缺少 {instructions} 指令集，无法运行 OpenCode。请选择兼容的执行机，或由管理员调整该虚拟机的 CPU 配置。": "所选 Linux 执行机的 CPU 缺少 {instructions} 指令集，无法运行 OpenCode。请选择兼容的执行机，或由管理员调整该虚拟机的 CPU 配置。",

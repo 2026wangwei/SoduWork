@@ -33,6 +33,18 @@ test('switching between history entries does not rewrite the workspace stage', a
   assert.deepEqual(writes, [['composeStage', 'chat']]);
 });
 
+test('returning from settings asks to resume only the visible history without opening it again', async () => {
+  const { context, calls } = harness(async () => true);
+  const resumed = [];
+  context.WorkspaceShell = { activeChatId: 'first', markChatRead: (id, options) => resumed.push([id, options?.resume]) };
+  context.openComposePanel({ resumeComposer: true });
+  assert.deepEqual(resumed, []);
+  await context.openComposePanel({ chatId: 'first' });
+  context.openComposePanel({ resumeComposer: true });
+  assert.deepEqual(resumed, [['first', true]]);
+  assert.equal(calls.opened.length, 1);
+});
+
 test('history resumes without the unsent composer model, Skills, attachments or workspace', async () => {
   const { context, calls } = harness(async () => true);
   assert.equal(await context.openComposePanel({ chatId: 'old-chat', chatTitle: '已保存的会话' }), true);

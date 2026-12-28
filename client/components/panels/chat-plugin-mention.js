@@ -151,8 +151,13 @@
       const state = availability(item, currentProjectId());
       return state.available || state.code === 'project_required' || canInstall(item);
     };
-    const scope = (item) => item.personal ? '仅自己' : item.audienceLimited ? '企业授权' : item.organizationWide ? '全公司'
-      : (item.projectCount === 1 ? '1 个项目' : item.projectCount + ' 个项目');
+    function scope(item) {
+      if (item.personal) return '仅自己';
+      if (item.conversationUse?.code === 'permission_unavailable') return _uiText('暂不可用');
+      if (item.audienceLimited) return '企业授权';
+      if (item.organizationWide) return '全公司';
+      return item.projectCount + ' 个项目';
+    }
     const pluginIcon = (item) => {
       const icons = eventRoot && eventRoot.SoduWorkPluginIcon;
       if (icons && typeof icons.markup === 'function') return icons.markup(item);
@@ -307,8 +312,9 @@
       rows.forEach((item) => {
         const action = isAction(item);
         const binding = !action && creator?.pluginId === item.pluginId ? creator : null;
+        const blocked = ['permission_unavailable', 'permission_denied'].includes(item.conversationUse?.code);
         // Creator inputs are collected in chat, so do not open a second parameter sheet.
-        const hasForm = !action && !binding && item.inputs?.length;
+        const hasForm = !action && !binding && !blocked && item.inputs?.length;
         const chip = document.createElement('span');
         chip.className = 'nplugin-chip' + (action ? ' is-action' : '');
         chip.dataset.kind = action ? 'action' : 'plugin';
@@ -357,9 +363,9 @@
           renderStrip();
           input.focus();
         });
-        if (staleDsh(item)) {
-          chip.title = dshUnavailable();
-          hint.textContent = _uiText('已停用');
+        if (blocked || staleDsh(item)) {
+          chip.title = blocked ? _uiText(item.conversationUse.label) : dshUnavailable();
+          hint.textContent = _uiText(blocked ? '暂不可用' : '已停用');
           hint.className = 'nplugin-stale';
           chip.append(mark, label, hint, remove);
         } else if (dshScope(item)) {
@@ -493,6 +499,14 @@
       navigation.highlight(menu, input, '.nplugin-option', 'is-active', active, false);
     }
 
+    // Keep the draft and its values, but only a catalog row can authorize
+    // an enterprise plugin. Local plugins still support offline drafts.
+    function unverifiedSelection(item) {
+      if (item.personal) return item;
+      return { ...item, conversationUse: { available: false, code: 'permission_unavailable',
+        label: _uiText('请刷新插件目录或联系管理员确认权限。') } };
+    }
+
     function reconcileSelection(payload) {
       const byId = new Map(catalog.map(item => [item.pluginId, item]));
       // Missing temporary DSH grants must fail closed. Dropping the selection
@@ -512,7 +526,8 @@
           if (item.version && next.version !== item.version) inputDrafts.delete(item.pluginId);
         }
       }
-      selected = selected.filter(item => !missing.has(item.pluginId)).map(item => byId.get(item.pluginId) || item);
+      selected = selected.filter(item => !missing.has(item.pluginId)).map(item =>
+        byId.get(item.pluginId) || unverifiedSelection(item));
       if (removed.length || selected.length) renderStrip();
     }
 
@@ -542,9 +557,9 @@
             if (revision !== catalogRevision) continue;
             catalog = normalizeCatalog(payload);
             warning = catalogWarning(payload);
-            loaded = true;
             loadedAt = Date.now();
             reconcileSelection(payload);
+            loaded = !payload?.remoteError || !selected.some(item => item.conversationUse?.code === 'permission_unavailable');
             break;
           } while (query || selected.length || creator);
         } catch (error) {
@@ -744,11 +759,28 @@
       loaded = false;
       loadedAt = 0;
       const removed = event?.detail?.removed === true ? String(event.detail.pluginId || '') : '';
+      const policyChanged = event?.type === 'soduwork-plugin-policy';
+      if (policyChanged) {
+        // Keep the user's selection and input drafts, but block dispatch until
+        // the refreshed catalog explicitly restores this plugin's grant.
+        const id = event.detail?.pluginId;
+        const affected = item => !item.personal && (!id || item.pluginId === id);
+        catalog = catalog.filter(item => !affected(item));
+        if (selected.some(affected)) {
+          selected = selected.map(item => {
+            if (!affected(item)) return item;
+            dismissQuestions(item.pluginId);
+            return unverifiedSelection(item);
+          });
+          renderStrip(false);
+        }
+        if (query) renderMenu();
+      }
       const dshChanged = event?.detail?.dshChanged === true || dshScope({ pluginId: removed });
       if (dshChanged) {
         catalog = catalog.filter(row => !dshScope(row));
         if (selected.some(dshScope)) renderStrip(false);
-      } else if (removed) {
+      } else if (removed && !policyChanged) {
         catalog = catalog.filter(item => item.pluginId !== removed);
         inputDrafts.delete(removed);
         dismissQuestions(removed);
@@ -757,7 +789,7 @@
           renderStrip();
         }
       }
-      if (query || selected.length || creator) void load(true, dshChanged);
+      if (query || selected.length || creator) void load(true, dshChanged || policyChanged);
     };
     const onLocaleChanged = () => { renderStrip(); renderMenu(); };
 
@@ -766,6 +798,7 @@
     input.addEventListener('keydown', onKeydown, true);
     document.addEventListener('mousedown', onDocumentMouseDown);
     if (eventRoot) eventRoot.addEventListener('soduwork:plugins-changed', onCatalogChanged);
+    eventRoot?.addEventListener('soduwork-plugin-policy', onCatalogChanged);
     eventRoot?.addEventListener('soduwork-locale-change', onLocaleChanged);
     eventRoot?.addEventListener('soduwork-data-scope-changed', onScopeChanged);
     eventRoot?.addEventListener('soduwork-client-auth-required', onScopeChanged);
@@ -885,21 +918,22 @@
           qualifiedKey: String(item && item.qualifiedKey || item && item.key || ''),
           name: String(item && item.name || item && item.pluginId || '个人插件'),
           version: String(item && item.version || ''),
-          personal: true, installed: true, enabled: true,
+          personal: String(item?.pluginId || '').startsWith('local:'), installed: true, enabled: true,
           inputs: [], workflow: [], capabilities: { skills: [], mcpServers: [], runtime: [] },
           conversationUse: { available: true, code: 'restored', label: '已恢复本轮插件' },
         })).filter((item) => item.pluginId);
         selected = catalog.filter((item) => ids.has(item.pluginId)).slice(0, MAX_SELECTED);
         placeholders.forEach((item) => {
           if (selected.length >= MAX_SELECTED || selected.some((row) => row.pluginId === item.pluginId)) return;
-          selected.push(item);
+          selected.push(unverifiedSelection(item));
         });
         renderStrip();
         const catalogHasAll = [...ids].every((id) => catalog.some((item) => item.pluginId === id));
-        if (!catalogHasAll && !loading) {
+        if (!catalogHasAll) {
           // Reconcile against the current draft only; a partial catalog cannot
           // confirm deletion, and a late response must not restore cleared items.
-          void load(true);
+          loaded = false;
+          if (!loading) void load(true);
         }
       },
       clear() {
@@ -946,13 +980,16 @@
         const requested = selected.slice();
         if (selected.length) await load(false);
         if (!unchanged(requested)) return null;
-        if (selected.some(staleDsh)) throw new Error(dshUnavailable());
         const scopeProject = String(projectId || currentProjectId()).trim();
+        const assertAvailable = () => {
+          if (selected.some(staleDsh)) throw new Error(dshUnavailable());
+          for (const item of selected) {
+            const state = availability(item, scopeProject);
+            if (!state.available) throw new Error(item.name + '\uff1a' + state.label);
+          }
+        };
+        assertAvailable();
         const selectedForTurn = selected.slice();
-        const blocked = selectedForTurn.map((item) => ({
-          item, state: availability(item, scopeProject),
-        })).find((row) => !row.state.available);
-        if (blocked) throw new Error(blocked.item.name + '\uff1a' + blocked.state.label);
         const originalText = seed == null ? currentInputText() : String(seed);
         const inputContext = Object.assign({}, currentInputContext(),
           context && typeof context === 'object' ? context : {});
@@ -961,6 +998,8 @@
         for (const item of selectedForTurn) {
           const inputValues = await resolveInputs(item, inputText, inputContext);
           if (!inputValues || !unchanged(selectedForTurn)) return null;
+          // Another plugin can lose access while this one waits for an answer.
+          assertAvailable();
           items.push({
             pluginId: item.pluginId, inputValues, name: item.name,
             version: item.version, scopeLabel: scope(item),
@@ -976,6 +1015,7 @@
         input.removeEventListener('keydown', onKeydown, true);
         document.removeEventListener('mousedown', onDocumentMouseDown);
         if (eventRoot) eventRoot.removeEventListener('soduwork:plugins-changed', onCatalogChanged);
+        eventRoot?.removeEventListener('soduwork-plugin-policy', onCatalogChanged);
         eventRoot?.removeEventListener('soduwork-locale-change', onLocaleChanged);
         eventRoot?.removeEventListener('soduwork-data-scope-changed', onScopeChanged);
         eventRoot?.removeEventListener('soduwork-client-auth-required', onScopeChanged);
