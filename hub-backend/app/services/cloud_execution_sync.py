@@ -9,12 +9,16 @@ from __future__ import annotations
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
-from .. import automation_models as am, models
-from ..conversation_handoff_models import ConversationHandoff, ConversationMessageReceipt
+from .. import automation_models as am
+from .. import models
+from ..conversation_handoff_models import (
+    ConversationHandoff,
+    ConversationMessageReceipt,
+)
 from ..schemas import attachment_to_api
+from ..timestamps import iso_utc
 from . import ai_exec, conversation_handoffs, execution_sessions
 from .auth_principals import active_user
-from ..timestamps import iso_utc
 
 
 async def _owned_task(session, client, row, *, user=None):
