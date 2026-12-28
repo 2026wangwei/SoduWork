@@ -153,7 +153,7 @@ def draft_content(fields: dict) -> tuple[str, list[str]]:
     # Some models group multiple checklist rows in one JSON string. Match the
     # desktop's single-line fields without treating wrapped prose as extra checks.
     marker = re.compile(r"^(?:(?:[-*+]|\d+[.)])\s+)?\[[ xX]\](?:\s+|$)")
-    labels = []
+    labels: list[str] = []
     for item in items:
         lines = [line.strip() for line in item.splitlines() if line.strip()]
         if not all(marker.match(line) for line in lines):
