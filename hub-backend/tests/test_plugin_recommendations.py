@@ -153,7 +153,7 @@ class RecommendationEndpointTests(unittest.IsolatedAsyncioTestCase):
                 User(id="admin-1", username="admin", is_super=True, role_id="", is_active=True),
                 User(id="emp-1", username="emp", is_super=False, role_id="", is_active=True,
                      org_id="org-1", display_name="员工甲"),
-                Client(id="desk-1", name="员工甲桌面", user_ref="emp-1"),
+                Client(id="desk-1", name="员工甲桌面", user_ref="emp-1", auth_state="active"),
                 _plugin("plain", "普通插件"),
                 _approved_version("plain", app=False),
                 _plugin("p-compose", "只开对话页"),
@@ -210,6 +210,14 @@ class RecommendationEndpointTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(send.await_count, 2)
             for call in send.await_args_list:
                 self.assertEqual(call.args, ("desk-1", {"type": "plugins.recommendations"}))
+
+    async def test_catalog_and_recommendation_changes_share_one_refresh(self):
+        from app.realtime import hub
+        with patch.object(hub, "online_devices", return_value={"desk-1"}), patch.object(hub, "publish") as send:
+            result = await self.patch_policy("p-both", {
+                "installation": "installed_by_default", "composeRecommended": True, "sidebarRecommended": True})
+            self.assertEqual(result.status_code, 200, result.text)
+            send.assert_awaited_once_with("desk-1", {"type": "plugins.policy"})
 
     async def patch_policy(self, plugin_id, body):
         return await self.client.patch(f"/api/v1/admin/plugins/{plugin_id}/catalog-policy",

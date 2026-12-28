@@ -669,7 +669,7 @@ async def _publish_snapshot(session, actor, body, draft, package=None, parsed=No
          "publisherCandidate": bool(publisher)})
     return {"ok": True, "created": out["created"], "plugin": plugin,
             "preview": preview, "visibility": visibility, "audienceCount": count,
-            "message": "插件已上传企业隔离区，管理员审核发布后按所选范围可用"}
+            "message": "插件已上传企业隔离区，等待管理员审核发布"}
 
 
 @router.post("/plugins/drafts/signing-payload")

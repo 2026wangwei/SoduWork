@@ -105,15 +105,15 @@ export function PluginCatalogPolicy({
   return <section className="plugin-catalog-policy">
     <div className="plugin-catalog-intro">
       <span className="eyebrow">{tx("员工目录")}</span>
-      <div><h3>{tx("上架与分类")}</h3><p>{tx("审核通过即可让员工发现；需求执行范围仍由项目绑定独立控制。")}</p></div>
+      <div><h3>{tx("上架与分类")}</h3><p>{tx('目录安装和项目绑定分别配置。员工安装和执行任务都需要使用权限。')}</p></div>
       <span className={'plugin-catalog-state state-' + draft.installation}>
         {INSTALLATION_COPY[draft.installation]}
       </span>
     </div>
     <div className={'plugin-catalog-choice-note mode-' + draft.installation}>
       <Icon name={draft.installation === 'not_available' ? 'alert' : 'sparkle'} />
-      <span><b>{draft.installation === 'not_available' ? tx("下架只影响员工目录") : draft.installation === 'installed_by_default' ? tx("上架后新员工会默认获得") : tx("上架后员工可按需安装")}</b>
-        <small>{draft.installation === 'not_available' ? tx("已配置的需求绑定、历史运行和版本记录不会被删除。") : tx("审核状态决定能否执行，目录策略只决定员工是否看得到。")}</small></span>
+      <span><b>{draft.installation === 'not_available' ? tx("下架只影响员工目录") : draft.installation === 'installed_by_default' ? tx('上架后为有使用权限的新员工默认安装') : tx('上架后有使用权限的员工可按需安装')}</b>
+        <small>{draft.installation === 'not_available' ? tx("已配置的需求绑定、历史运行和版本记录不会被删除。") : tx('目录策略不改变使用与编辑权限。')}</small></span>
     </div>
     <div className="plugin-catalog-fields">
       <label>

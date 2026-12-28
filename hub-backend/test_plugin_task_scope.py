@@ -256,12 +256,18 @@ class PluginTaskScopeTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(row['runnable'])
             self.assertEqual(row['readiness']['blockers'], ['没有符合要求的在线 Agent'])
 
-    async def test_execution_catalog_never_overrides_explicit_use_denial(self):
-        for key in ['parent', 'own']:
+    async def test_execution_catalog_follows_editor_use_without_widening_binding_scope(self):
+        for key in ['parent', 'own', 'sibling']:
             plugin = await self.session.get(am.Plugin, key)
             if key == 'parent':
                 plugin.source_kind = 'builtin'
-            await plugin_access.save(self.session, plugin, {'use': {'mode': 'none'}}, 'admin')
+            await plugin_access.save(self.session, plugin, {
+                'use': {'mode': 'none'}, 'edit': {'mode': 'users', 'userIds': ['user']},
+            }, 'admin')
+        self.assertEqual({row['pluginId'] for row in await self.available()}, {'global', 'parent', 'own'})
+        for key in ['parent', 'own']:
+            plugin = await self.session.get(am.Plugin, key)
+            await plugin_access.save(self.session, plugin, {'edit': {'mode': 'none'}}, 'admin')
         result = await self.execution_options(blocked={'parent', 'own'})
         self.assertEqual({row['pluginId'] for row in result['workflows']}, {'global'})
         self.assertEqual(result['blockedWorkflows'], [])

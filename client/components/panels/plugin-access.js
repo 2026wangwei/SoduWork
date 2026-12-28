@@ -3,10 +3,21 @@
   'use strict';
   let activeDetail = null;
   let revision = 0;
+  function permissionLabel(item) {
+    if (item.personal || item.permissions?.canUse !== true) return '';
+    return item.permissions.canEdit === true ? '可使用和编辑' : '仅可使用';
+  }
+  // A grant for the published release does not reinstate a withdrawn installation.
+  function requiresUpgrade(item) {
+    return !item.personal && !!item.installed && (item.installedVersionAvailable === false ||
+      item.conversationUse?.code === 'version_unavailable');
+  }
   async function assertEditable(draft) {
     if (!draft?.sourcePluginId) return;
     const permissions = await SoduWorkAPI.enterprisePluginPermissions(draft.sourcePluginId);
-    if (permissions?.canEdit !== true) throw new Error('当前没有编辑改进权限，请联系管理员');
+    if (permissions?.canEdit !== true && permissions?.canEditDraft !== true) {
+      throw new Error('当前没有编辑改进权限，请联系管理员');
+    }
   }
   function actions(item, taskOnly) {
     if (item.personal) return '';
@@ -53,6 +64,8 @@
     const isCurrent = () => request === revision && activeDetail === current && current.layer.isConnected &&
       !current.layer.hidden && current.layer.querySelector('#capEnterpriseEdit') === current.button;
     if (!isCurrent()) return;
+    const label = current.layer.querySelector('[data-plugin-access]');
+    if (label && permissionLabel({ permissions }) !== permissionLabel(current.item)) label.hidden = true;
     current.layer.querySelectorAll('#capPluginTry, #capEnterpriseInstall, #capPluginOpenUI').forEach(button => {
       // Grants cannot override missing connections or other original blockers.
       if (button.dataset.accessOriginalDisabled === undefined) button.dataset.accessOriginalDisabled = String(button.disabled);
@@ -70,5 +83,5 @@
   }
   global.addEventListener('soduwork-plugin-policy', refresh);
   global.addEventListener('soduwork-data-scope-changed', function () { activeDetail = null; ++revision; });
-  global.SoduWorkPluginAccess = { actions, bind, assertEditable };
+  global.SoduWorkPluginAccess = { actions, bind, assertEditable, permissionLabel, requiresUpgrade };
 })(window);

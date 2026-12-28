@@ -9,6 +9,12 @@ function rule(value) {
   return { mode: value?.mode || 'inherit', userIds: value?.userIds || [], orgUnitIds: value?.orgUnitIds || [] }
 }
 function policy(value) { return { use: rule(value?.use), edit: rule(value?.edit) } }
+export function accessScope(pluginId, value) {
+  if (!value) return null
+  const { use, edit } = policy(value)
+  const mode = edit.mode === 'organization' ? 'organization' : use.mode
+  return { pluginId, mode, editMode: edit.mode, overridesAudience: use.mode !== 'inherit' }
+}
 function payload(value) {
   return Object.fromEntries(['use', 'edit'].map(key => [key, {
     mode: value[key].mode,
@@ -26,7 +32,30 @@ function picker(value, candidates) {
   return { key, rows, selected, unavailable: candidates ? selected.filter(id => !ids.has(id)) : [] }
 }
 
-export default function PluginAccessPolicy({ pluginId, disabled = false, onScopeChange }) {
+// Show only grants that the directory can prove. The Hub also checks authorship
+// and administrative roles. Never copy an implied grant into the saved use rule.
+function includedByEdit(edit, candidates, use) {
+  if (edit.mode === 'organization') return () => true
+  if (edit.mode === 'users' && use.mode === 'users') {
+    const editors = new Set(edit.userIds)
+    return item => editors.has(item.id)
+  }
+  if (edit.mode !== 'org_units') return () => false
+  const teams = new Set(edit.orgUnitIds)
+  const parents = new Map((candidates?.orgUnits || []).map(team => [team.id, team.parentId]))
+  return item => {
+    let id = use.mode === 'users' ? item.orgId : item.id
+    const visited = new Set()
+    while (id && !visited.has(id)) {
+      if (teams.has(id)) return true
+      visited.add(id)
+      id = parents.get(id)
+    }
+    return false
+  }
+}
+
+export default function PluginAccessPolicy({ pluginId, platform = false, disabled = false, onScopeChange }) {
   useLocale()
   const [current, setCurrent] = useState(null)
   const [draft, setDraft] = useState(null)
@@ -40,7 +69,7 @@ export default function PluginAccessPolicy({ pluginId, disabled = false, onScope
   const applyPolicy = useCallback(value => {
     setCurrent(value)
     setDraft(value ? policy(value) : null)
-    onScopeChange?.(value ? { pluginId, mode: value.use?.mode || 'inherit' } : null)
+    onScopeChange?.(accessScope(pluginId, value))
   }, [pluginId, onScopeChange])
   useEffect(() => {
     const token = {}
@@ -89,7 +118,7 @@ export default function PluginAccessPolicy({ pluginId, disabled = false, onScope
   }
   return <section className="plugin-access-policy" aria-label={tx('插件权限')} aria-busy={!draft || saving}>
     <header><span className="plugin-access-mark"><Icon name="shield" /></span>
-      <div><h3>{tx('使用与编辑权限')}</h3><p>{tx('分别决定谁能使用插件，以及谁能编辑新版本或通过对话改进。')}</p></div>
+      <div><h3>{tx('使用与编辑权限')}</h3><p>{tx('编辑者自动获得使用权限。单独授予使用权限不会开放编辑。')}</p></div>
       <span className="plugin-access-live"><i />{tx('保存即生效')}</span>
     </header>
     {!draft && !error && <p role="status">{tx('正在加载权限…')}</p>}
@@ -101,10 +130,11 @@ export default function PluginAccessPolicy({ pluginId, disabled = false, onScope
       {needsDirectory && candidateError && <div className="plugin-access-error" role="alert">
         <span>{candidateError}</span><button type="button" onClick={() => setRetry(value => value + 1)}>{tx('重试')}</button>
       </div>}
-      <div className="plugin-access-rules">{['use', 'edit'].map(key => <AccessRule key={key} kind={key}
+      <div className="plugin-access-rules">{['use', 'edit'].map(key => <AccessRule key={key} kind={key} platform={platform}
         value={draft[key]} choice={candidates && pickers[key]} disabled={disabled || saving}
+        includesUse={key === 'use' && pickers.use ? includedByEdit(draft.edit, candidates, draft.use) : undefined}
         onChange={next => setDraft(old => ({ ...old, [key]: next }))} />)}</div>
-      <footer><p>{tx('权限覆盖已安装插件，后续操作按最新配置校验，无需重新登录。编辑产生新版本，仍需审核上架。管理员保留治理权限。')}</p>
+      <footer><p>{tx('收回编辑权限后，成员仍可在单独授权的范围内使用。插件管理员保留编辑和使用权限。新版本仍需审核上架。')}</p>
         <div>{dirty && <button type="button" className="btn btn-ghost" disabled={saving || disabled}
           onClick={() => { setDraft(policy(current)); setError('') }}>{tx('撤销修改')}</button>}
           <button type="button" className="btn btn-primary" disabled={!canSave} onClick={save}>
@@ -115,7 +145,24 @@ export default function PluginAccessPolicy({ pluginId, disabled = false, onScope
   </section>
 }
 
-function AccessRule({ kind, value, choice, disabled, onChange }) {
+function accessHelp(kind, mode, platform) {
+  if (mode === 'inherit') return kind === 'use'
+    ? tx('沿用插件版本的发布范围，编辑者也可使用。')
+    : tx('仅原作者及插件管理员可以编辑改进。')
+  if (mode === 'none') return kind === 'use' ? tx('仅编辑者可使用') : tx('仅插件管理员可以编辑改进。')
+  if (mode === 'organization') return platform ? tx('对本 Hub 内所有企业的成员开放。') : tx('对当前插件所属企业的所有成员开放。')
+  if (kind === 'use' && mode === 'users') return tx('勾选后单独授权。未勾选的编辑者也可使用。')
+  if (kind === 'use') return tx('勾选后单独授权给团队及下级部门。编辑者也可使用。')
+  if (mode === 'users') return tx('所选成员可以编辑和使用。')
+  return tx('所选团队及其下级部门成员可以编辑和使用。')
+}
+
+function requiredSelection(kind, people) {
+  if (kind === 'use') return tx('请选择授权对象，或切换为“不单独授予使用权限”。')
+  return people ? tx('至少选择一位成员后保存。') : tx('至少选择一个团队后保存。')
+}
+
+function AccessRule({ kind, value, choice, platform, disabled, includesUse, onChange }) {
   const id = useId()
   const [query, setQuery] = useState('')
   const people = value.mode === 'users'
@@ -132,16 +179,12 @@ function AccessRule({ kind, value, choice, disabled, onChange }) {
     <SelectMenu id={id + '-mode'} aria-labelledby={id + '-label'} value={value.mode} disabled={disabled}
       onChange={event => { setQuery(''); onChange({ ...value, mode: event.target.value }) }}>
       <option value="inherit">{tx('沿用现有范围')}</option>
-      <option value="organization">{tx('全公司成员')}</option>
+      <option value="organization">{platform ? tx('Hub 内所有企业成员') : tx('全公司成员')}</option>
       <option value="users">{tx('指定人员')}</option>
       <option value="org_units">{tx('指定团队 / 部门')}</option>
-      <option value="none">{tx('禁止成员使用此权限')}</option>
+      <option value="none">{kind === 'use' ? tx('不单独授予使用权限') : tx('仅插件管理员可编辑')}</option>
     </SelectMenu>
-    <p className="plugin-access-rule-help">{value.mode === 'inherit'
-      ? kind === 'use' ? tx('沿用插件版本的发布范围。') : tx('仅原作者及插件管理员可以编辑改进。')
-      : value.mode === 'organization' ? tx('对当前插件所属企业的所有成员开放。')
-        : value.mode === 'none' ? tx('成员无法执行此操作，管理员仍可管理插件。')
-          : people ? tx('只有所选成员获得这项权限。') : tx('所选团队及其下级部门成员获得这项权限。')}</p>
+    <p className="plugin-access-rule-help">{accessHelp(kind, value.mode, platform)}</p>
     {choice && <div className="plugin-access-picker">
       <div className="plugin-access-picker-head"><input type="search" aria-label={people ? tx('搜索人员') : tx('搜索团队')}
         placeholder={people ? tx('搜索姓名、账号或部门') : tx('搜索团队 / 部门')} value={query} disabled={disabled}
@@ -155,14 +198,15 @@ function AccessRule({ kind, value, choice, disabled, onChange }) {
         {matches.map(item => {
           const path = item.orgPath || item.orgName
           return <label key={item.id}><input type="checkbox" checked={selectedIds.has(item.id)} disabled={disabled}
-            onChange={() => toggle(item.id)} /><span><b>{item.name}</b>
+            onChange={() => toggle(item.id)} /><span><b>{item.name}
+              {includesUse?.(item) && <small className="plugin-access-included">{tx('编辑已含使用权限')}</small>}</b>
               {item.username && <small>{item.username}</small>}
               {path && (people || path !== item.name) && <small>{path}</small>}
             </span></label>
         })}
         {!matches.length && !unavailable.length && <p>{tx('没有匹配的人员或团队')}</p>}
       </div>
-      {!selected.length && <p className="plugin-access-required">{people ? tx('至少选择一位成员后保存。') : tx('至少选择一个团队后保存。')}</p>}
+      {!selected.length && <p className="plugin-access-required">{requiredSelection(kind, people)}</p>}
     </div>}
   </div>
 }

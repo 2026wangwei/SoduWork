@@ -67,7 +67,7 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.json(), (await self.http.get(ADMIN + "/access-policy")).json())
         return result.json()
 
-    async def permissions(self, use, edit):
+    async def permissions(self, use, edit, *, task_ready=False):
         response = await self.http.get(PLUGIN + "/permissions")
         self.assertEqual(response.json(), {"pluginId": self.plugin.id, "canUse": use, "canEdit": edit})
         items = (await self.http.get("/api/v1/plugins/catalog")).json()["items"]
@@ -76,7 +76,7 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(item)
             return None
         self.assertEqual(item["permissions"], {"canUse": use, "canEdit": edit})
-        self.assertFalse(item["taskReady"], "A sibling team's workflow binding must remain private")
+        self.assertEqual(item["taskReady"], task_ready, "Only local and ancestor bindings apply")
         return item
 
     async def test_both_pickers_include_company_paths_and_users_after_first_500(self):
@@ -106,9 +106,11 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         await self.db.commit()
         await self.permissions(False, False)
         for use, edit, label, conversation_label in (
-                (ALL, NONE, "", "全公司"), (EMPLOYEE, TEAM, "指定人员", "指定人员授权"),
-                (TEAM, ALL, "指定团队", "团队授权")):
-            with self.subTest(use=use):
+                (ALL, NONE, "", "全公司"), (NONE, ALL, "", "全公司"),
+                (EMPLOYEE, NONE, "指定人员", "指定人员授权"), (NONE, EMPLOYEE, "指定人员", "指定人员授权"),
+                (TEAM, NONE, "指定团队", "团队授权"), (NONE, TEAM, "指定团队", "团队授权"),
+                (EMPLOYEE, TEAM, "指定团队", "团队授权"), (TEAM, ALL, "", "全公司")):
+            with self.subTest(use=use, edit=edit):
                 await self.grant(use, edit)
                 row = await self.permissions(True, edit != NONE)
                 self.assertEqual(row["audienceLabel"], label)
@@ -116,15 +118,57 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
                 chat = await plugin_conversation.resolve(self.db, "regional", [self.plugin.id], user_id="employee")
                 self.assertEqual(chat["items"][0]["scopeLabel"], conversation_label)
                 self.assertEqual((await self.http.get(PLUGIN + "/draft")).status_code, 403 if edit == NONE else 200)
-        await self.grant(NONE, EMPLOYEE)
-        await self.permissions(False, True)
+        policy = await self.grant(NONE, EMPLOYEE)
+        self.assertEqual(policy["use"]["mode"], "none")
+        await self.permissions(True, True)
         self.assertEqual((await self.http.put(PLUGIN + "/installation", json={
-            "enabled": True, "expectedVersionId": self.version.id})).status_code, 403)
+            "enabled": True, "expectedVersionId": self.version.id})).status_code, 200)
         await self.grant(INHERIT, INHERIT)
         await self.permissions(False, False)
         self.assertEqual((await self.http.get(PLUGIN + "/draft")).status_code, 403)
         author = (await self.http.get(PLUGIN + "/permissions", headers={"x-test-user": "author"})).json()
         self.assertTrue(author["canUse"] and author["canEdit"])
+
+    async def test_revoking_edit_removes_only_implied_use(self):
+        for use, edit, keeps_use in (
+                ({"mode": "users", "userIds": ["author"]}, TEAM, False),
+                ({"mode": "org_units", "orgUnitIds": ["team"]}, EMPLOYEE, False),
+                (EMPLOYEE, TEAM, True),
+                (TEAM, EMPLOYEE, True),
+        ):
+            with self.subTest(use=use, edit=edit):
+                before = await self.grant(use, edit)
+                await self.permissions(True, True)
+                revoked = await self.http.patch(ADMIN + "/access-policy", json={"edit": NONE})
+                self.assertEqual(revoked.status_code, 200, revoked.text)
+                self.assertEqual(revoked.json()["use"], before["use"])
+                await self.permissions(keeps_use, False)
+                self.assertEqual((await self.http.get(PLUGIN + "/draft")).status_code, 403)
+
+    async def test_editor_cannot_run_a_disabled_or_unapproved_version(self):
+        await self.grant(NONE, EMPLOYEE)
+        task = models.Task(id="waiting", owner_client_id="device-employee", title="Pending task")
+        self.db.add(task)
+        await self.db.commit()
+        await plugin_access.assert_task_use(self.db, self.plugin.id, task, version=self.version)
+        for enabled, version_enabled, trust in (
+                (False, True, "approved"), (True, False, "approved"),
+                (True, True, "quarantined"), (True, True, "revoked"),
+        ):
+            with self.subTest(enabled=enabled, version_enabled=version_enabled, trust=trust):
+                self.plugin.enabled = enabled
+                self.version.enabled = version_enabled
+                self.version.trust_state = trust
+                await self.db.commit()
+                permissions = (await self.http.get(PLUGIN + "/permissions")).json()
+                self.assertFalse(permissions["canEdit"])
+                self.assertFalse(permissions["canUse"])
+                self.assertEqual(permissions.get("canEditDraft", False),
+                                 not enabled and version_enabled and trust == "approved")
+                items = (await self.http.get("/api/v1/plugins/catalog")).json()["items"]
+                self.assertNotIn(self.plugin.id, {row["pluginId"] for row in items})
+                with self.assertRaises(plugin_access.PluginUseDenied):
+                    await plugin_access.assert_task_use(self.db, self.plugin.id, task, version=self.version)
 
     async def test_default_company_grant_expires_before_dispatch_when_owner_leaves(self):
         task = models.Task(id="waiting", owner_client_id="device-employee", title="Pending task")
@@ -177,6 +221,8 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         await self.grant(ALL, NONE)
         await plugin_access.assert_run_use(self.db, run)
         await self.grant(INHERIT, ALL)
+        await plugin_access.assert_run_use(self.db, run)
+        await self.grant(INHERIT, NONE)
         with self.assertRaises(plugin_access.PluginUseDenied):
             await plugin_access.assert_run_use(self.db, run)
         await self.grant(TEAM, NONE)
@@ -199,7 +245,10 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         await self.permissions(True, True)
         self.employee.org_id = "subteam"
         await self.db.commit()
-        await self.permissions(False, True)
+        await self.permissions(True, True, task_ready=True)
+        await self.grant(TEAM, NONE)
+        await self.permissions(False, False)
+        await self.grant(TEAM, EMPLOYEE)
         self.employee.org_id = "other"
         await self.db.commit()
         self.assertEqual((await self.http.get(PLUGIN + "/permissions")).status_code, 404)
@@ -235,6 +284,7 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(proof.await_args.args[2], "team")
         catalog = await self.http.get("/api/v1/plugins/catalog")
         self.assertEqual(catalog.json()["submissions"][0]["trustState"], "approved")
+        self.assertEqual(catalog.json()["submissions"][0]["permissions"], {"canUse": True, "canEdit": True})
         self.assertNotIn("_submittedOrgId", catalog.text)
         await self.grant(ALL, NONE)
         self.assertEqual((await self.http.post("/api/v1/plugins/personal-publish", json=body)).status_code, 403)
@@ -294,9 +344,9 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(page.status_code, 200, page.text)
         self.assertEqual((await self.http.get(PLUGIN + "/draft")).status_code, 403)
         await self.grant(NONE, TEAM)
-        await self.permissions(False, True)
-        denied = await self.http.get(PLUGIN + "/ui-package", headers={"If-None-Match": page.headers["etag"]})
-        self.assertEqual(denied.status_code, 409)
+        await self.permissions(True, True)
+        cached = {"If-None-Match": page.headers["etag"]}
+        self.assertEqual((await self.http.get(PLUGIN + "/ui-package", headers=cached)).status_code, 304)
         source = await self.http.get(PLUGIN + "/draft")
         self.assertEqual(source.status_code, 200, source.text)
         self.assertEqual(source.json()["draft"]["template"], "app")
@@ -305,3 +355,5 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.http.get(PLUGIN + "/ui-package")).status_code, 200)
         await self.grant(NONE, NONE)
         await self.permissions(False, False)
+        self.assertEqual((await self.http.get(PLUGIN + "/ui-package", headers=cached)).status_code, 409)
+        self.assertEqual((await self.http.get(PLUGIN + "/draft")).status_code, 403)

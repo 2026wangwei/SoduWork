@@ -111,6 +111,40 @@ class PluginLifecycleNotificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(values), 2)
         self.assertEqual(len({value["messageId"] for value in values}), 2)
 
+    async def test_catalog_refresh_is_anonymous_scoped_and_only_for_live_changes(self):
+        online = {"device-other", "device-outside", "device-disabled"}
+        with patch.object(realtime.hub, "online_devices", return_value=online):
+            for enabled in (True, True, False, False):
+                await plugins.trust_version("pending", PluginVersionTrustRequest(trusted=enabled),
+                                            self.admin, self.session)
+            for mode in ("not_available", "not_available", "available", "available"):
+                await self.policy(installation=mode)
+        refreshes = [call.args for call in self.publish.await_args_list
+                     if call.args[1]["type"] == "plugins.policy"]
+        self.assertEqual(refreshes, [("device-other", {"type": "plugins.policy"})] * 4)
+        self.assertEqual((await self.inbox("other"))["items"], [])
+
+    async def test_catalog_refresh_failure_does_not_undo_approval(self):
+        with patch.object(realtime.hub, "online_devices", side_effect=RuntimeError("offline")) as online:
+            response = await plugins.trust_version("pending", PluginVersionTrustRequest(trusted=True),
+                                                   self.admin, self.session)
+        online.assert_called_once()
+        self.assertEqual(response["trustState"], "approved")
+        async with self.sessions() as other:
+            self.assertTrue((await other.get(am.PluginVersion, "pending")).enabled)
+
+    async def test_rejecting_an_update_keeps_a_disabled_plugin_offline(self):
+        plugin = await self.session.get(am.Plugin, "plugin")
+        plugin.enabled = False
+        await self.session.commit()
+        with patch.object(realtime.hub, "online_devices", return_value={"device-other"}):
+            await plugins.trust_version("pending", PluginVersionTrustRequest(trusted=False),
+                                        self.admin, self.session)
+        async with self.sessions() as other:
+            self.assertTrue((await other.get(am.PluginVersion, "current")).enabled)
+            self.assertFalse((await other.get(am.Plugin, "plugin")).enabled)
+        self.publish.assert_not_awaited()
+
     async def test_never_published_catalog_policy_does_not_claim_removal(self):
         for version in await self.session.scalars(select(am.PluginVersion)):
             version.enabled = False
@@ -291,7 +325,8 @@ class PluginLifecycleNotificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_commit_failure_does_not_publish_and_caller_can_roll_back_every_record(self):
         for revoke in (False, True):
             self.admin = await self.session.get(models.User, "admin")
-            with patch.object(self.session, "commit", AsyncMock(side_effect=RuntimeError("isolated commit failure"))):
+            with patch.object(realtime.hub, "online_devices", return_value={"device-other"}), \
+                    patch.object(self.session, "commit", AsyncMock(side_effect=RuntimeError("isolated commit failure"))):
                 with self.assertRaises(RuntimeError):
                     if revoke:
                         await plugins.trust_version("current", PluginVersionTrustRequest(trusted=False), self.admin, self.session)

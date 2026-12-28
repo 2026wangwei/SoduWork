@@ -312,6 +312,7 @@
 
   function usable(item) {
     if (!item || item.enabled === false) return false;
+    if (global.SoduWorkPluginAccess?.requiresUpgrade?.(item)) return false;
     return item.personal ? true : Boolean(item.installed) && item.permissions?.canUse !== false;
   }
 
@@ -514,6 +515,9 @@
   }
 
   async function openContribution(contribution, context) {
+    if (context?.item && global.SoduWorkPluginAccess?.requiresUpgrade?.(context.item)) {
+      throw new Error('已安装版本已失效，请升级后再使用。');
+    }
     contribution = normalizedContribution(contribution, context && context.item) || contribution;
     if (!contribution) throw new Error('插件页面不存在');
     const accessId = contribution.sourcePluginId || contribution.pluginId;

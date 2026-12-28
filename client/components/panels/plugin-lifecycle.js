@@ -2,8 +2,7 @@
   'use strict';
 
   const LABELS = {
-    editOnly: ['仅可编辑', '你可以编辑新版本或通过对话改进，当前未获使用权限。', 'neutral', '编辑改进'],
-    permissionDenied: ['无使用权限', '管理员已收回使用权限，请联系管理员调整授权。', 'warning', '查看详情'],
+    permissionDenied: ['无使用权限', '请刷新插件目录或联系管理员确认权限。', 'warning', '查看详情'],
     ready: ['可使用', '已满足使用条件，可以从对话或任务中调用。', 'success', '立即使用'],
     enable: ['已停用', '插件已安装，但当前没有加入你的对话工具箱。', 'neutral', '启用'],
     install: ['待安装', '企业已发布这个版本，安装后才会进入你的个人对话工具箱。', 'info', '安装并试用'],
@@ -27,13 +26,14 @@
     const policy = row.marketPolicy || {};
     const review = text(row.reviewDecision).toLowerCase();
     const trust = text(row.trustState).toLowerCase();
+    const requiresUpgrade = global.SoduWorkPluginAccess?.requiresUpgrade?.(row);
     let code = 'ready';
     let blockers = [];
 
     if (row.personal) {
       code = row.enabled === false ? 'enable' : row.setupState === 'needs_setup' ? 'setup' : 'ready';
     } else if (row.permissions?.canUse === false) {
-      code = row.permissions.canEdit ? 'editOnly' : 'permissionDenied';
+      code = 'permissionDenied';
     } else if (review === 'revoke' || trust === 'revoked') {
       code = 'revoked';
     } else if (review === 'reject') {
@@ -42,6 +42,8 @@
       code = 'pending';
     } else if (policy.installation === 'not_available' || row.installationState === 'task_only') {
       code = 'taskOnly';
+    } else if (requiresUpgrade && !row.updateAvailable) {
+      code = 'blocked';
     } else if (row.updateAvailable) {
       code = 'upgrade';
     } else if (!row.installed) {
@@ -60,7 +62,10 @@
       const entry = text(value);
       if (entry && blockers.indexOf(entry) < 0) blockers.push(entry);
     });
-    const descriptor = LABELS[code] || LABELS.blocked;
+    const mandatory = code === 'upgrade' && requiresUpgrade;
+    const descriptor = mandatory
+      ? ['请先升级', '已安装版本已失效，请升级后再使用。', 'warning', '查看并升级']
+      : LABELS[code] || LABELS.blocked;
     const progress = code === 'ready' || code === 'enable' ? 4 :
       code === 'install' || code === 'connect' ? 3 :
         code === 'upgrade' || code === 'setup' ? 4 :
@@ -76,7 +81,7 @@
       progress,
       total: 4,
       actionable: code !== 'revoked' && code !== 'pending' && code !== 'taskOnly',
-      blocking: ['connect', 'blocked', 'rejected', 'revoked', 'pending', 'editOnly', 'permissionDenied'].indexOf(code) >= 0,
+      blocking: !!mandatory || ['connect', 'blocked', 'rejected', 'revoked', 'pending', 'permissionDenied'].indexOf(code) >= 0,
     };
   }
 

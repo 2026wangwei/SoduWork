@@ -19,8 +19,8 @@ async function fixture(t, initial) {
     },
   }
   t.after(() => pages.forEach(page => page.unmount()))
-  async function open() {
-    const page = await createComponentHarness(source, { props: { pluginId: 'plugin' }, dependencies: {
+  async function open(onScopeChange) {
+    const page = await createComponentHarness(source, { props: { pluginId: 'plugin', onScopeChange }, dependencies: {
       '../api.js': { api }, '../ui.jsx': { Icon() {}, SelectMenu() {}, toast() {} },
       './plugin-access-policy.css': {},
     } })
@@ -31,7 +31,55 @@ async function fixture(t, initial) {
 const access = (page, kind) => page.nodes(node => node.props.kind === kind)[0]
 const saveButton = page => page.nodes(node => node.type === 'button' && node.props.className === 'btn btn-primary')[0]
 
-test('admin grants use and edit independently and reopening reads the saved policy', async t => {
+test('editing includes use without persisting implicit users or promoting use-only members', async t => {
+  const f = await fixture(t, { use: rule('users', ['reader']), edit: rule('none'), updatedAt: 7 })
+  const reader = { id: 'reader' }, editor = { id: 'editor' }
+  f.api.pluginAccessCandidates = async () => ({ items: [reader, editor] })
+  const page = await f.open()
+  await page.flush()
+  access(page, 'edit').props.onChange(rule('users', ['editor']))
+  assert.equal(access(page, 'use').props.includesUse(editor), true)
+  assert.equal(access(page, 'use').props.includesUse(reader), false)
+  assert.deepEqual(access(page, 'use').props.choice.selected, ['reader'])
+  await saveButton(page).props.onClick()
+  assert.deepEqual(f.calls[0].body, { use: rule('users', ['reader']), edit: rule('users', ['editor']), expectedUpdatedAt: 7 })
+  const reopened = await f.open()
+  await reopened.flush()
+  assert.equal(access(reopened, 'use').props.includesUse(editor), true)
+  access(reopened, 'edit').props.onChange(rule('none'))
+  assert.equal(access(reopened, 'use').props.includesUse(editor), false)
+  await saveButton(reopened).props.onClick()
+  assert.deepEqual(f.calls[1].body, { use: rule('users', ['reader']), edit: rule('none'), expectedUpdatedAt: 8 })
+})
+
+test('edit coverage tracks parent teams without selecting them for independent use', async t => {
+  const f = await fixture(t, { use: rule('users', ['employee']), edit: rule('org_units', [], ['root']), updatedAt: 2 })
+  const employee = { id: 'employee', orgId: 'child' }
+  const teams = [{ id: 'root' }, { id: 'child', parentId: 'root' }, { id: 'other' }]
+  f.api.pluginAccessCandidates = async () => ({ items: [employee], orgUnits: teams })
+  const page = await f.open()
+  await page.flush()
+  assert.equal(access(page, 'use').props.includesUse(employee), true)
+  access(page, 'use').props.onChange(rule('org_units', [], ['other']))
+  assert.deepEqual(teams.map(access(page, 'use').props.includesUse), [true, true, false])
+  await saveButton(page).props.onClick()
+  assert.deepEqual(f.calls[0].body.use, rule('org_units', [], ['other']))
+  access(page, 'edit').props.onChange(rule('users', ['employee']))
+  assert.equal(access(page, 'use').props.includesUse(teams[1]), false)
+})
+
+test('company-wide editing broadens the saved summary without replacing the direct use rule', async t => {
+  const f = await fixture(t, { use: rule('none'), edit: rule('inherit'), updatedAt: 1 })
+  let scope
+  const page = await f.open(value => { scope = value })
+  access(page, 'edit').props.onChange(rule('organization'))
+  assert.equal(scope.mode, 'none')
+  await saveButton(page).props.onClick()
+  assert.equal(scope.mode, 'organization')
+  assert.deepEqual(f.calls[0].body.use, rule('none'))
+})
+
+test('admin stores separate use and edit rules and reopening reads the saved policy', async t => {
   const f = await fixture(t), page = await f.open()
   access(page, 'use').props.onChange(rule('organization'))
   page.act(() => access(page, 'edit').props.onChange(rule('users', ['employee'])))
@@ -48,7 +96,7 @@ test('admin grants use and edit independently and reopening reads the saved poli
   assert.equal(saveButton(reopened).props.disabled, true)
 })
 
-test('admin revokes both rights and the saved response survives reopening', async t => {
+test('admin removes both direct grants and the saved response survives reopening', async t => {
   const f = await fixture(t, { use: rule('organization'), edit: rule('organization'), updatedAt: 7 })
   const page = await f.open()
   for (const kind of ['use', 'edit']) access(page, kind).props.onChange(rule('none'))

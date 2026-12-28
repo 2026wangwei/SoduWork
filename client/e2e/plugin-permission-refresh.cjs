@@ -42,31 +42,59 @@ if (!process.versions.electron) {
     await win.loadFile(path.join(__dirname, '../tests/plugin-presentation.html'));
     await js(fs.readFileSync(path.join(__dirname, '../components/panels/plugin-access.js'), 'utf8'));
     await js(`(async () => {
-      window.accessRights = {canUse:false,canEdit:true};
+      window.accessRights = {canUse:true,canEdit:false};
       window.accessItem = {...structuredClone(fixtureItems[1]),installed:false,
-        installationState:'available',permissions:{...accessRights}};
-      SoduWorkAPI.pluginCatalog = async () => ({items:[structuredClone(accessItem)],submissions:[],categories:[]});
+        installationState:'available',listed:true,audienceLimited:true,permissions:{...accessRights}};
+      window.installs = [];
+      SoduWorkAPI.setEnterprisePluginInstalled = async id => { installs.push(id); };
+      SoduWorkAPI.pluginCatalog = async () => ({
+        items:accessRights.canUse || accessRights.canEdit ? [structuredClone(accessItem)] : [],
+        submissions:[],categories:[]
+      });
       SoduWorkAPI.enterprisePluginPermissions = async () => ({...accessRights});
       window.pushRights = next => {
-        accessRights = next; accessItem.permissions = {...next};
+        accessRights = next; accessItem.permissions = {...next}; accessItem.listed = next.canUse;
         dispatchEvent(new CustomEvent('soduwork-plugin-policy',{detail:{pluginId:accessItem.pluginId}}));
       };
       await openCapabilityPanel();
-      document.querySelector('[data-plugin="enterprise-0"]').click();
-      document.querySelector('#capDetailResourcesTab').click();
     })()`);
+    const libraryCard = 'document.querySelector(\'.cap-plugin-library [data-plugin="enterprise-0"]\')';
+    await wait(libraryCard + '?.checkVisibility()', 'an assigned use-only plugin appears in My Plugins before installation');
+    assert.equal(await js('document.querySelector("[data-cap-tab=plugins] i").textContent'), '1');
+    await js(libraryCard + '.click()');
+    const grantLabel = 'document.querySelector("#capModalSub [data-plugin-access]")';
+    assert.equal(await js(grantLabel + '?.innerText.includes("仅可使用")'), true);
+    assert.equal(await js('document.querySelector("#capEnterpriseInstall")?.disabled'), false);
+    assert.equal(await js('!!document.querySelector("#capEnterpriseEdit:not([hidden]),#capEnterpriseImprove:not([hidden]),#capPluginTry")'), false);
+    await js('document.querySelector("#capModalClose").click(); document.querySelector("[data-cap-tab=market]").click()');
+    await wait('document.querySelector(\'[data-cap-market-open="enterprise-0"]\')?.checkVisibility()', 'the same use-only plugin stays listed in the market');
+    assert.deepEqual(await js('installs'), []);
+    await js('document.querySelector("[data-cap-tab=plugins]").click(); pushRights({canUse:false,canEdit:false})');
+    await wait('document.querySelector("[data-cap-tab=plugins] i").textContent === "0" && !' + libraryCard,
+      'revoking use removes the uninstalled plugin from the library');
+    await js('accessItem.audienceLimited=false; pushRights({canUse:true,canEdit:true})');
+    await wait(libraryCard + '?.checkVisibility()', 'editors see their approved release without a separate assignment');
+    await js(libraryCard + '.click(); document.querySelector("#capDetailResourcesTab").click()');
+    assert.equal(await js(grantLabel + '?.innerText.includes("可使用和编辑")'), true);
+    assert.equal(await js('document.querySelector("#capEnterpriseInstall")?.disabled'), false);
+    assert.equal(await js('document.querySelector("#capEnterpriseEdit").hidden'), false);
+    assert.equal(await js('document.querySelector("[data-lifecycle]").dataset.lifecycle'), 'install');
+    // An older Hub may deny use independently. The client must not manufacture a grant.
+    await js('pushRights({canUse:false,canEdit:true})');
+    await wait('document.querySelector("[data-lifecycle]").dataset.lifecycle === "permissionDenied"', 'legacy use denial blocks installation');
     assert.equal(await js('Boolean(document.querySelector("#capEnterpriseInstall"))'), false);
-    assert.equal(await js('document.querySelector("[data-lifecycle]").dataset.lifecycle'), 'editOnly');
     await js('pushRights({canUse:true,canEdit:true})');
     await wait('Boolean(document.querySelector("#capEnterpriseInstall"))', 'grant creates installation action in the open detail');
     assert.equal(await js('document.querySelector("#capEnterpriseInstall").disabled'), false);
     assert.equal(await js('document.querySelector("#capDetailResourcesTab").getAttribute("aria-selected")'), 'true');
     assert.equal(await js('document.querySelector("[data-lifecycle]").dataset.lifecycle'), 'install');
-    await js('pushRights({canUse:true,canEdit:false})');
+    await js('document.querySelector("#capDetailResourcesTab").focus();pushRights({canUse:true,canEdit:false})');
     await wait('document.querySelector("#capEnterpriseEdit").hidden', 'withdrawing edit hides authoring independently of use');
+    await wait(grantLabel + '?.innerText.includes("仅可使用") && document.activeElement.id==="capDetailResourcesTab"',
+      'the effective grant updates without stealing keyboard focus from the active detail tab');
     await js('pushRights({canUse:false,canEdit:true})');
     await wait('!document.querySelector("#capEnterpriseInstall") && !document.querySelector("#capEnterpriseEdit").hidden',
-      'withdrawing use preserves granted authoring and removes installation');
+      'a legacy use denial removes installation while retaining editor tools');
     await js(`accessItem.dependencyReadiness = {missingMcp:['company-connector'],requiredMcp:['company-connector'],availableMcp:[]};
       accessItem.marketPolicy = {installation:'available',authentication:'on_install'};
       pushRights({canUse:true,canEdit:true})`);
@@ -80,7 +108,14 @@ if (!process.versions.electron) {
         command:()=>previewEffects.push('command')};
       accessItem.installed=true;accessItem.dependencyReadiness={missingMcp:[]};
       accessItem.ui={contributions:[{id:'ui',slot:'task.detail.tab',source:{type:'external',url:'https://example.invalid/'}}]};
+      accessItem.installedVersionAvailable=false;accessItem.updateAvailable=true;
       pushRights({canUse:true,canEdit:true});`);
+    await wait('document.querySelector("[data-lifecycle]")?.textContent.includes("请先升级")',
+      'an unavailable installation clearly requires an upgrade despite the edit grant');
+    assert.equal(await js('!!document.querySelector("#capPluginOpenUI,#capPluginTry")'), false);
+    assert.equal(await js('document.querySelector("#capEnterpriseInstall")?.disabled'), false);
+    assert.equal(await js('document.querySelector("#capEnterpriseEdit")?.hidden'), false);
+    await js('accessItem.installedVersionAvailable=true;accessItem.updateAvailable=false;pushRights({canUse:true,canEdit:true})');
     await wait('Boolean(document.querySelector("#capPluginOpenUI"))', 'installed UI plugin receives its authorized open action');
     await js('document.querySelector("#capPluginOpenUI").click()');
     await wait('previewEffects.includes("show")', 'authorized UI mounts its isolated preview');

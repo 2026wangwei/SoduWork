@@ -394,8 +394,8 @@ async def available_bindings(
             # The plugin key is the stable workflow identifier.
             # Map inferred workflows by key rather than display name so renaming cannot change selection.
             "key": plugin.key,
-            "name": plugin.name,
-            "description": plugin.description or "",
+            "name": str(manifest.get("name") or plugin.name),
+            "description": str(manifest.get("description") or ""),
             "version": version.version,
             "sourceKind": plugin.source_kind,
             "process": plugin_packages.process_profile(version.manifest or {}, cap),

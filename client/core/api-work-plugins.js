@@ -115,7 +115,8 @@
         var onScopeChange = function () { changed = true; if (catalogFlight === flight) catalogFlight = null; };
         var listen = typeof global.addEventListener === 'function' && typeof global.removeEventListener === 'function';
         var events = ['soduwork-data-scope-changed', 'soduwork:plugins-changed', 'soduwork-plugin-policy'];
-        if (listen) events.forEach(name => global.addEventListener(name, onScopeChange));
+        // Invalidate before panels handle the same event and request a fresh catalog.
+        if (listen) events.forEach(name => global.addEventListener(name, onScopeChange, true));
         var results;
         try {
           results = await Promise.allSettled([
@@ -124,7 +125,7 @@
             jfetch('/plugins/catalog', { cache: 'no-store', taskScope: requestScope })
           ]);
         } finally {
-          if (listen) events.forEach(name => global.removeEventListener(name, onScopeChange));
+          if (listen) events.forEach(name => global.removeEventListener(name, onScopeChange, true));
         }
         // Completed siblings can still belong to a previous account. Identity
         // changes must never be mistaken for an ordinary offline fallback.

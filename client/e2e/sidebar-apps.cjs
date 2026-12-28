@@ -39,7 +39,7 @@ if (typeof electron === 'string') {
     host = new BrowserWindow({ show: false, width: 1100, height: 750, webPreferences: { preload: path.resolve(__dirname, '../preload.js'), contextIsolation: true, sandbox: true } });
     host.webContents.on('console-message', details => console.log('renderer:', details.message));
     await host.loadFile(path.join(temp, 'host.html'));
-    for (const file of ['components/panels/plugin-ui-host.js', 'components/panels/panels-apps.js', 'components/workspace/workspace-apps.js', 'components/panels/app-composer-bridge.js']) await js(fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8') + '\n;void 0;');
+    for (const file of ['components/panels/plugin-access.js', 'components/panels/plugin-ui-host.js', 'components/panels/panels-apps.js', 'components/workspace/workspace-apps.js', 'components/panels/app-composer-bridge.js']) await js(fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8') + '\n;void 0;');
     await js(`window.item=${JSON.stringify(plugin)};item.personal=false;item.installed=true;item.listed=true;item.permissions={canUse:true};
       window.fixtureScope='account-a';window.allowed=true;window.placed=true;window.installs=0;
       window.SoduWorkAPI={taskStorageKey:()=>fixtureScope,sidebarRecommendations:async()=>({items:placed?[{targetId:item.pluginId,surface:'sidebar',kind:'app'}]:[]}),pluginCatalog:async()=>{if(window.catalogGate)await catalogGate;return {items:[{...item,permissions:{canUse:allowed}},{...item,pluginId:'denied',permissions:{canUse:false}}]}}};
@@ -142,6 +142,19 @@ if (typeof electron === 'string') {
     await until(() => js('WorkspaceHost.view === "skills"'));
     assert.ok(!chrome2.webContents || chrome2.webContents.isDestroyed(), 'the native surface closed');
     assert.equal(host.isDestroyed(), false, 'closing last tab preserves host');
+    await js('await WorkspaceHost.open("sidebarapp",{pluginId:item.pluginId})');
+    await until(() => views.some(view => view.webContents && !view.webContents.isDestroyed()));
+    await js('item.installedVersionAvailable=false;item.updateAvailable=true;await WorkspaceSidebarApps.refresh()');
+    await until(() => views.every(view => !view.webContents || view.webContents.isDestroyed()));
+    assert.equal(await js('WorkspaceHost.view'), 'apps', 'the withdrawn installation is no longer active');
+    assert.equal(await js('document.querySelectorAll("[data-sidebar-app]").length'), 1, 'the authorized upgrade stays discoverable');
+    await js(`SoduWorkAPI.setEnterprisePluginInstalled=async()=>{
+      installs++;item.installedVersionAvailable=true;item.updateAvailable=false;return {ok:true}
+    };await WorkspaceHost.open("sidebarapp",{pluginId:item.pluginId})`);
+    assert.equal(await js('installs'), 2, 'reopening the app upgrades before starting a new view');
+    await until(() => views.some(view => view.webContents && !view.webContents.isDestroyed()));
+    await js('WorkspaceHost.open("skills");allowed=false;await WorkspaceSidebarApps.refresh();allowed=true');
+    await until(() => views.every(view => !view.webContents || view.webContents.isDestroyed()));
     const beforeLateOpen = views.length;
     await js('window.catalogGate=new Promise(resolve=>window.releaseCatalog=resolve);window.pendingOpen=WorkspaceHost.open("sidebarapp",{pluginId:item.pluginId});void 0;');
     await js('WorkspaceSidebarApps.close();releaseCatalog();await pendingOpen;window.catalogGate=null;');
@@ -150,7 +163,7 @@ if (typeof electron === 'string') {
     await js('fixtureScope="account-b";dispatchEvent(new Event("soduwork-data-scope-changed"))');
     await js('releaseCatalog();await pendingRefresh;window.catalogGate=null;');
     assert.equal(await js('document.querySelectorAll("[data-sidebar-app]").length'), 0);
-    console.log(JSON.stringify({ ok: true, evidence: temp, cases: ['authorized administrator placements', 'in-place native open without windows', 'navigation and composer draft retention', 'modal occlusion', 'resize and pinned conversation', 'popup tabs', 'permission removal and last-tab cleanup', 'scope reset'], boundary: 'Fixture catalogs and renderer DOM actions, production application opening/native views/preloads. No real accounts, admin publication, models or native mouse claims.' }));
+    console.log(JSON.stringify({ ok: true, evidence: temp, cases: ['authorized administrator placements', 'in-place native open without windows', 'navigation and composer draft retention', 'modal occlusion', 'resize and pinned conversation', 'popup tabs', 'permission removal and last-tab cleanup', 'withdrawn view cleanup and upgrade on reopen', 'scope reset'], boundary: 'Fixture catalogs and renderer DOM actions, production application opening/native views/preloads. No real accounts, admin publication, models or native mouse claims.' }));
     host.destroy(); server.close(); app.quit();
   }).catch(error => { console.error(error.stack); try { host?.destroy(); server?.close(); } catch (_) {} app.exit(1); });
 }

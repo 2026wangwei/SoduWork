@@ -68,7 +68,9 @@ async function check(options) {
         const length = Number(response.headers?.get?.('content-length') || 0);
         if (length > 65536) throw Error('企业插件权限响应无效');
         const data = await response.json();
-        if (!response.ok || data?.[action] !== true) {
+        // A pending submission can still be maintained without a runnable release.
+        const draftAccess = action === 'canEdit' && data?.canEditDraft === true;
+        if (!response.ok || (data?.[action] !== true && !draftAccess)) {
           throw Error(action === 'canEdit' ? '你没有源插件的编辑改进权限，或权限已被管理员收回' :
             '你没有源插件的使用权限，或权限已被管理员收回');
         }

@@ -146,17 +146,27 @@ async def decisions(session, plugins, user_id, *, policy_rows=None):
 
         use = policy["use"]
         edit = policy["edit"]
-        result[plugin.id] = {
-            "useOverride": None if use["mode"] == "inherit" and (in_scope or not user_id) else matches(use),
-            "canEdit": manager or (in_scope and plugin.created_by == user_id
-                                   if edit["mode"] == "inherit" else matches(edit)),
-        }
+        can_edit = manager or (in_scope and plugin.created_by == user_id
+                               if edit["mode"] == "inherit" else matches(edit))
+        # Derive use on every read so revoking edit leaves only independent use grants.
+        use_override = can_edit or matches(use)
+        if not can_edit and use["mode"] == "inherit" and (in_scope or not user_id):
+            use_override = None
+        result[plugin.id] = {"useOverride": use_override, "canEdit": can_edit}
     return result
 
 
 async def require_edit(session, plugin, user_id):
     if not (await decisions(session, [plugin], user_id))[plugin.id]["canEdit"]:
         raise PermissionError("你没有这个插件的编辑改进权限，或权限已被管理员收回")
+
+
+def employee_permissions(versions, user_id, *, can_use, can_edit):
+    """Keep draft maintenance separate from permissions on a published release."""
+    permissions = {"canUse": can_use, "canEdit": can_use and can_edit}
+    if can_edit and not can_use and editable_version(versions, user_id) is not None:
+        permissions["canEditDraft"] = True
+    return permissions
 
 
 def editable_version(versions, user_id):
@@ -215,6 +225,8 @@ async def assert_task_use(session, plugin_id, task, *, version):
     plugin = await session.get(am.Plugin, plugin_id)
     if plugin is None:
         raise PluginUseDenied("插件已经不存在")
+    if not plugin.enabled or not version.enabled or version.trust_state != "approved":
+        raise PluginUseDenied("插件或指定版本未启用或未通过审核，不能继续执行")
     user_id = await task_user_id(session, task)
     # Even an inherited company grant can expire while the task is queued.
     access = await plugin_audience.allowed_version_ids(session, [version.id], user_id, plugins=[plugin])
@@ -230,9 +242,9 @@ async def assert_run_use(session, run):
     await assert_task_use(session, run.plugin_id, task, version=version)
 
 
-async def notify(session, plugin, updated_at, *, recommendations=False):
+async def notify(session, plugin, updated_at, *, recommendations=False, catalog=False):
     try:
-        await _notify(session, plugin, updated_at, recommendations=recommendations)
+        await _notify(session, plugin, updated_at, recommendations=recommendations, catalog=catalog)
     except Exception as exc:
         # Persistence is already committed. A notification outage must not
         # report a failed save or invite the user to overwrite it again.
@@ -240,19 +252,25 @@ async def notify(session, plugin, updated_at, *, recommendations=False):
             "插件权限已保存；设备通知暂不可用: %s", type(exc).__name__)
 
 
-async def _notify(session, plugin, updated_at, *, recommendations=False):
+async def _notify(session, plugin, updated_at, *, recommendations=False, catalog=False):
     from ..realtime import hub
     online = hub.online_devices()
     if not online:
         return
     query = select(models.Client.id).join(models.User, models.User.id == models.Client.user_ref).where(
-        models.Client.id.in_(online), models.User.is_active.is_(True))
+        models.Client.id.in_(online), models.Client.auth_state == "active", models.Client.revoked_at.is_(None),
+        models.User.is_active.is_(True), models.User.account_deleted_at.is_(None))
     if plugin.org_id:
         scope = await rbac.company_org_ids_for_org(session, plugin.org_id)
         query = query.where(models.User.org_id.in_(scope))
     devices = (await session.execute(query)).scalars().all()
-    event = ({"type": "plugins.recommendations"} if recommendations else
-             {"type": "plugins.policy", "pluginId": plugin.id, "updatedAt": updated_at})
+    if catalog:
+        # Company-wide invalidation must not identify a restricted release.
+        event = {"type": "plugins.policy"}
+    elif recommendations:
+        event = {"type": "plugins.recommendations"}
+    else:
+        event = {"type": "plugins.policy", "pluginId": plugin.id, "updatedAt": updated_at}
     results = await asyncio.gather(*(hub.publish(device, event) for device in devices),
                                    return_exceptions=True)
     if any(isinstance(result, BaseException) for result in results):

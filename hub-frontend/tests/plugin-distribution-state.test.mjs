@@ -1,7 +1,7 @@
 import './helpers/chinese-locale.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildPluginDistributionState } from '../src/screens/plugin-distribution-state.js'
+import { buildPluginDistributionState, editorText } from '../src/screens/plugin-distribution-state.js'
 
 const version = (overrides = {}) => ({
   id: 'v1',
@@ -56,24 +56,42 @@ test('定向受众优先展示接口返回的真实成员数量', () => {
   assert.equal(state.audience, '指定 2 位成员')
 })
 
+test('review shows the edit rule independently of direct use grants', () => {
+  assert.equal(editorText('inherit'), '原作者和插件管理员')
+  assert.equal(editorText('users'), '指定人员和插件管理员')
+  assert.equal(editorText('org_units'), '指定团队及其下级部门和插件管理员')
+  assert.equal(editorText('organization'), '全公司成员')
+  assert.equal(editorText('none'), '仅插件管理员可编辑')
+})
+
+test('a system plugin can grant access to all companies on the Hub', () => {
+  const plugin = { orgId: null }
+  assert.equal(editorText('organization', true), 'Hub 内所有企业成员')
+  for (const useMode of ['inherit', 'organization']) {
+    const state = buildPluginDistributionState({ plugin, version: version(), useMode })
+    assert.equal(state.audience, 'Hub 内所有企业成员')
+  }
+})
+
 test('saved use rules take precedence over the version audience without changing workflow bindings', () => {
   const input = {
-    plugin: { catalogPolicy: { installation: 'available' }, bindings: [{ versionId: 'v1', enabled: true }] },
+    plugin: { orgId: 'org', catalogPolicy: { installation: 'available' }, bindings: [{ versionId: 'v1', enabled: true }] },
     version: version({ trustState: 'approved', enabled: true, visibility: 'users', audienceCount: 2 }),
   }
   for (const [useMode, label] of [
-    ['inherit', '指定 2 位成员'], ['organization', '全公司成员'], ['users', '指定人员'],
-    ['org_units', '指定团队 / 部门'], ['none', '已禁止成员使用'],
+    ['inherit', '指定 2 位成员和编辑者'], ['organization', '全公司成员'], ['users', '指定人员和编辑者'],
+    ['org_units', '指定团队及其下级部门和编辑者'], ['none', '仅编辑者可使用'],
   ]) {
     const state = buildPluginDistributionState({ ...input, useMode })
     assert.equal(state.audience, label)
-    assert.equal(state.catalogOpen, useMode !== 'none')
-    assert.equal(state.taskOpen, useMode !== 'none')
+    assert.equal(state.catalogOpen, true)
+    assert.equal(state.taskOpen, true)
     assert.equal(state.bindings.length, 1)
-    if (useMode === 'none') assert.equal(state.next, '已禁止成员使用')
+    if (useMode === 'none') assert.equal(state.next, '仅编辑者可使用')
   }
   input.plugin.catalogPolicy.installation = 'not_available'
   assert.equal(buildPluginDistributionState({ ...input, useMode: 'organization' }).catalogOpen, false)
+  assert.equal(buildPluginDistributionState({ ...input, useMode: 'none' }).catalogOpen, false)
 })
 
 test('撤销版本始终成为阻断态并给出恢复方向', () => {

@@ -305,9 +305,47 @@ try {
     await click(button('使用配置', q('.plugin-detail-drawer'))); await pause()
     check(Boolean(q('.plugin-settings-panel')), 'configuration remains available')
     await click(button('运行记录', q('.plugin-detail-drawer'))); check(q('.plugin-runs-panel').textContent.includes('还没有运行记录'), 'empty run state uses real data')
+    plugins[0].latestVersion.capabilities.evaluationCases = [{ key: 'fresh', name: 'Fresh' }]
     await escape(); await open('prototype'); await click(button('审核与版本', q('.plugin-detail-drawer')))
-    await until(() => calls.some(([kind]) => kind === 'evaluation'))
+    await until(() => calls.some(([kind]) => kind === 'evaluation') && q('.evaluation-case'))
     check(Boolean(q('.plugin-lifecycle')), 'platform review retains strict evaluation')
+    check(Boolean(q('.evaluation-brief button') && q('.evaluation-actions .btn-primary')), 'super administrators may start system evaluations')
+    const scopeNote = q('.plugin-access-scope-note')
+    check(scopeNote.textContent.includes('“插件管理员”仅指超级管理员') && scopeNote.scrollHeight <= scopeNote.clientHeight + 1, 'system review explains the administrator role without truncation')
+    await click(button('使用配置', q('.plugin-detail-drawer')))
+    check(Boolean(q('.plugin-cover-actions') && q('.plugin-catalog-save')), 'super administrators retain system recommendations and catalog policy')
+    const editRule = q('[data-access-kind="edit"]')
+    await click(editRule.querySelector('.select-menu-trigger'))
+    await click(button('Hub 内所有企业成员', editRule))
+    check(editRule.textContent.includes('对本 Hub 内所有企业的成员开放'), 'system-wide edit grants warn about the cross-company scope')
+    await escape()
+    api.pluginAccessPolicy = async () => { throw new Error('Simulated permission read failure') }
+    await open('release'); await click(button('审核与版本', q('.plugin-detail-drawer')))
+    const meta = q('.plugin-title-meta').textContent
+    check(meta.includes('权限加载失败') && !meta.includes('Hub 内所有企业成员'), 'failed review permission reads never imply Hub-wide use')
+    await click(button('审核通过', q('.plugin-review-callout')))
+    await until(() => q('.modal-mask'))
+    check(q('.plugin-risk-list').textContent.includes('单独授予使用权限不会开放编辑'), 'platform approval explains edit access without promoting use-only members')
+    await escape()
+    await escape()
+    setUser({ id: 'company-admin', permissions: ['plugin.read', 'plugin.manage'] })
+    await open('prototype'); await click(button('审核与版本', q('.plugin-detail-drawer')))
+    await until(() => q('.evaluation-case'))
+    check(!q('.evaluation-brief button, .evaluation-actions button'), 'company administrators cannot start system evaluations or access advanced launch options')
+    await escape()
+    plugins.find(item => item.id === 'release').latestVersion.capabilities.evaluationCases = [{ key: 'live' }, { key: 'ready' }]
+    api.pluginEvaluations = async () => ({ gate: { caseCount: 2 }, items: [
+      { id: 'one', caseKey: 'live', state: 'running' },
+      { id: 'two', caseKey: 'ready', state: 'completed', verdict: 'pending', result: { contract: { ok: true } } },
+    ] })
+    await open('release'); await click(button('审核与版本', q('.plugin-detail-drawer')))
+    check(!q('.plugin-review-callout, .plugin-version-actions .primary'), 'company administrators cannot approve platform versions')
+    await until(() => q('.evaluation-case'))
+    check(Boolean(button('停止') && button('发现问题') && q('.plugin-rollout-panel')), 'company administrators retain evaluation cancel, review and rollout')
+    await click(button('使用配置', q('.plugin-detail-drawer')))
+    check(!q('.plugin-access-policy'), 'platform permissions are reserved for super administrators')
+    check(!q('.plugin-cover-actions, .plugin-catalog-save') && Boolean(q('.binding-zone button')), 'system catalog controls stay read-only without removing local binding controls')
+    setUser({ id: 'isolated-test-admin', isSuper: true })
     await escape(); await click(button('制作与上架说明')); await until(() => q('.modal-mask'))
     check(q('.modal-mask').textContent.includes('本机试用'), 'client-making and trial guide is accessible')
     await escape()
@@ -318,7 +356,7 @@ try {
     api.pluginAccessCandidates = async () => ({
       items: [
         { id: 'north', name: '张文', username: 'north', orgPath: '示例公司 / 华北 / 开发' },
-        { id: 'south', name: '张文', username: 'south', orgPath: '示例公司 / 华南 / 开发' },
+        { id: 'south', name: '张文', username: 'south', orgId: 'south-team', orgPath: '示例公司 / 华南 / 开发' },
       ],
       orgUnits: [
         { id: 'north-team', name: '开发', orgPath: '示例公司 / 华北 / 开发' },
@@ -346,27 +384,35 @@ try {
       await until(() => q('[data-access-kind="use"]'))
       await choose('use', '指定人员', '张文 华南')
       await choose('edit', '指定团队 / 部门', '华南 开发')
+      check(q('[data-access-kind="use"] .plugin-access-included')?.textContent === '编辑已含使用权限', 'team edit access includes use')
       check(q('.plugin-title-meta').textContent.includes('使用权限 · 全公司成员'), 'unsaved edits do not replace inherited scope')
       await click(button('保存权限', q('.plugin-access-policy')))
       check(saved.get(id)?.use.userIds.join() === 'south' && saved.get(id)?.edit.orgUnitIds.join() === 'south-team',
         id + ' saves only the selected user and team')
-      check(q('.plugin-title-meta').textContent.includes('使用权限 · 指定人员'), 'saved use scope appears in drawer')
-      check(q('.plugin-release-channels').textContent.includes('使用权限 · 指定人员'), 'distribution summary follows saved access')
+      check(q('.plugin-title-meta').textContent.includes('使用权限 · 指定人员和编辑者'), 'saved use scope appears in drawer')
+      check(q('.plugin-release-channels').textContent.includes('使用权限 · 指定人员和编辑者'), 'distribution summary follows saved access')
       if (id === 'slides') {
         const rule = q('[data-access-kind="use"]')
         await click(rule.querySelector('.select-menu-trigger'))
-        await click(button('禁止成员使用此权限', rule))
+        await click(button('不单独授予使用权限', rule))
         await click(button('保存权限', q('.plugin-access-policy')))
-        check(q('.plugin-title-state').textContent.includes('已禁止成员使用'), 'denied version no longer advertises installation')
-        check(!q('.plugin-release-channels article').classList.contains('is-ready'), 'denial closes the employee channel')
-        check(q('.plugin-release-channels').textContent.includes('成员不能执行任务'), 'denial explains member workflow restrictions')
+        check(q('.plugin-title-state').textContent.includes('仅编辑者可使用'), 'editors retain use')
+        check(q('.plugin-release-channels article').classList.contains('is-ready'), 'the listed version remains available to editors')
+        check(q('.plugin-release-channels').textContent.includes('使用权限 · 仅编辑者可使用'), 'distribution respects implied access')
       }
       await escape()
     }
     await open('contracts')
+    const savedPolicy = api.pluginAccessPolicy
+    let finishReview
+    api.pluginAccessPolicy = () => new Promise(resolve => { finishReview = resolve })
+    await click(button('审核与版本', q('.plugin-detail-drawer')))
+    await until(() => finishReview)
+    api.pluginAccessPolicy = savedPolicy
     await click(button('使用配置', q('.plugin-detail-drawer')))
     await until(() => all('.plugin-access-options input:checked').length === 2)
-    check(q('.plugin-title-meta').textContent.includes('使用权限 · 指定人员'), 'reopening reads the saved use scope')
+    finishReview(initial); await pause()
+    check(q('.plugin-title-meta').textContent.includes('使用权限 · 指定人员和编辑者'), 'a late review reply cannot override the reopened settings')
     check(all('.plugin-access-options input:checked').every(box => box.parentElement.textContent.includes('华南')), 'reopening preserves both selections')
     q('.plugin-access-policy').scrollIntoView({ block: 'center' })
   } else if (view === 'catalog-tabs') {
@@ -777,6 +823,7 @@ try {
     await escape()
     q('.plugin-detail-drawer-body').scrollTop = 0
   } else if (view === 'app-review') {
+    api.pluginAccessPolicy = async () => ({ use: { mode: 'users', userIds: ['reader'] }, edit: { mode: 'org_units', orgUnitIds: ['team'] } })
     await open('contracts'); const drawer = q('.plugin-detail-drawer')
     check(q('.plugin-title-copy .plugin-app-tag')?.textContent === '应用', 'selected application version has a detail tag')
     await click(q('.plugin-issue-list').closest('details').querySelector('summary'))
@@ -784,6 +831,10 @@ try {
     check(reviewRow.textContent.includes('核对发布身份') && reviewRow.textContent.includes(reviewDetail), 'review row shows the target and literal version summary')
     await click(reviewRow)
     check(q('.plugin-review-callout .plugin-app-tag')?.textContent === '应用', 'application review reuses the plugin review callout with a tag')
+    const meta = q('.plugin-title-meta').textContent
+    check(meta.includes('使用权限 · 指定人员和编辑者') && !meta.includes('全公司成员'), 'app review reads saved permissions before opening settings')
+    check(meta.includes('编辑改进权限 · 指定团队及其下级部门和插件管理员'), 'app review separates team editors from individual readers')
+    check(q('.plugin-review-callout').textContent.includes('已覆盖版本发布范围'), 'reviewers can tell when saved access overrides the original publication audience')
     const disclosure = all('details').find(item => item.querySelector('summary')?.textContent.includes('版本记录与回退'))
     await click(disclosure.querySelector('summary'))
     const versionButtons = () => all('.plugin-version-main')
@@ -797,6 +848,7 @@ try {
     await escape()
     setLocale('en-US'); await pause()
     check(q('.plugin-title-copy .plugin-app-tag')?.textContent === 'App', 'application tag switches to English App')
+    check(q('.plugin-review-callout').textContent.includes('Edit access includes use.'), 'review access guidance switches languages')
     const stateNote = q('.plugin-title-state > span')
     check(stateNote.getBoundingClientRect().width >= Math.min(180, innerWidth - 100), 'review status remains readable beside the application identity')
   } else if (view === 'catalog-en') {
@@ -818,7 +870,21 @@ try {
   } else if (view === 'detail' || view === 'mobile-detail') {
     await open('slides')
   } else if (view === 'review' || view === 'nested') {
-    await open('contracts'); await click(button('审核与版本', q('.plugin-detail-drawer')))
+    Object.assign(appFixture.latestVersion, { visibility: 'users', audienceCount: 2 })
+    Object.assign(appFixture.versions[1], { visibility: 'org_units', audienceCount: 1 })
+    api.pluginVersionAudience = async () => ({ items: [{ id: 'first', name: 'First', active: true }, { id: 'second', name: 'Second', active: true }] })
+    await open('contracts')
+    await click(button('使用配置', q('.plugin-detail-drawer')))
+    check(q('.plugin-audience-copy').textContent.includes('这是提交时的名单'), 'settings distinguish original recipients from live use grants')
+    await click(button('审核与版本', q('.plugin-detail-drawer')))
+    const history = q('.plugin-version-history').closest('details')
+    await click(history.querySelector('summary'))
+    await click(all('.plugin-version-main').find(item => item.textContent.includes('v1.1.0')))
+    check(q('.plugin-title-meta').textContent.includes('指定 1 个团队（含下级部门）和编辑者'), 'inherited permissions follow the reviewed version, not a previous audience response')
+    await click(all('.plugin-version-main').find(item => item.textContent.includes('v1.2.0')))
+    check(q('.plugin-title-meta').textContent.includes('指定 2 位成员和编辑者'), 'inherited use includes original members and editors')
+    await click(history.querySelector('summary'))
+    q('.plugin-detail-drawer-body').scrollTop = 0
     if (view === 'nested') { await click(button('退回修改')); await until(() => q('.modal-mask')) }
   }
   await new Promise((resolve) => setTimeout(resolve, 350)); noOverflow()

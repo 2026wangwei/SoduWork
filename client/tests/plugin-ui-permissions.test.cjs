@@ -16,14 +16,29 @@ function setup() {
       workPreviewAppHost:{authorize:async id=>({ok:id==='authorized-request'})}} };
   const context = {window,SoduWorkAPI:api,soduWorkAPI:window.soduWorkAPI,URL,Date,Map,Set,console};
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../components/panels/plugin-access.js'),'utf8'),context);
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../components/panels/plugin-ui-host.js'),'utf8'),context);
   window.PluginUIHost.registerAction({id:'fixture.action',command:'fixture',open:()=>effects.push(['action'])});
   return {window,context,item,api,events,effects,host:window.PluginUIHost,setAllowed:value=>{allowed=value;}};
 }
-test('an installed edit-only plugin contributes no usable UI action or task tab',async()=>{
+test('legacy Hub use denial blocks an installed editor from UI actions and task tabs',async()=>{
   const s=setup();
   assert.equal(s.host.catalogPresentation(s.item).action,'');
   assert.equal((await s.host.contributions('task.detail.tab',{})).length,0);
+});
+test('an editor cannot launch an unavailable installed version, including outside chat', async () => {
+  for (const unavailable of [
+    { installedVersionAvailable: false, conversationUse: { code: 'entrypoint_disabled' } },
+    { conversationUse: { code: 'version_unavailable' } },
+  ]) {
+    const s = setup();
+    s.item.permissions.canUse = true;
+    Object.assign(s.item, unavailable, { updateAvailable: true });
+    assert.equal(s.host.catalogPresentation(s.item).action, '');
+    assert.equal((await s.host.contributions('task.detail.tab', {})).length, 0);
+    await assert.rejects(s.host.openContribution(s.item.ui.contributions[0], { item: s.item }), /请升级/);
+    assert.deepEqual(s.effects, []);
+  }
 });
 test('stale direct builtin and external UI entries reauthorize before side effects',async()=>{
   const s=setup();s.setAllowed(false);

@@ -119,6 +119,38 @@ test('start and active chat menus share the full plugin list and availability',(
  assert.match(api.pluginSection('nchatMorePlugins','nchatPlugins'),/查看全部/);
  assert.match(api.pluginRows([],[]),/还没有安装插件/);
 });
+test('both add menus offer the install flow for assigned chat plugins without adding the whole market', () => {
+  const { api, window, context } = composer();
+  vm.runInContext(read('components/panels/plugin-presentation.js'), context);
+  window.ChatPluginMention = require('../components/panels/chat-plugin-mention-model');
+  const assigned = { pluginId: 'assigned', name: 'Report', installed: false, listed: true, audienceLimited: true,
+    permissions: { canUse: true, canEdit: false } };
+  const items = api.menuPluginItems({ items: [
+    assigned,
+    { ...assigned, pluginId: 'team-installed', installed: true },
+    { ...assigned, pluginId: 'editor', audienceLimited: false, permissions: { canUse: true, canEdit: true } },
+    { ...assigned, pluginId: 'market', audienceLimited: false },
+    { ...assigned, pluginId: 'unlisted', listed: false },
+    { ...assigned, pluginId: 'restricted', permissions: { canUse: false, canEdit: true } },
+    { ...assigned, pluginId: 'app', template: 'app' },
+    { ...assigned, pluginId: 'task', entrypoints: { conversation: false } },
+    { ...assigned, pluginId: 'blocked', conversationUse: { available: false, code: 'permission_denied' } },
+  ] });
+  assert.deepEqual(Array.from(items, item => item.pluginId), ['assigned', 'team-installed', 'editor']);
+  assert.equal(items[0].installed, false);
+  assert.equal(items[0].conversationUse.code, 'install_required');
+  const html = api.pluginRows(items, []);
+  assert.match(html, /data-more-plugin="assigned"/);
+  assert.doesNotMatch(html, / disabled/);
+  assert.match(html, /请先安装/);
+});
+test('an explicit use denial overrides a stale conversation grant for an editor', () => {
+  const model = require('../components/panels/chat-plugin-mention-model');
+  const item = { pluginId: 'legacy', installed: true, permissions: { canEdit: true, canUse: false },
+    conversationUse: { available: true, code: 'ready' } };
+  assert.equal(model.availability(item).available, false);
+  assert.equal(model.normalizeCatalog({ items: [item] })[0].conversationUse.code, 'permission_denied');
+});
 test('menu fits its clipped workspace and opens upward near the bottom edge',()=>{
  const {api}=composer();
  const popup={hidden:false,style:{},closest:()=>({getBoundingClientRect:()=>({left:220,right:990,top:10,bottom:790})}),
@@ -155,7 +187,7 @@ test('explicit plugin pick uses the existing selection controller, not catalog n
  assert.match(handler,/_pluginMention\.select\(button\.dataset\.morePlugin, current, \{ keepText: true \}\)/);
  assert.match(handler,/if \(current\(\)\) ctx\._closeMore\(\)/);
  assert.doesNotMatch(handler,/openPlugins\(|openComposePanel\(|makeDraft\(/);
- assert.match(source,/ChatPluginMention\.normalizeCatalog\(result\)/);
+ assert.match(source,/WorkComposer\.menuPluginItems\(result\)/);
  assert.doesNotMatch(source,/_plugins\.slice\(0, 6\)/);
  const mention=read('components/panels/chat-plugin-mention.js');
  assert.match(mention,/async select\(pluginId(?:, isCurrent)?(?:, options)?\)\s*\{[^]*?close\(\);[^]*?const key/);

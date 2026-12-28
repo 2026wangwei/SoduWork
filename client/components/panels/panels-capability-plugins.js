@@ -383,6 +383,7 @@
     const platformReady = !global.SoduWorkPlatformConnections || global.SoduWorkPlatformConnections.ready(item);
     const canUse = item.personal || item.permissions?.canUse !== false;
     const canTry = platformReady && !taskOnly && !isBuilder && item.enabled !== false && canUse &&
+      !global.SoduWorkPluginAccess?.requiresUpgrade?.(item) &&
       (item.personal ? !runtimeBlocked && entrypoints.conversation !== false :
         item.installed && (item.conversationUse ? item.conversationUse.available :
           !runtimeBlocked && entrypoints.conversation !== false));
@@ -473,17 +474,29 @@
     const heading = layer.querySelector('#capModalTitle');
     if (heading) heading.innerHTML = displayCopy(item, 'name');
     const subtitle = layer.querySelector('#capModalSub');
-    if (subtitle) subtitle.innerHTML = systemCopy('作者') + ' · <span data-user-content>' + h(authorName) + '</span> · v' + h(item.version);
+    const access = global.SoduWorkPluginAccess?.permissionLabel?.(item);
+    if (subtitle) subtitle.innerHTML = (access ? '<span data-plugin-access>' + systemCopy(access) + ' · </span>' : '') +
+      systemCopy('作者') + ' · <span data-user-content>' + h(authorName) + '</span> · v' + h(item.version);
     global.SoduWorkPluginPresentation.detail(layer, ctx);
     global.SoduWorkPluginAccess?.bind(layer, item, ctx, openMaker, async function (permissions, isCurrent) {
       const snapshot = await load();
       if (!isCurrent() || snapshot.error || snapshot.remoteError) return;
-      const next = (snapshot.items || []).find(row => row.pluginId === item.pluginId) ||
-        { ...item, permissions: { canUse: false, canEdit: false } };
+      const latest = (snapshot.items || []).find(row => row.pluginId === item.pluginId);
+      // Never revive controls from a stale catalog after a denial.
+      const next = { ...(latest || item), permissions: {
+        canUse: !!latest && permissions.canUse === true && latest.permissions?.canUse !== false,
+        canEdit: !!latest && permissions.canEdit === true && latest.permissions?.canEdit !== false,
+      } };
       const selected = layer.querySelector('.cap-detail-tabs [aria-selected="true"]')?.id;
+      const focused = layer.ownerDocument?.activeElement;
+      const focusId = focused && layer.contains(focused) ? focused.id : '';
       const scroll = layer.querySelector('#capModalBody')?.scrollTop || 0;
       openDetail(next, ctx);
       if (selected) layer.querySelector('#' + selected)?.click();
+      if (focusId) {
+        const target = layer.ownerDocument.getElementById(focusId);
+        if (target && layer.contains(target) && !target.disabled && !target.hidden) target.focus({ preventScroll: true });
+      }
       const body = layer.querySelector('#capModalBody');
       if (body) body.scrollTop = scroll;
     });

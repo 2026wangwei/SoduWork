@@ -307,8 +307,9 @@
       rows.forEach((item) => {
         const action = isAction(item);
         const binding = !action && creator?.pluginId === item.pluginId ? creator : null;
+        const blocked = ['permission_unavailable', 'permission_denied'].includes(item.conversationUse?.code);
         // Creator inputs are collected in chat, so do not open a second parameter sheet.
-        const hasForm = !action && !binding && item.inputs?.length;
+        const hasForm = !action && !binding && !blocked && item.inputs?.length;
         const chip = document.createElement('span');
         chip.className = 'nplugin-chip' + (action ? ' is-action' : '');
         chip.dataset.kind = action ? 'action' : 'plugin';
@@ -357,9 +358,9 @@
           renderStrip();
           input.focus();
         });
-        if (staleDsh(item)) {
-          chip.title = dshUnavailable();
-          hint.textContent = _uiText('已停用');
+        if (blocked || staleDsh(item)) {
+          chip.title = blocked ? _uiText(item.conversationUse.label) : dshUnavailable();
+          hint.textContent = _uiText(blocked ? '暂不可用' : '已停用');
           hint.className = 'nplugin-stale';
           chip.append(mark, label, hint, remove);
         } else if (dshScope(item)) {
@@ -542,7 +543,7 @@
             if (revision !== catalogRevision) continue;
             catalog = normalizeCatalog(payload);
             warning = catalogWarning(payload);
-            loaded = true;
+            loaded = !payload?.remoteError || !selected.some(item => item.conversationUse?.code === 'permission_unavailable');
             loadedAt = Date.now();
             reconcileSelection(payload);
             break;
@@ -744,11 +745,29 @@
       loaded = false;
       loadedAt = 0;
       const removed = event?.detail?.removed === true ? String(event.detail.pluginId || '') : '';
+      const policyChanged = event?.type === 'soduwork-plugin-policy';
+      if (policyChanged) {
+        // Keep the user's selection and input drafts, but block dispatch until
+        // the refreshed catalog explicitly restores this plugin's grant.
+        const id = event.detail?.pluginId;
+        const affected = item => !item.personal && (!id || item.pluginId === id);
+        catalog = catalog.filter(item => !affected(item));
+        if (selected.some(affected)) {
+          selected = selected.map(item => {
+            if (!affected(item)) return item;
+            dismissQuestions(item.pluginId);
+            return { ...item, conversationUse: { available: false, code: 'permission_unavailable',
+              label: _uiText('请刷新插件目录或联系管理员确认权限。') } };
+          });
+          renderStrip(false);
+        }
+        if (query) renderMenu();
+      }
       const dshChanged = event?.detail?.dshChanged === true || dshScope({ pluginId: removed });
       if (dshChanged) {
         catalog = catalog.filter(row => !dshScope(row));
         if (selected.some(dshScope)) renderStrip(false);
-      } else if (removed) {
+      } else if (removed && !policyChanged) {
         catalog = catalog.filter(item => item.pluginId !== removed);
         inputDrafts.delete(removed);
         dismissQuestions(removed);
@@ -757,7 +776,7 @@
           renderStrip();
         }
       }
-      if (query || selected.length || creator) void load(true, dshChanged);
+      if (query || selected.length || creator) void load(true, dshChanged || policyChanged);
     };
     const onLocaleChanged = () => { renderStrip(); renderMenu(); };
 
@@ -766,6 +785,7 @@
     input.addEventListener('keydown', onKeydown, true);
     document.addEventListener('mousedown', onDocumentMouseDown);
     if (eventRoot) eventRoot.addEventListener('soduwork:plugins-changed', onCatalogChanged);
+    eventRoot?.addEventListener('soduwork-plugin-policy', onCatalogChanged);
     eventRoot?.addEventListener('soduwork-locale-change', onLocaleChanged);
     eventRoot?.addEventListener('soduwork-data-scope-changed', onScopeChanged);
     eventRoot?.addEventListener('soduwork-client-auth-required', onScopeChanged);
@@ -885,7 +905,7 @@
           qualifiedKey: String(item && item.qualifiedKey || item && item.key || ''),
           name: String(item && item.name || item && item.pluginId || '个人插件'),
           version: String(item && item.version || ''),
-          personal: true, installed: true, enabled: true,
+          personal: String(item?.pluginId || '').startsWith('local:'), installed: true, enabled: true,
           inputs: [], workflow: [], capabilities: { skills: [], mcpServers: [], runtime: [] },
           conversationUse: { available: true, code: 'restored', label: '已恢复本轮插件' },
         })).filter((item) => item.pluginId);
@@ -976,6 +996,7 @@
         input.removeEventListener('keydown', onKeydown, true);
         document.removeEventListener('mousedown', onDocumentMouseDown);
         if (eventRoot) eventRoot.removeEventListener('soduwork:plugins-changed', onCatalogChanged);
+        eventRoot?.removeEventListener('soduwork-plugin-policy', onCatalogChanged);
         eventRoot?.removeEventListener('soduwork-locale-change', onLocaleChanged);
         eventRoot?.removeEventListener('soduwork-data-scope-changed', onScopeChanged);
         eventRoot?.removeEventListener('soduwork-client-auth-required', onScopeChanged);

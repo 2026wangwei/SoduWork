@@ -74,21 +74,24 @@ async def _employee(session, client, plugin_id):
         am.PluginVersion.created_at.desc(), am.PluginVersion.id.desc()))).scalars().all()
     allowed = await plugin_audience.allowed_version_ids(
         session, [v.id for v in versions], actor.user_id, plugins=[plugin])
-    can_use = bool(plugin.enabled and any(v.enabled and v.trust_state == "approved"
-                                         and plugin_audience.visible(v, allowed) for v in versions))
-    return actor, plugin, versions, {"canUse": can_use, "canEdit": allowed.decisions[plugin.id]["canEdit"]}
+    return actor, plugin, versions, allowed
 
 
 @router.get("/{plugin_id}/permissions")
 async def employee_permissions(plugin_id: str, client=Depends(current_client),
                                session: AsyncSession = Depends(get_session)):
-    _, _, _, permissions = await _employee(session, client, plugin_id)
+    actor, plugin, versions, allowed = await _employee(session, client, plugin_id)
+    can_edit = allowed.decisions[plugin.id]["canEdit"]
+    can_use = bool(plugin.enabled and any(v.enabled and v.trust_state == "approved"
+                                         and plugin_audience.visible(v, allowed) for v in versions))
+    permissions = plugin_access.employee_permissions(
+        versions, actor.user_id, can_use=can_use, can_edit=can_edit)
     return {"pluginId": plugin_id, **permissions}
 
 
 async def _editable_version(session, client, plugin_id):
-    actor, plugin, versions, permissions = await _employee(session, client, plugin_id)
-    if not permissions["canEdit"]:
+    actor, plugin, versions, allowed = await _employee(session, client, plugin_id)
+    if not allowed.decisions[plugin.id]["canEdit"]:
         raise HTTPException(403, "你没有这个插件的编辑改进权限，或权限已被管理员收回")
     version = plugin_access.editable_version(versions, actor.user_id)
     if version is None:

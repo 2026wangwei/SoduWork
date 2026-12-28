@@ -512,13 +512,14 @@ async def approve_version(session: AsyncSession, version: am.PluginVersion, enab
                 dict(version.capability_report or {}).get("sourceKind")
                 or plugin.source_kind)[:24]
         else:
-            # Revoking one version must preserve other approved versions of the same plugin.
+            # Rejecting an update must not re-enable a disabled plugin just
+            # because another approved version still exists.
             other = await session.scalar(select(am.PluginVersion.id).where(
                 am.PluginVersion.plugin_id == version.plugin_id,
                 am.PluginVersion.id != version.id,
                 am.PluginVersion.trust_state == "approved",
                 am.PluginVersion.enabled.is_(True)).limit(1))
-            plugin.enabled = bool(other)
+            plugin.enabled = bool(plugin.enabled and other)
             bindings = list((await session.execute(select(am.PluginBinding).where(
                 am.PluginBinding.version_id == version.id,
                 am.PluginBinding.enabled.is_(True)))).scalars().all())
