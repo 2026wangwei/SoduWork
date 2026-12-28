@@ -1932,6 +1932,16 @@ if (typeof electron === 'string') {
         window.dispatchEvent(new Event('soduwork-plugin-policy'));
       })()`);
       await until('document.querySelectorAll("#cpRecs .sw-rec-dot").length===12');
+      const checkStarterWindow = async () => {
+        assert.deepEqual(await js(`[...document.querySelectorAll('#cpRecs .sw-rec-track > .appsx-card')]
+          .reduce((counts,card) => {
+            if (card.offsetWidth) counts[0]++;
+            if (!card.inert && card.offsetWidth) counts[1]++;
+            if (!card.inert && card.tabIndex === 0) counts[2]++;
+            return counts;
+          },[0,0,0])`), [5,3,1]);
+      };
+      await checkStarterWindow();
       for (const id of await js('SkinRegistry.getSelectableSkins().map(s=>s.id)')) {
         await js('applySkin('+JSON.stringify(id)+');void 0');
         await until('document.querySelector("#cpRecs .sw-rec-current").offsetWidth>200');
@@ -1952,6 +1962,11 @@ if (typeof electron === 'string') {
       await checkFit([[1180,700]]);
       await js('document.querySelector("#cpRecs .sw-rec-next").click()');
       assert.ok(await js('document.querySelector("#cpRecs .sw-rec-dot:nth-child(2)").ariaCurrent==="true"'));
+      await js('document.querySelector("#cpRecs .sw-rec-dot:last-child").click()');
+      await checkStarterWindow();
+      await js('document.querySelector("#cpRecs .sw-rec-next").click()');
+      assert.ok(await js('document.querySelector("#cpRecs .sw-rec-dot:first-child").ariaCurrent==="true"'));
+      await checkStarterWindow();
       await js('fixtureData.composeRecommendations.items=[];Store.applyServerEvent({type:"plugins.recommendations"});void 0');
       await until('!document.querySelector("#cpRecs")');
       console.log('PASS: starter recommendation eligibility, skins, navigation and removal');

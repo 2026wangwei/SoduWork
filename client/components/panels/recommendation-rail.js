@@ -73,6 +73,7 @@
     function layout(animate = false, shift = 0) {
       if (!width) return;
       const depth = columns === 3 && !reduced.matches;
+      const radius = manual || columns === 3 ? 1 : 0;
       function pose(pos, arc) {
         const x = 'translate3d(calc(-50% + ' + pos * step + 'px),' + (-arc * 4) + 'px,0)';
         if (!depth) return x;
@@ -93,16 +94,24 @@
         const initial = moving?.playState === 'running' && !wrap ? getComputedStyle(card).transform : null;
         moving?.cancel();
         motion.delete(card);
-        const arc = depth ? Math.sin(Math.PI * Math.abs(shift)) * (Math.abs(target) < Math.abs(slot) ? .78 : -.72) : 0;
-        const before = card.style.transform;
-        card.style.transform = pose(target, arc);
-        card.style.zIndex = slot === 0 ? '2' : '1';
         card.classList.toggle('sw-rec-current', slot === 0);
-        card.inert = Math.abs(slot) > (manual || columns === 3 ? 1 : 0);
+        card.inert = Math.abs(slot) > radius;
         if (manual) {
           card.tabIndex = slot ? -1 : 0;
           card.classList.toggle('sw-rec-peek', !!slot);
         }
+        // One extra card per side covers the full drag range and outgoing animation.
+        // Keep the other nodes in order without allocating distant composited layers.
+        const distant = Math.abs(slot) > radius + 1;
+        card.style.display = distant ? 'none' : '';
+        if (distant) {
+          card.style.transform = '';
+          return;
+        }
+        const arc = depth ? Math.sin(Math.PI * Math.abs(shift)) * (Math.abs(target) < Math.abs(slot) ? .78 : -.72) : 0;
+        const before = card.style.transform;
+        card.style.transform = pose(target, arc);
+        card.style.zIndex = slot === 0 ? '2' : '1';
         if (!animate || reduced.matches || start === target || Math.min(Math.abs(start), Math.abs(target)) > 1.1) return;
         const lift = Math.abs(target) < Math.abs(start) ? .78 : -.72;
         const frames = [0, .23, .48, .74, 1].map(t => ({
@@ -114,12 +123,15 @@
       });
     }
     const panel = manual && root.closest('.cp-mid');
+    let trackWidth;
     function resize() {
       if (panel) {
         const gutter = Math.max(0, (panel.clientWidth - root.parentElement.clientWidth) / 2);
         root.style.setProperty('--gutter', gutter + 'px');
       }
       const w = track.clientWidth;
+      if (w !== trackWidth) cancelDrag();
+      trackWidth = w;
       if (!w) return;
       columns = !manual && w >= 810 ? 3 : 1;
       const gap = Math.min(24, w * .019);
@@ -199,19 +211,32 @@
         } else if (i !== current) go(i);
       }
     }
+    function clearDrag() {
+      const { box, id } = drag;
+      drag = null;
+      root.classList.remove('scrubbing');
+      if (box.hasPointerCapture(id)) box.releasePointerCapture(id);
+    }
+    // Changing monitors or losing focus may interrupt a drag before pointerup.
+    function cancelDrag() {
+      if (!drag) return;
+      const { start } = drag;
+      clearDrag();
+      go(start, false);
+    }
     function finish(e) {
       if (!drag || drag.id !== e.pointerId) return;
       const dx = e.clientX - drag.x;
       const i = e.type !== 'pointerup' ? drag.start : drag.box === dots ? nearest(e.clientX) :
         current + (Math.abs(dx) > Math.min(40, step * .15) ? -Math.sign(dx) : 0);
-      root.classList.remove("scrubbing");
-      drag = null;
+      clearDrag();
       if (i !== current) go(i);
       else { if (swallow) layout(true); sync(); }
     }
     const abort = new AbortController();
     const listen = (el, type, fn) => el.addEventListener(type, fn, { signal: abort.signal });
     listen(document, 'pointermove', move);
+    listen(global, 'blur', cancelDrag);
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) listen(document, type, finish);
     listen(global, 'soduwork-locale-change', sync);
     listen(document, 'visibilitychange', sync);
@@ -232,6 +257,7 @@
     });
     function dispose() {
       abort.abort();
+      if (drag) clearDrag();
       removal.disconnect();
       observer.disconnect();
       visibility.disconnect();
