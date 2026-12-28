@@ -103,17 +103,38 @@
       }
     } catch (_) { /* Private browsing or a full store should not block history rendering. */ }
   }
-  function hasCompletionNotice(id) {
+  function resolveCompletionAliases() {
     loadCompletionNotices();
-    const key = completionNoticeKey(id);
-    return Boolean(key && completionNoticeIds.has(key));
+    // Presence can precede the catalog that joins a retired runtime to its parent.
+    let dirty = false;
+    for (const ids of [observedRuns, completionNoticeIds]) for (const id of ids) {
+      const key = canonicalLocalId(id);
+      if (key && key !== id) { ids.delete(id); ids.add(key); dirty = true; }
+    }
+    if (dirty) persistCompletionNotices();
+  }
+  function completionTarget(id) {
+    // A verified account representative can occupy the native row's slot.
+    // Share the indicator only while that association exists, never the run state.
+    return canonicalLocalId(accountDisplayLinks.get(String(id)) || id) || id;
+  }
+  function completionTargets() {
+    loadCompletionNotices();
+    return new Set(Array.from(completionNoticeIds, completionTarget));
   }
   // Selection is optimistic: only the transcript can acknowledge a successful open.
-  function markChatRead(id) {
+  function markChatRead(id, { resume = false } = {}) {
     loadCompletionNotices();
-    if (!id || historyOwner !== completionNoticeScope || !selectedChat(id) && !cloudSelection()(id)) return;
+    const target = completionTarget(id);
+    if (!id || historyOwner !== completionNoticeScope || target !== completionTarget(ctx.activeChatId) && !cloudSelection()(id)) return;
+    // The settings Back action reveals the existing transcript before setActive.
+    // A selection that never finished opening cannot acknowledge a result.
+    if (resume && (!readableChat || readableChat !== ctx.activeChatId)) return;
     readableChat = ctx.activeChatId;
-    if (completionNoticeIds.delete(completionNoticeKey(id))) {
+    if (!resume && ctx.active !== 'create') return;
+    const before = completionNoticeIds.size;
+    for (const key of completionNoticeIds) if (completionTarget(key) === target) completionNoticeIds.delete(key);
+    if (completionNoticeIds.size !== before) {
       persistCompletionNotices();
       ctx.renderChats?.();
     }
@@ -133,7 +154,7 @@
         dirty = true;
         if (!['completed', 'idle', 'done'].includes(row.state || row.status)) continue;
         if (ctx.active === 'create' && readableChat && readableChat === ctx.activeChatId &&
-            (selectedChat(row.id) || (selectedCloud ??= cloudSelection())(row.id))) continue;
+            (completionTarget(row.id) === completionTarget(readableChat) || (selectedCloud ??= cloudSelection())(row.id))) continue;
         completionNoticeIds.add(key);
       }
     }
@@ -164,6 +185,12 @@
       const matchesRun = item => item.ref ? item.ref === terminal.ref
         : item.historyRunTag && item.historyRunTag === terminal.historyRunTag;
       const sameRun = row.localReplica && terminal?.settledAt > 0 && matchesRun(row);
+      // A directory read started after a live event may still describe the
+      // preceding turn. Only compare timestamps for the same native session.
+      const staleTerminal = row.localReplica && terminal?.activeAt > 0 && matchesRun(row) &&
+        Number(row.at) > 0 && Number(row.at) < terminal.activeAt &&
+        ['starting', 'running', 'waiting'].includes(ctx.chatState(current)) &&
+        (row.state || row.status) && ['completed', 'failed', 'stopped'].includes(ctx.chatState(row));
       const staleActive = sameRun &&
         Number(row.at) <= terminal.settledAt && ['running', 'starting', 'waiting'].includes(ctx.chatState(row)) &&
         ['completed', 'failed', 'stopped'].includes(ctx.chatState(current));
@@ -178,7 +205,7 @@
       const staleDraftUsage = Array.isArray(current.usedHarnesses) && !current.usedHarnesses.length &&
         current.workOnly === true && row.workOnly === true && !row.live && !(row.count > 0) &&
         Array.isArray(row.usedHarnesses) && row.usedHarnesses.length > 0;
-      const preserve = newer || staleDraftUsage || staleActive || staleFailure;
+      const preserve = newer || staleDraftUsage || staleActive || staleFailure || staleTerminal;
       // Durable indexing trails live presence. Execution provenance grows for
       // this identity even when a read starts after the event but before its write.
       // Never infer usage from an unexecuted runtime selection or another row.
@@ -504,8 +531,9 @@
     const next = accountOwner();
     if (next === historyOwner) return false;
     historyOwner = next;
-    loadCompletionNotices();
+    // Never resolve this account's stored IDs through the previous owner's catalog.
     resetHistoryView(supportsDeviceHistory());
+    loadCompletionNotices();
     return true;
   }
   function resetHistoryView(keepDevice = false) {
@@ -802,11 +830,12 @@ function updateChatState(event) {
     if (Object.hasOwn(row, 'state') || Object.hasOwn(row, 'status') || Object.hasOwn(row, 'draftAdapterId') ||
         Array.isArray(row.usedHarnesses)) {
       const canonical = canonicalLocalId(id) || id;
-      const settled = row.live && row.ref && !row.cloud && !row.accountConversation &&
-        ['completed', 'failed', 'stopped'].includes(ctx.chatState(row));
+      const native = row.live && row.ref && !row.cloud && !row.accountConversation;
+      const settled = native && ['completed', 'failed', 'stopped'].includes(ctx.chatState(row));
       presenceVersions.delete(canonical);
       presenceVersions.set(canonical, { sequence: ++presenceSequence, ref: row.ref,
-        historyRunTag: row.historyRunTag, settledAt: settled ? Number(row.at) : 0, count: row.count });
+        historyRunTag: row.historyRunTag, settledAt: settled ? Number(row.at) : 0,
+        activeAt: native && !settled ? Number(row.at) : 0, count: row.count });
       if (presenceVersions.size > 1024) {
         const oldest = presenceVersions.keys().next().value;
         presenceFloor = Math.max(presenceFloor, presenceVersions.get(oldest).sequence);
@@ -1228,7 +1257,7 @@ function _paintChatLocale(button) {
     return true;
   }
 
-function _paintChatRow(row, c, isPinned, selectedCloudCache = cloudSelection()) {
+function _paintChatRow(row, c, isPinned, selectedCloudCache = cloudSelection(), notices = completionTargets()) {
     const id = String(c.id || '');
     const selected = ctx.active === 'create' && (c.forkId ? global.LocalChatFork.selected(c.forkId) :
       c.firstSend ? firstSends?.activeId === c.firstSend.intentId || selectedChat(c.firstSend.sessionId) :
@@ -1236,7 +1265,7 @@ function _paintChatRow(row, c, isPinned, selectedCloudCache = cloudSelection()) 
     const state = ctx.chatState(c);
     const label = c.title || '未命名对话';
     const b = row.querySelector('.ws-chat');
-    const completionNotice = state === 'completed' && hasCompletionNotice(id) && !selected;
+    const completionNotice = state === 'completed' && notices.has(completionTarget(id)) && !selected;
     const linked = Boolean(c.taskId || (Array.isArray(c.taskIds) && c.taskIds.length) ||
       c.collaboration || c.mode === 'goal');
     const canDelete = Boolean(id) && !c.pending &&
@@ -1328,7 +1357,7 @@ function _syncChatList(target, items, isPinned, pool, emptyText) {
       wanted.add(key);
       /* A conversation may appear in pinned and project sections. Reuse each pooled node once and create additional rows for other placements. */
       const row = pool.rows.get(key)?.shift() || _newChatRow();
-      _paintChatRow(row, item, isPinned, pool.selectedCloudCache);
+      _paintChatRow(row, item, isPinned, pool.selectedCloudCache, pool.notices);
       if (indexSends) pool.sendRows.set(item.displaySlotId || item.id, row);
       const current = target.children[index];
       if (current !== row) target.insertBefore(row, current || null);
@@ -1420,7 +1449,7 @@ function renderChats() {
     const pins = pinnedIds();
     const scroller = ctx.root.querySelector('#wsSideScroll');
     const scrollTop = scroller.scrollTop;
-    const pool = { rows: new Map(), selectedCloudCache: cloudSelection() };
+    const pool = { rows: new Map(), selectedCloudCache: cloudSelection(), notices: completionTargets() };
     for (const row of ctx.root.querySelectorAll('.ws-chat-row')) {
       const key = String(row.dataset.chatKey || '');
       if (!key) continue;
@@ -1638,6 +1667,7 @@ function refreshAccountHistory({ initial = false, append = false, force = false 
       const rowsBefore = ctx.chatItems.length;
       let addedLocalIds = [];
       if (Array.isArray(catalog.items)) {
+        resolveCompletionAliases();
         const previousAliases = localAliases;
         addedLocalIds = catalog.items.filter(row => {
           const previous = localRecords.get(String(row.id));

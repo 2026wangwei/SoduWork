@@ -181,7 +181,7 @@
   const _readingPosition = global.ChatReadingPosition?.create(context);
   const _workCards = global.ChatWorkCards?.create(context);
   const {
-    _dismissHistoryWait, _ensure, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _send,
+    _dismissHistoryWait, _ensure, _markTranscriptRead, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _send,
     _sendCore, _paintOpening,
   } = global.ChatSessionController.create(context);
   const { _mount } = global.ChatComposerBindings.create(context);
@@ -951,6 +951,7 @@
     }
   }
   async function _enterConversation(first, chatId, launchOptions, homeDraft, entryRequest, routed, device) {
+    const entryScope = _draftScopeEpoch, entryOwner = chatId && _draftOwnerScope();
     // Direct device switches synchronously call reset(), which captures the
     // outgoing draft after restoring any pending send. Avoid copying it twice.
     if (!device || !_sessionId || String(chatId) === _sessionId) _rememberConversationDraft();
@@ -1216,8 +1217,8 @@
       }
       if (!current()) return false;
     }
-    if (chatId && !_snap?.openBlocked && entryRequest === _entryRequest)
-      global.WorkspaceShell?.markChatRead?.(String(chatId));
+    if (chatId && entryRequest === _entryRequest && entryScope === _draftScopeEpoch && entryOwner === _draftOwnerScope())
+      _markTranscriptRead(chatId);
     if (inputFiles.length) _rememberConversationDraft(_sessionId);
     if (previewInput) global.ChatWorkbench?.openInput(previewInput);
     if (inputTitle && _sessionId && _api()?.renameHistory) {

@@ -76,6 +76,24 @@ test('background results survive reload and unsuccessful navigation, scoped to t
   assert.deepEqual(notices(), []);
 });
 
+test('returning from settings acknowledges only a transcript that actually opened', () => {
+  const f = fixture(), values = new Map(), id = 'conversation';
+  f.window.localStorage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+  const notices = () => JSON.parse(values.get('soduwork_completion_notice_v1:account-a') || '[]');
+  f.ctx.active = 'create';
+  f.api.setActiveChat(id);
+  for (const opened of [false, true]) {
+    f.api.setChats([{ ...row(id), state: 'running' }]);
+    f.ctx.active = 'settings';
+    f.api.setChats([{ ...row(id), state: 'completed' }]);
+    if (opened) f.api.markChatRead(id); // The transcript finished opening behind settings.
+    assert.deepEqual(notices(), [id]);
+    f.api.markChatRead(id, { resume: true });
+    f.ctx.active = 'create';
+    assert.deepEqual(notices(), opened ? [] : [id]);
+  }
+});
+
 function persistentSidebar(f) {
   const window = {};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/workspace/workspace-sidebar-state.js'), 'utf8'), { window });
