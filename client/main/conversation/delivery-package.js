@@ -362,4 +362,4 @@ async function prepare(session, ids, options = {}) {
   return { manifest, bytes, changedInTurn, filename, contentType,
     ...(options.includeEntries ? { entries: rows.map(row => ({ name: row.name, bytes: row.bytes, contentType: row.contentType, role: row.role })) } : {}) };
 }
-module.exports = { prepare, references, dependencyText, dependencyTarget, safeRelative, deliveryTitle, zipName, MAX_BYTES, MAX_FILES };
+module.exports = { prepare, references, dependencyText, htmlDependencyText, dependencyTarget, safeRelative, deliveryTitle, zipName, MAX_BYTES, MAX_FILES };

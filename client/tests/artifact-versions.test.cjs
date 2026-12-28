@@ -39,6 +39,12 @@ function fixture(t) {
       const target = path.join(cwd, relative);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, text);
+      // Windows file timestamps can lead Date.now(). Keep the fixture's
+      // manifest inside the completed turn, away from the capture boundary.
+      if (relative === '.soduwork/delivery.json' && snapshot?.startedAt) {
+        const modified = new Date(snapshot.startedAt + 1000);
+        fs.utimesSync(target, modified, modified);
+      }
     }
     const change = journal.compare(before, await journal.snapshot(cwd), { turnId });
     const next = await history.capture({ row: { id, cwd, adapterId }, previous: saved, journal: change, verifiedTurn: true, snapshot });
@@ -54,13 +60,157 @@ test('ordinary website exports retain pages reached through dynamic navigation',
   const f = fixture(t);
   const archive = await f.deliver('website', {
     'index.html': '<script>function go(page) { location.href = page + ".html"; }</script><button onclick="go(1)">Next</button>',
-    '1.html': '<h1>Page one</h1>',
+    '1.html': '<h1>Page one</h1><img src="assets/logo.png">',
+    'assets/logo.png': 'image', 'raw.csv': 'unused', 'examples/index.html': 'unrelated page',
   }, { messages: [
     { role: 'user', submissionId: 'website', text: 'Build a multi-page website.' },
     { role: 'assistant', text: '[Open site](index.html)' },
   ] });
   const copies = await versions.exportTurn({ ...f, archive, turnId: 'website' });
-  assert.deepEqual(copies.map(copy => path.basename(copy.path)).sort(), ['1.html', 'index.html']);
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)).sort(), ['1.html', 'index.html', 'logo.png']);
+});
+
+test('a literal script navigation only copies its destination and its assets', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('site', {
+    'index.html': '<script src="scripts/nav.js"></script>',
+    'scripts/nav.js': 'window.open("https://example.org/other.html"); location.assign("next.html?step=2")',
+    'next.html': '<img src="photo.png">', 'photo.png': 'picture', 'other.html': 'unrelated',
+  }, { messages: [
+    { role: 'user', submissionId: 'site', text: 'Make a web page.' },
+    { role: 'assistant', text: '[Site](index.html)' },
+  ] });
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'site' });
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)).sort(), ['index.html', 'nav.js', 'next.html', 'photo.png']);
+});
+
+test('computed navigation preserves the directory and filename pattern of each link', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('site', {
+    'index.html': '<script src="scripts/nav.js"></script><button onclick="location.href = `archive/news-${id}.html`">News</button>',
+    'scripts/nav.js': 'function openPage(id) { location.assign("pages/" + id + ".html?mode=view"); }',
+    'pages/1.html': '<img src="../photo.png">', 'photo.png': 'picture',
+    'archive/news-3.html': '<img src="badge.png">', 'archive/badge.png': 'badge',
+    'archive/draft.html': 'unused', 'unrelated.html': '<img src="unused.png">', 'unused.png': 'unused',
+  }, { messages: [
+    { role: 'user', submissionId: 'site', text: 'Build a multi-page website.' },
+    { role: 'assistant', text: '[Open site](index.html)' },
+  ] });
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'site' });
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)).sort(),
+    ['1.html', 'badge.png', 'index.html', 'nav.js', 'news-3.html', 'photo.png']);
+});
+
+test('commented navigation and unrelated text cannot select a draft alongside an actual download', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('site', {
+    'index.html': '<!-- <script>location.href = "one.html";</script> -->' +
+      '<script>// window.open("two.html")\n/* location.assign("three.html") */</script>' +
+      '<p>Example: location.href = "four.html"</p><a href="prices.csv" download>Download</a>',
+    'one.html': 'unused', 'two.html': 'unused', 'three.html': 'unused', 'four.html': 'unused',
+    'prices.csv': 'item,price', 'other.csv': 'unused',
+  }, { messages: [
+    { role: 'user', submissionId: 'site', text: 'Build a website.' },
+    { role: 'assistant', text: '[Open site](index.html)' },
+  ] });
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'site' });
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)).sort(), ['index.html', 'prices.csv']);
+});
+
+test('a large archived page recovers assets omitted from a legacy receipt', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('site', {
+    'index.html': '<img src="data:image/png;base64,' + 'A'.repeat(4 * 1024 * 1024) + '">' +
+      '<img src="picture.png"><a download href="table.csv">Table</a>',
+    'picture.png': 'photo', 'table.csv': 'price', 'unrelated.csv': 'unused',
+  }, { messages: [
+    { role: 'user', submissionId: 'site', text: 'Build a website.' },
+    { role: 'assistant', text: '[Open site](index.html)' },
+  ] });
+  archive.files.find(row => row.relative === 'index.html').dependencies = ['picture.png'];
+  fs.rmSync(f.cwd, { recursive: true });
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'site' });
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)).sort(), ['index.html', 'picture.png', 'table.csv']);
+});
+
+test('an app entry restores its Windows BOM manifest, baseline and declared media', async t => {
+  const f = fixture(t), base = 'jiyong-development/lesson/';
+  const media = 'video', member = 'shared-media/a.mp4';
+  const manifest = { template: 'app', key: 'lesson',
+    ui: { contributions: [{ source: { type: 'package', entry: 'ui/index.html' } }] },
+    resources: [{ path: 'ui/index.html', kind: 'ui' }, { path: 'assets/logo.png', kind: 'asset' }],
+    sharedMedia: { [member]: { size: media.length, sha256: crypto.createHash('sha256').update(media).digest('hex') } } };
+  const archive = await f.deliver('app', {
+    [base + 'ui/index.html']: '<video src="/shared-media/a.mp4"></video>',
+    [base + 'soduwork-plugin-draft.json']: '\uFEFF' + JSON.stringify(manifest),
+    [base + 'baseline.json']: '{"key":"lesson"}', [base + 'assets/logo.png']: 'logo',
+    [base + member]: media, [base + 'assets/other.png']: 'unused',
+  }, { messages: [
+    { role: 'user', submissionId: 'app', text: 'Build an app.' },
+    { role: 'assistant', text: '[Open app](' + base + 'ui/index.html)' },
+  ] });
+  assert.deepEqual(archive.versions.filter(row => row.metadata.primary).map(row => row.relative), [base + 'ui/index.html']);
+  fs.rmSync(f.cwd, { recursive: true });
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'app' });
+  assert.deepEqual(copies.map(copy => path.basename(copy.path)).sort(),
+    ['a.mp4', 'baseline.json', 'index.html', 'logo.png', 'soduwork-plugin-draft.json']);
+});
+
+test('only the selected report and its reachable files appear in automatic copies and the downloaded ZIP', async t => {
+  const f = fixture(t), runtime = require('../main/conversation/artifact-runtime');
+  const archive = await f.deliver('one', {
+    'report.md': '# Report\n![Plot](figures/plot.png)', 'figures/plot.png': 'plot',
+    'draft.md': '![Example](verify-top.png)', 'verify-top.png': 'unrelated',
+    'raw.pdf': 'original', 'lookup.csv': 'id,value', 'notes.txt': 'work', 'intermediate.json': '{}',
+  }, { messages: [
+    { role: 'user', submissionId: 'one', text: 'Create a Markdown report.' },
+    { role: 'assistant', text: '[Report](report.md)' },
+  ] });
+  assert.equal(archive.versions.length, 8);
+  const [report] = archive.versions.filter(row => row.metadata.primary);
+  assert.equal(report.relative, 'report.md');
+  // Older archives marked the draft's image as a dependency of the turn.
+  archive.versions.find(row => row.relative === 'verify-top.png').deliveryDependency = true;
+  fs.rmSync(f.cwd, { recursive: true });
+  const copies = await versions.exportTurn({ ...f, archive, turnId: 'one' });
+  assert.deepEqual(copies.map(row => path.basename(row.path)).sort(), ['plot.png', 'report.md']);
+  const session = { sessionId: f.id, cwd: f.workspace };
+  runtime.bindTurnArchives(session, () => versions.readers(f.profile, f.id, archive, f.guard));
+  const result = await require('../main/conversation/delivery-package-worker').prepare(session, ['version:' + report.versionId]);
+  const files = require('../main/plugin-package-reader.cjs')._readEntries(result.bytes);
+  assert.deepEqual([...files.keys()].sort(), ['figures/plot.png', 'report.md']);
+  assert.equal(files.get('figures/plot.png').toString(), 'plot');
+  const raw = archive.versions.find(row => row.relative === 'raw.pdf');
+  const manual = await versions.exportCopy({ ...f, archive, versionId: raw.versionId });
+  assert.equal(fs.readFileSync(manual.path, 'utf8'), 'original');
+  assert.deepEqual(fs.readdirSync(path.dirname(manual.path)), ['raw.pdf']);
+});
+
+test('a summary keeps the originals without automatically creating a working copy', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('summary', {
+    '.soduwork/delivery.json': JSON.stringify({ schemaVersion: 1, presentation: 'summary', deliverables: [] }),
+    'notes.txt': 'working notes', 'data.csv': 'x,y',
+  }, { startedAt: Date.now() - 60_000, messages: [] });
+  assert.equal(archive.versions.length, 2);
+  assert.ok(archive.versions.every(row => row.metadata.role === 'supporting'));
+  assert.deepEqual(await versions.exportTurn({ ...f, archive, turnId: 'summary' }), []);
+  assert.equal(fs.existsSync(path.join(f.workspace, '会话成果')), false);
+});
+
+test('explicit members of a non-text entry retain their own dependencies alongside older unclassified entries', async t => {
+  const f = fixture(t);
+  const archive = await f.deliver('group', {
+    '.soduwork/delivery.json': JSON.stringify({ schemaVersion: 1, deliverables: [{ path: 'document.pdf', files: ['site/start.html'] }] }),
+    'document.pdf': 'PDF', 'site/start.html': '<img src="images/icon.png">', 'site/images/icon.png': 'image',
+    'site/unused.png': 'unused', 'raw.csv': 'working data',
+  }, { startedAt: Date.now() - 60_000, messages: [] });
+  const options = { ...f, archive, turnId: 'group' };
+  assert.deepEqual(archive.versions.find(row => row.relative === 'document.pdf').metadata.handoffFiles, ['site/start.html']);
+  const copies = await versions.exportTurn(options);
+  assert.deepEqual(copies.map(row => path.basename(row.path)).sort(), ['document.pdf', 'icon.png', 'start.html']);
+  for (const row of archive.versions) delete row.metadata.primary;
+  assert.deepEqual((await versions.exportTurn(options)).map(row => row.path), copies.map(row => row.path));
 });
 
 test('automatic report copies keep dependencies and leave research materials in the archive', async t => {
@@ -194,8 +344,8 @@ test('legacy working copies follow each turn’s archived HTML and CSS to its ow
   });
   await f.deliver('first', files('first', 'verify-top.png'));
   const archive = await f.deliver('second', files('second', 'verify-bottom.png'));
-  // Before screenshot dependency receipts, none of these versions had the flag.
-  for (const row of archive.versions) delete row.deliveryDependency;
+  // Legacy history may retain only the per-turn originals.
+  delete archive.files;
   fs.rmSync(f.cwd, { recursive: true });
   for (const [turn, image] of [['first', 'top'], ['second', 'bottom']]) {
     const copies = await versions.exportTurn({ ...f, archive, turnId: turn });
@@ -769,13 +919,17 @@ test('an existing native replay duplicate stays readable by ID and appears once 
 
 test('working copies are independent per turn, preserve local edits and include owned resources', async t => {
   const f = fixture(t);
-  await f.deliver('first', { 'web/index.html': '<title>A</title>', 'web/style.css': 'body{background:url(logo.png)}',
-    'web/logo.png': 'image', 'other.json': 'unrelated' });
+  const htmlV1 = '<title>A</title><link rel="stylesheet" href="style.css">';
+  await f.deliver('first', { 'web/index.html': htmlV1, 'web/style.css': 'body{background:url(logo.png)}',
+    'web/logo.png': 'image', 'other.json': 'unrelated' }, { messages: [
+    { role: 'user', submissionId: 'first', text: 'Create a website.' },
+    { role: 'assistant', text: '[Site](web/index.html)' },
+  ] });
   const htmlV2 = '<title>B2</title><link rel="stylesheet" href="style.css">';
   const archive = await f.deliver('second', { 'web/index.html': htmlV2 });
   const options = { ...f, archive, turnId: 'first' };
   const first = await versions.exportTurn(options);
-  assert.ok(first.length >= 3);
+  assert.deepEqual(first.map(row => path.basename(row.path)).sort(), ['index.html', 'logo.png', 'style.css']);
   for (const file of first) assert.ok(fs.existsSync(file.path));
   const repeated = await versions.exportTurn(options);
   assert.ok(repeated.every(row => row.unchanged && !row.conflict));
@@ -792,7 +946,7 @@ test('working copies are independent per turn, preserve local edits and include 
   assert.equal(second.some(row => row.path.endsWith('other.json')), false);
   assert.equal(fs.readFileSync(nextHtml.path, 'utf8'), htmlV2);
   const reader = (await versions.readers(f.profile, f.id, archive, f.guard))[0].reader;
-  assert.equal(fs.readFileSync(reader.snapshot().items.find(row => row.relative === 'web/index.html').path, 'utf8'), '<title>A</title>');
+  assert.equal(fs.readFileSync(reader.snapshot().items.find(row => row.relative === 'web/index.html').path, 'utf8'), htmlV1);
 });
 
 test('working copy publication rejects linked paths, unknown receipts and revoked access', async t => {

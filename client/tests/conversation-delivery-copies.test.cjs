@@ -125,12 +125,13 @@ test('overlapping desktop chats retain separate turn originals, exported copies 
   await Promise.all([finish(a, aBefore, 'a-first', 'A1'), finish(b, bBefore, 'b-first', 'B1')]);
   const old = await journal.snapshot(a.draft);
   await fs.writeFile(path.join(a.draft, 'report.md'), 'A2');
+  await fs.writeFile(path.join(a.draft, 'lookup.csv'), 'working data');
   const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/askAAAAASUVORK5CYII=', 'base64');
   await fs.mkdir(path.join(a.draft, '.soduwork', 'evidence'), { recursive: true });
   await fs.writeFile(path.join(a.draft, '.soduwork', 'evidence', 'result.png'), image);
   await fs.writeFile(path.join(a.draft, 'garden.png'), image);
   a.tools.push({ name: 'browser_screenshot', state: 'done', after: 2, args: { path: path.relative(cwd, path.join(a.draft, 'garden.png')) } });
-  await finish(a, old, 'a-second', 'A2');
+  await finish(a, old, 'a-second', '[Report](report.md)');
 
   for (const [chat, expected] of [[a, ['A1', 'A2']], [b, ['B1']]]) {
     const parent = path.join(cwd, '会话成果', chat.handle.deliveryWorkspace.key);
@@ -200,6 +201,8 @@ test('overlapping desktop chats retain separate turn originals, exported copies 
       assert.equal(saved.bytes.toString(), expected);
     }
     if (id === 'one') {
+      const lookup = entries.find(file => file.relative === 'lookup.csv');
+      assert.equal((await packages.prepare(view, ['version:' + lookup.versionId])).bytes.toString(), 'working data');
       const screenshot = entries.find(file => file.relative === '.soduwork/evidence/result.png');
       assert.ok(screenshot);
       const capture = listed.items.find(file => file.versionId && file.relative === 'garden.png');
@@ -209,7 +212,8 @@ test('overlapping desktop chats retain separate turn originals, exported copies 
       assert.equal(savedImage.manifest.entryPath, 'result.png');
       assert.deepEqual(savedImage.bytes, image);
     }
-    assert.ok(entries.every(file => file.relative === 'report.md' || ['.soduwork/evidence/result.png', 'garden.png'].includes(file.relative)));
+    assert.ok(entries.every(file => file.relative === 'report.md' ||
+      id === 'one' && ['.soduwork/evidence/result.png', 'garden.png', 'lookup.csv'].includes(file.relative)));
     await view.close();
     assert.equal(bridge.get(view.ref), null);
     assert.equal((await runtime.resolveView(canvas, 'version:' + files[0].versionId)).ok, false);

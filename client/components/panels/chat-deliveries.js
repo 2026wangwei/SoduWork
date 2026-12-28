@@ -45,10 +45,13 @@
     const round = match && snapshot.messages?.[Number(match[1])]?.round;
     return Number.isSafeInteger(round) && round > 0 ? round : 0;
   }
+  const processRoles = global.ChatNamedDeliverables?.processRoles || new Set(['evidence']);
+  const processFile = file => file.processEvidence || processRoles.has(file.role);
+  const primaryFile = file => !processFile(file) && file.primary !== false && file.role !== 'supporting';
   function groupFiles(files, taskId, ownerRound = 0) {
     let candidates = (files || []).filter(f => (f.taskId || f.cloudTaskId || '') === (taskId || '') &&
-      !f.processEvidence && (!f.pluginDraft || f.skillPackage && /\.skill$/i.test(f.name || f.relative || f.path || '')) &&
-      f.role !== 'evidence' && (taskId ? f.role === 'supporting' || f.primary !== false || f.remoteMaterialized : f.primary !== false));
+      (!f.pluginDraft || f.skillPackage && /\.skill$/i.test(f.name || f.relative || f.path || '')) &&
+      (primaryFile(f) || taskId && !processFile(f) && (f.role === 'supporting' || f.remoteMaterialized)));
     if (taskId) {
       const round = ownerRound || Math.max(0, ...candidates.map(f => Number(f.round) || 0));
       candidates = candidates.filter(f => (Number(f.round) || 0) === round).sort((a, b) => String(a.at).localeCompare(String(b.at)));
@@ -253,15 +256,33 @@
     }
     return files;
   }
+  // Read through inline formatting, but never borrow wording from a different
+  // paragraph, list item or file link.
+  function nearbyText(node, side) {
+    const inline = 'strong,em,b,i,span';
+    let text = '';
+    while (text.length < 80) {
+      const sibling = node[side];
+      if (!sibling) {
+        if (!node.parentElement?.matches?.(inline)) break;
+        node = node.parentElement;
+      } else {
+        if (sibling.matches && !sibling.matches(inline)) break;
+        text = side === 'previousSibling' ? sibling.textContent + text : text + sibling.textContent;
+        node = sibling;
+      }
+    }
+    return side === 'previousSibling' ? text.slice(-80) : text.slice(0, 80);
+  }
   function recoverNamedDeliveries(root, files) {
     // Older archives kept named results as secondary files. A link resolved
     // to that immutable version in its own final answer can recover the card.
     const policy = global.ChatNamedDeliverables;
     if (!policy) return files;
     const siteTurns = new Set(files.filter(file => file.versionId && file.kind === 'website' &&
-      !file.deleted && !file.processEvidence).map(file => file.turnId));
+      !file.deleted && !processFile(file)).map(file => file.turnId));
     const candidates = new Map(files.filter(file => file.versionId && file.artifactId && file.turnId &&
-      file.primary === false && !file.deleted && !file.processEvidence && !file.workingNote && !file.failedTurn &&
+      file.primary === false && !file.summaryOnly && !file.deleted && !file.processEvidence && !file.workingNote && !file.failedTurn &&
       !file.previewOf && !file.requirementScreenshot && !file.pluginDraft && !file.taskId && !file.cloudTaskId &&
       (!file.role || file.role === 'output') && policy.generic(file.relative)).map(file => [key(file), file]));
     if (!candidates.size) return files;
@@ -276,10 +297,10 @@
       // Prose linkification also recognizes a basename inside a longer path.
       // Only a whole filename or an exact Markdown destination is a nomination.
       if (link.dataset.exactDestination === 'false') continue;
+      const relative = file.relative.replace(/\\/g, '/');
+      const code = link.closest('code');
       if (link.dataset.exactDestination !== 'true') {
         if (siteTurns.has(file.turnId) && policy.siteAsset(file.relative)) continue;
-        const relative = file.relative.replace(/\\/g, '/');
-        const code = link.closest('code');
         if (code) {
           if (code.textContent.trim().replace(/\\/g, '/').replace(/^\.\//, '') !== relative) continue;
         } else {
@@ -289,7 +310,15 @@
           if (!policy.namesFile(prose, relative) && !policy.namesFile(prose, './' + relative)) continue;
         }
       }
-      named.add(file);
+      // Keep the link usable even if the surrounding text identifies an input
+      // or explicitly excludes it. Markdown labels may differ from the path.
+      if (link.dataset.exactDestination === 'true' && link.textContent !== relative) {
+        const label = link.textContent;
+        if (policy.isIncidentalMention(label.includes(relative) ? label : label + ' ' + relative, relative)) continue;
+      }
+      const before = nearbyText(code || link, 'previousSibling');
+      const after = nearbyText(code || link, 'nextSibling');
+      if (!policy.isIncidentalMention(before + relative + after, relative)) named.add(file);
     }
     return named.size ? files.map(file => named.has(file) ? { ...file, primary: true } : file) : files;
   }
@@ -306,7 +335,7 @@
       receipt.taskId === file.cloudTaskId && receipt.attachmentId === file.remoteAttachmentId);
   }
   function belongsToReply(file, message, receipts) {
-    return !file.processEvidence && (file.versionId && file.turnId === message.dataset.deliveryTurn ||
+    return !processFile(file) && (file.versionId && file.turnId === message.dataset.deliveryTurn ||
       matchesMaterializedReceipt(file, receipts));
   }
   function removeUnverifiedCards(message, receipts, ref, priorFiles) {
@@ -314,7 +343,7 @@
     for (const card of message.querySelectorAll('.ndelivery')) {
       const prior = groups.get(card.dataset.delivery);
       const represented = prior?.ref === ref && prior.scope === scope() ? prior.files : [];
-      const authoritative = represented.some(file => !file.processEvidence && file.primary !== false && file.role !== 'supporting') &&
+      const authoritative = represented.some(primaryFile) &&
         represented.every(file => belongsToReply(file, message, receipts));
       if (authoritative) continue;
       represented.forEach(file => priorFiles?.delete(key(file)));
@@ -337,8 +366,7 @@
       !file.pluginRelativePath && !file.previewOf && !file.handoffFiles?.length &&
       ['document', 'website', 'pdf', 'presentation', 'spreadsheet'].includes(file.kind) && file.relative &&
       JSON.stringify([file.originalArtifactId || file.artifactId, file.kind, file.relative]);
-    const primary = file => !file.deleted && !file.failedTurn && !file.workingNote && !file.processEvidence &&
-      file.primary !== false && file.role !== 'supporting';
+    const primary = file => !file.deleted && !file.failedTurn && !file.workingNote && primaryFile(file);
     for (const file of files) {
       if (!file.versionId || !file.turnId || !primary(file) || !Number.isSafeInteger(file.userMessageIndex)) continue;
       const id = identity(file);
@@ -365,7 +393,7 @@
     const resolvedInstalls = new Set();
     files = filesOutsideInstallCards(root, files, ref, snapshot, resolvedInstalls);
     const summaryOnly = snapshot.delivery?.presentation === 'summary' || snapshot.deliveryPresentation === 'summary' ||
-      snapshot.deliveryMode === 'git' || snapshot.cloudHandoff?.deliveryMode === 'git';
+      snapshot.deliveryMode === 'git' || snapshot.cloudHandoff?.deliveryMode === 'git' || Boolean(snapshot.codeDelivery);
     if (!summaryOnly && !snapshot.cloudHandoff?.taskId) files = recoverNamedDeliveries(root, files);
     const { previous } = fileSections(files, snapshot);
     const older = new Set(previous);
@@ -438,7 +466,7 @@
       const ownerRound = outputRound(message, snapshot);
       // Once the turn is archived, every action on its delivery card must
       // resolve the frozen bytes, even if a replacement has the same size and mtime.
-      const frozenBusiness = versionsForReply.some(file => !file.processEvidence && file.primary !== false && file.role !== 'supporting');
+      const frozenBusiness = versionsForReply.some(primaryFile);
       const candidates = published.length ? frozenBusiness ? versionsForReply : files.filter(file => matchesMaterializedReceipt(file, published))
         : versionsForReply.length ? versionsForReply : message.dataset.deliveryRestored ? [] : files;
       const available = groupFiles(candidates, taskId, ownerRound)
@@ -447,7 +475,7 @@
         mentioned.has(key(f)) ||
         ((currentTurn && snapshot.deliverySync?.currentTurn !== false && (f.changedInTurn || captured(f)) && f.primary !== false && message === messages[0])) ||
         (cloudTaskId && currentTurn && latestForTask && ['output', 'supporting'].includes(f.role || 'output'))));
-      if (!available.length || !available.some(f => f.primary !== false && f.role !== 'supporting')) {
+      if (!available.some(primaryFile)) {
         joinPreviews(message, message.querySelector('.ndelivery')); continue;
       }
       available.forEach(f => used.add(key(f)));
@@ -484,7 +512,7 @@
     const group = { id, ref, files: available, selection, scope: scope(), taskId, snapshot, remote: Boolean(taskId), current, ...(old?.delivery ? { delivery: old.delivery } : {}) };
     groups.set(id, group);
     while (groups.size > 120) { const old = groups.keys().next().value; groups.delete(old); if (!jobs.get(old)?.busy) jobs.delete(old); }
-    available.sort((a, b) => Number(b.primary !== false && b.role !== 'supporting') - Number(a.primary !== false && a.role !== 'supporting'));
+    available.sort((a, b) => Number(primaryFile(b)) - Number(primaryFile(a)));
     const first = available[0], count = available.length;
     const card = deliverySection(doc, '<header>' + deliveryHeading(available, count > 1 || /\.zip$/i.test(first.name || '')) +
       '<div class="ndelivery-actions">' + action('data-delivery-reveal', '打开所在位置', folderIcon) +
@@ -663,7 +691,7 @@
     const format = card.querySelector('[data-delivery-format]');
     if (format) format.textContent = count > 1 ? 'ZIP 成果包' : (group.files[0]?.name || text.file);
     const title = card.querySelector('[data-delivery-title]');
-    const primary = group.files.filter(file => file.primary !== false && file.role !== 'supporting');
+    const primary = group.files.filter(primaryFile);
     const website = primary.length === 1 && primary[0].kind === 'website' ? primary[0] : null;
     if (website || count === 1 && group.files.length === 1 && canPreviewFile(group.files[0])) card.dataset.previewFile = '';
     else delete card.dataset.previewFile;

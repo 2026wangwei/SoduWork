@@ -245,7 +245,8 @@ def _relay(ref: str, prompt: str) -> bool:
     return True
 
 
-def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = False) -> dict:
+def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = False,
+                   keep_outputs: bool = False) -> dict:
     """Shared turn boundary for native CLIs and ACP agents."""
     from .local_stream import _merge_runtime_cfg, _spawn, _window_for
     if not recovery and (cfg or {}).get("_executionSelection") is not None:
@@ -379,6 +380,17 @@ def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = Fa
             # Preserve the previous boundary if a new turn wins the race with metadata saving.
             from .local_base import _record_terminal
             _record_terminal(ref, run)
+            # Automatic retry prompts are for the engine. Keep the original
+            # requested formats even when contextRequest changes for recovery.
+            if keep_outputs or goal_control == "continue":
+                user: dict = next((row for row in reversed(run.get("lines") or []) if row.get("kind") == "user"), {})
+                if int(user.get("seq") or 0) < int(run.get("admissionStartSeq") or 0):
+                    user = {}
+                if not run.get("outputRequest"):
+                    run["outputRequest"] = str(user.get("full") or user.get("text")
+                                                or run.get("contextRequest") or run.get("title") or "")[:4096]
+            else:
+                run.pop("outputRequest", None)
             run["admissionStartSeq"] = int(run.get("seq") or 0)
             run.update(overflowTried=0, contextRequest=text, stopping=False)
             run["round"] = int(run.get("round") or 1) + 1
@@ -399,6 +411,7 @@ def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = Fa
             run.pop(key, None)
         run.setdefault("firstStarted", run["started"])
         worker = run.get("_workerIdentity")
+        output_round = run.get("round")
     exe = prof and prof["bin"]()
     if not exe:
         with _LOCK:
@@ -409,6 +422,20 @@ def prepare_resume(ref: str, text: str, cfg: dict | None, *, recovery: bool = Fa
         return {"ok": False, "error": "CLI 不见了"}
     try:
         from .local_base import ctx_pct
+        if not recovery and not keep_outputs and goal_control != "continue":
+            from . import declared_outputs, local_artifacts
+            from .local_base import _save_baseline
+            # A human follow-up starts a new output window. Take both snapshots
+            # before compaction or relay can start writing on behalf of that turn.
+            mode = run.get("artifactMode") or ("git" if run.get("codeTask") else "files")
+            seen = set() if mode == "git" else local_artifacts._snapshot(run["ws"])
+            baseline = declared_outputs.baseline(run["ws"], run.get("expectedOutputPaths") or [])
+            prior_site = local_artifacts.site_before_resume(run, seen)
+            with _LOCK:
+                if _RUNS.get(ref) is not run or run.get("round") != output_round or _settle_cancel(ref, run, worker):
+                    return {"ok": True, "stopped": True}
+                run.update(seen=seen, expectedOutputBaseline=baseline, priorSite=prior_site, baselineRound=output_round)
+            _save_baseline(ref, seen, round_id=output_round)
         near_full = run.get("ctxWindowKnown") and ctx_pct(run) >= _COMPACT_AT * 100
         if not recovery and near_full:
             if not _try_compact(ref, "接近上限", run, worker) and not _cancelled(ref, run, worker):

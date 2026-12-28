@@ -392,6 +392,68 @@ async function captureProducedFiles(t, files) {
   };
 }
 
+test('answer syntax cannot promote unrelated current-turn files', async t => {
+  const capture = await captureProducedFiles(t, {
+    'final.md':'report', 'notes.md':'notes', 'data/refs.txt':'sources', 'metrics.json':'statistics',
+    'analysis.csv':'calculations', 'research/raw.csv':'observations', 'unrelated.xlsx':'workbook',
+  });
+  const request = '整理一份总结，只交付最终报告';
+  for (const answer of ['[总结](final.md)', '总结在 `final.md`。', '总结已完成。',
+    '[总结](final.md)，中间数据 `analysis.csv` 无需交付。', '已完成 `final.md`，输入文件 `notes.md`。',
+    '中间文件 `metrics.json` 不属于交付物，已完成 `final.md`。', 'Saved `final.md`. `notes.md` is for reference only.',
+    '[总结](final.md) [中间文件](analysis.csv)', '[总结](final.md) [中间文件 notes.md](notes.md)',
+    '[总结](final.md) [notes.md 不是交付物](notes.md)', '[总结](final.md)，**输入文件** [notes.md](notes.md "链接")。', '已读取 `notes.md`，交付 `final.md`。']) {
+    assert.deepEqual(await capture(request, answer), ['final.md'], answer);
+  }
+  assert.deepEqual(await capture('同时交付 final.md 和 analysis.csv', '已完成 `final.md`。'), ['analysis.csv', 'final.md']);
+  assert.deepEqual(await capture('交付 notes.md 和 final.md', '已读取 `notes.md`，交付 `notes.md` 和 `final.md`。'),
+    ['final.md', 'notes.md']);
+});
+
+test('an explicitly linked non-default format does not opt in the editable source', async t => {
+  const capture = await captureProducedFiles(t, {
+    'final.md':'source', 'final.pdf':'published', 'analysis.csv':'data', 'a.md':'unrelated',
+  });
+  for (const answer of ['[报告](final.pdf)', '已完成 `final.pdf`。', '[报告](final.pdf)，数据来源 `analysis.csv`。'])
+    assert.deepEqual(await capture('Write a report', answer), ['final.pdf']);
+  assert.deepEqual(await capture('输出 Markdown', '已完成。'), ['final.md']);
+  assert.deepEqual(await capture('输出 CSV', '已完成。'), ['analysis.csv']);
+  assert.deepEqual(await capture('同时输出 PDF 和 Markdown', '[报告](final.pdf)'), ['final.md', 'final.pdf']);
+});
+
+test('input names in the request do not nominate files or their formats', async t => {
+  const capture = await captureProducedFiles(t, {
+    'input.csv':'input', 'monthly.csv':'copy', 'results/report.pdf':'report', 'budget.xlsx':'workbook',
+  });
+  for (const answer of ['已完成。', '生成了 `results/report.pdf`。', '[报告](results/report.pdf)']) {
+    assert.deepEqual(await capture('请根据 input.csv 生成 PDF 报告', answer), ['results/report.pdf']);
+    assert.deepEqual(await capture('请根据 monthly.csv 整理一份报告', answer), ['results/report.pdf']);
+    assert.deepEqual(await capture('Generate a report from monthly.csv', answer), ['results/report.pdf']);
+  }
+  for (const answer of ['已完成。', '[报告](results/report.pdf)']) {
+    assert.deepEqual(await capture('生成一份报告以及 Excel 表格', answer), ['budget.xlsx', 'results/report.pdf']);
+    assert.deepEqual(await capture('生成一份数据分析报告', answer), ['results/report.pdf']);
+  }
+});
+
+test('a report can be a website or one part of a multi-format summary', async t => {
+  const capture = await captureProducedFiles(t, {
+    'report.html':'<title>Report</title>', 'notes.md':'notes', 'analysis.csv':'work', 'budget.xlsx':'workbook',
+  });
+  assert.deepEqual(await capture('整理一份总结，只交付最终报告', '已完成。'), ['report.html']);
+  for (const answer of ['已完成。', '[总结](report.html)'])
+    assert.deepEqual(await capture('整理一份总结和 Excel 预算表', answer), ['budget.xlsx', 'report.html']);
+});
+
+test('discussion and explicit text-only turns cannot nominate work files', async t => {
+  const capture = await captureProducedFiles(t, { 'notes.md':'observation', 'metrics.json':'metrics' });
+  for (const request of ['帮我分析一下原因', '排查问题，只用文字回复', '代码审查，不要生成任何文件',
+    'Do not create any files.', 'Review the code']) {
+    await assert.rejects(capture(request, '记录见 [笔记](notes.md)'), /未采集到/, request);
+  }
+  assert.deepEqual(await capture('分析原因并输出 notes.md', '[笔记](notes.md)'), ['notes.md']);
+});
+
 test('verified final documents exclude alternate exports and verification files', async t => {
   const capture = await captureProducedFiles(t, {
     '方案.md':'# Test plan', '方案.docx':'working copy', '方案.pdf':'rendered copy',
@@ -410,7 +472,7 @@ test('verified final documents exclude alternate exports and verification files'
     ['verify-report.txt', '交付说明与验收对照.md', '方案.md']);
 });
 
-test('a completed reply without filenames submits only the default export and independent products', async t => {
+test('an unnamed delivery keeps requested formats and omits unrequested products and verification files', async t => {
   const pack = 'SoduWork-test-plan/', plan = pack + 'SoduWork测试方案_v1.0';
   const files = {
     [plan + '.md']:'# Test plan', [plan + '.docx']:'working copy', [plan + '.pdf']:'rendered copy',
@@ -421,12 +483,10 @@ test('a completed reply without filenames submits only the default export and in
   const request = '输出 SoduWork 的测试方案', answer = '文件已完成。';
   assert.deepEqual(await capture(request, answer), [plan + '.md']);
   assert.deepEqual(await capture('输出所有格式的方案', answer),
-    [plan + '.md', plan + '.docx', plan + '.pdf', pack + 'preview/plan.pdf',
-      pack + 'verify-report.txt', pack + '交付说明与验收对照.md'].sort());
+    [plan + '.md', plan + '.docx', plan + '.pdf'].sort());
   const independent = await captureProducedFiles(t, {...files, 'budget.xlsx':'budget', 'minutes.md':'minutes',
     'other/SoduWork测试方案_v1.0.pdf':'separate product'});
-  assert.deepEqual(await independent(request, answer), [plan + '.md', 'budget.xlsx', 'minutes.md',
-    'other/SoduWork测试方案_v1.0.pdf']);
+  assert.deepEqual(await independent(request, answer), [plan + '.md']);
   assert.deepEqual(await capture('输出方案以及验证报告和交付说明', answer),
     [plan + '.md', pack + 'verify-report.txt', pack + '交付说明与验收对照.md'].sort());
 });
@@ -436,7 +496,7 @@ test('inference needs a verified default sibling and respects explicit declarati
     'final.png':'image', 'final.svg':'source', 'separate.pdf':'PDF only', 'other/final.svg':'independent image',
   });
   const answer = '文件已完成。';
-  assert.deepEqual(await capture('画一张图', answer), ['final.png', 'other/final.svg', 'separate.pdf']);
+  assert.deepEqual(await capture('画一张图', answer), ['final.png']);
   const f = fixture(t);
   f.write('plan.md', '# Plan'); f.write('plan.pdf', 'print');
   f.messages('输出方案', answer);
@@ -457,7 +517,8 @@ test('reopening an unnamed delivery keeps the same inferred primary and supporti
     row:{id:'archived-delivery', cwd:f.cwd, adapterId:'pi'}, snapshot:f.state, journal:proof, verifiedTurn:true,
   });
   assert.deepEqual(recorded.items.filter(item => item.metadata.primary).map(item => item.metadata.relative).sort(),
-    ['other/verify-report.txt', 'plan.md']);
+    ['plan.md']);
+  assert.equal(recorded.items.find(item => item.metadata.relative === 'other/verify-report.txt').metadata.role, 'supporting');
   assert.ok(recorded.items.some(item => item.metadata.relative === 'plan.pdf'), 'the original export remains addressable');
 });
 

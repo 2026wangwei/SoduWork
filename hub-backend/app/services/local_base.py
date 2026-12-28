@@ -521,7 +521,7 @@ _PERSIST_KEYS += ("conversationMode", "turnStartSeq", "admissionKey", "reasoning
 _PERSIST_KEYS += ("goalContract", "goalState", "goalUserPending", "goalTurnOwned")
 _PERSIST_KEYS += ("turnEndIdentity", "admissionStartSeq", "answerContinuationRound")
 _PERSIST_KEYS += ("usageReceipts", "modelLocalOnly", "activeUsageOwner", "modelSelectionName", "providerId", "agentModelSource")
-_PERSIST_KEYS += ("eventDestination", "desktopDeliveryKey")
+_PERSIST_KEYS += ("eventDestination", "desktopDeliveryKey", "priorSite", "outputRequest", "baselineRound")
 
 
 def _save_meta(ref: str, *, settled_pid: int | None = None) -> None:
@@ -581,20 +581,38 @@ def _save_meta(ref: str, *, settled_pid: int | None = None) -> None:
             log.warning("本地 run 存档失败 %s: %s", ref[:8], type(e).__name__)
 
 
-def _save_baseline(ref: str, seen: set) -> None:
+def _save_baseline(ref: str, seen: set, *, round_id: int | None = None) -> None:
     try:
-        with open(os.path.join(_store_dir(ref), "base.json"), "w", encoding="utf-8") as f:
-            json.dump([[a, b] for a, b in seen], f)
-    except Exception:  # noqa: BLE001
-        pass
+        destination = os.path.join(_store_dir(ref), "base.json")
+        temporary = destination + "." + uuid.uuid4().hex + ".tmp"
+        try:
+            with open(temporary, "w", encoding="utf-8") as f:
+                json.dump({"round": round_id, "files": list(seen)} if round_id else list(seen), f)
+            os.replace(temporary, destination)
+        finally:
+            if os.path.exists(temporary):
+                os.remove(temporary)
+    except OSError as error:
+        log.warning("Cannot save workspace baseline %s: %s", ref[:8], type(error).__name__)
 
 
-def _load_baseline(ref: str) -> set:
+def _load_baseline(ref: str, *, round_id: int | None = None) -> set | None:
     try:
         with open(os.path.join(_store_dir(ref), "base.json"), encoding="utf-8") as f:
-            return {(a, b) for a, b in json.load(f)}
-    except Exception:  # noqa: BLE001
-        return set()
+            rows = json.load(f)
+        # A failed atomic replacement can leave a valid but older base.json.
+        if round_id:
+            if not isinstance(rows, dict) or rows.get("round") != round_id:
+                return None
+            rows = rows.get("files")
+        if isinstance(rows, list) and all(isinstance(row, list) and len(row) in (2, 4)
+                                         and isinstance(row[0], str) and isinstance(row[1], (float, int))
+                                         and (len(row) == 2 or (isinstance(row[2], int) and isinstance(row[3], str)))
+                                         for row in rows):
+            return {tuple(row) for row in rows}
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 _HISTORY_FAILURE = "history_storage"
@@ -978,7 +996,7 @@ def _reclaim_missing(only_ref: str | None = None) -> dict:
             run["pendingPermissions"] = []
             run["accessReauthorizationRequired"] = True
             run["appliedAccessPolicy"] = {}
-        run["seen"] = _load_baseline(ref)
+        run["seen"] = _load_baseline(ref, round_id=run.get("baselineRound"))
         try:
             if meta.get("eventDestination") == "hub" and run.get("state") in {"done", "failed", "stopped"}:
                 run["lines"] = _read_events(ref, 0, _MEM_LINES, tail=True)

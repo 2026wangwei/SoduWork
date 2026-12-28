@@ -439,9 +439,9 @@ def record_user_sync(ref: str, text: str, attachments: list[dict] | None = None,
         return {"ok": False, "error": str(exc)}
     return {"ok": bool(item), "item": item}
 
-def _resume(ref: str, text: str, cfg: dict | None = None) -> dict:
+def _resume(ref: str, text: str, cfg: dict | None = None, *, keep_outputs: bool = False) -> dict:
     from .local_ctx import prepare_resume
-    return prepare_resume(ref, text, cfg)
+    return prepare_resume(ref, text, cfg, keep_outputs=keep_outputs)
 
 
 # Stream one execution turn.
@@ -1386,7 +1386,7 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
             from .local_ctx import prepare_resume
             resumed = prepare_resume(ref, _STALL_RECOVERY_PROMPT, cfg, recovery=True)
         else:
-            resumed = _resume(ref, _STALL_RECOVERY_PROMPT, cfg)
+            resumed = _resume(ref, _STALL_RECOVERY_PROMPT, cfg, keep_outputs=True)
         if resumed.get("ok"):
             log.warning("本地会话 %s 静默超时，已自动续跑（第 %s 次）", ref[:8],
                         (_RUNS.get(ref) or {}).get("stallRetries"))
@@ -1431,7 +1431,7 @@ def _finish(ref: str, code: int, term: dict, hard_err: str) -> None:
             with _LOCK:
                 run.pop("_accessSessionDenials", None)
         log.info("本地会话 %s：接着说排队的那句", ref[:8])
-        resumed = _resume(ref, nxt, cfg)
+        resumed = _resume(ref, nxt, cfg, keep_outputs=True) if auto_answered or completion_retried else _resume(ref, nxt, cfg)
         if not resumed.get("ok"):
             _scrub_runtime_config(ref)
             if nxt:

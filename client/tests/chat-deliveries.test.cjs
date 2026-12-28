@@ -107,6 +107,20 @@ test('cloud delivery keeps same-named files from different paths', () => {
   assert.deepEqual(Array.from(rows, row => String(row.relative)), ['docs/README.md', 'examples/README.md']);
 });
 
+test('local legacy role flags override missing or stale primary metadata while cloud packages keep their assets', () => {
+  const deliveries = helper();
+  const output = { artifactId: 'report', name: 'report.pdf', primary: true };
+  const support = { artifactId: 'notes', name: 'notes.txt', role: 'supporting' };
+  const processFiles = ['process', 'evidence', 'preview', 'verification', 'input', 'internal'].map(role =>
+    ({ artifactId: role, name: role + '.txt', role, primary: true }));
+  const rows = [output, support, { ...support, artifactId: 'stale', primary: true }, ...processFiles];
+  assert.deepEqual([...deliveries._groupFiles(rows, '')], [output]);
+  assert.deepEqual([...deliveries.fileSections(rows).current], [output]);
+  const cloud = [output, { ...support, primary: false }].map(file => ({ ...file, taskId: 'remote' }));
+  const remote = [...cloud, ...processFiles.map(file => ({ ...file, taskId: 'remote' }))];
+  assert.deepEqual([...deliveries._groupFiles(remote, 'remote')], cloud);
+});
+
 test('skill archives remain downloadable while legacy installation wrappers stay out of deliveries', () => {
   const deliveries = helper();
   const files = [
@@ -314,7 +328,7 @@ test('an install card covers only its own unassigned package backups after reope
 });
 
 for (const localReplica of [false, true]) {
-  test(`named archived files retain their preview and grouped file actions in ${localReplica ? 'restored' : 'live'} chat`, () => {
+  test(`named archived files retain their preview and grouped file actions in ${localReplica ? 'restored' : 'live'} chat`, async () => {
     const image = Object.freeze({ kind: 'image', name: '插画.png', relative: '插画.png',
       primary: false, processEvidence: false, artifactId: 'version:art', originalArtifactId: 'live-art',
       versionId: 'art', turnId: 'first', userMessageIndex: 0, size: 300 });
@@ -343,12 +357,32 @@ for (const localReplica of [false, true]) {
         parentElement: { textContent: (file.artifactId === 'version:command' ? 'cat ' : '') + file.name },
         closest(selector) { return selector === '.nmsg.ai' ? message : selector === 'code' ? this.parentElement : null; } });
     }
+    // Legacy output rows can be linked for context without belonging to the delivery.
+    const incidental = [
+      ['notes.txt', '中间文件 ', ' 不属于交付物', 'prose'],
+      ['data.csv', '读取了 ', '。', 'code'],
+      ['source.pdf', 'Input file: ', '', 'markdown'],
+      ['source-2.pdf', '', '', 'markdown', '中间文件'],
+      ['source-3.pdf', '', '', 'markdown', 'source-3.pdf 不是交付物'],
+      ['notes-2.txt', '临时文件', '', 'bold'],
+    ].map(([relative, left, right, format, label]) => {
+      const file = { ...image, name: relative, relative, kind: 'document', role: 'output',
+        versionId: relative, artifactId: 'version:' + relative, originalArtifactId: relative };
+      const siblings = { previousSibling: { textContent: left }, nextSibling: { textContent: right } };
+      if (format === 'bold') siblings.previousSibling = { textContent: ' ', previousSibling: siblings.previousSibling };
+      const code = format === 'code' && { ...siblings, textContent: relative };
+      const markdown = format === 'markdown';
+      links.push({ ...(!code && siblings), dataset: { openApp: file.artifactId, ...(markdown && { exactDestination: 'true' }) },
+        textContent: markdown ? label || 'View' : relative,
+        closest: selector => selector === '.nmsg.ai' ? message : selector === 'code' ? code : null });
+      return file;
+    });
     content.push(links[0], preview);
     const root = { ownerDocument: document, querySelectorAll: selector =>
       selector.includes('button.noutput-inline') ? links :
         ['.nmsg.ai', '.nmsg.ai,[data-task-stream]'].includes(selector) ? [message] : [] };
     const deliveries = helper(document);
-    deliveries.decorate(root, [image, ...secondary], 'chat', { status: 'idle', localReplica,
+    deliveries.decorate(root, [image, ...secondary, ...incidental], 'chat', { status: 'idle', localReplica,
       execution: { readOnly: localReplica }, messages: [{ role: 'user', submissionId: 'first' }, { role: 'assistant' }] });
     assert.equal(content.length, 3);
     const [filename, thumbnail, card] = content;
@@ -358,8 +392,27 @@ for (const localReplica of [false, true]) {
     assert.match(card.innerHTML, /data-open-app="version:art"/);
     assert.match(card.innerHTML, /data-delivery-reveal/);
     assert.match(card.innerHTML, /data-delivery-retry/);
+    assert.doesNotMatch(card.innerHTML, /ZIP 成果包/);
+    for (const file of incidental) assert.ok(!card.dataset.delivery.includes(file.artifactId));
     assert.doesNotMatch(card.dataset.delivery, /other-turn|preview|evidence|asset|unmentioned|command|live-art/);
     assert.equal(image.primary, false);
+
+    // An explicit primary declaration wins even when the response discusses
+    // how that file was used as input.
+    content.splice(2);
+    const declared = { ...incidental[1], primary: true };
+    deliveries.decorate(root, [declared], 'chat', { status: 'idle', localReplica });
+    assert.match(content[2].innerHTML, /data-open-app="version:data.csv"/);
+
+    // The output reader can receive the summary policy before the chat snapshot.
+    content.splice(2);
+    const outputs = require('../components/panels/chat-output-links');
+    const summary = await outputs.load({ outputs: async () => ({
+      ok: true, artifacts: [image], delivery: { presentation: 'summary', items: [] },
+    }) }, 'chat', [], [], null);
+    deliveries.decorate(root, summary, 'chat', { status: 'idle', localReplica });
+    assert.equal(summary[0].artifactId, image.artifactId);
+    assert.equal(content.length, 2, 'a summary receipt must not be promoted from its inline link');
 
     const formats = [['site/index.html', 'website'], ['report.docx', 'document'], ['data.csv', 'spreadsheet'],
       ['brief.pdf', 'pdf'], ['song.mp3', 'audio'], ['slide.pptx', 'presentation'], ['files.zip', 'archive'],
@@ -373,6 +426,7 @@ for (const localReplica of [false, true]) {
     for (const result of [...results, other, ...ancillary]) {
       links.push({ dataset: { openApp: result.artifactId, ...(result.kind === 'audio' ? { exactDestination: 'true' } : {}) },
         previousSibling: { textContent: result === other ? '/foreign/' : '' },
+        nextSibling: { textContent: result.kind === 'audio' ? '，中间数据 ' : '' },
         textContent: result.kind === 'audio' ? 'Listen' : result.relative,
         closest: selector => selector === '.nmsg.ai' ? message :
           result.relative === 'quoted.docx' && selector.includes('blockquote') ||
