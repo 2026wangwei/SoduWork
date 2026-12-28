@@ -146,16 +146,38 @@ def prepare_notes(ctx, folder, root=ROOT):
             and notes.get("status") != "unavailable", "Patch notes must describe the published baseline to HEAD")
 
 
+def patch_notes_file(ctx, folder, base_commit):
+    import release_notes
+    file = folder / "patch-notes.json"
+    notes = release_notes.validate(read(file), ctx)
+    require(notes["previousTag"] == "v" + ctx["patchBaseVersion"]
+            and notes["previousCommit"] == base_commit
+            and notes.get("status") != "unavailable", "Invalid internal patch notes")
+    return file
+
+
+def export_package_notes(ctx, folder, output):
+    """Expose the exact target record, never its upgrade baseline, as in Draft release."""
+    import release_notes
+    base = {**ctx, "version": ctx.get("patchBaseVersion", ctx["version"])}
+    manifest = verify_published_notes(base, folder)
+    file = (patch_notes_file(ctx, folder, manifest["commit"]) if "patchBaseVersion" in ctx
+            else folder / release_notes.NAME)
+    record = read(file)
+    body = release_notes.markdown(record)
+    output.write_bytes(file.read_bytes())
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as stream:
+            print(f"## SoduWork {ctx['version']} release notes\n", file=stream)
+            print(body or "Release notes are unavailable for this version.", file=stream)
+
+
 def bundle_notes(ctx, folder, root=ROOT):
     import release_notes
     base = {**ctx, "version": ctx.get("patchBaseVersion", ctx["version"])}
     evidence = {"publishedReleaseNotes": bundle_published_notes(base, folder, root)}
     if "patchBaseVersion" in ctx:
-        file = folder / "patch-notes.json"
-        notes = release_notes.validate(read(file), ctx)
-        require(notes["previousTag"] == "v" + base["version"]
-                and notes["previousCommit"] == evidence["publishedReleaseNotes"]["sourceCommit"]
-                and notes.get("status") != "unavailable", "Invalid internal patch notes")
+        file = patch_notes_file(ctx, folder, evidence["publishedReleaseNotes"]["sourceCommit"])
         evidence["patchReleaseNotes"] = {"version": ctx["version"], "sourceCommit": ctx["commit"],
                                          "runId": ctx["runId"], "sha256": release_notes.bundle(ctx, file, root)}
     return evidence
@@ -215,6 +237,7 @@ def main():
             source, accepted_origin = draft_packages.prepare(ctx, folder, draft_id)
         else:
             prepare_notes(ctx, folder)
+        export_package_notes(ctx, folder, folder.parent / "release-notes.json")
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
                 print(f"package_commit={source}\naccepted_origin={accepted_origin}", file=stream)

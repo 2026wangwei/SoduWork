@@ -190,6 +190,14 @@ still require the previously documented manual migration.
 
 ## User-facing release notes
 
+**On-demand client packages** shows the target version's English highlights in
+the preflight summary and exports the same four-language `release-notes.json`
+as **Draft release** in the `release-notes` artifact. For untagged builds this
+is the new version's record, not the previous release used for upgrades.
+Published and draft builds preserve the original bytes, including an explicit
+unavailable status. The pinned legacy `patch_source` workflow retains its
+original artifacts. Promotion reuses the accepted build without generating notes.
+
 For the first release that includes the macOS upgrade handoff fix, include this
 instruction in the release notes for users upgrading from an earlier client.
 

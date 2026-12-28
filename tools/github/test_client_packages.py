@@ -115,12 +115,18 @@ class ClientPackagesTests(unittest.TestCase):
         write(self.root / "client/main/release-history.json", {"releases": []})
         write(folder / "patch-notes.json", patch_notes)
         receipts = packages.bundle_notes(ctx, folder, self.root)
+        output = self.root / "release-notes.json"
+        packages.export_package_notes(ctx, folder, output)
+        self.assertEqual(fingerprint(output)["sha256"], receipts["patchReleaseNotes"]["sha256"])
+        self.assertNotEqual(output.read_bytes(), (folder / "release-notes.json").read_bytes())
         self.assertEqual(receipts["publishedReleaseNotes"]["version"], "1.13.19")
         self.assertEqual(receipts["patchReleaseNotes"]["sourceCommit"], ctx["commit"])
         history = json.loads((self.root / "client/main/release-history.json").read_text())
         self.assertEqual([entry["version"] for entry in history["releases"]], ["1.13.20", "1.13.19"])
         for key, value in [("previousCommit", "e" * 40), ("runId", "999")]:
             write(folder / "patch-notes.json", {**patch_notes, key: value})
+            with self.assertRaises(ValueError):
+                packages.export_package_notes(ctx, folder, output)
             with self.assertRaises(ValueError):
                 packages.bundle_notes(ctx, folder, self.root)
 
@@ -215,6 +221,27 @@ class ClientPackagesTests(unittest.TestCase):
                     "assets": [fingerprint(folder / "release-notes.json")]}
         write(folder / "release-manifest.json", manifest)
         return folder, record, manifest
+
+    def test_package_summary_and_download_use_the_verified_release_record(self):
+        folder, record, manifest = self.published_inputs()
+        output = self.root / "release-notes.json"
+        summary = self.root / "summary.md"
+        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+            packages.export_package_notes(self.ctx, folder, output)
+            self.assertEqual(fingerprint(output), manifest["assets"][0])
+            self.assertIn(record["locales"]["en-US"]["summary"], summary.read_text())
+            self.assertIn("### Bug fixes", summary.read_text())
+            summary.unlink()
+            record.update(status="unavailable", locales={}, sources=[], omitted=[])
+            write(folder / "release-notes.json", record)
+            with self.assertRaisesRegex(ValueError, "differ"):
+                packages.export_package_notes(self.ctx, folder, output)
+            self.assertFalse(summary.exists())
+            manifest["assets"] = [fingerprint(folder / "release-notes.json")]
+            write(folder / "release-manifest.json", manifest)
+            packages.export_package_notes(self.ctx, folder, output)
+            self.assertIn("unavailable", summary.read_text())
+            self.assertEqual(fingerprint(output), manifest["assets"][0])
 
     def test_published_notes_reuse_original_prose_and_provenance_without_claiming_original_build(self):
         folder, record, manifest = self.published_inputs()
@@ -311,6 +338,7 @@ class ClientPackagesTests(unittest.TestCase):
         workflow = (packages.ROOT / ".github/workflows/client-packages.yml").read_text()
         native = (packages.ROOT / ".github/workflows/client-native.yml").read_text()
         for text in ["workflow_dispatch:", "needs: [preflight, quality, security]",
+                     "name: release-notes", "path: release-evidence/release-notes.json",
                      "./.github/workflows/ci.yml", "./.github/workflows/security.yml", "inputs.default_hub_url",
                      "actions/upload-artifact@", "needs: [preflight, stage-build]", "needs: promotion-inputs"]:
             self.assertIn(text, workflow)

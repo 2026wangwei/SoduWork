@@ -131,7 +131,15 @@ jobs:
               print("stage=" + next((r["origin"] for r in rows if r["label"] == "stage"), ""), file=output)
               print("other=" + json.dumps([r for r in rows if r["label"] != "stage"]), file=output)
           PYTHON
-      - name: Retain the published version's verified notes
+      - name: Export the target version's release notes
+        if: inputs.patch_source == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: release-evidence/release-notes.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Retain verified inputs for native builds
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: client-package-inputs-${{ github.run_id }}
