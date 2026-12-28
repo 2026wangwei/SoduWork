@@ -294,6 +294,63 @@ test('a revoked enterprise selection blocks sending until reauthorized without l
   api.destroy();
 });
 
+test('reopening a saved draft after revocation cannot restore an enterprise grant', async () => {
+  const shared = { pluginId: 'shared', name: 'Team report', version: '1.0', installed: true,
+    permissions: { canUse: true, canEdit: false }, inputs: [{ key: 'week', type: 'text', label: 'Week' }] };
+  let items = [shared];
+  const { api, events, prompts } = questionPicker({ catalog: () => ({ items }) });
+  const signal = () => events.get('soduwork-plugin-policy')({
+    type: 'soduwork-plugin-policy', detail: { pluginId: shared.pluginId },
+  });
+  api.restore([{ ...shared, inputValues: { week: 'W2' } }]);
+  await nextTick();
+  const draft = api.draft();
+  api.clear();
+  items = [];
+  signal();
+  api.restore(draft);
+  await assert.rejects(api.resolve('chat'), /Team report.*权限/);
+  assert.equal(api.selected()[0].conversationUse.available, false);
+  assert.equal(api.draft()[0].scopeLabel, '暂不可用');
+  assert.equal(api.draft()[0].inputValues.week, 'W2');
+  items = [shared];
+  signal();
+  const turn = await api.resolve('chat');
+  assert.equal(turn.items[0].inputValues.week, 'W2');
+  assert.deepEqual(prompts, []);
+  api.destroy();
+});
+
+test('revoking one plugin while another collects inputs blocks the turn and preserves the answer', async () => {
+  const shared = { pluginId: 'shared', name: 'Team report', version: '1.0', installed: true,
+    permissions: { canUse: true, canEdit: false } };
+  const local = { pluginId: 'local:notes', name: 'Notes', version: '1.0', personal: true,
+    inputs: [{ key: 'week', type: 'text', label: 'Week', required: true }] };
+  let items = [shared, local];
+  const { api, select, events, prompts } = questionPicker({ catalog: () => ({ items }) });
+  const signal = () => events.get('soduwork-plugin-policy')({
+    type: 'soduwork-plugin-policy', detail: { pluginId: shared.pluginId },
+  });
+  await select(shared.pluginId);
+  await select(local.pluginId);
+  assert.deepEqual(prompts, []);
+  const pending = api.resolve('chat');
+  await nextTick();
+  assert.equal(prompts[0].title, local.name);
+  items = [local];
+  signal();
+  await nextTick();
+  prompts[0].onAnswer({ week: 'W2' });
+  await assert.rejects(pending, /Team report.*权限/);
+  items = [shared, local];
+  signal();
+  const turn = await api.resolve('chat');
+  assert.deepEqual(turn.items.map(row => row.pluginId), [shared.pluginId, local.pluginId]);
+  assert.equal(turn.items[1].inputValues.week, 'W2');
+  assert.equal(prompts.length, 1);
+  api.destroy();
+});
+
 test('an offline policy refresh cannot send or forget a restored enterprise selection', async () => {
   const plugin = { pluginId: 'shared', name: 'Team report', installed: true };
   let mode = 'offline';

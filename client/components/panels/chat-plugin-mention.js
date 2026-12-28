@@ -151,8 +151,13 @@
       const state = availability(item, currentProjectId());
       return state.available || state.code === 'project_required' || canInstall(item);
     };
-    const scope = (item) => item.personal ? '仅自己' : item.audienceLimited ? '企业授权' : item.organizationWide ? '全公司'
-      : (item.projectCount === 1 ? '1 个项目' : item.projectCount + ' 个项目');
+    function scope(item) {
+      if (item.personal) return '仅自己';
+      if (item.conversationUse?.code === 'permission_unavailable') return _uiText('暂不可用');
+      if (item.audienceLimited) return '企业授权';
+      if (item.organizationWide) return '全公司';
+      return item.projectCount + ' 个项目';
+    }
     const pluginIcon = (item) => {
       const icons = eventRoot && eventRoot.SoduWorkPluginIcon;
       if (icons && typeof icons.markup === 'function') return icons.markup(item);
@@ -494,6 +499,14 @@
       navigation.highlight(menu, input, '.nplugin-option', 'is-active', active, false);
     }
 
+    // Keep the draft and its values, but only a catalog row can authorize
+    // an enterprise plugin. Local plugins still support offline drafts.
+    function unverifiedSelection(item) {
+      if (item.personal) return item;
+      return { ...item, conversationUse: { available: false, code: 'permission_unavailable',
+        label: _uiText('请刷新插件目录或联系管理员确认权限。') } };
+    }
+
     function reconcileSelection(payload) {
       const byId = new Map(catalog.map(item => [item.pluginId, item]));
       // Missing temporary DSH grants must fail closed. Dropping the selection
@@ -513,7 +526,8 @@
           if (item.version && next.version !== item.version) inputDrafts.delete(item.pluginId);
         }
       }
-      selected = selected.filter(item => !missing.has(item.pluginId)).map(item => byId.get(item.pluginId) || item);
+      selected = selected.filter(item => !missing.has(item.pluginId)).map(item =>
+        byId.get(item.pluginId) || unverifiedSelection(item));
       if (removed.length || selected.length) renderStrip();
     }
 
@@ -543,9 +557,9 @@
             if (revision !== catalogRevision) continue;
             catalog = normalizeCatalog(payload);
             warning = catalogWarning(payload);
-            loaded = !payload?.remoteError || !selected.some(item => item.conversationUse?.code === 'permission_unavailable');
             loadedAt = Date.now();
             reconcileSelection(payload);
+            loaded = !payload?.remoteError || !selected.some(item => item.conversationUse?.code === 'permission_unavailable');
             break;
           } while (query || selected.length || creator);
         } catch (error) {
@@ -756,8 +770,7 @@
           selected = selected.map(item => {
             if (!affected(item)) return item;
             dismissQuestions(item.pluginId);
-            return { ...item, conversationUse: { available: false, code: 'permission_unavailable',
-              label: _uiText('请刷新插件目录或联系管理员确认权限。') } };
+            return unverifiedSelection(item);
           });
           renderStrip(false);
         }
@@ -912,14 +925,15 @@
         selected = catalog.filter((item) => ids.has(item.pluginId)).slice(0, MAX_SELECTED);
         placeholders.forEach((item) => {
           if (selected.length >= MAX_SELECTED || selected.some((row) => row.pluginId === item.pluginId)) return;
-          selected.push(item);
+          selected.push(unverifiedSelection(item));
         });
         renderStrip();
         const catalogHasAll = [...ids].every((id) => catalog.some((item) => item.pluginId === id));
-        if (!catalogHasAll && !loading) {
+        if (!catalogHasAll) {
           // Reconcile against the current draft only; a partial catalog cannot
           // confirm deletion, and a late response must not restore cleared items.
-          void load(true);
+          loaded = false;
+          if (!loading) void load(true);
         }
       },
       clear() {
@@ -966,13 +980,16 @@
         const requested = selected.slice();
         if (selected.length) await load(false);
         if (!unchanged(requested)) return null;
-        if (selected.some(staleDsh)) throw new Error(dshUnavailable());
         const scopeProject = String(projectId || currentProjectId()).trim();
+        const assertAvailable = () => {
+          if (selected.some(staleDsh)) throw new Error(dshUnavailable());
+          for (const item of selected) {
+            const state = availability(item, scopeProject);
+            if (!state.available) throw new Error(item.name + '\uff1a' + state.label);
+          }
+        };
+        assertAvailable();
         const selectedForTurn = selected.slice();
-        const blocked = selectedForTurn.map((item) => ({
-          item, state: availability(item, scopeProject),
-        })).find((row) => !row.state.available);
-        if (blocked) throw new Error(blocked.item.name + '\uff1a' + blocked.state.label);
         const originalText = seed == null ? currentInputText() : String(seed);
         const inputContext = Object.assign({}, currentInputContext(),
           context && typeof context === 'object' ? context : {});
@@ -981,6 +998,8 @@
         for (const item of selectedForTurn) {
           const inputValues = await resolveInputs(item, inputText, inputContext);
           if (!inputValues || !unchanged(selectedForTurn)) return null;
+          // Another plugin can lose access while this one waits for an answer.
+          assertAvailable();
           items.push({
             pluginId: item.pluginId, inputValues, name: item.name,
             version: item.version, scopeLabel: scope(item),
