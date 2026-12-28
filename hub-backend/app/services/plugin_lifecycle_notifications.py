@@ -10,7 +10,8 @@ import uuid
 
 from sqlalchemy import or_, select, update
 
-from .. import automation_models as am, models
+from .. import automation_models as am
+from .. import models
 from . import plugin_audience, rbac
 from .agent_messages import descriptor
 

@@ -92,6 +92,15 @@ class PluginTaskScopeTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     await plugins.resolve_binding(self.session, self.task, **selector)
 
+    async def test_task_summary_uses_the_bound_release_source(self):
+        plugin = await self.session.get(am.Plugin, 'parent')
+        plugin.source_kind = 'adapter'
+        version = await self.session.get(am.PluginVersion, 'parent-v')
+        version.capability_report = {'sourceKind': 'soduwork'}
+        await self.session.commit()
+        item = next(row for row in await self.available() if row['pluginId'] == 'parent')
+        self.assertEqual(item['sourceKind'], 'soduwork')
+
     async def test_explicit_admin_scope_remains_an_additional_restriction(self):
         with self.assertRaises(ValueError):
             await plugins.resolve_binding(self.session, self.task,
