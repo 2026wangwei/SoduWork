@@ -403,7 +403,6 @@ StrCpy $launchLink "$appExe"
 ; Retired payload maintenance runs after the new client has started. Recursive
 ; deletion must never keep an already committed update locked or delay relaunch.
 !insertmacro soduworkPhase "committed"
-!insertmacro soduWorkProgress 100 0 0
 ; The locale marker is only meaningful while a transaction is in flight.
 Delete "$soduWorkRoot\.soduwork-update-locale"
 System::Call 'kernel32::CloseHandle(p $soduworkLock)'
