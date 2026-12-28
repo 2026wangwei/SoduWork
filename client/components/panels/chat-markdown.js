@@ -2,11 +2,86 @@
 (function (global) {
   'use strict';
   function create(ctx, repaint) {
+  // Pi can hit its output limit inside a table cell. Only the Markdown view
+  // joins the pieces. The original blocks still own their tools and receipts.
+  let lastPrefix = null, endsInTable = false;
+  function joinTable(left, right) {
+    if (!left || !right || typeof global.marked?.lexer !== 'function') return null;
+    const tail = left.trimEnd();
+    const line = tail.slice(tail.lastIndexOf('\n') + 1);
+    if (!/^ {0,3}\|/.test(line)) return null;
+    if (lastPrefix !== left) {
+      lastPrefix = left;
+      try { endsInTable = global.marked.lexer(tail, { gfm: true }).at(-1)?.type === 'table'; }
+      catch { endsInTable = false; }
+    }
+    if (!endsInTable) return null;
+    const next = right.trimStart();
+    const link = /\[([^\[\]\n|]*)\]\(https?:\/\/[^\s/|)]+\/[^\s|)]*$/i.exec(line);
+    if (next.startsWith('|')) {
+      if (/^\|[^\n]*\n[ \t]*\|[ \t]*:?-+:?[ \t]*\|/.test(next)) return null;
+      // A continuation may skip the rest of a cut-off URL. Never turn its
+      // surviving prefix into a clickable link or guess the missing suffix.
+      if (link) {
+        const label = global.SoduWorkI18n?.getLocale?.() === 'en-US' ? 'Incomplete link' : '链接不完整';
+        return tail.slice(0, -link[0].length) + label + ' |\n' + next;
+      }
+      return tail + '\n' + next;
+    }
+    if (link && /^[^\s|()]*\)[ \t]*\|/.test(next)) return tail + next;
+    return null;
+  }
+
+  const pageTables = new WeakMap();
+  function tableMessages(snapshot, page = false) {
+    // A stored history page is rendered one message at a time. Compute its
+    // table boundaries once, while the live snapshot can change on each delta.
+    if (page && pageTables.has(snapshot)) return pageTables.get(snapshot);
+    const messages = snapshot.messages || [];
+    const indices = snapshot.history?.messageIndices;
+    let result = messages, previous = null;
+    function setText(index, at, text) {
+      if (result === messages) result = messages.slice();
+      if (result[index] === messages[index]) result[index] = { ...messages[index], blocks: messages[index].blocks.slice() };
+      result[index].blocks[at] = { ...result[index].blocks[at], text };
+    }
+    for (let i = 0; i < messages.length; i++) {
+      const message = messages[i], prior = messages[i - 1];
+      if (message?.role !== 'assistant' || message.historyTranscriptBoundary || message.historyDisplayTruncated ||
+          message.taskId || message.taskOutputKey || !Array.isArray(message.blocks)) {
+        previous = null;
+        continue;
+      }
+      // Archived histories can retain separate messages where a live Pi
+      // snapshot marks the first resumed text block in a merged message.
+      if (!message.continuation || previous?.index !== i - 1 || !['length', 'max_tokens'].includes(prior.stopReason) ||
+          (indices && indices[i] !== indices[i - 1] + 1) || prior.scope !== message.scope ||
+          prior.sourceAgent?.agentId !== 'pi' || message.sourceAgent?.agentId !== 'pi' ||
+          prior.sourceAgent?.runId !== message.sourceAgent?.runId || prior.sourceAgent?.nodeKey !== message.sourceAgent?.nodeKey ||
+          snapshot.tools?.some(tool => tool.after === i - 1)) previous = null;
+      for (let at = 0; at < message.blocks.length; at++) {
+        const block = message.blocks[at];
+        if (block.kind === 'thinking') continue;
+        if (block.kind !== 'text') { previous = null; continue; }
+        if (previous && (previous.index !== i || block.piLengthContinuation)) {
+          const joined = joinTable(result[previous.index].blocks[previous.at].text, block.text);
+          if (joined !== null) {
+            setText(previous.index, previous.at, '');
+            setText(i, at, joined);
+          }
+        }
+        previous = { index: i, at };
+      }
+    }
+    if (page) pageTables.set(snapshot, result);
+    return result;
+  }
   const richCache = new Map();
   let cacheBytes = 0, cacheRef = null, cacheRefMode = '';
   let liveMarkdownKey = '', liveMarkdownSource = null, liveMarkdownHtml = '', liveMarkdownAt = 0, liveMarkdownMode = '';
   let flushTimer = 0;
   function reset() {
+    lastPrefix = null; endsInTable = false;
     richCache.clear(); cacheBytes = 0; cacheRef = null; cacheRefMode = '';
     liveMarkdownKey = ''; liveMarkdownSource = null; liveMarkdownHtml = ''; liveMarkdownAt = 0; liveMarkdownMode = '';
     if (flushTimer) { global.clearTimeout(flushTimer); flushTimer = 0; }
@@ -116,6 +191,9 @@
       }
       return;
     }
+    // Compare complete Markdown blocks in Chromium. An appended token usually
+    // changes only the final paragraph, even in a reply with thousands of nodes.
+    if (current.isEqualNode(next)) return;
     for (const attr of Array.from(current.attributes)) {
       if (!next.hasAttribute(attr.name)) current.removeAttribute(attr.name);
     }
@@ -143,7 +221,7 @@
     document.head.appendChild(st);
   }
 
-    return { rich, _richPlain, _streamText, _patchStreamNode, _ensureHlCss, _inject, reset };
+    return { rich, tableMessages, _richPlain, _streamText, _patchStreamNode, _ensureHlCss, _inject, reset };
   }
   global.ChatMarkdown = { create };
 })(window);

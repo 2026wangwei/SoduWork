@@ -41,7 +41,12 @@ if TYPE_CHECKING or __package__:
     )
     from .access_scope import protected
     from .acp_access import AccessError, BridgeAccess
-    from .acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
+    from .acp_process import (
+        OwnedProcessGroup,
+        ProcessCleanupError,
+        close_process,
+        create_windows_job,
+    )
     from .acp_transition import Transition
 else:  # direct script entry used by source Runner
     import acp_model_options
@@ -58,7 +63,12 @@ else:  # direct script entry used by source Runner
     import zeroclaw_enterprise
     from access_scope import protected
     from acp_access import AccessError, BridgeAccess
-    from acp_process import OwnedProcessGroup, ProcessCleanupError, close_process
+    from acp_process import (
+        OwnedProcessGroup,
+        ProcessCleanupError,
+        close_process,
+        create_windows_job,
+    )
     from acp_transition import Transition
 
 if __package__:
@@ -236,7 +246,8 @@ class _Terminal:
         except OSError as exc:
             raise BridgeError("Terminal command failed to start: %s" %
                               type(exc).__name__) from exc
-        self.process_group = OwnedProcessGroup(self.proc.pid) if os.name != "nt" else None
+        self.process_group = (OwnedProcessGroup(self.proc.pid) if os.name != "nt"
+                              else create_windows_job(self.proc))
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
@@ -403,7 +414,8 @@ class AcpBridge:
         except OSError as exc:
             raise BridgeError("ACP Agent failed to start: %s" %
                               type(exc).__name__) from exc
-        self.process_group = OwnedProcessGroup(self.proc.pid) if os.name != "nt" else None
+        self.process_group = (OwnedProcessGroup(self.proc.pid) if os.name != "nt"
+                              else create_windows_job(self.proc))
         self.readers = [
             threading.Thread(target=self._read_stdout, daemon=True, name="acp-stdout"),
             threading.Thread(target=self._read_stderr, daemon=True, name="acp-stderr"),

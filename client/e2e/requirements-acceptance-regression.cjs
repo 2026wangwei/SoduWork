@@ -106,7 +106,10 @@ app.whenReady().then(async()=>{
         {id:'proof',filename:'verification.json',role:'verification',evidenceMeta:{round:3,category:'evidence'}});
       await js(`RequirementsDetail.close();SoduWorkAPI.listAttachments=async()=>${JSON.stringify(delivered)};
         RequirementsDetail.open('acceptance')`);
-      await click('[data-rq-material-group="output"]>summary');
+      await click('[data-rq-tab="delivery"]');
+      // The supporting stylesheet also counts towards the two-file expansion limit.
+      assert.equal(await js(`document.querySelector('[data-rq-material-group="output"]').open`),count+1<=2);
+      if (count+1>2) await click('[data-rq-material-group="output"]>summary');
       const rendered = await js(`(()=>{const group=document.querySelector('[data-rq-material-group="output"]');
         return {text:group.textContent,bundles:group.querySelectorAll('.rq-attachment[data-rq-bundle-download]').length,
           visible:[...group.querySelectorAll('[data-rq-file-id]')].filter(n=>n.getBoundingClientRect().height>0).map(n=>n.dataset.rqFileId)}})()`);
@@ -127,7 +130,8 @@ app.whenReady().then(async()=>{
       {id:'archive',filename:'完整产出-fixed.zip',role:'output',evidenceMeta:{round:4}},
       {id:'final',filename:'original.html',role:'output',evidenceMeta:{round:4,category:'primary'}}];
       RequirementsDetail.open('acceptance')`);
-    await click('[data-rq-material-group="output"]>summary');
+    await click('[data-rq-tab="delivery"]');
+    assert.equal(await js(`document.querySelector('[data-rq-material-group="output"]').open`),true);
     assert.equal(await js(`document.querySelectorAll('.rq-attachment[data-rq-bundle-download]').length`),0);
     const storedNames = await js(`document.querySelector('[data-rq-material-group="output"]').textContent`);
     assert.ok(storedNames.includes('完整产出-fixed.zip'));

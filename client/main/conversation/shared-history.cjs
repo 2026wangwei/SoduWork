@@ -336,13 +336,15 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     }
     scoped.guard(captured); return result;
   }
-  async function deleteCloudCaches(sourceIds) {
+  async function deleteCloudCaches(sourceIds, { taskId, identity } = {}) {
     const captured = scoped.actor(), ids = [...new Set(sourceIds)], removed = [];
+    if (identity && access.readScope(identity) !== captured.readScope) throw Error('账号或服务已切换，请重新读取会话');
     for (let offset = 0; offset < ids.length; offset += 200) {
       const batch = ids.slice(offset, offset + 200);
       const copies = await store.sourceCopies(batch);
       currentActor(captured);
       for (const copy of copies) {
+        if (copy.deleted || (taskId && copy.taskId !== taskId)) continue;
         // Reuse the display proof: an import or explicitly saved copy is not
         // the automatic cache, even when it points at the same cloud source.
         if (!batch.includes(cloudCacheSourceId(copy, captured.identity))) continue;
@@ -581,7 +583,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       const version = await store.deviceHistoryVersion(row.id);
       if (replyOnly && (!version || version !== verified.digest)) throw Error('会话版本已变化');
       if (!version || version !== verified.digest) {
-        const saved = await store.deviceHistory(row.id);
+        const saved = await store.deviceHistory(row.id, { summary: true });
         if (!saved?.digest || saved.digest !== version || saved.historyProtection || !saved.localArtifactHistory ||
             saved.imported?.transferId !== imported?.transferId ||
             saved.localArtifactHistory.root !== localArtifactHistory.root)
@@ -623,7 +625,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       // preview while it is alive; don't pin a second copy of a long dialogue.
       const opened = initial?.body.deref();
       const content = opened?.digest === version && deviceHistory.indexVersion(opened.snapshot?.messages) === version
-        ? opened : await store.deviceHistory(id);
+        ? opened : await store.deviceHistory(id, { summary: true });
       if (content?.digest !== version || !row) return null;
       // A reader for this exact preview already checks its account, row and
       // archive. Wrapping that guard again scans every manifest twice per file.
@@ -757,7 +759,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       const version = await store.deviceHistoryVersion(id);
       if (!version) return null;
       if (digest === version) return reader;
-      const row = await resolve(id, captured), content = await store.deviceHistory(id);
+      const row = await resolve(id, captured), content = await store.deviceHistory(id, { summary: true });
       if (!row || row.deviceTransferId !== deviceTransferId || content?.digest !== version) return null;
       const guards = artifactGuards(row, content, captured, current);
       if (!guards) return null;
@@ -776,8 +778,9 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
   }
   async function previewBody(row, captured, historyPreview, allowContinuation) {
     let stored;
-    const normal = async () => {
+    const normal = async (previewImages = false) => {
       let body = await deviceHistory.saved(row.id, { refresh: true, preferRecorded: true,
+        previewImages,
         continuationPreview: historyPreview && allowContinuation, allowOversizedPrefix: historyPreview,
         onStoredBody: body => { stored = body; } });
       if (historyPreview && allowContinuation && stored && row.adapterId === 'pi' &&
@@ -825,13 +828,16 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       }
     }
     if (cached) previewCache.discard(key, cached);
-    const body = await normal();
+    const body = await normal(true);
     const source = body?.coverage?.sources?.[0], artifacts = body?.localArtifactHistory;
     // Never skip a pending backup, native evidence upgrade or incomplete turn.
     const completeArchive = artifacts?.archive?.version === 1 && artifacts.archive.files?.length &&
       !artifacts.archive.omitted && !artifacts.archive.pendingFiles?.length && source?.artifactEvidenceVersion >= 3 &&
       !artifacts.items?.some(item => item.source?.pendingTurn) && !artifacts.resources?.some(item => item.source?.pendingTurn);
-    if (version && previewCache.accepts(version.bytes * 3) && stored?.digest === version.digest && version.digest === body?.digest && body.coverage?.complete &&
+    // An ambiguous tool id forces a full read. The compact row's length then
+    // excludes image bytes and cannot be used to budget the hydrated payload.
+    const inlineImages = stored?.snapshot?.tools?.some(tool => tool?.readImages?.some?.(image => image?.data?.length >= 4096));
+    if (!inlineImages && version && previewCache.accepts(version.bytes * 3) && stored?.digest === version.digest && version.digest === body?.digest && body.coverage?.complete &&
         !body.historyProtection && !body.nativeConflict && !body.nativeReadError && !body.imported && !body.localArtifactsPending &&
         !body.pendingUserTail && !body.unconfirmedUserTail && !body.requirementOrdinarySeed &&
         !artifacts?.archivePending && (completeArchive || !artifacts?.archive && !artifacts?.items?.length && !artifacts?.resources?.length) &&
@@ -1000,7 +1006,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       hasArchivedOutputs: !shared && !content?.historyProtection && Boolean(localArtifacts?.items?.length || localArtifacts?.archive?.versions?.length),
       ...(localArtifacts && !content.historyProtection &&
         (localArtifacts.archivePending || localArtifacts.archive?.omitted > 0) ? { artifactBackupIncomplete: true } : {}),
-      ...(content ? { deviceHistory: true, historyContentState: !content.coverage?.complete && !content.pendingUserTail ? 'partial' :
+      ...(content ? { deviceHistory: true, historyContentState: !content.coverage?.complete && !content.pendingUserTail && !retired ? 'partial' :
         require('./tool-terminal-receipts.cjs').hasUnresolvedTools(content)
           ? (retired ? 'available' : 'unresolved-tools') : 'available' } : {}),
       ...(bodyMissing ? { historyContentState: 'missing' } : {}) };
@@ -1034,6 +1040,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       deviceHistory.indexVersion(body.snapshot?.messages) === body.digest;
     let lastVerified = useTailIndex && reusable(content) && native.matchesPiWindow(app, row, content.coverage.sources) ? new WeakRef(content) : null;
     let firstWindow = true;
+    const imageVersion = content?.deferredHistoryImages && content.digest;
     const readWindow = useTailIndex && content?.snapshot && !content.historyProtection && !row.cached ? async function loadWindow(limit, before, retried = false) {
       let body = openingBody || (firstWindow || Number.isSafeInteger(before) ? lastVerified?.deref() : null);
       firstWindow = false;
@@ -1041,7 +1048,9 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
         body = null;
       const borrowed = body && body !== openingBody;
       if (!body) body = await deviceHistory.saved(row.id, { preferRecorded: !shared, refresh: !!shared,
+        previewImages: Boolean(imageVersion),
         allowOversizedPrefix: historyPreview });
+      if (imageVersion && body?.digest !== imageVersion) throw Error('会话正文已变化，请重新打开历史');
       if (!body?.snapshot || body.historyProtection) throw Error('会话归属已变化，请重新打开历史');
       const { messages, tools } = body.snapshot;
       const end = Math.min(before ?? messages.length, messages.length), start = Math.max(0, end - limit);
@@ -1165,7 +1174,9 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null,
       retiredTools: Boolean(retired) && require('./tool-terminal-receipts.cjs').hasUnresolvedToolsInLatestTurn(content.snapshot),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
-      canForkOnDevice: previewReasonCode !== 'WORKSPACE_RELOCATION_REQUIRED' && access.isDeviceChat(row, local),
+      // A provisional Pi reply belongs to this chat. If verification fails
+      // here or at first send, Enter must never submit it in a new chat.
+      canForkOnDevice: !content?.piDraftDigest && previewReasonCode !== 'WORKSPACE_RELOCATION_REQUIRED' && access.isDeviceChat(row, local),
       previewReasonCode, previewReason: reason,
       row: previewRow, readWindow,
       read: bodyMissing ? async () => ({ items: [], nextCursor: null }) :
@@ -1237,6 +1248,27 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
         if (disposed || closed) throw Error('会话已关闭，请重新打开成果');
         currentActor(captured);
       };
+      if (content?.deferredHistoryImages) {
+        const digest = content.digest;
+        const imageTools = new Set(content.snapshot.tools.filter(tool => tool?.detailVersion === digest &&
+          tool.readImageCount && tool.detailsDeferred).map(tool => String(tool.id)));
+        const verify = async () => {
+          current();
+          const latest = await resolve(row.id, captured);
+          current();
+          if (!latest || latest.deleted || latest.revision !== row.revision || !ordinaryDeviceChat(latest) ||
+              access.assertDeviceReadable(app, row.id, currentActor(captured), latest)?.sharedOnDevice ||
+              await store.deviceHistoryVersion(row.id) !== digest) throw Error('会话已变化，请重新打开历史');
+          current();
+        };
+        view.toolDetail = async id => {
+          if (!imageTools.has(String(id))) return require('../pi-session/tool-detail').find(view.snapshot().tools, id);
+          await verify();
+          const result = await store.requirementToolDetail(row.id, id);
+          await verify();
+          return result?.digest === digest ? result.tool : null;
+        };
+      }
       for (const name of ['snapshot', 'uiSnapshot']) {
         const snapshot = view[name];
         view[name] = (...args) => {
@@ -1307,7 +1339,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
             current();
             if (!latest || latest.deleted || latest.cwd !== row.cwd || latest.deviceTransferId || !ordinaryDeviceChat(latest)) return;
             access.assertDeviceReadable(app, row.id, currentActor(captured), latest);
-            const body = await store.deviceHistory(row.id);
+            const body = await store.deviceHistory(row.id, { summary: true });
             current();
             if (!body || body.digest === version) continue;
             // An artifact-only refresh must retain the message positions that
@@ -1370,7 +1402,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
             if (disposed || !fresh.snapshot().execution.canContinueOnDevice) { await fresh.close(); continue; }
             scoped.guard(captured);
             replacement = fresh;
-            for (const name of ['snapshot', 'uiSnapshot', 'historyRow', 'loadHistory', 'hasPresentedInputAttachment']) view[name] = fresh[name];
+            for (const name of ['snapshot', 'uiSnapshot', 'historyRow', 'loadHistory', 'hasPresentedInputAttachment', 'toolDetail']) view[name] = fresh[name];
             view.historyArtifacts = fresh.historyArtifacts;
             stop();
             for (const notify of listeners) notify({ kind: 'history' }, fresh.snapshot());

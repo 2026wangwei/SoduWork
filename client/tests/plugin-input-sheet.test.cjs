@@ -88,7 +88,11 @@ test('real plugin resolution submits inferred original goal in the workflow payl
   assert.equal(revised.items[0].inputValues.roomId, 'room-a');
   requiredPicker.destroy();
   let openedForm;
-  window.SoduWorkQuestions.askUserQuestion = options => { openedForm = options; return true; };
+  window.SoduWorkQuestions.askUserQuestion = () => assert.fail('Editing a chip should never start a question');
+  window.PluginInputSheet = { open(options) {
+    openedForm = options;
+    return { close() {} };
+  } };
   const fullHost = node();
   const fullPicker = window.ChatPluginMention.create({ input: node(), host: fullHost, inputText: () => raw,
     inputContext: () => ({ attachmentNames: ['folded.txt'] }), catalog: async () => ({ items: [{
@@ -96,13 +100,22 @@ test('real plugin resolution submits inferred original goal in the workflow payl
       conversationUse: { available: true }, inputs: [inputs[0]],
     }] }) });
   await fullPicker.select('local:full', () => true, { keepText: true });
+  assert.equal(openedForm, undefined);
   fullHost.children[0].children[0].events.click();
-  assert.equal(openedForm.questions[0].key, 'goal');
+  assert.equal(openedForm.plugin.inputs[0].key, 'goal');
   assert.equal(openedForm.initialValues.goal, raw, 'chip configuration must infer from the folded original, not an attachment placeholder');
-  openedForm.onAnswer(openedForm.initialValues);
+  const displayed = { goal: raw.trim().replace(/\r\n/g, '\n') };
+  openedForm.onChange(displayed);
+  openedForm.onApply('', displayed);
   const full = await fullPicker.resolve('chat', '', raw);
   assert.equal(full.items[0].inputValues.goal, raw);
   assert.equal(full.text, raw);
+  assert.equal((await fullPicker.resolve('chat', '', changed)).items[0].inputValues.goal, changed);
+  fullHost.children[0].children[0].events.click();
+  openedForm.onChange(displayed);
+  openedForm.onChange({ goal: 'Explicit override' });
+  openedForm.onApply('', { goal: 'Explicit override' });
+  assert.equal((await fullPicker.resolve('chat', '', changed)).items[0].inputValues.goal, 'Explicit override');
   fullPicker.destroy();
   picker.destroy();
 });
@@ -256,9 +269,8 @@ test('plugin work form is registered in every employee window and never accepts 
   assert.match(source, /onApply\(prompt, values, plugin\)/);
   assert.match(source, /typeof o\.onChange === 'function'/);
   assert.doesNotMatch(source, /plugin\.html|plugin\.javascript|eval\(|new Function/);
-  assert.match(picker, /askPluginInputs\(item\)/);
-  assert.match(picker, /requestMissingInputs\(item, originalText, inputContext\)/);
-  assert.doesNotMatch(picker, /if \(!askPluginInputs\(item\)\) input\.focus\(\)/);
+  assert.match(picker, /openPluginForm\(item\)/);
+  assert.match(picker, /questions: plan\.missing/);
   assert.match(catalog, /"inputs": _public_inputs\(manifest\)/);
 });
 
@@ -272,7 +284,7 @@ test('structured plugin inputs live on conversation and task work surfaces, not 
   const desk = read('desk.html');
   assert.match(picker, /formHost/);
   assert.match(picker, /SoduWorkQuestions\.askUserQuestion/);
-  assert.doesNotMatch(picker, /PluginInputSheet/);
+  assert.match(picker, /PluginInputSheet\.open/);
   assert.match(desk, /ask-user-question\.js/);
   assert.match(picker, /pluginBuilderAction/);
   assert.match(picker, /openConversationInstall/);

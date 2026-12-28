@@ -132,7 +132,7 @@
         if (item.enabled === false || (!item.personal && item.permissions?.canUse === false)) continue;
         const isApp = global.SoduWorkPluginPresentation?.isWorkspaceApp(item) || item.ui?.contributions?.some(contribution => contribution.slot === 'workspace.navigation');
         if (!isApp) rows.push(row('plugins', item, { source: t('插件') }));
-        if ((item.personal || item.installed) && item.ui?.contributions?.some(contribution => contribution.slot === 'workspace.navigation')) {
+        if (isApp && (item.personal || item.installed || global.SoduWorkPluginPresentation?.hasTargetedUse?.(item))) {
           rows.push(row('apps', item, { source: t('即用') }));
         }
       }

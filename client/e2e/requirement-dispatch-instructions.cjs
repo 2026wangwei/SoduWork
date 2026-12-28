@@ -82,6 +82,7 @@ if (typeof electron === 'string') {
   async function openDetail() {
     await js(`RequirementsDetail.open(${JSON.stringify(taskId)})`);
     await until('!!document.querySelector("[data-rq-dispatch-instructions]")');
+    await click('[data-rq-tab="delivery"]');
     await click('[data-rq-dispatch-instructions]>summary');
     await until('document.querySelectorAll(".rq-dispatch-record").length>=3');
   }
@@ -165,9 +166,11 @@ if (typeof electron === 'string') {
           if(id===${JSON.stringify(taskId)}){window.eventsHeld=true;await new Promise(resolve=>window.releaseEvents=resolve);}return rows};
         RequirementsDetail.open(${JSON.stringify(taskId)})`);
       await until('!!document.querySelector("[data-rq-dispatch-instructions]")');
+      await click('[data-rq-tab="delivery"]');
       await click('[data-rq-dispatch-instructions]>summary');await until('window.eventsHeld===true');
       await js(`RequirementsDetail.close(true);RequirementsDetail.open('dispatch-instructions-other')`);
       await until('!!document.querySelector("[data-rq-dispatch-instructions]")');
+      await click('[data-rq-tab="delivery"]');
       await click('[data-rq-dispatch-instructions]>summary');
       await until('document.querySelector("[data-rq-dispatch-records]").textContent.includes("暂无派发记录")');
       await js('releaseEvents();SoduWorkAPI.getTaskEvents=originalGetEvents;void 0');await wait(100);

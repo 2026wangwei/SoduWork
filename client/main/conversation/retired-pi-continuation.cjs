@@ -14,13 +14,29 @@ function piSourcesInChat(record, row) {
 }
 
 function sourcesFor(record, data, row) {
+  const prior = record?.historyRecovery?.retiredPiSources || [];
+  if (!Array.isArray(prior)) return null;
+  if (data?.piDraftDigest) {
+    const source = data.coverage?.sources?.at(-1);
+    if (!data.transcriptAhead || data.transcriptConflict || data.pendingUserTail || data.unconfirmedUserTail ||
+        data.coverage?.unresolvedTools?.length || unresolvedTools(data.snapshot).length ||
+        source?.adapterId !== 'pi' || source.dormant || row.adapterId !== 'pi') return null;
+    const candidate = { id: source.id, adapterId: 'pi', revision: source.revision,
+      callIds: [], draftDigest: data.piDraftDigest };
+    // Reopening an allocation that never sent anything must recover the
+    // identical journal and draft previously frozen into its prefix.
+    if (record?.active.started === false) {
+      const saved = prior.find(item => item?.id === source.id);
+      if (saved?.revision !== source.revision || saved?.draftDigest !== data.piDraftDigest) return null;
+    } else if (source.id !== (record?.active.sessionId || row.id)) return null;
+    return [candidate];
+  }
   if (!data?.coverage?.complete || !Array.isArray(data.coverage.sources) ||
       data.pendingUserTail || data.unconfirmedUserTail) return null;
   const tools = unresolvedTools(data.snapshot);
   if (!tools.length || JSON.stringify(tools) !== JSON.stringify(data.coverage.unresolvedTools)) return null;
   const eligible = piSourcesInChat(record, row);
-  const prior = record?.historyRecovery?.retiredPiSources || [];
-  if (!Array.isArray(prior) || prior.some(source => !source || !eligible.has(source.id) || !Array.isArray(source.callIds))) return null;
+  if (prior.some(source => !source || !eligible.has(source.id) || !Array.isArray(source.callIds))) return null;
   const archived = new Map(prior.map(source => [source.id, source]));
   const known = new Map(archived);
   for (const source of data.coverage.sources) {
@@ -107,10 +123,10 @@ function ended(entries, callIds) {
 
 // The prior desktop can no longer own this profile. This says nothing about
 // the outcome of its last command. Leave it unknown and use a fresh segment.
-function interruptedBeforeLaunch(archive, callIds) {
+function interruptedBeforeLaunch(archive, callIds, draft = false) {
   const { entries, before } = archive;
   const startup = Math.floor(performance.timeOrigin);
-  if (!Number.isSafeInteger(startup) || entries[0]?.version !== 3 || !callIds.length || new Set(callIds).size !== callIds.length ||
+  if (!Number.isSafeInteger(startup) || entries[0]?.version !== 3 || (!callIds.length && !draft) || new Set(callIds).size !== callIds.length ||
       ![before.birthtimeNs, before.ctimeNs, before.mtimeNs].every(time =>
         typeof time === 'bigint' && time > 0n && time < BigInt(startup) * 1000000n)) return false;
 
@@ -118,16 +134,41 @@ function interruptedBeforeLaunch(archive, callIds) {
   // Reconcile the exact outstanding set, including any results already written.
   // An earlier unfinished batch, fork or task cannot establish a clean boundary.
   const seen = new Set(), calls = new Set(), pending = new Map();
-  let parentId = null, hasUser = false;
-  for (const entry of entries.slice(1)) {
+  let parentId = null, hasUser = false, needsPrompt = false, retryErrorId = null;
+  for (let index = 1; index < entries.length; index++) {
+    const entry = entries[index];
     if (typeof entry?.id !== 'string' || !entry.id || seen.has(entry.id) || entry.parentId !== parentId) return false;
     seen.add(entry.id); parentId = entry.id;
     if (pending.size && (entry.type !== 'message' || entry.message?.role !== 'toolResult')) return false;
+    // Pi retries a failed request by omitting the empty error from model
+    // context. Verify the exact edit and the retry on the same linear branch.
+    if (retryErrorId !== null) {
+      const retry = entries[index + 1];
+      if (entry.type !== 'context_edit' || entry.targetId !== retryErrorId || entry.replacement !== null ||
+          retry?.type !== 'message' || retry.message?.role !== 'assistant') return false;
+      retryErrorId = null;
+      continue;
+    }
     if (['model_change', 'thinking_level_change'].includes(entry.type) ||
         entry.type === 'custom' && ['soduwork.access.policy', 'soduwork.model.selection'].includes(entry.customType)) continue;
     const message = entry.message;
     if (entry.type !== 'message' || !message || message.taskId || message.taskOutputKey ||
-        message.model === 'task-executor' || message.errorMessage) return false;
+        message.model === 'task-executor') return false;
+    if (draft && hasUser && message.role === 'assistant' && message.stopReason === 'error' &&
+        typeof message.errorMessage === 'string' && message.errorMessage &&
+        Array.isArray(message.content) && message.content.length === 0) {
+      // The last failed attempt has no context edit when Pi exhausts its
+      // retries. Only a visible new user turn may follow that empty failure.
+      // Process it normally below, including the parent and nonblank checks.
+      const next = entries[index + 1];
+      if (next?.type === 'message' && next.message?.role === 'user' &&
+          require('../pi-session/event-stream').visibleUser(next.message.content)) {
+        hasUser = false;
+        needsPrompt = true;
+      } else retryErrorId = entry.id;
+      continue;
+    }
+    if (message.errorMessage) return false;
     // Pi can persist a system prompt and the tool catalog before the user.
     if (message.role === 'system' && !hasUser && typeof message.content === 'string') continue;
     if (message.role === 'toolResult') {
@@ -135,9 +176,25 @@ function interruptedBeforeLaunch(archive, callIds) {
       pending.delete(message.toolCallId);
       continue;
     }
-    if (message.role === 'user') { hasUser = true; continue; }
+    if (message.role === 'user') {
+      if (needsPrompt && !(typeof message.content === 'string' ? message.content.trim() :
+          Array.isArray(message.content) && message.content.some(block => block?.type === 'text' &&
+            typeof block.text === 'string' && block.text.trim()))) return false;
+      needsPrompt = false;
+      hasUser = true;
+      continue;
+    }
     if (!hasUser || message.role !== 'assistant' || !Array.isArray(message.content)) return false;
     const tools = message.content.filter(block => block?.type === 'toolCall');
+    // A reasoning/output limit can precede Pi's continuation prompt. It does
+    // not settle a call or authorize dispatch. Require a new user message
+    // before accepting the next batch, and never retire a truncated tool.
+    if (message.stopReason === 'length' && message.content.length &&
+        message.content.every(block => block?.type === 'text' || block?.type === 'thinking')) {
+      needsPrompt = true;
+      hasUser = false;
+      continue;
+    }
     if (message.stopReason === 'stop' && !tools.length) { hasUser = false; continue; }
     if (message.stopReason !== 'toolUse' || !tools.length) return false;
     for (const tool of tools) {
@@ -147,10 +204,13 @@ function interruptedBeforeLaunch(archive, callIds) {
       calls.add(tool.id); pending.set(tool.id, tool.name);
     }
   }
+  // A displayed draft cannot settle a tool or replace a terminal answer.
+  // It must follow a submitted prompt or the final result of a settled batch.
+  if (draft) return hasUser && !pending.size && ['user', 'toolResult'].includes(entries.at(-1)?.message?.role);
   return pending.size === callIds.length && callIds.every(id => pending.has(id));
 }
 
-async function idle({ app, session, row, record, sources, guard, runtime }) {
+async function idle({ app, session, row, record, sources, guard, runtime, transcriptDigest }) {
   if (!Array.isArray(sources) || !sources.length || !path.isAbsolute(row.cwd || '')) return false;
   const ids = [...new Set([row.id, ...sources.map(source => source.id), ...(record?.segments || []).map(part => part.sessionId),
     ...(record ? [record.active.sessionId] : [])])];
@@ -162,7 +222,8 @@ async function idle({ app, session, row, record, sources, guard, runtime }) {
     const toCheck = new Map();
     const eligible = piSourcesInChat(record, row);
     for (const source of sources) {
-      if (source?.adapterId !== 'pi' || !Array.isArray(source.callIds) || !source.callIds.length ||
+      if (source?.adapterId !== 'pi' || !Array.isArray(source.callIds) ||
+          (source.draftDigest ? source.callIds.length || !/^[a-f0-9]{64}$/.test(source.draftDigest) : !source.callIds.length) ||
           !eligible.has(source.id) || !/^[a-f0-9]{64}$/.test(source.revision) || toCheck.has(source.id)) return false;
       toCheck.set(source.id, source);
     }
@@ -185,7 +246,9 @@ async function idle({ app, session, row, record, sources, guard, runtime }) {
       } else if (!toCheck.has(part.sessionId)) {
         // A frozen prefix may have outstanding calls while a later Pi session
         // already ran. It also needs an actual closed turn and settled tools.
-        toCheck.set(part.sessionId, { id: part.sessionId, callIds: [] });
+        const revision = part !== record.active && part.piInterruptedRevision;
+        toCheck.set(part.sessionId, { id: part.sessionId, callIds: [],
+          ...(revision ? { revision, interruptedReply: true } : {}) });
       }
     }
     let interrupted = false;
@@ -195,12 +258,15 @@ async function idle({ app, session, row, record, sources, guard, runtime }) {
       if (archive.before.nlink !== 1n || source.revision && archive.revision !== source.revision ||
           !path.isAbsolute(archive.indexedCwd || '') || !path.isAbsolute(nativeCwd || '') ||
           path.relative(cwd, await fs.realpath(nativeCwd)) || path.relative(cwd, await fs.realpath(archive.indexedCwd))) return false;
-      if (!ended(archive.entries, source.callIds)) {
-        if (app.hasSingleInstanceLock?.() !== true || !interruptedBeforeLaunch(archive, source.callIds)) return false;
+      const draft = Boolean(source.draftDigest || source.interruptedReply);
+      if (draft || !ended(archive.entries, source.callIds)) {
+        if (app.hasSingleInstanceLock?.() !== true || !interruptedBeforeLaunch(archive, source.callIds, draft)) return false;
         interrupted = true;
       }
       checks.push(archive.unchanged);
     }
+    const draft = sources.find(source => source.draftDigest);
+    if (draft && await transcriptDigest?.(row.id) !== draft.draftDigest) return false;
     for (const check of checks) if (!await check()) return false;
     if (interrupted && app.hasSingleInstanceLock() !== true) return false;
   } catch (error) {

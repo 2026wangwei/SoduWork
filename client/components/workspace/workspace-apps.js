@@ -131,10 +131,13 @@
         seen.add(item.pluginId); return [item];
       });
       loaded = true;
-      for (const [id, tab] of handles) if (!picks.some(item => item.pluginId === id)) {
+      // Keep the new release in the rail, but never resume a withdrawn web view.
+      const reusable = id => picks.some(item => item.pluginId === id &&
+        !global.SoduWorkPluginAccess?.requiresUpgrade?.(item));
+      for (const [id, tab] of handles) if (!reusable(id)) {
         void preview()?.destroy(tab); handles.delete(id);
       }
-      if (activeId && !picks.some(item => item.pluginId === activeId)) {
+      if (activeId && !reusable(activeId)) {
         close();
         if (global.WorkspaceHost?.view === 'sidebarapp') global.WorkspaceHost.open('apps');
       }

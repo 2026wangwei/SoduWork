@@ -550,6 +550,9 @@ const soduWorkBridge = {
     remove: input => ipcRenderer.invoke('automation-models-remove', input || {}),
   },
   personalSkill: (action, input, owner) => timedPageInvoke('personal-skill', action, input, owner),
+  dshExtensions: {
+    request: (action, data) => ipcRenderer.invoke('dsh-extension-request', action, data || {}),
+  },
   personalPlugins: {
     debug: (ref, options) => ipcRenderer.invoke('personal-plugin-debug', ref || '', options || {}),
     choosePackage: () => ipcRenderer.invoke('personal-plugin-choose-package'),
@@ -669,6 +672,7 @@ const soduWorkBridge = {
   }),
   /* Show work windows after their first page layout is ready to avoid overlay-style flashes. */
   deskContentReady: () => ipcRenderer.send('desk-content-ready'),
+  workspacePageOpened: () => ipcRenderer.send('workspace-page-opened'),
   /* Close the requesting work window after explicit page completion. */
   closeDeskWindow: () => ipcRenderer.send('close-desk-window'),
 

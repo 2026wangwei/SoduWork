@@ -30,6 +30,29 @@ function search(item, query) {
 function ids(items) { return Array.from(items, item => item.pluginId); }
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
 
+test('targeted use grants appear in the enterprise library without implying installation or edit access', () => {
+  const model = library();
+  const grant = { pluginId: 'assigned', name: 'Assigned helper', audienceLimited: true,
+    installed: false, listed: true, permissions: { canUse: true, canEdit: false } };
+  const catalog = { items: [
+    grant, { ...grant }, { ...grant, pluginId: 'team', audienceLabel: '指定团队' },
+    { ...grant, pluginId: 'market', audienceLimited: false },
+    { ...grant, pluginId: 'disabled', enabled: false },
+    { ...grant, pluginId: 'unlisted', listed: false },
+    { ...grant, pluginId: 'task', marketPolicy: { installation: 'not_available' } },
+    { ...grant, pluginId: 'denied', permissions: { canUse: false, canEdit: false } },
+    { ...grant, pluginId: 'unknown', permissions: {} },
+    { ...grant, pluginId: 'app', ui: { contributions: [{ slot: 'workspace.navigation' }] } },
+  ] };
+  const view = model(catalog, { source: 'enterprise', query: 'helper' });
+  assert.deepEqual(ids(view.items), ['assigned', 'team']);
+  assert.deepEqual(plain(view.counts), { all: 2, personal: 0, enterprise: 2 });
+  assert.equal(view.items[0].installed, false);
+  assert.equal(view.items[0].permissions.canEdit, false);
+  grant.installed = true;
+  assert.deepEqual(ids(model(catalog).items), ['assigned', 'team']);
+});
+
 function fixture() {
   const row = (pluginId, personal, category, fixtureState, name) => ({
     pluginId, personal, installed: !personal, name, description: 'Knowledge and office work',
@@ -82,6 +105,37 @@ function creatorCatalog() {
     }],
   };
 }
+
+test('creator card buttons show only versions different from the personal version', async () => {
+  const catalog = creatorCatalog();
+  const sandbox = { window: {}, document: {}, SoduWorkAPI: { pluginCatalog: async () => catalog } };
+  vm.createContext(sandbox);
+  for (const file of ['plugin-catalog-format.js', 'plugin-presentation.js', 'plugin-lifecycle.js',
+    'plugin-dependency-ux.js', 'plugin-publication-ux.js', 'panels-capability-plugins.js']) {
+    vm.runInContext(read(file), sandbox);
+  }
+  const plugins = sandbox.window.SoduWorkCapabilityPlugins;
+  const content = { contains: () => false, querySelector: () => null, querySelectorAll: () => [] };
+  const [personal, company] = catalog.items;
+  const [receipt] = catalog.submissions;
+  const submitted = receipt.version;
+  const published = company.version;
+  for (const [submission, enterprise] of [[personal.version, personal.version],
+    [personal.version, published], [submitted, personal.version], [submitted, published], [submitted, submitted]]) {
+    receipt.version = submission;
+    company.version = enterprise;
+    await plugins.load();
+    plugins.render(content, '', {});
+    const card = content.innerHTML.match(/<article[^>]*>.*?<\/article>/s)[0];
+    const labels = [...card.matchAll(/<button[^>]*>(.*?)<\/button>/gs)].map(match => match[1].replace(/<[^>]+>/g, ''));
+    assert.ok(labels[0].includes('v' + personal.version));
+    const status = sandbox.window.SoduWorkPluginPublication.submissionLabel(receipt);
+    assert.equal(labels[1], '我的申请' + (submission === personal.version ? '' : ' · v' + submission) + ' · ' + status);
+    assert.equal(labels[2], '企业插件' + (enterprise === personal.version ? '' : ' · v' + enterprise));
+    assert.ok(card.includes('data-plugin-submission-version="' + receipt.versionId + '"'));
+    assert.ok(card.includes('data-plugin="' + company.pluginId + '"'));
+  }
+});
 
 test('a creator sees one library card without changing local, published or submitted versions', () => {
   const model = library();

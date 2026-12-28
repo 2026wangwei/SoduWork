@@ -10,7 +10,9 @@ app.disableHardwareAcceleration();
 let win, overlay, server;
 const results = [], errors = [];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const js = code => win.webContents.executeJavaScript(code, true);
+const js = code => win.webContents.executeJavaScript(code, true).catch(error => {
+  throw new Error('Workspace check failed: ' + code.slice(0, 180), { cause: error });
+});
 async function until(source, label) {
   for (let i = 0; i < 120; i++) { if (await js(source)) return; await sleep(50); }
   throw Error('Timed out: ' + label);
@@ -151,6 +153,10 @@ app.whenReady().then(async () => {
     assert.equal(await js("document.documentElement.dataset.flowSkin"), id);
     assert.equal(await js("document.querySelector('.wm-flow').offsetHeight"), chatFlowHeight,
       id + ' keeps the chat glow height in settings');
+    // Switching styles also briefly animates opacity. Count the steady-state
+    // work after the transition finishes, including on fast renderers.
+    await until("!document.querySelector('.wm-flow').getAnimations({subtree:true}).some(a => a instanceof CSSTransition)",
+      id + ' finishes the titlebar transition');
     assert.equal(await js("document.querySelector('.wm-flow').getAnimations({subtree:true}).length"),
       await js("matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 2"));
     assert.equal(enlarged.cfg.fontScale, 'large');
@@ -281,14 +287,17 @@ app.whenReady().then(async () => {
       // The inline-size query uses the content box, excluding the scroll gutter and padding.
       const skinBody=document.querySelector('#skinPreview').getBoundingClientRect();
       const heading=document.querySelector('.skin-section-head .skin-section-title').getBoundingClientRect();
+      const panel=hero.closest('#skinBody').getBoundingClientRect();
       const controls=document.querySelector('.skin-section-head #skinAppearanceControls').getBoundingClientRect();
       return {belowHero:controls.top >= bounds.bottom && controls.height > 0,
+        controlsFit:controls.left>=panel.left && controls.right<=panel.right+1,
         besideHeading:controls.left >= heading.right && controls.top < heading.bottom && controls.bottom > heading.top,
         wrapped:controls.top >= heading.bottom, fit:getComputedStyle(image).objectFit, visible:badge.left>=bounds.left && badge.right<=bounds.right &&
         badge.top>=bounds.top && badge.bottom<=bounds.bottom, overflow:hero.closest("#skinBody").scrollWidth-hero.closest("#skinBody").clientWidth,
         skinBodyWidth:skinBody.width, heroRatio:bounds.width / bounds.height};
     })()`);
     assert.ok(preview.belowHero, 'style controls stay below the full-width banner at ' + width);
+    assert.ok(preview.controlsFit, 'appearance controls fit inside the panel at ' + width);
     assert.ok(preview.skinBodyWidth > 920 ? preview.besideHeading : preview.wrapped, 'style controls follow the skin heading at ' + width);
     assert.equal(preview.fit, 'cover');
     assert.ok(preview.visible && preview.overflow<=1, JSON.stringify(preview));
@@ -322,7 +331,8 @@ app.whenReady().then(async () => {
     ['en-US','Jade','Aurora Shell'], ['ja-JP','翡翠','オーロラシェル'], ['ko-KR','청옥','오로라 조개']
   ]) {
     await js(`SoduWorkI18n.setLocale('${locale}');renderSkinGrid()`);
-    await until(`document.querySelector('.skin-card[data-id="jade-orb"] .skin-label').textContent===${JSON.stringify(label)}`, 'translated theme name');
+    const currentLabel = `document.querySelector('.skin-card[data-id="jade-orb"] .skin-label').textContent`;
+    await until(currentLabel + '===' + JSON.stringify(label), locale + ' translated theme name, observed ' + await js(currentLabel));
     await until(`document.querySelector('.skin-card.active .skin-label').textContent===${JSON.stringify(shell)} &&
       document.querySelector('.skin-hero strong').textContent===${JSON.stringify(shell)}`, locale + ' Aurora Shell name');
   }

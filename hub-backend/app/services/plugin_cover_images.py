@@ -14,6 +14,7 @@ from .generated_image import media_type
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_PREVIEW_BYTES = 48 * 1024
+MIN_WIDTH = 800
 DOWNLOAD_TIMEOUT = 8
 _FORMATS = ("PNG", "JPEG", "WEBP")
 _TOO_LARGE = "推荐封面不能超过 2 MB"
@@ -89,7 +90,7 @@ def _check_canvas(size: tuple[int, int]) -> None:
         raise _CoverError(_BAD_SIZE)
 
 
-def _artwork(data: bytes) -> Image.Image:
+def _artwork(data: bytes, *, legacy_link: bool = False) -> Image.Image:
     mime = media_type(data)
     if not mime:
         raise _CoverError(_BAD_IMAGE)
@@ -115,7 +116,8 @@ def _artwork(data: bytes) -> Image.Image:
     except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
         raise _CoverError(_BAD_IMAGE) from None
     width, height = image.size
-    if not (800 <= width <= 2400 and 320 <= height <= 1200 and 16 / 9 <= width / height <= 3):
+    min_width = 750 if legacy_link else MIN_WIDTH
+    if not (min_width <= width <= 2400 and 320 <= height <= 1200 and 16 / 9 <= width / height <= 3):
         raise _CoverError(_BAD_SIZE)
     if not image.getchannel("A").getbbox():
         raise _CoverError("推荐封面不能完全透明")
@@ -123,8 +125,8 @@ def _artwork(data: bytes) -> Image.Image:
     return image
 
 
-def _render(data: bytes) -> dict:
-    image = _artwork(data)
+def _render(data: bytes, *, legacy_link: bool = False) -> dict:
+    image = _artwork(data, legacy_link=legacy_link)
     width, height = image.size
     image.thumbnail((1120, 576), Image.Resampling.LANCZOS)
     # Channel spread weights saturation by brightness. Alpha weighting ignores
@@ -154,9 +156,9 @@ def digest(image: str) -> str:
     return hashlib.sha256(image.encode("ascii")).hexdigest()
 
 
-async def prepare(*, cover_upload: str = "", cover_url: str = "") -> dict:
+async def prepare(*, cover_upload: str = "", cover_url: str = "", legacy_link: bool = False) -> dict:
     """Validate either source once and return only the processed snapshot."""
     if not isinstance(cover_upload, str) or not isinstance(cover_url, str) or bool(cover_upload) == bool(cover_url):
         raise _CoverError("请上传一张推荐封面或提供一个图片链接")
     data = await _download(cover_url) if cover_url else _upload(cover_upload)
-    return await asyncio.to_thread(_render, data)
+    return await asyncio.to_thread(_render, data, legacy_link=bool(cover_url) and legacy_link)

@@ -932,6 +932,35 @@ test('a visible preview receives a late native tool receipt without reopening th
   assert.equal(fresh.tools.at(-1).state, 'done');
   assert.equal(preview.snapshot().execution.canContinueOnDevice, true);
 });
+test('an ordinary Pi preview loads a recorded image on demand and refuses stale detail requests', async t => {
+  const f = fixture(t);
+  f.write(4);
+  const data = Buffer.alloc(8192, 77).toString('base64');
+  const journal = fs.readFileSync(f.file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  journal.at(-1).message.content.push({ type: 'image', mimeType: 'image/png', data });
+  fs.writeFileSync(f.file, journal.map(event => JSON.stringify(event)).join('\n') + '\n');
+  await f.history.register([f.row]);
+  await f.history.backfill(f.row.id);
+  const row = f.store.get(f.row.id);
+  const saved = f.store.deviceHistory(row.id);
+  assert.equal(saved.snapshot.tools[0].readImages[0].data, data);
+  assert.equal(f.store.saveConversationTranscript(row.id, saved.snapshot.messages, {
+    expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '',
+  }).ok, true);
+  const view = await f.history.open(row.id, { historyPreview: true });
+  try {
+    const [tool] = view.snapshot().tools;
+    assert.equal(tool.readImages, undefined);
+    assert.equal(tool.readImageCount, 1);
+    assert.equal((await view.toolDetail(tool.id)).readImages[0].data, data);
+    await view.loadHistory({ messageLimit: 200 });
+    assert.equal(view.snapshot().tools[0].readImages, undefined);
+    assert.equal((await view.toolDetail(tool.id)).readImages[0].data, data);
+    assert.equal(f.store.deviceHistory(row.id).snapshot.tools[0].readImages[0].data, data);
+    f.store.lifecycle(row.id, 'delete');
+    await assert.rejects(view.toolDetail(tool.id));
+  } finally { await view.close(); }
+});
 test('a materialized 10000-message native chat opens and pages by turn position', async t => {
   const f = fixture(t); f.write(10000);
   await f.history.register([f.row]); await f.history.backfill(f.row.id);

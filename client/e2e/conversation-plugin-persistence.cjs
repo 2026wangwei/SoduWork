@@ -64,6 +64,7 @@ function installSend() {
   const code = source.slice(source.indexOf('  async function sendConversation('), source.indexOf("  ipcMain.handle('pi-session-send',"));
   const context = vm.createContext({ app, BrowserWindow, path, Promise, Date,
     firstTurnTitle: require('../main/conversation/first-turn-title').create({ app }),
+    dshPlugins: require('../main/desktop-plugins/dsh-plugins.cjs'),
     _uiWindow: require('../main/pi-session/ui-window').create(),
     _cloudHandoff: { guard: () => false },
     require: id => id === '../access-control/preferences'
@@ -145,7 +146,9 @@ app.whenReady().then(async () => {
   for (const script of scripts) await js(script + '\nvoid 0;');
   await js(`SoduWorkAPI.myModels=async()=>({usable:[{name:'fixture-model',id:'fixture-model',label:'Local regression model'}]});
     SoduWorkAPI.pluginCatalog=async()=>({items:[{pluginId:'meeting-fixture',key:'meeting-fixture',name:'会议查询 · 回归验证',personal:true,enabled:true,
-    inputs:[{key:'meetingType',label:'需要查询什么类型的会议？',type:'text',required:true},
+    inputs:[{key:'goal',label:'查询目标',type:'text',required:true},
+      {key:'meetingType',label:'需要查询什么类型的会议？',type:'text',required:true},
+      {key:'note',label:'备注',type:'text'},
       {key:'format',label:'希望用哪种方式展示？',type:'select',required:true,
         options:[{value:'table',label:'表格'},{value:'summary',label:'摘要'}]}]}]});void 0;`);
   ready = true;
@@ -156,17 +159,32 @@ app.whenReady().then(async () => {
   await until(() => js("Boolean(document.querySelector('.nplugin-menu .nplugin-option:not(.is-action)'))"), 'slash picker');
   await click('.nplugin-menu .nplugin-option:not(.is-action)');
   await until(() => js("document.querySelectorAll('.nplugin-chip').length === 1"), 'selected chip');
-  stage('AskUserQuestion before plugin dispatch');
+  stage('Compose freely and ask for missing fields on send');
   const dialog = 'dialog[data-ask-user-question][open]';
   const present = () => js(`Boolean(document.querySelector('${dialog}'))`);
-  await until(present, 'first question');
+  assert.equal(await js("!!document.querySelector('[data-ask-user-question], .pis-sheet')"), false);
+  await click('#nchatSend');
+  await until(present, 'plugin-only send');
+  assert.equal(await js("document.querySelector('.ask-count').textContent"), '1 / 3');
+  assert.equal(await js("document.querySelector('[data-ask-input=goal]').value"), '');
+  await click('[data-ask-action=cancel]');
+  await until(() => js("document.activeElement.id === 'nchatInput'"), 'focus returns to composer');
+  assert.equal(requests.length, 0);
+  await type('查询最近的会议');
+  assert.equal(await present(), false);
+  assert.equal(await js("document.querySelector('#nchatInput').value"), '查询最近的会议');
+  await click('#nchatSend');
+  await until(present, 'missing fields on send');
+  assert.equal(await js("document.querySelector('.ask-count').textContent"), '1 / 2');
+  assert.ok(await js("!!document.querySelector('[data-ask-input=meetingType]')"));
   assert.equal(await js("!!document.querySelector('#nchatScroll [data-ask-user-question],.pis-sheet')"), false);
   await click('[data-ask-action=cancel]');
   await until(async () => !await present(), 'cancel without dispatch');
   assert.equal(requests.length, 0);
-  await type('查询最近的会议');
-  await click('.nplugin-chip.has-form');
-  await until(present, 'reopen from chip');
+  assert.equal(await js("document.querySelector('#nchatInput').value"), '查询最近的会议');
+  assert.equal(await js("document.querySelectorAll('.nplugin-chip.has-form').length"), 1);
+  await click('#nchatSend');
+  await until(present, 'reopen on send');
   assert.equal(await js("document.querySelector('[data-ask-action=next]').disabled"), true);
   for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Enter' });
   await until(() => js("document.activeElement?.dataset.askInput === 'meetingType' && document.activeElement.getAttribute('aria-invalid') === 'true'"), 'focus invalid field');
@@ -213,10 +231,11 @@ app.whenReady().then(async () => {
   await until(async () => !await present(), 'last answer closes questions');
   await settled('查询最近的会议', 1);
   assert.equal(await js("!!document.querySelector('[data-ask-user-question], .pis-sheet')"), false);
-  report.cases.push('AskUserQuestion cancels, reopens, validates, preserves answers across paging and stream updates, and submits once.');
+  report.cases.push('Send asks only for missing required fields, preserves drafts on cancel and answers across paging and stream updates, and submits once.');
   assert.deepEqual(resolutions, [['meeting-fixture']]); assert.deepEqual(executions, ['1']);
+  assert.equal(requests.length, 1);
   assert.equal(requests[0].text, '查询最近的会议');
-  assert.deepEqual(requests[0].options.plugins[0].inputValues, { meetingType: '项目例会', format: 'table' });
+  assert.deepEqual(requests[0].options.plugins[0].inputValues, { goal: '查询最近的会议', meetingType: '项目例会', format: 'table' });
   assert.ok(fixture.requests.some(body => JSON.stringify(body.messages).includes('项目例会')),
     'the actual model request receives structured parameters');
   assert.ok(fixture.requests[0].tools.some(tool => tool.function?.name === 'AskUserQuestion'),
@@ -341,14 +360,15 @@ app.whenReady().then(async () => {
       {pluginId:'later-draft',name:'Later draft',personal:true,enabled:true}
     ]})});
     try {
-      await picker.select('required-input');const first=await picker.resolve('test','','query');const saved=picker.draft();
+      await picker.select('required-input');const beforeSend=forms;
+      const first=await picker.resolve('test','','query');const saved=picker.draft();
       await picker.select('later-draft');picker.consume(first.items);const remaining=picker.selected().map(p=>p.pluginId);
       picker.clear();picker.restore(saved);await picker.resolve('test','','query');const afterRetry=forms;
       picker.consume(saved);await picker.select('required-input');await picker.resolve('test','','new query');
-      return{remaining,afterRetry,afterNew:forms,savedValue:saved[0].inputValues.roomId};
+      return{beforeSend,remaining,afterRetry,afterNew:forms,savedValue:saved[0].inputValues.roomId};
     }finally{picker.destroy();host.remove();window.SoduWorkQuestions=previous;}
   })()`);
-  assert.deepEqual(draftResult, { remaining: ['later-draft'], afterRetry: 1, afterNew: 2, savedValue: 'room-123' });
+  assert.deepEqual(draftResult, { beforeSend: 0, remaining: ['later-draft'], afterRetry: 1, afterNew: 2, savedValue: 'room-123' });
   report.cases.push('Picker consumption preserves later picks, restores required inputs on retry, and does not reuse old parameters on a new selection.');
   assert.deepEqual(await js('window.errors'), []); assert.deepEqual(errors, []);
   report.ok = true;

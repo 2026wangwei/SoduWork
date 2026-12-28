@@ -9,7 +9,10 @@ function setup() {
       if (!listeners.has(name)) listeners.set(name, []);
       listeners.get(name).push(fn);
     },
-    SoduWorkAPI: { taskStorageKey: () => scope, pluginCatalog: () => { calls++; return new Promise((resolve, reject) => pending.push({ resolve, reject })); } },
+    SoduWorkAPI: { taskStorageKey: () => scope, pluginCatalog: options => {
+      calls++;
+      return new Promise((resolve, reject) => pending.push({ resolve, reject, options }));
+    } },
   };
   const document = { querySelectorAll: () => [] };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/work-composer.js'), 'utf8'), {
@@ -30,6 +33,7 @@ test('menu warmup coalesces concurrent requests and exposes a synchronous snapsh
   const first = s.api.loadMenuPlugins(), second = s.api.loadMenuPlugins();
   await flush();
   assert.equal(s.calls, 1);
+  assert.equal(s.pending[0].options.conversation, true);
   s.pending[0].resolve(catalog('one')); await Promise.all([first, second]);
   assert.equal(s.api.peekMenuPlugins().items[0].pluginId, 'one');
   await s.api.loadMenuPlugins(); assert.equal(s.calls, 1);
@@ -102,6 +106,7 @@ test('a hung warmup times out, releases its flight and ignores the eventual stal
 
 function apiHarness(remote, authenticated = false) {
   const pending = [], listeners = new Map();
+  const capture = new Set();
   const values = new Map([['soduwork_work_hub_url', 'http://hub-a:8989']]);
   let remoteCalls = 0, user = 'alice';
   const bridge = { personalPlugins: {
@@ -113,12 +118,20 @@ function apiHarness(remote, authenticated = false) {
   });
   const window = {
     __SODUWORK_TEST_HUB_CONFIG__: { allowSwitch: true }, soduWorkAPI: bridge,
-    addEventListener(name, listener) {
+    addEventListener(name, listener, useCapture) {
       if (!listeners.has(name)) listeners.set(name, new Set());
       listeners.get(name).add(listener);
+      if (useCapture) capture.add(listener);
     },
-    removeEventListener: (name, listener) => listeners.get(name)?.delete(listener),
-    dispatchEvent: event => listeners.get(event.type)?.forEach(listener => listener(event)),
+    removeEventListener(name, listener, useCapture) {
+      if (capture.has(listener) === Boolean(useCapture)) listeners.get(name)?.delete(listener);
+    },
+    dispatchEvent(event) {
+      const handlers = [...(listeners.get(event.type) || [])];
+      for (const phase of [true, false]) {
+        handlers.filter(fn => capture.has(fn) === phase).forEach(fn => fn(event));
+      }
+    },
   };
   const context = vm.createContext({
     window, User: { id: 'menu-test' }, navigator: { platform: 'test' },
@@ -134,6 +147,7 @@ function apiHarness(remote, authenticated = false) {
   const api = window.SoduWorkAPI;
   const initialScopeListeners = new Set(listeners.get('soduwork-data-scope-changed') || []);
   return { api, pending, get remoteCalls() { return remoteCalls; },
+    on: (type, listener) => window.addEventListener(type, listener),
     emit: type => window.dispatchEvent({ type }),
     signIn: async next => { user = next; await api.registerClient(); },
     switchHub: host => api.setHubEnvironment('development', 'http://' + host + ':8989'),
@@ -151,6 +165,20 @@ test('local plugin discovery and Hub catalog start concurrently, then merge both
   assert.equal(s.remoteCalls, 1, 'Hub lookup must not wait for filesystem discovery');
   s.pending[0].resolve(catalog('local'));
   assert.deepEqual(Array.from((await load).items, item => item.pluginId), ['local', 'remote']);
+});
+test('temporary desktop DSH choices appear only in chat even when the library shares the request', async () => {
+  for (const chatFirst of [true, false]) {
+    const s = apiHarness(() => new Response(JSON.stringify({ ...catalog('remote'), dshSelections: catalog('ignored').items })));
+    const lookups = [chatFirst, !chatFirst].map(conversation => s.api.pluginCatalog({ conversation }));
+    await flush();
+    assert.equal(s.remoteCalls, 1);
+    assert.equal(s.pending.length, 1);
+    s.pending[0].resolve({ ...catalog('local'), dshSelections: catalog('bundle').items });
+    const [chat, library] = await Promise.all(chatFirst ? lookups : lookups.reverse());
+    assert.deepEqual(Array.from(chat.items, item => item.pluginId), ['local', 'remote', 'bundle']);
+    assert.deepEqual(Array.from(library.items, item => item.pluginId), ['local', 'remote']);
+    assert.equal(library.dshSelections, undefined);
+  }
 });
 test('parallel catalog retains personal plugins during a Hub outage and reports the partial failure', async () => {
   const s = apiHarness(() => { throw Error('offline'); });
@@ -240,6 +268,21 @@ test('simultaneous directory consumers share one local and remote read, but reop
   assert.deepEqual(await first, await second);
   const next = s.api.pluginCatalog(); await flush();
   assert.equal(s.remoteCalls, 2); s.pending[1].resolve(catalog('updated')); await next;
+  assert.equal(s.scopeListenerCount(), 0);
+});
+test('a permission refresh from an open panel never joins the superseded catalog request', async () => {
+  const s = apiHarness(() => new Response(JSON.stringify(catalog('remote'))));
+  let refreshed;
+  s.on('soduwork-plugin-policy', () => { refreshed = s.api.pluginCatalog(); });
+  const stale = assert.rejects(s.api.pluginCatalog(), { code: 'STALE_TASK_SCOPE' });
+  await flush();
+  s.emit('soduwork-plugin-policy');
+  await flush();
+  assert.equal(s.remoteCalls, 2);
+  s.pending[1].resolve(catalog('fresh'));
+  assert.equal((await refreshed).items[0].pluginId, 'fresh');
+  s.pending[0].resolve(catalog('stale'));
+  await stale;
   assert.equal(s.scopeListenerCount(), 0);
 });
 for (const event of ['soduwork:plugins-changed', 'soduwork-plugin-policy']) {

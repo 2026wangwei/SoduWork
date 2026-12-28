@@ -277,16 +277,6 @@ function playRemindChime() {
   } catch (e) { /* Continue silently when audio is unavailable. */ }
 }
 
-/* Blink animation. */
-function blink() {
-  pet.classList.add('blinking');
-  setTimeout(() => pet.classList.remove('blinking'), 130);
-}
-function _scheduleBlink() {
-  const delay = 3000 + Math.random() * 4500;
-  setTimeout(() => { blink(); _scheduleBlink(); }, delay);
-}
-
 /* Stable layout dimensions also work while the pet is display:none. Reserve its
    full awake size rather than clamping against a transient idle animation. */
 function _petPositionSize() {
@@ -634,7 +624,7 @@ function _onPetActionClick(e) {
 function updatePet() {
   if (!pet) return;
   const unfinished = tasks.filter(t => t.status === 'todo' || t.status === 'doing');
-  const doing = tasks.filter(t => t.status === 'doing');
+  const doing = tasks.some(t => t.status === 'doing' && globalThis.CompanionActivity?.canReportTaskWork(t) !== false);
   const allDone = tasks.length > 0 && unfinished.length === 0;
 
   const remind = cfg.remind && cfg.remind !== 'off' && unfinished.length > 0;
@@ -648,7 +638,7 @@ function updatePet() {
   renderPetSVG(cfg.gender);
 
   /* Static orbs keep their existing task and reminder behavior. */
-  const soduWorkState = allDone ? 'complete' : (doing.length ? 'working' : (unfinished.length ? 'ready' : 'resting'));
+  const soduWorkState = allDone ? 'complete' : (doing ? 'working' : (unfinished.length ? 'ready' : 'resting'));
   if (globalThis.CompanionActivity) globalThis.CompanionActivity.sync(tasks);
   else globalThis.CompanionHost?.sync(soduWorkState);
   if (typeof SoduWorkPetSkin !== 'undefined' && SoduWorkPetSkin.setState) {
@@ -794,11 +784,9 @@ if (document.readyState === 'loading') {
     _bindPetEvents();
     _syncSidebar();
     restorePetPos();
-    _scheduleBlink();
   });
 } else {
   _bindPetEvents();
   _syncSidebar();
   restorePetPos();
-  _scheduleBlink();
 }

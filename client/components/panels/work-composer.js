@@ -142,7 +142,7 @@
     const flight = Promise.race([
       Promise.resolve().then(() => {
         if (!global.SoduWorkAPI?.pluginCatalog) throw Error('Plugin service unavailable');
-        return global.SoduWorkAPI.pluginCatalog();
+        return global.SoduWorkAPI.pluginCatalog({ conversation: true });
       }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Plugin catalog timeout')), 12000); }),
     ]).then(result => {
@@ -254,11 +254,21 @@
     }, true);
   }
 
+  function menuPluginItems(catalog) {
+    // Check the grant before normalization drops the catalog permissions.
+    const items = (catalog?.items || []).filter(item => item && (item.personal || item.installed ||
+      (global.SoduWorkPluginPresentation?.hasTargetedUse?.(item) && item.entrypoints?.conversation !== false)));
+    return global.ChatPluginMention?.normalizeCatalog({ items }).filter(item =>
+      item.installed || item.personal || item.conversationUse.code === 'install_required') || [];
+  }
+
   function pluginRows(items, selection) {
     if (!items.length) return '<span>还没有安装插件，可以从「查看全部」中添加。</span>';
     const selected = new Set((selection || []).map(item => item.pluginId));
     return items.map(item => {
       const state = global.ChatPluginMention.availability(item, '');
+      // The picker opens its installation card and rechecks the current catalog.
+      const installable = !item.installed && !item.personal && state.code === 'install_required';
       const display = field => global.ChatPluginMentionModel?.displayText(item, field,
         value => global.SoduWorkI18n?.translateText?.(value) || value) || item[field] || '';
       const name = display('name');
@@ -266,7 +276,7 @@
       const icons = global.SoduWorkPluginIcon;
       const icon = icons?.markup?.(item) || icons?.imageFor?.(item) || ICONS.ability;
       return '<button type="button" class="wc-more-plugin" data-more-plugin="' + esc(item.pluginId || '') +
-        '" aria-pressed="' + selected.has(item.pluginId) + '"' + (!state.available ? ' disabled' : '') +
+        '" aria-pressed="' + selected.has(item.pluginId) + '"' + (!state.available && !installable ? ' disabled' : '') +
         ' title="' + esc([name, state.available ? description : state.label].filter(Boolean).join(' · ')) + '">' +
         '<i class="wc-plugin-icon" aria-hidden="true">' + icon + '</i>' +
         '<span><b data-user-content>' + esc(name) + '</b>' +
@@ -296,13 +306,13 @@
       const valid = () => current(token, owner) && revision === menuPluginRevision();
       const cached = peekMenuPlugins();
       if (cached) {
-        items = global.ChatPluginMention.normalizeCatalog(cached).filter(item => item.installed || item.personal);
+        items = menuPluginItems(cached);
         render();
       } else message('正在加载插件…');
       try {
         const result = await loadMenuPlugins(force);
         if (!valid()) return;
-        items = global.ChatPluginMention.normalizeCatalog(result).filter(item => item.installed || item.personal);
+        items = menuPluginItems(result);
         render();
       } catch (_) {
         if (valid()) message('插件目录暂时无法加载', true);
@@ -823,7 +833,7 @@
   }
 
   global.WorkComposer = { html, replace, upgradeChat, contextButton, permissionLabel, permissionInfo, permissionAppearance, syntaxHint, executionMode, syncExecutionMenu, closeExecutionMenu,
-    openPlugins, pluginSection, pluginRows, loadMenuPlugins, peekMenuPlugins, menuPluginRevision,
+    openPlugins, pluginSection, pluginRows, menuPluginItems, loadMenuPlugins, peekMenuPlugins, menuPluginRevision,
     bindCreation, bindMoreKeyboard, handleModelListKey, screenshotRow, bindScreenshot, placeMore, placeRuntime, syncRuntimePicker, permissionAnchor, bindPlaceholder, icons: ICONS };
   global.addEventListener('resize', () => {
     document.querySelectorAll('.cp-runtime-pop.show').forEach(popup =>

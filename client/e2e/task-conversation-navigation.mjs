@@ -48,6 +48,7 @@ try{
  await click('.rq-detail [data-rq-chat]');await sameChat('Requirement pool -> task details -> existing conversation');
  await shot('navigation-01-requirement-chat');
  await openTaskJourney();
+ await click('[data-rq-tab="delivery"]');
  await click('.rq-detail [data-rq-execution] summary');
  await click('.rq-detail [data-tfd-open="ai-sessions"] summary');
  await click('.rq-detail [data-tfd-action="live"]');await sameChat('Task execution journey -> existing conversation');

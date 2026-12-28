@@ -315,7 +315,7 @@ html[data-dock-covered] :is(#edgeDock, #dockMore, #dockSkin) { display: none !im
 
 /* Blink animation. */
 .pet .lid{transition:transform .1s ease;transform-box:fill-box;transform-origin:center}
-.pet.blinking .lid{transform:scaleY(.08)}
+.pet-svg.blinking .lid{transform:scaleY(.08)}
 
 /* Right-edge view switcher with a pending-task badge and navigation icons. */
 .edge-dock{

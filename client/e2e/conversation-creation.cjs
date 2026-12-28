@@ -501,6 +501,7 @@ if (typeof electron === 'string') {
     assert.ok(await js('document.querySelector(' + selector + ').checkVisibility()'));
     assert.deepEqual(await js('Array.from(document.querySelectorAll(' + selector + '), el => el.textContent)'),
       [creators[kind].name]);
+    assert.equal(await js('!!document.querySelector("[data-ask-user-question]")'), false);
   }
   async function expectSentCreator(kind) {
     // The last bubble can be mounted before Chromium paints its text.
@@ -564,6 +565,7 @@ if (typeof electron === 'string') {
     await click('[data-skill-trial="trial-skill"]');
     await until('document.querySelector(".cp-box .cp-skill-tag")?.checkVisibility()');
     assert.equal(await js('document.querySelector(".cp-box .cp-skill-tag b").textContent'), 'trial-skill');
+    assert.equal(await js('!!document.querySelector("[data-ask-user-question]")'), false);
     assert.equal(await js('document.getElementById("cpInput").value'), '');
     assert.equal(await js('document.getElementById("cpAtts").innerText.includes("original.txt")'), false);
     assert.equal(await js('!!document.querySelector(".cp-box .nplugin-chip")'), false);
@@ -578,6 +580,7 @@ if (typeof electron === 'string') {
     await click('[data-skill-trial="trial-skill"]');
     await until('document.querySelector(".cp-box .cp-skill-tag")?.checkVisibility()');
     await type('#cpInput', '整理这份测试记录');
+    assert.equal(await js('!!document.querySelector("[data-ask-user-question]")'), false);
     await click('#cpGo');
     await until('submitted.length === ' + (before + 1));
     assert.deepEqual(await js('submitted.at(-1).skills'), ['trial-skill']);
@@ -1654,6 +1657,12 @@ if (typeof electron === 'string') {
     await js('packageTest.publish("plugin", false); packageTest.publish("plugin", true)');
     const review = '#nchatList [data-install-plugin-draft]';
     const preview = ['plugin-read', 'plugin-preview'];
+    const keys = win.webContents.debugger;
+    const press = async (key, windowsVirtualKeyCode) => {
+      const event = { key, code: key, windowsVirtualKeyCode };
+      await keys.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', ...event, text: key === 'Enter' ? '\r' : '' });
+      await keys.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+    };
     if (!useNow) {
       await click(review);
       await until('document.activeElement.id === "capModalClose"');
@@ -1670,11 +1679,6 @@ if (typeof electron === 'string') {
         return result;
       })()`);
       assert.equal(colors.actual, colors.expected);
-      const keys = win.webContents.debugger;
-      const press = async (key, windowsVirtualKeyCode) => {
-        for (const type of ['keyDown', 'keyUp'])
-          await keys.sendCommand('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode });
-      };
       keys.attach('1.3');
       try {
         for (const id of ['capLocalCancel', 'capLocalOnly', 'capLocalInstall', 'capModalClose']) {
@@ -1707,17 +1711,38 @@ if (typeof electron === 'string') {
     if (useNow && !app) {
       await until('document.querySelector(".cp-box .nplugin-chip > span")?.checkVisibility()');
       assert.equal(await js('document.querySelector(".cp-box .nplugin-chip > span").innerText'), '周报整理');
-      assert.match(await js('document.getElementById("cpInput").value'), /周报整理/);
+      assert.equal(await js('document.getElementById("cpInput").value'), '');
+      assert.equal(await js('!!document.querySelector("[data-ask-user-question],.pis-sheet")'), false);
+      await capture('plugin-installed-trial');
+      await js('applySkin("box-biz"); void 0');
+      await click('.cp-box .nplugin-chip.has-form');
+      await until('document.activeElement.matches(".pis-sheet #pis-week")');
+      assert.equal(await js('!!document.querySelector("[data-ask-user-question]")'), false);
+      await until('getComputedStyle(document.querySelector(".pis-primary")).backgroundImage.includes("linear-gradient")');
+      keys.attach('1.3');
+      try {
+        await press('Tab', 9);
+        await until('document.activeElement.matches(".pis-foot [data-pis-close]:focus-visible")');
+        await capture('plugin-input-editor-gradient');
+        await press('Enter', 13);
+      } finally { keys.detach(); }
+      await until('!document.querySelector(".pis-sheet") && document.activeElement.id === "cpInput"');
+      assert.equal(await js('submitted.length'), 1);
+      await js('applySkin("soduwork-logo"); void 0');
+      await type('#cpInput', '按项目汇总进度');
+      assert.equal(await js('!!document.querySelector("[data-ask-user-question]")'), false);
+      await click('#cpGo');
       await until('document.querySelector("dialog[open] [data-ask-input=week]")?.checkVisibility()');
       assert.equal(await js('!!document.querySelector(".cp-mid dialog,#nchatScroll dialog,.pis-sheet")'), false);
       const heading = 'getComputedStyle(document.querySelector("#cpTask .cp-hero")).visibility';
       assert.equal(await js(heading), 'hidden', 'a short question never overlaps part of the starter heading');
-      await capture('plugin-installed-trial');
+      await capture('plugin-missing-week');
       await click('[data-ask-action=cancel]');
-      await until('!document.querySelector("[data-ask-user-question]")');
+      await until('!document.querySelector("[data-ask-user-question]") && document.activeElement.id === "cpInput"');
       assert.equal(await js(heading), 'visible');
-      assert.match(await js('document.getElementById("cpInput").value'), /周报整理/);
-      await click('.cp-box .nplugin-chip.has-form');
+      assert.equal(await js('document.getElementById("cpInput").value'), '按项目汇总进度');
+      assert.equal(await js('submitted.length'), 1);
+      await click('#cpGo');
       await until('document.querySelector("[data-ask-input=week]")?.checkVisibility()');
     } else {
       if (useNow) await until('packageTest.opened.length');
@@ -1734,14 +1759,36 @@ if (typeof electron === 'string') {
     assert.equal(await js('packageTest.leaked()'), false);
     await capture((useNow ? template : 'install-only') + '-installed-history');
     if (useNow && !app) {
-      await js('WorkspaceHost.open("create", { newSession: true, pluginId: "local:weekly-report", pluginTrial: true }); void 0');
-      await until('document.querySelector("[data-ask-input=week]")?.checkVisibility()');
+      const sendTrial = async expectedDraft => {
+        await js('WorkspaceHost.open("create", { newSession: true, pluginId: "local:weekly-report", pluginTrial: true }); void 0');
+        await until('document.querySelector(".cp-box .nplugin-chip.has-form")?.checkVisibility()');
+        assert.equal(await js('!!document.querySelector("[data-ask-user-question],.pis-sheet")'), false);
+        assert.equal(await js('document.getElementById("cpInput").value'), expectedDraft);
+        await click('#cpGo');
+        await until('document.querySelector("[data-ask-input=week]")?.checkVisibility()');
+      };
+      await sendTrial('按项目汇总进度');
       await type('[data-ask-input=week]', 'fixture-week');
       await click('[data-ask-action=submit]');
       await until('submitted.length === 2 && NativeChat.sessionInfo()?.sessionId === "thread"');
       assert.equal(await js('!!document.querySelector("[data-ask-user-question]")'), false);
       assert.equal(await js('submitted[1].plugins[0].inputValues.week'), 'fixture-week');
-      assert.doesNotMatch(await js('submitted[1].text'), /fixture-week/);
+      assert.equal(await js('submitted[1].text'), '按项目汇总进度');
+      await sendTrial('');
+      assert.equal(await js('submitted.length'), 2);
+      await click('[data-ask-action=cancel]');
+      await until('!document.querySelector("[data-ask-user-question]")');
+      await click('.cp-box .nplugin-chip.has-form');
+      await until('document.activeElement.matches(".pis-sheet #pis-week")');
+      await type('#pis-week', 'manual-week');
+      await click('.pis-sheet .pis-primary');
+      await until('!document.querySelector(".pis-sheet") && document.activeElement.id === "cpInput"');
+      assert.equal(await js('submitted.length'), 2, 'Saving the editor must not dispatch');
+      await click('#cpGo');
+      await until('submitted.length === 3 && NativeChat.sessionInfo()?.sessionId === "thread"');
+      assert.equal(await js('!!document.querySelector("[data-ask-user-question]")'), false);
+      assert.equal(await js('submitted[2].plugins[0].inputValues.week'), 'manual-week');
+      assert.doesNotMatch(await js('submitted[2].text'), /manual-week/);
     }
   }
   async function upgradeFlow() {
@@ -1784,6 +1831,9 @@ if (typeof electron === 'string') {
     await js('WorkspaceHost.open("skills", {}); void 0');
     await click('[data-cap-tab="connections"]');
     const row = '[data-connection-key="personal:legacy-pg"]';
+    // The compact directory shows names only. Expand it to check the saved tags.
+    await click('[data-mine-expand][aria-expanded="false"]');
+    await until('document.querySelector(' + JSON.stringify(row + ' .connector-row-tags') + ')?.checkVisibility()');
     await click(row + ' [data-connection-manage]');
     assert.match(await js('document.querySelector(' + JSON.stringify(row) + ').innerText'), /财务.*周报/s);
     const field = name => 'document.querySelector("[data-connector-field=' + name + ']")';
@@ -1885,6 +1935,16 @@ if (typeof electron === 'string') {
         window.dispatchEvent(new Event('soduwork-plugin-policy'));
       })()`);
       await until('document.querySelectorAll("#cpRecs .sw-rec-dot").length===12');
+      const checkStarterWindow = async () => {
+        assert.deepEqual(await js(`[...document.querySelectorAll('#cpRecs .sw-rec-track > .appsx-card')]
+          .reduce((counts,card) => {
+            if (card.offsetWidth) counts[0]++;
+            if (!card.inert && card.offsetWidth) counts[1]++;
+            if (!card.inert && card.tabIndex === 0) counts[2]++;
+            return counts;
+          },[0,0,0])`), [5,3,1]);
+      };
+      await checkStarterWindow();
       for (const id of await js('SkinRegistry.getSelectableSkins().map(s=>s.id)')) {
         await js('applySkin('+JSON.stringify(id)+');void 0');
         await until('document.querySelector("#cpRecs .sw-rec-current").offsetWidth>200');
@@ -1905,6 +1965,11 @@ if (typeof electron === 'string') {
       await checkFit([[1180,700]]);
       await js('document.querySelector("#cpRecs .sw-rec-next").click()');
       assert.ok(await js('document.querySelector("#cpRecs .sw-rec-dot:nth-child(2)").ariaCurrent==="true"'));
+      await js('document.querySelector("#cpRecs .sw-rec-dot:last-child").click()');
+      await checkStarterWindow();
+      await js('document.querySelector("#cpRecs .sw-rec-next").click()');
+      assert.ok(await js('document.querySelector("#cpRecs .sw-rec-dot:first-child").ariaCurrent==="true"'));
+      await checkStarterWindow();
       await js('fixtureData.composeRecommendations.items=[];Store.applyServerEvent({type:"plugins.recommendations"});void 0');
       await until('!document.querySelector("#cpRecs")');
       console.log('PASS: starter recommendation eligibility, skins, navigation and removal');

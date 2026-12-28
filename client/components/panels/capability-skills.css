@@ -1,7 +1,24 @@
 /* Keep normal rows to two lines. Show sync warnings next to the name when needed. */
 .cap-hub .cap-skill-section { width: 100%; max-width: none; }
-.cap-hub .cap-skill-options button { display: inline-flex; align-items: center; gap: 6px; }
-.cap-hub .cap-skill-options #capSkillHelp { padding-inline: 7px; }
+.cap-hub .cap-skill-options {
+  display:flex; align-items:center; flex-wrap:wrap; gap:12px;
+}
+.cap-hub .cap-skill-options > button, .cap-hub #capSkillHelp {
+  display:inline-flex; align-items:center; gap:7px; min-height:32px; padding:0; border:0;
+  color:var(--cap-muted); background:transparent; font:var(--ui-font-14,14px)/1.4 var(--font-ui); cursor:pointer;
+}
+.cap-hub .cap-skill-scope b { color:var(--cap-ink); font:600 var(--ui-font-16,16px)/1.4 var(--font-ui) }
+.cap-hub .cap-skill-options > button:is(:hover,[aria-pressed=true]),.cap-hub #capSkillHelp:hover { color:var(--cap-primary) }
+.cap-hub [data-skill-enabled-only]::before { content:""; height:16px; width:1px; background:var(--cap-line); margin-right:9px }
+.cap-hub [data-skill-enabled-only] i {
+  display:grid; place-items:center; width:16px; height:16px; border:1px solid var(--cap-muted); border-radius:4px;
+}
+.cap-hub [data-skill-enabled-only][aria-pressed=true] i { background:var(--cap-primary); border-color:transparent }
+.cap-hub [data-skill-enabled-only][aria-pressed=true] i::after {
+  content:""; width:5px; height:9px; border:solid var(--cap-on-primary); border-width:0 1.5px 1.5px 0; transform:translateY(-1px) rotate(45deg);
+}
+.cap-hub #capSkillHelp { width:28px; margin-inline-start:-8px; justify-content:center; border-radius:7px }
+.cap-hub #capSkillHelp:hover { background:var(--cap-subtle) }
 .cap-hub .cap-skill-options svg,
 .cap-hub .cap-skill-glyph svg {
   width: 17px;

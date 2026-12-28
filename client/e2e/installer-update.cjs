@@ -164,9 +164,11 @@ async function main() {
       try {
         const value = fs.readFileSync(path.join(installed, '.soduwork-update-progress'), 'ascii');
         const match = /^(\d+)\|(\d+)\|(\d+)$/.exec(value);
-        if (!match || progress.at(-1)?.value === value) return;
-        progress.push({ value, percent: Number(match[1]), elapsedMs: Date.now() - start,
-          phase: fs.readFileSync(path.join(installed, '.soduwork-update-phase'), 'ascii') });
+        const phase = fs.readFileSync(path.join(installed, '.soduwork-update-phase'), 'ascii');
+        if (!match) return;
+        if (progress.at(-1)?.value !== value || progress.at(-1)?.phase !== phase)
+          progress.push({ value, percent: Number(match[1]), elapsedMs: Date.now() - start, phase });
+        return progress.at(-1);
       } catch (_) { /* an atomic replacement can be briefly busy */ }
     }
     const progressWatch = setInterval(sampleProgress, 25);
@@ -201,8 +203,18 @@ async function main() {
         assert.equal(fs.existsSync(env.SODUWORK_UPDATE_E2E_OUTPUT), false, 'click during update must wait for commit');
       }
       const code = await child.done;
+      const success = !options.fail && !options.interrupt;
+      if (success) assert.equal(code, 0, 'installer failed before publishing completion');
       const context = await assertInstallContext(installed, fromVersion);
-      sampleProgress();
+      if (success) {
+        await until(() => {
+          const snapshot = sampleProgress();
+          return snapshot?.percent === 100 && snapshot.phase === 'committed';
+        }, 5000);
+      } else sampleProgress();
+      // Freeze the samples before validation, including those collected while
+      // waiting for both files to be readable at the end of the transaction.
+      clearInterval(progressWatch);
       for (let i = 0; i < progress.length; i++) {
         assert.ok(progress[i].percent >= (progress[i - 1]?.percent || 0), 'real installation progress went backwards');
         if (progress[i].percent === 100) assert.equal(progress[i].phase, 'committed');
@@ -227,7 +239,6 @@ async function main() {
         assert.equal(now, previous, 'failed update activated a new payload');
         if (options.fail) assert.notEqual(code, 0);
       } else {
-        assert.equal(code, 0);
         assert.equal(progress.at(-1)?.percent, 100, 'successful install missing measured completion');
         assert.ok(progress.some(item => item.percent > 0 && item.percent <= 70), 'missing real extraction progress');
         assert.ok(progress.some(item => item.percent >= 70 && item.percent <= 98), 'missing real verification progress');

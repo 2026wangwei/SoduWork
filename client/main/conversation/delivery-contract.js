@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const intent = require('./delivery-intent.cjs');
 const artifactTitle = require('./artifact-title');
 const namedFiles = require('../../core/named-deliverables');
 
@@ -304,18 +305,30 @@ function replyReferences(cwd, answer, files = [], accepts = replyKind) {
   const linked = new Set(), previews = new Set(), named = new Set(), embedded = new Set();
   if (!cwd || !answer || answer.length > 256 * 1024) return { linked, previews, named, embedded };
   const markdown = require('../../core/markdown');
-  const hidden = new WeakSet(), prose = [];
+  // Some tools return a project-relative link even when the executing
+  // workspace is a private draft. Only its own exact prefix is an alias.
+  const parent = path.basename(path.dirname(cwd));
+  const prefix = parent === '.soduwork-drafts' ? parent + '/' + path.basename(cwd) + '/' : '';
+  const resolve = value => path.resolve(cwd, prefix && value.startsWith(prefix) ? value.slice(prefix.length) : value);
+  const hidden = new WeakSet(), prose = [], context = [];
   markdown.walkTokens(markdown.lexer(answer), token => {
     if (hidden.has(token)) return;
     if (['image', 'link', 'blockquote', 'del'].includes(token.type) && token.tokens)
       markdown.walkTokens(token.tokens, child => hidden.add(child));
-    if (token.type === 'text' && !token.tokens && !token.inRawBlock) prose.push(token.text);
+    if (['paragraph', 'list_item', 'br'].includes(token.type)) context.push('\n');
+    if (token.type === 'text' && !token.tokens && !token.inRawBlock) {
+      prose.push(token.text);
+      context.push(token.text);
+    }
     if (token.type === 'codespan') {
       const name = token.text;
       if (!/[\r\n]/.test(name) && !/^(?:[a-z][a-z0-9+.-]*:\/\/|[/\\]{2})/i.test(name) &&
           !name.split(/[\\/]/).includes('..')) {
-        const target = path.resolve(cwd, name);
-        if (inside(cwd, target) && accepts(path.relative(cwd, target))) named.add(target);
+        const target = resolve(name);
+        if (inside(cwd, target) && accepts(path.relative(cwd, target))) {
+          named.add(target);
+          context.push(path.relative(cwd, target).split(path.sep).join('/'));
+        }
       }
       return;
     }
@@ -328,9 +341,17 @@ function replyReferences(cwd, answer, files = [], accepts = replyKind) {
       if (!files.some(file => file.path === literal)) return;
     }
     if (/^(?:[a-z][a-z0-9+.-]*:|[/\\]{2}|#)/i.test(href) || href.split(/[/\\]/).includes('..')) return;
-    const target = path.resolve(cwd, href);
+    const target = resolve(href);
     if (!inside(cwd, target) || !accepts(path.relative(cwd, target))) return;
-    if (token.type === 'link') linked.add(target);
+    if (token.type === 'link') {
+      linked.add(target);
+      // Use one occurrence per link. A repeated filename in the destination
+      // cannot cancel a disclaimer in the visible label, or vice versa.
+      const name = path.relative(cwd, target).split(path.sep).join('/');
+      const label = token.text || '';
+      const annotated = label.includes(name) ? label : label + ' ' + name;
+      context.push(namedFiles.isIncidentalMention(annotated, name) ? '（' + annotated + '）' : name);
+    }
     // Embedded images are references, but are not general delivery links.
     if (token.type === 'image') embedded.add(target);
     if (/\.(?:png|jpe?g|webp|gif)$/i.test(target) && /截图|screen[ -]?(?:shot|capture)/i.test(token.text || '')) previews.add(target);
@@ -340,7 +361,7 @@ function replyReferences(cwd, answer, files = [], accepts = replyKind) {
     if (file.path && file.relative && accepts(file.relative) && (namesFile(visible, file.relative) ||
         namesFile(visible, './' + file.relative) || namesFile(visible, file.path))) named.add(path.resolve(file.path));
   }
-  return { linked, previews, named, embedded };
+  return { linked, previews, named, embedded, context: context.join('') };
 }
 
 function currentJournal(cwd, snapshot, scanned) {
@@ -479,6 +500,7 @@ function retainedExports(snapshot, cwd, items, candidates) {
 function selectExports(cwd, snapshot, request, items, selected, policy) {
   const { formats, keep: keepVariants, conversion, unspecified, excluded } = policy;
   const refused = file => excluded.has(path.extname(file.relative).slice(1).toLowerCase());
+  const nominated = new Set(items.filter(file => selected.has(file.relative)).map(defaultExportPath).filter(Boolean));
   const nominatedDefaults = new Set(items.filter(file => selected.has(file.relative) && !refused(file) &&
     /\.(?:png|md)$/i.test(file.relative)).map(defaultExportPath));
   const alternate = file => !/\.(?:png|md)$/i.test(file.relative) && nominatedDefaults.has(defaultExportPath(file));
@@ -488,20 +510,12 @@ function selectExports(cwd, snapshot, request, items, selected, policy) {
   const redundant = file => {
     if (refused(file)) return true;
     if (conversions.has(defaultExportPath(file))) return !requested(file);
-    if (!alternate(file) || retained.has(file.relative)) return false;
-    if (selected.has(file.relative)) return Boolean(unspecified);
-    return !requested(file) && !(keepVariants && !formats.size);
+    if (retained.has(file.relative)) return false;
+    if (!selected.has(file.relative) && nominated.has(defaultExportPath(file)))
+      return !requested(file) && !(keepVariants && !formats.size);
+    return alternate(file) && Boolean(unspecified);
   };
-  const removed = items.filter(redundant);
-  if (!removed.length) return items;
-  const remaining = items.filter(file => !removed.includes(file));
-  if (!remaining.some(file => !verificationCompanion(file, request))) return remaining;
-  const directories = [...new Set(removed.map(file => path.posix.dirname(file.relative)))];
-  const companion = file => verificationCompanion(file, request) && directories.some(dir => {
-    const rel = path.posix.relative(dir, file.relative);
-    return !rel.includes('/') || /^(?:previews?|预览)\//i.test(rel);
-  });
-  return remaining.filter(file => !companion(file));
+  return items.filter(file => !redundant(file));
 }
 
 function isReportSite(site, request = '') {
@@ -511,7 +525,7 @@ function isReportSite(site, request = '') {
 // A single report can have a research tree beside it. Only narrow inferred
 // companions. A manifest, an explicit nomination or a request for
 // multiple formats takes precedence over the report heuristic.
-function reportCompanions(items, request, nominated, policy) {
+function reportCompanions(items, request, policy) {
   if (policy.keep || policy.formats.has('md') || /(?:源文件|附录|附件|手册|说明书|文档包|多份|分别|一并|另附|alongside|appendix|separate|manual)/i.test(request))
     return new Set();
   const text = request.toLowerCase();
@@ -519,36 +533,50 @@ function reportCompanions(items, request, nominated, policy) {
   if (sites.length !== 1) return new Set();
   const site = sites[0];
   const notes = items.filter(file => file.changedInTurn && /\.(?:md|markdown)$/i.test(file.relative) &&
-    !nominated.has(file.relative) && !(file.name && text.includes(file.name.toLowerCase())));
+    !(file.name && text.includes(file.name.toLowerCase())));
   const report = isReportSite(site, request);
   const references = notes.some(file => /^(?:skill|upstream)\.md$/i.test(file.name));
   return new Set(notes.filter(file => {
-    if (/^(?:skill|upstream)\.md$/i.test(file.name)) return report || nominated.has(site.relative);
+    if (/^(?:skill|upstream)\.md$/i.test(file.name)) return report;
     if (!report) return false;
-    return verificationCompanion(file, request) ||
-      /(?:^|\/)(?:research|notes|references|drafts|资料|笔记|草稿)\//i.test(file.relative) ||
+    return /(?:^|\/)(?:research|notes|references|drafts|资料|笔记|草稿)\//i.test(file.relative) ||
       /^(?:评测总览|对比报告[-_]|调研笔记|研究笔记|research[-_ ]notes|comparison[-_])/i.test(file.name) &&
-        (references || nominated.has(site.relative) || /html|网页/i.test(request));
+        (references || /html|网页/i.test(request));
   }));
 }
 
-// With no named result, narrow only existing inference backed by this turn's
-// complete journal. A filename match alone must never introduce a new root.
+function withSelection(scanned, items) {
+  return { ...scanned, delivery: { ...scanned.delivery, items, omittedCount: scanned.files.length - items.length } };
+}
+
+function verifiedProducts(cwd, snapshot, scanned, request, excluded) {
+  const items = scanned.delivery?.items || [];
+  const receipts = journalReceipts(cwd, snapshot, scanned, new Set(items.map(file => file.path)));
+  return items.filter(file => receipts.has(file.path) && !excluded.has(file.path) &&
+    !file.processEvidence && file.primary !== false && !isProcess(file) && !verificationCompanion(file, request) &&
+    !namedFiles.isIncidentalMention(request, file.relative));
+}
+
+// Narrow only complete, current-turn scans. Keep the inventory intact for
+// earlier versions, dependency collection and explicit file access.
 function inferredExports(cwd, snapshot, scanned, request, policy, excluded) {
   const delivery = scanned.delivery;
-  if (scanned.truncated || delivery?.source !== 'inferred' ||
-      !scanned.fileChanges || delivery.warnings?.length || !delivery.items?.length) return scanned;
-  if (!policy.unspecified && !delivery.items.some(file => file.kind === 'website')) return scanned;
-  const receipts = journalReceipts(cwd, snapshot, scanned, new Set(delivery.items.map(file => file.path)));
-  const verified = delivery.items.filter(file => receipts.has(file.path) && !excluded?.has(file.path));
-  const notes = reportCompanions(verified, request, new Set(), policy);
+  if (delivery?.source !== 'inferred' || !delivery.items?.length) return scanned;
+  if (scanned.truncated || delivery.warnings?.length || !currentJournal(cwd, snapshot, scanned))
+    return excluded.size ? withSelection(scanned, delivery.items.filter(file => !excluded.has(file.path))) : scanned;
+  const verified = verifiedProducts(cwd, snapshot, scanned, request, excluded);
+  const notes = reportCompanions(verified, request, policy);
   const filtered = verified.filter(file => !notes.has(file));
-  const chosen = policy.unspecified
-    ? selectExports(cwd, snapshot, request, filtered, new Set(filtered.map(file => file.relative)), policy) : filtered;
-  if (chosen.length === verified.length) return scanned;
-  const removed = new Set(verified.filter(file => !chosen.includes(file)));
-  const items = delivery.items.filter(file => !removed.has(file));
-  return { ...scanned, delivery: { ...delivery, items, omittedCount: scanned.files.length - items.length } };
+  const products = intent.inferProducts(filtered, request, policy, file =>
+    hasWord(file.name, FINAL_WORDS) || /^plan\b/i.test(file.name), isReportSite);
+  // Prefer a verified default when an alternate export of the same title
+  // is also present under another directory. Explicit paths stay distinct.
+  const defaults = new Set(products.filter(file => /\.(?:png|md)$/i.test(file.name)).map(file => file.relative));
+  const titles = new Set([...defaults].map(name => path.posix.basename(name)));
+  const chosen = products.filter(file => !policy.unspecified || defaults.has(defaultExportPath(file)) ||
+    !titles.has(path.posix.basename(defaultExportPath(file))) || request.includes(file.relative));
+  const selected = new Set(chosen.map(file => file.relative));
+  return withSelection(scanned, selectExports(cwd, snapshot, request, chosen, selected, policy));
 }
 
 // A final reply can nominate an output already observed during this turn.
@@ -560,9 +588,23 @@ function fromReply(cwd, snapshot, scanned, references, referenceFiles = replyFil
     return scanned;
   const selection = require('./delivery-selection');
   const { request, answer } = selection.turn(snapshot || {});
-  if (!answer) return scanned;
-  if (answer.length > 256 * 1024) return scanned;
-  const { linked, previews, named } = references || replyReferences(cwd, answer, referenceFiles);
+  if (!existing && scanned.delivery?.source === 'inferred' && intent.conversationOnly(request))
+    return withSelection(scanned, []);
+  const policy = exportFormats(request);
+  const refs = references || replyReferences(cwd, answer, referenceFiles);
+  const excluded = new Set(refs.excluded);
+  const fallback = () => inferredExports(cwd, snapshot, scanned, request, policy, excluded);
+  if (!answer || answer.length > 256 * 1024) return fallback();
+  const linked = new Set(refs.linked), named = new Set(refs.named), previews = refs.previews;
+  for (const file of referenceFiles) {
+    if (!linked.has(file.path) && !named.has(file.path)) continue;
+    if (namedFiles.isIncidentalMention(refs.context || answer, file.relative) ||
+        namedFiles.isIncidentalMention(request, file.relative)) {
+      linked.delete(file.path);
+      named.delete(file.path);
+      excluded.add(file.path);
+    }
+  }
   // Prose and code can name an output alongside links. A complete journal
   // ties these weaker declarations to the bytes produced in this exact turn.
   // Filesystems may retain a timestamp before the turn. An explicit link can
@@ -571,9 +613,7 @@ function fromReply(cwd, snapshot, scanned, references, referenceFiles = replyFil
   const rejectedReference = referenceFiles.some(file => file.unverifiedTurnReceipt && file.path &&
     candidates.has(path.resolve(file.path)));
   const literal = journalReceipts(cwd, snapshot, scanned, candidates);
-  const policy = exportFormats(request);
-  if (!linked.size && !literal.size && !rejectedReference) return named.size || previews.size
-    ? scanned : inferredExports(cwd, snapshot, scanned, request, policy, references?.excluded);
+  if (!linked.size && !literal.size && !rejectedReference) return fallback();
   if (existing) {
     // An explicitly updated manifest and policies for grouped, withdrawn or
     // networked outputs remain authoritative. A stale simple list from an
@@ -588,7 +628,6 @@ function fromReply(cwd, snapshot, scanned, references, referenceFiles = replyFil
   const { portablePath, excludedName } = require('./portable-workspace');
   const { assertNoLinks } = require('../plugin-resources');
   const items = [], requestCaptures = selection.requestsCaptures(request);
-  let acceptedName = false;
   for (const file of scanned.files) {
     if (!file.path || !file.relative || file.processEvidence || file.role === 'supporting' || selection.processRoles.has(file.role)) continue;
     const targetPath = path.resolve(file.path), kind = replyKind(file.relative);
@@ -612,7 +651,6 @@ function fromReply(cwd, snapshot, scanned, references, referenceFiles = replyFil
         const bound = require('./file-change-journal').DEFAULTS.maxHashBytes;
         const receipt = require('./metadata-snapshot.cjs').digest(root, target, bound);
         if (receipt.revision !== literal.get(targetPath) || receipt.stat.nlink !== 1n) continue;
-        if (named.has(targetPath) || !kindOf(file.relative)) acceptedName = true;
       }
       items.push(publicFile(fromLiteral ? { ...file, changedInTurn: true } : file, { primary: true }, cwd));
       linked.delete(targetPath);
@@ -620,22 +658,26 @@ function fromReply(cwd, snapshot, scanned, references, referenceFiles = replyFil
   }
   // When every named receipt fails verification, keep the delivery empty.
   // Inferring again here could present an unrelated older file as this turn's result.
-  if (!items.length && (existing || !rejectedReference)) return scanned;
+  if (!items.length && existing) return scanned;
+  if (!items.length && !rejectedReference) return literal.size ? withSelection(scanned, []) : fallback();
   if (existing) {
     const declared = new Set(scanned.delivery.items.map(file => file.relative));
     if (items.every(file => declared.has(file.relative))) return scanned;
   }
   const selected = new Set(items.map(file => file.relative));
-  if (acceptedName) {
-    const changed = new Set(scanned.fileChanges.files.filter(row => row.after?.exists).map(row => row.path));
-    for (const file of scanned.delivery?.items || []) {
-      if (!changed.has(file.relative) || file.primary === false || file.processEvidence || isProcess(file) ||
-          selected.has(file.relative) || candidates.has(path.resolve(file.path)) || verificationCompanion(file, request)) continue;
-      items.push(file);
+  // A named output never opts the rest of the journal into delivery. Keep
+  // requested independent files and eligible formats of the same product.
+  if (items.length && !existing) {
+    const groups = new Set(items.map(defaultExportPath).filter(Boolean));
+    const extra = verifiedProducts(cwd, snapshot, scanned, request, excluded);
+    const missing = intent.missingProducts(extra, items, request, policy);
+    for (const file of extra) {
+      if (candidates.has(file.path) || selected.has(file.relative)) continue;
+      if (groups.has(defaultExportPath(file)) || missing.has(file) || intent.requested(request, file) ||
+          verificationCompanion(file, '')) items.push(file);
     }
   }
-  const notes = acceptedName ? reportCompanions(items, request, selected, policy) : new Set();
-  const deliverables = selectExports(cwd, snapshot, request, items.filter(file => !notes.has(file)), selected, policy);
+  const deliverables = selectExports(cwd, snapshot, request, items.filter(file => !verificationCompanion(file, request)), selected, policy);
   return { ...scanned, delivery: { schemaVersion: 1, source: 'conversation', presentation: 'artifacts',
     items: deliverables, warnings: linked.size || rejectedReference ? ['部分交付链接未匹配本轮工作区文件，请核对后重新交付'] : [],
     workspaceFileCount: scanned.files.length, omittedCount: scanned.files.length - deliverables.length } };
@@ -646,7 +688,7 @@ function instructions() {
     '[SoduWork 交付清单协议]',
     '说明、问答、开发和审查以答复、实际改动及验证结果收尾。需要交付文件时，在最终答复中用 Markdown 链接逐一指向本轮完成的成品，例如 [打开网页](dist/index.html)。',
     '使用工作区相对路径。多个文件组成一个交付包时，保留真实依赖结构并链接入口；独立成品分别给出链接。涉及服务时必须实际启动、验证接口并给出实际运行地址。',
-    '不要在用户工程中创建会话清单或进度文件。验证结果保留在工具回执和答复中；只有用户需要截图等文件时才保存到交付位置。',
+    '中间文件写入 .soduwork/tmp，最终答复只链接用户要求的成品。不要在用户工程中创建会话清单或进度文件。验证结果保留在工具回执和答复中；只有用户需要截图等文件时才保存到交付位置。',
     '已存在的工程交付清单仍可读取，保留用户定义的文件、替代关系、网络依赖与导出规则。',
   ].join('\n');
 }

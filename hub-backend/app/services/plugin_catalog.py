@@ -147,9 +147,13 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
     """
     visible_orgs = (set(visible_org_ids) if visible_org_ids is not None
                     else ({org_id} if org_id else set()))
+    # Discover employee plugins company-wide, but advertise only bindings
+    # the task resolver can inherit from this department or its ancestors.
+    from . import plugin_access, rbac
+    binding_orgs = visible_orgs & await rbac.ancestor_org_ids(session, org_id) if org_id else set()
     q = select(am.PluginBinding).where(am.PluginBinding.enabled.is_(True))
-    if visible_orgs:
-        q = q.where((am.PluginBinding.org_id.in_(visible_orgs)) |
+    if binding_orgs:
+        q = q.where((am.PluginBinding.org_id.in_(binding_orgs)) |
                     am.PluginBinding.org_id.is_(None))
     else:
         q = q.where(am.PluginBinding.org_id.is_(None))
@@ -163,8 +167,6 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
         plugin_query = plugin_query.where(am.Plugin.org_id.is_(None))
     plugin_rows = list((await session.execute(plugin_query)).scalars().all())
     plugins = {row.id: row for row in plugin_rows}
-    from . import plugin_access
-    access = await plugin_access.decisions(session, plugin_rows, user_id)
     plugin_ids = set(plugins)
     candidate_versions = list((await session.execute(select(am.PluginVersion).where(
         am.PluginVersion.plugin_id.in_(plugin_ids or {"__none__"}),
@@ -173,16 +175,13 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
     ).order_by(am.PluginVersion.created_at.desc(),
                am.PluginVersion.id.desc()))).scalars().all())
     allowed_versions = await plugin_audience.allowed_version_ids(
-        session, {row.id for row in candidate_versions}, user_id)
+        session, {row.id for row in candidate_versions}, user_id, plugins=plugin_rows)
+    access = allowed_versions.decisions
     latest_by_plugin = {}
     candidate_versions.sort(key=_version_key, reverse=True)
     for version in candidate_versions:
         if (version.plugin_id not in latest_by_plugin
                 and plugin_audience.visible(version, allowed_versions)):
-            latest_by_plugin[version.plugin_id] = version
-    for version in candidate_versions:
-        if (version.plugin_id not in latest_by_plugin
-                and access.get(version.plugin_id, {}).get("canEdit")):
             latest_by_plugin[version.plugin_id] = version
     catalog_bindings = [
         SimpleNamespace(plugin_id=plugin_id, version_id=version.id,
@@ -199,8 +198,7 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
         if not plugin or not version or not plugin.enabled or not version.enabled \
                 or version.trust_state != "approved" \
                 or (plugin.org_id is not None and plugin.org_id not in visible_orgs) \
-                or (not plugin_audience.visible(version, allowed_versions)
-                    and not access.get(plugin.id, {}).get("canEdit")):
+                or not plugin_audience.visible(version, allowed_versions):
             continue
         current = out.get(plugin.id)
         if current is None:
@@ -211,19 +209,19 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
             ui = _public_ui(manifest)
             entrypoints = plugin_ui_contracts.effective_entrypoints(
                 entrypoints, ui, has_workflow=has_workflow, jiyong=manifest.get('jiyong'))
-            audience_mode = plugin_audience.normalize(version.visibility)
+            audience_mode = allowed_versions.mode(version)
             provenance = _provenance(version)
             policy = policies.get(plugin.id)
             market_policy = plugin_marketplace.public_policy(policy)
             platforms = _public_platforms(report, manifest, plugin.key)
             current = {
                 "pluginId": plugin.id, "key": plugin.key,
-                "permissions": {"canUse": plugin_audience.visible(version, allowed_versions),
+                "permissions": {"canUse": True,
                                 "canEdit": bool(access.get(plugin.id, {}).get("canEdit"))},
                 **plugin_identity.public(plugin),
                 "name": str(manifest.get("name") or plugin.name),
                 "versionId": version.id,
-                "description": str(manifest.get("description") or plugin.description or ""),
+                "description": str(manifest.get("description") or ""),
                 **({'locales': manifest['locales']} if manifest.get('locales') else {}),
                 "icon": plugin_icons.public(manifest.get('icon')),
                 "coverUrl": "" if policy and policy.cover_image else (
@@ -284,7 +282,7 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
                     "指定团队" if audience_mode == plugin_audience.ORG_UNITS else ""),
             }
             out[plugin.id] = current
-        if catalog_only or not plugin_audience.visible(version, allowed_versions):
+        if catalog_only:
             continue
         current["taskReady"] = True
         version_id = str(binding.version_id)
@@ -342,7 +340,7 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
             **item["marketPolicy"],
             "installation": (
                 plugin_marketplace.AVAILABLE
-                if item["pluginId"] in default_blockers or not item["permissions"]["canUse"]
+                if item["pluginId"] in default_blockers
                 else item["marketPolicy"]["installation"]),
         } for item in rows
     }
@@ -357,21 +355,16 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
         # Another window can win provisioning even when we created zero rows.
         installation_rows = await plugin_installations.by_plugin(
             session, user_id, current_versions)
-    accepted_version_ids = {
-        row.version_id for row in installation_rows.values() if row.version_id
-    }
-    # Reuse this request's approved versions and audience decisions. Older or
-    # revoked installations outside the candidate set still need a full lookup.
-    accepted_versions = {key: versions[key] for key in accepted_version_ids if key in versions}
-    missing_ids = accepted_version_ids - versions.keys()
-    accepted_allowed = allowed_versions
-    if missing_ids:
-        extra = await session.scalars(select(am.PluginVersion).where(am.PluginVersion.id.in_(missing_ids)))
-        accepted_versions.update((version.id, version) for version in extra)
-        accepted_allowed = await plugin_audience.allowed_version_ids(
-            session, accepted_versions.keys(), user_id)
+    # A saved installation can outlive its grant. Only expose details from a
+    # still-approved, visible version, including in upgrade comparisons.
+    accepted_versions = {}
+    for plugin_id, saved_installation in installation_rows.items():
+        accepted = versions.get(saved_installation.version_id)
+        if (accepted is not None and accepted.plugin_id == plugin_id
+                and plugin_audience.visible(accepted, allowed_versions)):
+            accepted_versions[plugin_id] = accepted
     installation_states = plugin_installations.display_states(
-        current_versions, installation_rows, {key: row.version for key, row in accepted_versions.items()})
+        current_versions, installation_rows, {row.id: row.version for row in accepted_versions.values()})
     accepted_mcp = sorted({str(name) for version in accepted_versions.values()
                            for name in dict(version.capability_report or {}).get("mcpServers") or []})
     accepted_available = set((await mcp_servers.readiness(
@@ -410,23 +403,17 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
               and item["marketPolicy"].get("authentication")
               == plugin_marketplace.ON_INSTALL and not item["installed"]):
             item["installationState"] = "blocked"
-        if item.get("updateAvailable"):
-            installation = installation_rows.get(item["pluginId"])
-            previous = accepted_versions.get(
-                installation.version_id if installation else "")
-            current = versions.get(item["versionId"])
-            if current is not None:
-                item["upgradeImpact"] = plugin_compat.between(previous, current)
-        conversation_item = dict(item)
-        conversation_dependency = dependency
+        accepted = accepted_versions.get(item["pluginId"])
+        if item.get("updateAvailable") and accepted is not None:
+            item["upgradeImpact"] = plugin_compat.between(accepted, versions[item["versionId"]])
         installation = installation_rows.get(item["pluginId"])
         if installation and installation.enabled:
+            item["installedVersionAvailable"] = accepted is not None
+        conversation_item = dict(item)
+        conversation_dependency = dependency
+        if installation and installation.enabled:
             conversation_item["setupState"] = str(installation.setup_state or "ready")
-            accepted = accepted_versions.get(installation.version_id)
-            conversation_item["installedVersionAvailable"] = bool(
-                accepted and accepted.enabled and accepted.trust_state == "approved"
-                and plugin_audience.visible(accepted, accepted_allowed))
-            if accepted:
+            if accepted is not None:
                 manifest = product_brand.manifest_display(accepted)
                 report = dict(accepted.capability_report or {})
                 item["conversationVersion"] = accepted.version
@@ -436,14 +423,14 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
                 item['conversationJiyong'] = manifest.get('jiyong')
                 item['conversationExtensions'] = manifest.get('extensions')
                 item['conversationAppCategory'] = manifest.get('appCategory') or 'other'
-                item['conversationAuthorName'] = str(manifest.get('author') or provenance['publisherName'])[:120]
+                item['conversationAuthorName'] = str(manifest.get('author') or _provenance(accepted)['publisherName'])[:120]
                 item["conversationName"] = str(manifest.get("name") or item["name"])
                 if manifest.get('locales'):
                     item['conversationLocales'] = manifest['locales']
                 item["conversationInputs"] = _public_inputs(manifest)
                 item["conversationEntrypoints"] = manifest.get("entrypoints") or report.get("entrypoints") or {}
                 item["conversationCapabilities"] = {
-                    "platforms": _public_platforms(report, manifest, plugin.key),
+                    "platforms": _public_platforms(report, manifest, item["key"]),
                     "skills": list(report.get("skills") or []),
                     "mcpServers": list(report.get("mcpServers") or []),
                     "runtime": list(report.get("runtime") or []),
@@ -452,11 +439,6 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
                 required = set(plugin_application_mcp.company_names(manifest, report.get("mcpServers") or []))
                 conversation_dependency = {"missingMcp": sorted(required - accepted_available)}
         item["conversationUse"] = _conversation_use(conversation_item, conversation_dependency)
-        if not item["permissions"]["canUse"]:
-            item["conversationUse"] = {"available": False, "code": "permission_denied",
-                                       "label": "你没有这个插件的使用权限"}
-            item["listed"] = False
-            item["installationState"] = "permission_denied"
         policy = policies.get(item["pluginId"])
         if item["listed"] and policy and policy.featured and policy.cover_image:
             item["marketPolicy"]["coverImage"] = policy.cover_image
@@ -507,7 +489,12 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
             })
         for version in own_versions:
             plugin = own_plugins.get(version.plugin_id)
-            if not plugin or plugin.org_id != org_id:
+            if not plugin:
+                continue
+            # Keep receipts in the submitter's original department, even when
+            # an authorized edit belongs to another department's plugin.
+            submitted_org = (version.provenance or {}).get("_submittedOrgId", plugin.org_id)
+            if submitted_org != org_id or (plugin.org_id is not None and plugin.org_id not in visible_orgs):
                 continue
             manifest = product_brand.manifest_display(version)
             report = dict(version.capability_report or {})
@@ -518,8 +505,10 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
             submissions.append({
                 "pluginId": plugin.id, "versionId": version.id,
                 **({'template': 'app'} if manifest.get('template') == 'app' else {}),
-                "permissions": {"canUse": False,
-                                "canEdit": bool(own_access.get(plugin.id, {}).get("canEdit"))},
+                "permissions": plugin_access.employee_permissions(
+                    [version], user_id,
+                    can_use=version.id in versions and plugin_audience.visible(version, allowed_versions),
+                    can_edit=own_access[plugin.id]["canEdit"]),
                 **plugin_identity.public(plugin),
                 "name": str(manifest.get("name") or plugin.name), "key": plugin.key,
                 **({"locales": manifest["locales"]} if manifest.get("locales") else {}),
@@ -545,7 +534,8 @@ async def client_catalog(session: AsyncSession, org_id: str | None,
                 "qualitySummary": dict(report.get("qualitySummary") or {}),
                 "bindingCount": int(version.id in bound_version_ids),
                 "catalogReady": bool(
-                    version.trust_state == "approved"
+                    plugin.enabled
+                    and version.trust_state == "approved"
                     and version.enabled
                     and market_policy.get("installation")
                         != plugin_marketplace.NOT_AVAILABLE),

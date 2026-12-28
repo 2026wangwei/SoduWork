@@ -154,11 +154,30 @@
     }
     return false;
   }
+  // A file can be discussed without being offered to the user. Check only
+  // adjacent wording so a disclaimer about one path cannot hide another.
+  const inputLabel = /(?:中间(?:文件|产物|数据|结果)|过程文件|数据来源|(?:输入|参考)(?:文件|数据)|源数据|\bsource data|临时(?:文件|副本)|(?:校对|验证|调试|计算)用的?|(?:读取|参考|输入|使用|根据|基于|借助)了?|\b(?:intermediate|temporary|input|reference|scratch|debug)(?: file| data| copy)?|\b(?:used|read|using|based on|from))$/iu;
+  const excludedLabel = /(?:(?:无需|不必|不要|没有|不)(?:交付|提交|提供|包含|附上)|\b(?:excluded|ignore|do not include|do not deliver))$/iu;
+  const inputNote = /^(?:(?:只是?|仅(?:仅)?|是|为)?(?:用于(?:调试|验证|测试|计算)|供(?:参考|验证)|中间(?:文件|产物|数据)|临时文件|过程文件|输入文件)|(?:(?:is|was) )?(?:only )?(?:for (?:reference|verification|testing)|(?:an? )?(?:intermediate|temporary|input|working) file\b))/iu;
+  const excludedNote = /^(?:(?:不属于|不算|不是|不作为|不在)(?:本轮|最终|正式|本次|此次|要)?的?(?:交付|成果)|(?:不需要|无需|不必|不要|未|不)(?:交付|提交|提供|包含|附上)|(?:(?:is|was) )?not (?:a deliverable|for delivery|part of (?:the )?deliver|included|delivered))/iu;
+  function isIncidentalMention(text, name) {
+    if (!name || !text) return false;
+    let found = false;
+    for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + name.length)) {
+      const left = text.slice(Math.max(0, at - 80), at).replace(/[ \t`*「“"'[(（：:]+$/u, '');
+      const right = text.slice(at + name.length, at + name.length + 80).replace(/^[ \t`*」”"'\])）：:]+/u, '');
+      if (!inputLabel.test(left) && !excludedLabel.test(left) && !inputNote.test(right) && !excludedNote.test(right.replace(/^[，,]\s*/, ''))) return false;
+      found = true;
+    }
+    return found;
+  }
+
   const authoringPlugins = new Set(['local:app-developer', 'local:plugin-builder', 'local:skill-studio']);
   function packageAuthoring(plugins) {
     return Array.isArray(plugins) && plugins.some(item => authoringPlugins.has(item?.pluginId || item));
   }
-  const api = { generic, siteAsset, kindOf, inProcessDirectory, isProcess, namesFile, packageAuthoring };
+  const processRoles = new Set(['process', 'evidence', 'preview', 'verification', 'input', 'internal']);
+  const api = { generic, siteAsset, kindOf, inProcessDirectory, isProcess, namesFile, isIncidentalMention, processRoles, packageAuthoring };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else global.ChatNamedDeliverables = api;
 })(typeof window !== 'undefined' ? window : globalThis);

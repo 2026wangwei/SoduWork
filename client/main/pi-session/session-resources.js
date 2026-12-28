@@ -170,7 +170,10 @@ async function sessionResources(sdk, cwd, agentDir, skillDirs, appendSystemPromp
     // A SoduWork-owned context hook remains active when user extensions are
     // disabled. Historical tool calls must not advertise unavailable tools.
     extensionFactories: [{ name: 'soduwork-tool-context', hidden: true,
-      factory: pi => require('./tool-context').extension(pi, () => turnReminder) }],
+      factory: pi => {
+        require('./tool-context').extension(pi, () => turnReminder);
+        require('../conversation/turn-clock.cjs').extension(pi);
+      } }],
   };
   let resourceLoader = new sdk.DefaultResourceLoader(loaderOptions);
   let degraded = requestedNoExtensions;

@@ -4,6 +4,7 @@ const path = require('path');
 const { CAPABILITIES, RuntimeContractError } = require('./contract');
 const { AgentRuntimeRegistry } = require('./registry');
 const { createCordisHost } = require('./cordis-host');
+const { createDshAdapter, installDsh } = require('./dsh-adapter.cjs');
 const defaultRuntimeCatalog = require('./runtime-catalog');
 const {
   createPiRuntimeAdapter,
@@ -59,11 +60,13 @@ function createPiSessionBridge(options) {
   });
   const runnerAdapters = Array.isArray(opts.runnerAdapters) ? opts.runnerAdapters.slice()
     : opts.runnerAdapter ? [opts.runnerAdapter]
-      : runtimeCatalog.runnerRuntimes().map((runtimeSpec) =>
-        createRunnerRuntimeAdapter({ app: opts.app, runtimeSpec }));
-  const runtimeHost = createCordisHost(registry);
+      : runtimeCatalog.runnerRuntimes().map(runtimeSpec => {
+        const create = runtimeSpec.id === 'dsh' ? createDshAdapter : createRunnerRuntimeAdapter;
+        return create({ app: opts.app, runtimeSpec });
+      });
+  const runtimeHost = createCordisHost(registry, opts.context);
   runtimeHost.register(piAdapter);
-  runnerAdapters.forEach((adapter) => runtimeHost.register(adapter));
+  runnerAdapters.forEach(adapter => runtimeHost.register(adapter, adapter.id === 'dsh' ? installDsh : undefined));
 
   // Archive providers survive catalog removal without registering execution.
   const retiredHistory = Array.isArray(opts.historyAdapters) ? opts.historyAdapters
@@ -1171,8 +1174,9 @@ function createPiSessionBridge(options) {
       throw new RuntimeContractError('DUPLICATE_ADAPTER', 'Agent already registered: ' + spec.id);
     }
     if (typeof runtimeCatalog.addRuntime !== 'function') throw new RuntimeContractError('INVALID_RUNTIME_CATALOG', 'Runtime catalog is read-only');
-    const adapter = createRunnerRuntimeAdapter({ app: opts.app, runtimeSpec: spec, ...(opts.dynamicRunnerOptions || {}) });
-    const unregister = runtimeHost.register(adapter);
+    const create = spec.id === 'dsh' ? createDshAdapter : createRunnerRuntimeAdapter;
+    const adapter = create({ app: opts.app, runtimeSpec: spec, ...(opts.dynamicRunnerOptions || {}) });
+    const unregister = runtimeHost.register(adapter, spec.id === 'dsh' ? installDsh : undefined);
     try { runtimeCatalog.addRuntime(spec); }
     catch (error) { unregister(); throw error; }
     runnerAdapters.push(adapter);
@@ -1326,6 +1330,7 @@ function createPiSessionBridge(options) {
 
 const bridge = createPiSessionBridge({
   sessionModule: require('./process-session'),
+  context: require('../desktop-host.cjs').desktop.context,
 });
 
 module.exports = Object.assign({}, bridge, {

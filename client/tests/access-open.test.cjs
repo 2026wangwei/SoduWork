@@ -33,6 +33,7 @@ function fixture(options = {}) {
     memories: options.memories || { context: async () => ({}),
       attach: options.memoryAttach || (async () => {}), assertOwner() {} },
     pluginGrant: require('../main/pi-session/plugin-grant'),
+    dshPlugins: require('../main/desktop-plugins/dsh-plugins.cjs'),
     updateWorkloads: { guard: () => ({ ok: true }) },
     session: { findBySessionId: id => options.live?.sessionId === id ? options.live : null,
       get: () => options.live,

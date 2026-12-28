@@ -51,25 +51,39 @@ function reviewState(version) {
   return { state: 'waiting', title: tx("等待企业审核"), detail: tx("版本仍在隔离区，不会对员工生效") }
 }
 
-function audienceText(version, audienceData) {
+export function editorText(mode, platform = false) {
+  if (mode === 'organization') return platform ? tx('Hub 内所有企业成员') : tx('全公司成员')
+  if (mode === 'users') return tx('指定人员和插件管理员')
+  if (mode === 'org_units') return tx('指定团队及其下级部门和插件管理员')
+  if (mode === 'none') return tx('仅插件管理员可编辑')
+  return tx('原作者和插件管理员')
+}
+
+export function audienceText(version, audienceData, useMode, platform = false) {
+  if (useMode === 'none') return tx('仅编辑者可使用')
+  if (useMode === 'users') return tx('指定人员和编辑者')
+  if (useMode === 'org_units') return tx('指定团队及其下级部门和编辑者')
+  if (useMode === 'organization') return platform ? tx('Hub 内所有企业成员') : tx('全公司成员')
+  const includeEditors = label => useMode === 'inherit' ? tx('{0}和编辑者', [label]) : label
   if (version.visibility === 'users') {
     const count = audienceData && !audienceData.loading && !audienceData.error
       ? (audienceData.items || []).length : version.audienceCount || 0
-    return tx("指定 {0} 位成员", [count])
+    return includeEditors(tx("指定 {0} 位成员", [count]))
   }
   if (version.visibility === 'org_units') {
     const count = audienceData && !audienceData.loading && !audienceData.error
       ? (audienceData.items || []).length : version.audienceCount || 0
-    return tx("指定 {0} 个团队及其成员", [count])
+    return includeEditors(tx('指定 {0} 个团队（含下级部门）', [count]))
   }
-  return tx("全公司成员")
+  return platform ? tx('Hub 内所有企业成员') : tx('全公司成员')
 }
 
-export function buildPluginDistributionState({ plugin, version, evaluationData, audienceData, lightweight = false }) {
+export function buildPluginDistributionState({ plugin, version, evaluationData, audienceData, lightweight = false, useMode }) {
   const policy = plugin.catalogPolicy || { installation: 'available' }
   const approved = plugin.enabled !== false && version.trustState === 'approved' && version.enabled
   const bindings = (plugin.bindings || []).filter((item) =>
     item.enabled && item.versionId === version.id)
+  // A use rule of "none" still allows editors through either enabled channel.
   const catalogOpen = approved && policy.installation !== 'not_available'
   const taskOpen = approved && bindings.length > 0
   const source = sourceState(version)
@@ -106,7 +120,7 @@ export function buildPluginDistributionState({ plugin, version, evaluationData, 
     source,
     quality,
     review,
-    next,
-    audience: audienceText(version, audienceData),
+    next: (catalogOpen || taskOpen) && useMode === 'none' ? tx('仅编辑者可使用') : next,
+    audience: audienceText(version, audienceData, useMode, !plugin.orgId),
   }
 }

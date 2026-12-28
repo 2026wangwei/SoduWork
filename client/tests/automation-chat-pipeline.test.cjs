@@ -164,6 +164,18 @@ test('automation and UI really call the same chat open/send pipeline; internal c
       BrowserWindow: { fromWebContents: () => owner, getAllWindows: () => [] }, identityOf: async () => identity,
     });
     assert.equal(service.sync, undefined);
+    const localUsage = handlers.get('pi-session-local-usage');
+    await assert.rejects(localUsage({}, 7), /仅工作台/);
+    const originalOwner = trustedOwner;
+    const pendingReport = localUsage(event, 7);
+    trustedOwner = 'another-owner';
+    await assert.rejects(pendingReport, /账号已切换/);
+    trustedOwner = originalOwner;
+    const navigatedReport = localUsage(event, 7);
+    event.sender.mainFrame = {};
+    await assert.rejects(navigatedReport, /仅工作台/);
+    event.sender.mainFrame = frame;
+    assert.equal((await localUsage(event, 7)).days, 7);
     assert.equal(typeof service.captureAutomationAccess, 'function', 'manual runs must use a main-process preference source');
     assert.equal(typeof service.openAutomation, 'function', 'worker access context needs a dedicated non-IPC entry');
     assert.equal(typeof handlers.get('pi-session-automation-open'), 'function',

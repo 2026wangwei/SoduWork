@@ -498,7 +498,6 @@
       const node = _findDataNode(list, 'data-chat-node', 'message:' + block.index);
       const text = node && node.querySelectorAll('.ntext')[block.textIndex];
       if (!text) { valid = false; return; }
-      const copy = node.querySelector('.nmessage-footer [data-copy-message]');
       const html = assistantMarkup(_streamText(block.text), true);
       if (streamMarkup.get(text) !== html) {
         const next = text.cloneNode(false);
@@ -511,6 +510,9 @@
           if (ctx._outs?.length) ChatOutputLinks.linkify(owner, ctx._outs, ctx._outAt || '', false, snap);
         }
         _patchStreamNode(text, next);
+        // Only changed markup can introduce new media. Leave earlier replies
+        // and their playback handlers untouched during token/usage updates.
+        global.ChatMedia?.hydrate(text);
         if (lines && ctx._outs?.length && global.ChatOutputLinks) {
           const options = { ref: ctx._ref, api: ctx._api() };
           ChatOutputLinks.hydrateImages(text, ctx._outs, options);
@@ -518,8 +520,11 @@
         }
         streamMarkup.set(text, html);
       }
-      const copyText = (messages[block.index]?.blocks || []).filter(item => item.kind === 'text').map(item => item.text || '').join('\n\n');
-      if (copy && copy.getAttribute('data-copy-message') !== copyText) copy.setAttribute('data-copy-message', copyText);
+      const copy = node.querySelector('.nmessage-footer [data-copy-message]');
+      if (copy) {
+        const copyText = (messages[block.index]?.blocks || []).filter(item => item.kind === 'text').map(item => item.text || '').join('\n\n');
+        if (copy.getAttribute('data-copy-message') !== copyText) copy.setAttribute('data-copy-message', copyText);
+      }
     });
     shape.thinkingBlocks.forEach((block) => {
       const before = liveStreamShape.thinkingBlocks.find(previous => previous.index === block.index && previous.blockKey === block.blockKey);
@@ -555,7 +560,10 @@
       const holder = document.createElement('template');
       holder.innerHTML = html;
       const next = holder.content.querySelector('.ntool-body');
-      if (next) _patchStreamNode(body, next);
+      if (next) {
+        _patchStreamNode(body, next);
+        global.ChatMedia?.hydrate(body);
+      }
       streamMarkup.set(body, html);
     });
     if (!valid) return false;
@@ -591,7 +599,7 @@
   }
   // Older pages use the same reply presentation as the live transcript.
   function _historyMessageHtml(snapshot, index, final, lastTool, turnPlugins, folded = false) {
-    const message = snapshot.messages[index], owner = _messageOwner(index, snapshot);
+    const message = markdown.tableMessages(snapshot, true)[index], owner = _messageOwner(index, snapshot);
     if (message.role === 'user') return userMessageHtml(message, owner === '0' ? ctx._sessionOptions : {});
     const blocks = message.blocks || [];
     const text = blocks.slice(lastTool + 1).filter(block => block.kind === 'text').map(block => block.text).join('\n\n');
@@ -917,7 +925,7 @@
     const stick = scrollState ? scrollState.follow : _nearBottom(scroll);
 
     const parts = [];
-    const allMessages = Array.isArray(ctx._snap.messages) ? ctx._snap.messages : [];
+    const allMessages = Array.isArray(ctx._snap.messages) ? markdown.tableMessages(ctx._snap) : [];
     // Keep the reader's older page mounted while new messages arrive below it.
     // Never shrink an explicitly widened window; cap automatic growth only.
     const historyStart = Number(ctx._snap.history?.messageStart) || 0;
@@ -928,9 +936,6 @@
     const windowSize = Math.max(80, Number(ctx._messageWindowSize) || 80);
     const messageStart = Math.max(0, allMessages.length - windowSize);
     ctx._alignEarlier?.(ctx._snap, ctx._snap.history?.messageIndices?.[messageStart] ?? historyStart + messageStart);
-    const visibleMessages = allMessages.slice(messageStart).map((message, offset) => ({
-      message, index: messageStart + offset,
-    }));
     const workCards = ctx._workCards?.timeline?.(allMessages, messageStart) || [];
     const approvalCards = acceptance.timeline(ctx._collabEntries(), allMessages, messageStart);
     const nextApprovalMarkup = JSON.stringify(approvalCards);
@@ -967,10 +972,6 @@
         ctx._liveTextKey = index + ':' + blockIndex;
       }
     }
-    // A single visible message may own hundreds of receipts. Keep it intact
-    // when paging and retain active operations that started on an older page.
-    const visibleTools = messageStart ? allTools.filter(tool =>
-      (Number(tool.after) || 0) >= messageStart || tool.state === 'running') : allTools;
     ctx._renderQueue(el);
     // _pullOuts replaces the array only when the authorized index changes.
     // Ordinary structural updates and token paints need no extra DOM scan.
@@ -986,13 +987,19 @@
       ? new Set([...list.children].map(node => node.dataset.workCardSlot)) : null;
     if (!mountedCardIds || workCards.every(card => mountedCardIds.has(card.id))) {
       if (_patchLiveStream(list, ctx._snap, allMessages, allTools)) {
-        global.ChatMedia?.hydrate(list);
         _renderContextMeta(el);
         if (scrollState && scrollState.follow) _followLatest(scrollState, false);
         else _updateScrollButton(scrollState);
         return;
       }
     }
+    const visibleMessages = allMessages.slice(messageStart).map((message, offset) => ({
+      message, index: messageStart + offset,
+    }));
+    // A single visible message may own hundreds of receipts. Keep it intact
+    // when paging and retain active operations that started on an older page.
+    const visibleTools = messageStart ? allTools.filter(tool =>
+      (Number(tool.after) || 0) >= messageStart || tool.state === 'running') : allTools;
     streamMarkup = new WeakMap(); // The full renderer may replace cached node contents.
     const history = ctx._snap.history || {};
     if (messageStart > 0 || history.truncated) {

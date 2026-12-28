@@ -239,7 +239,10 @@
         if (revision !== loadRevision) return;
         recordCatalog(value);
         update('plugins');
-      }), recordCatalog),
+      }), value => {
+        recordCatalog(value);
+        pluginSync?.remember?.(value);
+      }),
       (async () => {
         if (onlySection) return;
         // Keep the last inventory when the optional runtime is temporarily offline.
@@ -276,7 +279,7 @@
             '<input type="search" id="capSearch" value="' + h(query) + '" aria-label="' + h(searchHint()) + '" placeholder="' + h(searchHint()) + '"></label>' +
         '</div></div>' +
         '<div class="cap-hub-heading"><h1>' + titles[tab] + '</h1><div class="cap-hub-actions">' +
-          (tab === 'connections' ? '<div id="capRemoteSlot"></div>' : '') +
+          (tab === 'connections' ? '<div id="capRemoteSlot" hidden></div>' : '') +
           '<div class="cap-actions" id="capActions"></div>' +
         '</div></div>' +
         '<main class="cap-content" id="capContent"></main>' +
@@ -452,7 +455,10 @@
         (skillState.error ? '自动保存失败' :
           (skillState.saving || dirty() ? '正在自动保存…' : '已自动保存')) + '</span>' : '';
     if (tab === 'market') { actions.replaceChildren(); return; }
-    actions.innerHTML = catalogRefreshAction + (
+    const extensions = tab === 'plugins' && window.soduWorkAPI?.dshExtensions?.request &&
+      document.documentElement.dataset.deskPanel === 'workspace' && window.__deskPanel !== 'preferences'
+      ? '<button type="button" id="capDshExtensions" class="sw-btn" aria-haspopup="dialog">DSH 扩展</button>' : '';
+    actions.innerHTML = catalogRefreshAction + extensions + (
       skillRefreshAction + saveState +
       '<div class="cap-add-wrap"><button class="btn-mini primary cap-add-button" id="capAddButton" ' +
         (guided || connection ? '' : 'aria-expanded="false" aria-controls="capAddMenu"') + '>' + ICON.plus +
@@ -466,6 +472,7 @@
         (guided ? '' : '<button data-cap-add="plugin-create"><b>制作插件</b><span>让 SoduWork 整理工作方法并先在本机试用</span></button>') +
         '<button data-cap-add="plugin-import"><b>导入插件</b><span>从包或会话成果安装到本机</span></button>') +
       '</div></div>');
+    document.getElementById('capDshExtensions')?.addEventListener('click', () => openDshExtensions());
     const refresh = document.getElementById('capCatalogRefresh');
     if (refresh) {
       syncCatalogRefreshButton(pluginSync && pluginSync.isRunning());
@@ -496,6 +503,30 @@
         else if (action === 'skill-import') chooseSkillPackage();
       });
     });
+  }
+
+  // Keep the native DSH profile separate from the Agent Plugin catalog and its refresh cycle.
+  function openDshExtensions(pluginId) {
+    const layer = openModal('DSH 扩展', '启用并运行扩展后，可以在会话中单独使用它的工具。',
+      '<div class="cap-dsh">加载中…</div>', '<div class="cap-dsh-runtime"></div>');
+    const badge = document.createElement('span');
+    badge.className = 'cap-dsh-labs';
+    badge.textContent = '实验室';
+    layer.querySelector('#capModalTitle').append(badge);
+    const root = layer.querySelector('.cap-dsh');
+    return window.SoduWorkDshExtensions.mount(root, layer.querySelector('.cap-dsh-runtime'),
+      window.soduWorkAPI.dshExtensions, h, {
+        pluginId,
+        compose(id) {
+          // The composer resolves the live catalog again. Never send a prompt
+          // on behalf of the user or write over the regular home draft.
+          const payload = { newSession: true, pluginTrial: true, pluginId: id };
+          closeModal();
+          if (window.WorkspaceHost?.open) return WorkspaceHost.open('create', payload);
+          closeCapabilityPanel();
+          openComposePanel(payload);
+        },
+      });
   }
 
   function canCreate(kind) {
@@ -533,7 +564,7 @@
         viewRevision++; tab = 'market'; query = ''; render();
       },
       createWithAgent: async function (existingDraft, pluginId) {
-        if (existingDraft?.template === "app" && (pluginId || existingDraft.sharedMedia && existingDraft.sourcePluginId)) {
+        if (existingDraft?.template === "app" && (pluginId || existingDraft.sourcePluginId)) {
           try { await window.PluginBuilderEntry.editApp(pluginId || existingDraft.sourcePluginId, existingDraft); closeModal(); }
           catch (error) { say(errorText(error, "没有打开即用改进会话")); }
           return;
@@ -619,8 +650,6 @@
             newSession: true,
             pluginId: item.pluginId,
             pluginTrial: true,
-            prefill: '请使用「' + String(item.name || '这个插件') +
-              '」完成下面的工作：\n\n',
           };
           if (window.WorkspaceHost && typeof WorkspaceHost.open === 'function') {
             WorkspaceHost.open('create', payload);
@@ -645,6 +674,8 @@
     const content = document.getElementById('capContent');
     if (!content) return;
     if (tab !== 'connections') window.SoduWorkConnectorDirectory?.dispose();
+    // The same action nodes (including their handlers) move into the catalog toolbar.
+    const controls = document.getElementById('capActions');
     const section = tab === 'market' ? 'plugins' : tab;
     let error = loadErrors.get(section);
     let ready = displayCount(tab, 0) !== '—';
@@ -670,6 +701,9 @@
       ready = false;
       error = errorText(failure, '内容未能显示');
       content.textContent = '';
+    }
+    if (controls && !controls.isConnected) {
+      content.closest('.cap-hub')?.querySelector('.cap-hub-actions')?.append(controls);
     }
     if (error) {
       const notice = document.createElement('div');
@@ -718,28 +752,34 @@
       SoduWorkSkillCatalogSync.syncView(document, enabled, data.skills, runtimeSkills, skillController().state());
       return;
     }
+    const controls = document.getElementById('capActions');
+    const label = filters.find(([key]) => key === scope)[1];
     content._skillShape = shape;
     content.innerHTML =
       '<section class="cap-section cap-skill-section">' +
-        '<div class="cap-hub-tools"><div class="cap-hub-filters">' +
-          filters.map(([key, label]) => '<button type="button" data-skill-scope="' + key +
-            '" aria-pressed="' + (scope === key) + '">' + label + '</button>').join('') +
-        '</div><div class="cap-hub-filters cap-skill-options">' +
-          '<button type="button" data-skill-enabled-only aria-pressed="' + only + '">' +
-            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg>仅看已启用</button>' +
-          '<button type="button" id="capSkillHelp" aria-haspopup="dialog" title="如何获得技能？" aria-label="如何获得技能？">' +
+        '<div class="cap-hub-tools"><div class="cap-skill-options">' +
+          '<button type="button" class="cap-skill-scope" popovertarget="capSkillScopes">' +
+            '<b>' + label + '</b><span>' + visible.length + '</span>' + ICON.chevron + '</button>' +
+          '<div id="capSkillScopes" class="cap-choice-list" popover>' +
+          filters.map(([key, name]) => '<button type="button" data-skill-scope="' + key +
+            '" aria-pressed="' + (scope === key) + '"><b>' + name + '</b></button>').join('') +
+          '</div><button type="button" data-skill-enabled-only aria-pressed="' + only + '">' +
+            '<i aria-hidden="true"></i>仅看已启用</button>' +
+        '<button type="button" id="capSkillHelp" aria-haspopup="dialog" title="如何获得技能？" aria-label="如何获得技能？">' +
             '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5 2.2c-1 .8-2 1-2 2.3m0 3h.01"/></svg></button>' +
         '</div></div><div class="cap-skill-count" role="status">可用技能 <em>' + visible.length + ' 项</em></div>' +
         (visible.length ? '<div class="cap-skill-list">' + visible.map(skillCard).join('') + '</div>'
           : available.length ? '<div class="cap-empty"><b>没有匹配的技能</b><button class="btn-mini" type="button" data-skill-clear>清除筛选</button></div>'
             : empty('还没有可用技能', '')) +
-      '</section>';
+        '</section>';
+    if (controls) content.querySelector('.cap-hub-tools').append(controls);
     content.querySelector?.('#capSkillHelp')?.addEventListener('click', openSkillSources);
     content.querySelectorAll('[data-skill-scope]').forEach(button => {
       button.onclick = () => {
+        button.closest('[popover]').hidePopover();
         content._skillScope = button.dataset.skillScope;
         renderSkills(content);
-        content.querySelector('[data-skill-scope][aria-pressed=true]')?.focus({ preventScroll: true });
+        content.querySelector('.cap-skill-scope')?.focus({ preventScroll: true });
       };
     });
     content.querySelector?.('[data-skill-enabled-only]')?.addEventListener('click', () => {
@@ -937,6 +977,7 @@
   function openModal(title, sub, body, foot) {
     viewRevision++;
     const layer = ensureModal();
+    layer.dshMarketCleanup?.(); layer.dshMarketCleanup = null;
     layer._cancelPluginReview?.();
     layer.classList.remove('cap-hub-drawer');
     layer._publicationClose = null;
@@ -969,6 +1010,7 @@
     viewRevision++;
     if (layer) {
       const publicationClose = layer._publicationClose;
+      layer.dshMarketCleanup?.(); layer.dshMarketCleanup = null;
       layer._publicationClose = null;
       layer._cancelPluginReview?.();
       layer.connectorDirectoryCleanup?.(); layer.connectorDirectoryCleanup = null;
@@ -1083,6 +1125,7 @@
   window.openConversationConnectorDraft = (ref, target, button) =>
     window.SoduWorkMcpManagement.openConversationDraft(ref, target, button, editorContext());
   window.SoduWorkCapabilities = {
+    openDshExtensions,
     reviewSkillDraft: (review, choose, cancel) => capabilityEditors().reviewSkillDraft(review, choose, cancel),
     reviewPluginDraft(review, choose, cancel) {
       // Use the local import UI only. The conversation owns revalidation and the write.

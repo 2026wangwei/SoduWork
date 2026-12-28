@@ -3,6 +3,13 @@
   'use strict';
 
   function create(dependencies) {
+    // A source revision belongs to the request, never the signed plugin manifest.
+    function reviewSnapshot(draft, baseVersionId) {
+      const { baseVersionId: original, ...body } = draft || {};
+      const base = body.sourcePluginId && (original || baseVersionId);
+      return { draft: body, ...(base ? { baseVersionId: base } : {}) };
+    }
+
     function localInstaller(method) {
       const bridge = global.soduWorkAPI?.personalPlugins;
       if (typeof bridge?.[method] !== 'function') {
@@ -24,6 +31,13 @@
     var { jfetch, uploadFile, _fetch, parseJSON, mark, markFromError, pluginsChanged,
       taskStorageKey, registrationEpoch, staleTaskScope, registrationBoundaryError } = dependencies;
     var catalogFlight = null;
+    // One discovery request can serve both surfaces. Only the conversation
+    // picker may append the current desktop's temporary DSH selections.
+    function catalogFor(flight, options) {
+      if (!options?.conversation) return flight.promise;
+      return flight.promise.then(data => flight.dshSelections?.length
+        ? { ...data, items: [...data.items, ...flight.dshSelections] } : data);
+    }
     return {
       /*
        * Clients may start approved project plugins only for their own tasks. Plugin import,
@@ -87,10 +101,10 @@
         mark(true);
         return r || { items: [] };
       },
-      async pluginCatalog() {
+      async pluginCatalog(options) {
         var scope = taskStorageKey('ops'), generation = registrationEpoch();
         if (catalogFlight && catalogFlight.scope === scope && catalogFlight.generation === generation) {
-          return catalogFlight.promise;
+          return catalogFor(catalogFlight, options);
         }
         var flight = { scope: scope, generation: generation };
         catalogFlight = flight;
@@ -101,7 +115,8 @@
         var onScopeChange = function () { changed = true; if (catalogFlight === flight) catalogFlight = null; };
         var listen = typeof global.addEventListener === 'function' && typeof global.removeEventListener === 'function';
         var events = ['soduwork-data-scope-changed', 'soduwork:plugins-changed', 'soduwork-plugin-policy'];
-        if (listen) events.forEach(name => global.addEventListener(name, onScopeChange));
+        // Invalidate before panels handle the same event and request a fresh catalog.
+        if (listen) events.forEach(name => global.addEventListener(name, onScopeChange, true));
         var results;
         try {
           results = await Promise.allSettled([
@@ -110,7 +125,7 @@
             jfetch('/plugins/catalog', { cache: 'no-store', taskScope: requestScope })
           ]);
         } finally {
-          if (listen) events.forEach(name => global.removeEventListener(name, onScopeChange));
+          if (listen) events.forEach(name => global.removeEventListener(name, onScopeChange, true));
         }
         // Completed siblings can still belong to a previous account. Identity
         // changes must never be mistaken for an ordinary offline fallback.
@@ -119,6 +134,7 @@
           if (result.status === 'rejected' && registrationBoundaryError(result.reason)) throw result.reason;
         });
         if (results[0].status === 'fulfilled' && results[0].value) local = results[0].value;
+        if (Array.isArray(local.dshSelections)) flight.dshSelections = local.dshSelections.map(presentPlugin);
         var remote = { items: [], submissions: [] };
         if (results[1].status === 'fulfilled') { remote = results[1].value || remote; mark(true); }
         else {
@@ -137,20 +153,30 @@
             Array.isArray(results[0].value?.items))
         };
         })();
-        try { return await flight.promise; }
+        try { return await catalogFor(flight, options); }
         finally { if (catalogFlight === flight) catalogFlight = null; }
       },
       async enterprisePluginDraft(pluginId) {
-        let result = await jfetch('/plugins/' + encodeURIComponent(pluginId) + '/draft', { cache: 'no-store' });
+        const taskScope = taskStorageKey('ops');
+        let result = await jfetch('/plugins/' + encodeURIComponent(pluginId) + '/draft', { cache: 'no-store', taskScope });
+        const versionId = result?.versionId;
+        const matches = snapshot => snapshot?.pluginId === pluginId && snapshot.draft?.sourcePluginId === pluginId &&
+          snapshot.versionId === versionId;
+        if (typeof versionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,64}$/.test(versionId) || !matches(result))
+          throw Error('企业插件版本已变化，请刷新后重试');
         if (Object.keys(result.draft?.sharedMedia || {}).length) {
           const bridge = global.soduWorkAPI?.personalPlugins;
           if (!bridge?.editMedia) throw Error('编辑含共享媒体的即用需要最新版桌面客户端');
-          result = await bridge.editMedia(pluginId, result.versionId);
+          result = await bridge.editMedia(pluginId, versionId);
+          if (taskScope !== taskStorageKey('ops')) throw staleTaskScope();
+          if (!matches(result)) throw Error('企业插件版本已变化，请刷新后重试');
         }
-        mark(true); return result;
+        mark(true);
+        return { ...result, draft: { ...result.draft, baseVersionId: versionId } };
       },
-      async enterprisePluginPermissions(pluginId) {
-        const result = await jfetch('/plugins/' + encodeURIComponent(pluginId) + '/permissions', { cache: 'no-store' });
+      async enterprisePluginPermissions(pluginId, options) {
+        const query = options?.includeInstallation ? '?includeInstallation=true' : '';
+        const result = await jfetch('/plugins/' + encodeURIComponent(pluginId) + '/permissions' + query, { cache: 'no-store' });
         mark(true); return result;
       },
       async resolveConversationPlugins(pluginIds, projectId, conversationId) {
@@ -229,30 +255,48 @@
         }
         return bridge.publisherIdentity();
       },
-      async signPersonalPluginDraft(draft) {
-        var bridge = global.soduWorkAPI && global.soduWorkAPI.personalPlugins;
+      async pluginPublisherIdentity(sourcePluginId, taskScope = taskStorageKey('ops')) {
+        const query = sourcePluginId ? '?sourcePluginId=' + encodeURIComponent(sourcePluginId) : '';
+        try {
+          return await jfetch('/plugins/publisher-identity' + query, { cache: 'no-store', taskScope });
+        } catch (error) {
+          // Older Hubs still accept device-signed submissions for administrator review.
+          if (error.status === 404) return null;
+          throw error;
+        }
+      },
+      async signPersonalPluginDraft(draft, expectedKeyId, taskScope = taskStorageKey('ops'), baseVersionId) {
+        const bridge = global.soduWorkAPI?.personalPlugins;
         if (!bridge || typeof bridge.publisherIdentity !== 'function' ||
             typeof bridge.signPayload !== 'function') throw new Error('本机插件签名服务不可用');
-        var identityResult = await bridge.publisherIdentity();
-        var identity = identityResult && identityResult.identity || {};
-        var prepared = await jfetch('/plugins/drafts/signing-payload', {
-          method: 'POST', body: JSON.stringify({
-            draft: draft || {}, keyId: identity.keyId || '', signedAt: new Date().toISOString()
+        const keyId = expectedKeyId || (await bridge.publisherIdentity())?.identity?.keyId;
+        if (!keyId) throw new Error('本机插件发布身份不可用，请重新打开审核窗口');
+        const prepared = await jfetch('/plugins/drafts/signing-payload', {
+          method: 'POST', taskScope, body: JSON.stringify({
+            ...reviewSnapshot(draft, baseVersionId), keyId, signedAt: new Date().toISOString()
           })
         });
         mark(true);
-        var signed = await bridge.signPayload(prepared && prepared.payload || {});
+        const signed = await bridge.signPayload(prepared?.payload || {});
+        if (taskScope !== taskStorageKey('ops')) throw staleTaskScope();
+        if (signed?.publisher?.keyId !== keyId || signed?.signature?.keyId !== keyId) {
+          throw new Error('本机发布身份已变化，请重新打开审核窗口');
+        }
         return {
-          identity: identity, signature: signed && signed.signature || {},
+          identity: signed.publisher, signature: signed.signature,
           contentChecksum: prepared && prepared.contentChecksum || ''
         };
       },
-      async publishPersonalPlugin(draft, visibility, userIds, orgUnitIds, signature, publisher) {
-        var r = await jfetch('/plugins/personal-publish', {
-          method: 'POST', body: JSON.stringify({
-            draft: draft || {}, visibility: visibility || 'organization',
-            userIds: userIds || [], orgUnitIds: orgUnitIds || [], signature: signature || null,
-            publisher: publisher || {}
+      async publishPersonalPlugin(draft, visibility, userIds, orgUnitIds, signature, publisher,
+                                  taskScope = taskStorageKey('ops'), baseVersionId) {
+        if (!signature?.signature || !publisher?.publicKey || !publisher.keyId || signature.keyId !== publisher.keyId) {
+          throw new Error('插件签名与本机发布身份不一致，请重新打开审核窗口');
+        }
+        const r = await jfetch('/plugins/personal-publish', {
+          method: 'POST', taskScope, body: JSON.stringify({
+            ...reviewSnapshot(draft, baseVersionId), visibility: visibility || 'organization',
+            userIds: userIds || [], orgUnitIds: orgUnitIds || [], signature,
+            publisher: { keyId: publisher.keyId, publicKey: publisher.publicKey }
           })
         });
         mark(true); return r || {};

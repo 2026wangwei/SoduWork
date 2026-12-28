@@ -2,14 +2,15 @@ import { catalogPlugin, presentPlugin } from '../plugin-locales.js'
 import PluginLocalesReview from './PluginLocalesReview.jsx'
 import { getLocale, translateText as tx, localeMap, useLocale } from '../i18n.js'
 import React, { lazy, Suspense } from 'react'
-import { can } from '../api.js'
+import { api, can, getUser } from '../api.js'
 import { Icon, Loading } from '../ui.jsx'
 import { Capability, PluginAudienceReview, PluginHealth, PluginInvocationActivity, PluginVersionHistory } from './PluginOverviewParts.jsx'
 import { CompatibilityNotice, bindingRouteSummary } from './PluginBindingDialog.jsx'
 import { PluginCatalogPolicy } from './PluginCatalogPolicy.jsx'
 import { NoticeList } from './PluginDialogParts.jsx'
-import PluginAccessPolicy from './PluginAccessPolicy.jsx'
+import PluginAccessPolicy, { accessScope, PluginReviewAccess } from './PluginAccessPolicy.jsx'
 import { PluginDistributionStatus } from './PluginDistributionStatus.jsx'
+import { audienceText, editorText } from './plugin-distribution-state.js'
 import PluginLifecycleRail from './PluginLifecycleRail.jsx'
 import PluginInstallContract from './PluginInstallContract.jsx'
 import { pluginKind } from './plugin-catalog-model.js'
@@ -47,15 +48,31 @@ export default function PluginDetailWorkspace({
   const activeBindings = bindings.filter((item) => item.enabled && item.versionId === version.id)
   const approved = Boolean(plugin.enabled && version.trustState === 'approved' && version.enabled)
   const canManage = can('plugin.manage')
+  const canReview = canManage && Boolean(plugin.orgId || getUser()?.isSuper)
+  const [scope, setScope] = React.useState(null)
+  const savedScope = canReview && scope?.pluginId === plugin.id ? scope : null
+  const useMode = savedScope?.mode
+  const reviewing = canReview && section === 'versions'
+  React.useEffect(() => {
+    if (!reviewing) return
+    let active = true
+    setScope(null)
+    api.pluginAccessPolicy(plugin.id).then(value => {
+      if (active) setScope(accessScope(plugin.id, value))
+    }).catch(() => {
+      if (active) setScope({ pluginId: plugin.id, error: true })
+    })
+    return () => { active = false }
+  }, [reviewing, plugin.id, version.id])
   const showCover = plugin.catalogPolicy?.featured && plugin.catalogPolicy.coverImage
   const internalReview = Boolean(plugin.orgId)
   const canRun = can('plugin.run') && approved
-  const primary = section === 'versions' && version.trustState === 'quarantined' ? null : version.trustState === 'quarantined' && canManage
+  const primary = section === 'versions' && version.trustState === 'quarantined' ? null : version.trustState === 'quarantined' && canReview
     ? { label: tx("审核上架"), icon: 'shield', run: () => actions.selectSection('versions') }
     : approved && hasWorkflow && activeBindings.length === 0
       ? { label: tx("配置使用范围"), icon: 'link', run: () => actions.selectSection('settings') }
       : canRun ? { label: tx("用于需求"), icon: 'send', run: actions.startRun } : null
-  const releaseState = pluginReleaseState({ plugin, version, evaluationData, approved, activeBindings, internalReview })
+  const releaseState = pluginReleaseState({ plugin, version, evaluationData, approved, activeBindings, internalReview, useMode })
 
   return <>
     <PluginLocalesReview manifest={version.manifest} />
@@ -66,16 +83,21 @@ export default function PluginDetailWorkspace({
         <h3 className="plugin-app-heading">{plugin.name}<PluginAppTag version={version} /></h3><p>{plugin.description || tx("尚未补充用途说明。")}</p>
         <div className="plugin-title-meta">
           {(version.process || {}).enterprise && <span className="enterprise-flow">{version.process.label || tx("企业流程")}</span>}
-          <span>{audienceText(version)}</span>
+          {reviewing && !useMode
+            ? <span role="status">{savedScope?.error ? tx('权限加载失败') : tx('正在加载权限…')}</span>
+            : <span>{useMode ? tx('使用权限') : tx('版本发布范围')} · {audienceText(version, section === 'settings' ? audienceData : null, useMode, !internalReview)}</span>}
+          {reviewing && savedScope?.editMode && <span>{tx('编辑改进权限')} · {editorText(savedScope.editMode, !internalReview)}</span>}
           {version.manifest?.template === 'app' && <>
             <span>{tx('开发者')} · {version.manifest.author || tx('未填写')}</span>
             <span>{tx('即用分类')} · {APP_CATEGORY[version.manifest.appCategory] || APP_CATEGORY.other}</span>
           </>}
         </div>
+        {canReview && !internalReview && (section === 'settings' || section === 'versions') &&
+          <div className="plugin-access-scope-note">{tx('系统插件的全员授权覆盖本 Hub 内所有企业。“插件管理员”仅指超级管理员。')}</div>}
       </div>
-      {(showCover || canManage) && <div className={'plugin-title-cover' + (showCover ? ' plugin-featured-cover' : '')}>
+      {(showCover || canReview) && <div className={'plugin-title-cover' + (showCover ? ' plugin-featured-cover' : '')}>
         {showCover && <PluginCoverPreview image={plugin.catalogPolicy.coverImage} />}
-        {canManage && <div className="plugin-cover-actions"><PluginRecommendButton key={plugin.id + ':' + isApp}
+        {canReview && <div className="plugin-cover-actions"><PluginRecommendButton key={plugin.id + ':' + isApp}
           plugin={plugin} version={version} isApp={isApp} manifestCover={manifestCover} disabled={Boolean(busy)}
           onChanged={(_id, policy) => actions.catalogPolicyChanged?.(policy)} onOpenChanged={actions.recommendationOpenChanged} /></div>}
       </div>}
@@ -115,18 +137,20 @@ export default function PluginDetailWorkspace({
     {section === 'versions' && <div className="plugin-detail-panel plugin-release-panel">
       {!internalReview && <PluginLifecycleRail version={version} evaluationData={evaluationData} bindings={bindings}
         runs={runs || []} onNavigate={(target) => actions.selectSection(target === 'bindings' ? 'settings' : target)} />}
-      {version.trustState === 'quarantined' && canManage && <ReviewCallout plugin={plugin} version={version}
+      {version.trustState === 'quarantined' && canReview && <ReviewCallout plugin={plugin} version={version}
         provenance={provenance} busy={busy} actions={actions} />}
+      {reviewing && savedScope?.rules && <PluginReviewAccess key={version.id} pluginId={plugin.id}
+        version={version} platform={!internalReview} scope={savedScope} onConfigure={() => actions.selectSection('settings')} />}
       <PluginInstallContract version={version} />
       <details className="plugin-contract-disclosure"><summary>{tx("版本记录与回退 · ")}{(plugin.versions || []).length}{tx(" 个版本")}</summary>
-      <div className="plugin-contract-disclosure-body"><PluginVersionHistory plugin={plugin} selectedId={version.id} busy={busy} canManage={canManage}
+      <div className="plugin-contract-disclosure-body"><PluginVersionHistory plugin={plugin} selectedId={version.id} busy={busy} canManage={canReview}
         onSelect={actions.selectVersion} onSimulate={actions.simulateVersion}
         onEnable={(item) => { actions.selectVersion(item.id); actions.trust(item, true) }}
         onReject={(item) => { actions.selectVersion(item.id); actions.risk({ kind: 'reject-version', version: item, pluginName: plugin.name }) }}
         onRevoke={(item) => { actions.selectVersion(item.id); actions.risk({ kind: 'revoke-version', version: item, pluginName: plugin.name, bindingCount: bindings.filter((row) => row.versionId === item.id && row.enabled).length }) }} /></div></details>
       {canManage && !internalReview && <Suspense fallback={null}>
         <PublicationEvaluationPanel version={version} data={evaluationData} busy={evaluationBusy}
-          onStart={(caseItem, options) => actions.startEvaluation(version, caseItem, options)}
+          onStart={canReview ? (caseItem, options) => actions.startEvaluation(version, caseItem, options) : undefined}
           onReview={(run, decision, note) => actions.reviewEvaluation(version, run, decision, note)}
           onCancel={(run) => actions.cancelEvaluation(version, run)} />
         <details className="plugin-contract-disclosure"><summary>{tx("需求绑定的版本切换与回滚")}</summary>
@@ -141,10 +165,11 @@ export default function PluginDetailWorkspace({
       <section className="plugin-settings-intro">
         <span><Icon name="link" /></span><div><b>{tx("员工使用与需求执行分别配置")}</b><p>{tx("普通插件审核后按目录策略供员工安装；企业工作流需要执行时，再关联项目、环境和执行配置。")}</p></div>
       </section>
-      {canManage && <PluginAccessPolicy key={plugin.id} pluginId={plugin.id} disabled={Boolean(busy)} />}
+      {canReview && <PluginAccessPolicy key={plugin.id} pluginId={plugin.id} version={version} platform={!internalReview}
+        disabled={Boolean(busy)} onScopeChange={setScope} />}
       <PluginCatalogPolicy pluginId={plugin.id} isApp={isApp} value={plugin.catalogPolicy} capabilities={capabilities}
         manifestCover={manifestCover}
-        canManage={canManage} disabled={Boolean(busy)} categoryRevision={categoryRevision}
+        canManage={canReview} disabled={Boolean(busy)} categoryRevision={categoryRevision}
         onChanged={actions.catalogPolicyChanged} />
       <BindingList bindings={bindings} versions={plugin.versions || []} canManage={canManage}
         busy={busy} onOpen={actions.openBinding} onToggle={actions.toggleBinding} />
@@ -158,7 +183,7 @@ export default function PluginDetailWorkspace({
         </div>
       </details>
       <details className="plugin-contract-disclosure"><summary>{tx("查看上架与需求开放状态")}</summary><div className="plugin-contract-disclosure-body">
-        <PluginDistributionStatus plugin={plugin} version={version} evaluationData={evaluationData} audienceData={audienceData} lightweight={internalReview} />
+        <PluginDistributionStatus plugin={plugin} version={version} evaluationData={evaluationData} audienceData={audienceData} lightweight={internalReview} useMode={useMode} />
       </div></details>
     </div>}
 
@@ -199,7 +224,7 @@ function PluginDescription({ plugin, version, entrypoints, approved }) {
   </>
 }
 
-function pluginReleaseState({ plugin, version, evaluationData, approved, activeBindings, internalReview }) {
+function pluginReleaseState({ plugin, version, evaluationData, approved, activeBindings, internalReview, useMode }) {
   const gate = (evaluationData && evaluationData.gate) || version.capabilities?.qualitySummary || {}
   const runs = (evaluationData && evaluationData.items) || []
   const validating = runs.some((item) =>
@@ -208,6 +233,9 @@ function pluginReleaseState({ plugin, version, evaluationData, approved, activeB
   const ready = Boolean(gate.ok || gate.readyForApproval)
   if (version.trustState === 'revoked') {
     return { tone: 'danger', label: tx("版本已撤销"), detail: tx("员工使用和需求执行都不能再发起调用") }
+  }
+  if (approved && useMode === 'none' && (activeBindings.length || plugin.catalogPolicy?.installation !== 'not_available')) {
+    return { tone: 'neutral', label: tx("版本已审核"), detail: tx('仅编辑者可使用') }
   }
   if (approved && activeBindings.length) {
     return { tone: 'ready', label: tx("版本已审核"), detail: tx("{0} 个需求范围正在使用这个版本；员工安装按目录策略开放", [activeBindings.length]) }
@@ -271,13 +299,14 @@ function CapabilitySummary({ version, hasWorkflow }) {
 
 function ReviewCallout({ plugin, version, provenance, busy, actions }) {
   useLocale();
+  const warning = provenance.signatureState === 'unknown-key'
+    ? tx("先核对发布者指纹并登记可信身份，再完成本次审核。无需让作者重新上传。")
+    : provenance.signatureState === 'revoked-key' ? tx("发布身份已撤销，请作者使用有效身份重新签名并提交。")
+    : plugin.orgId ? null : tx("平台级插件仍需完成代表性评测和严格发布审查。")
   return <section className="plugin-review-callout">
-    <span><Icon name="shield" /></span><div><b>{plugin.orgId ? tx("审核并上架") : tx("平台发布审查")}<PluginAppTag version={version} /></b><p>{provenance.signatureState === 'unknown-key'
-      ? tx("先核对发布者指纹并登记可信身份，再完成本次审核。无需让作者重新上传。")
-      : provenance.signatureState === 'revoked-key' ? tx("发布身份已撤销，请作者使用有效身份重新签名并提交。")
-      : plugin.orgId
-      ? tx("客户端制作与试用 → 提交审核 → 管理员审核并上架。静态预检已完成；核对用途、权限与使用范围后确认一次即可。")
-      : tx("平台级插件仍需完成代表性评测和严格发布审查。")}</p></div>
+    <span><Icon name="shield" /></span><div><b>{plugin.orgId ? tx("审核并上架") : tx("平台发布审查")}<PluginAppTag version={version} /></b>
+      {warning && <p>{warning}</p>}
+      <p>{tx('编辑者自动获得使用权限。单独授予使用权限不会开放编辑。')}</p></div>
       <div>{provenance.signatureState === 'unknown-key' && <button className="btn btn-ghost"
       onClick={() => actions.publisher({ version, pluginName: plugin.name })}>{tx("核对发布者")}</button>}
       <button className="btn btn-ghost" disabled={busy === version.id}
@@ -336,10 +365,4 @@ function nodeIcon(type) {
   if (['spec', 'human_review', 'approval'].includes(type)) return 'shield'
   if (type === 'merge') return 'sitemap'
   return 'check'
-}
-
-function audienceText(version) {
-  if (version.visibility === 'users') return tx("指定 {0} 人", [version.audienceCount || 0])
-  if (version.visibility === 'org_units') return tx("指定 {0} 个团队", [version.audienceCount || 0])
-  return tx("全公司可见")
 }

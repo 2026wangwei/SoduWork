@@ -7,9 +7,11 @@ const { automaticAccountCache, automaticCloudCache } = require('./history-cache-
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { DatabaseSync } = require('node:sqlite');
 const { needsBackup } = require('./device-artifact-archive.cjs');
 const localHistory = require('./local-history-store.cjs');
+const historyImages = require('./history-images.cjs');
 
 const METHODS = ['register', 'join', 'importChunk', 'importPlan', 'importPage', 'sealImport', 'discardImport', 'get', 'sourceCopies', 'nativeRows', 'list', 'catalog', 'catalogVersion', 'page', 'directory', 'lifecycleRows', 'remoteLifecycleRows', 'lifecycle', 'cache', 'messages', 'changes', 'ack', 'workspace', 'close'];
 const REMOTE_LIFECYCLE = "deleted=0 AND revision>0 AND json_extract(data,'$.cached')=1 AND coalesce(json_extract(data,'$.taskId'),'')<>''";
@@ -107,6 +109,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       CREATE TABLE IF NOT EXISTS device_history(replica TEXT PRIMARY KEY REFERENCES replicas(id),
         data TEXT NOT NULL,digest TEXT NOT NULL,updated INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS device_history_version ON device_history(replica,digest);
+      ${historyImages.schema}
       ${localHistory.schema}
       CREATE TABLE IF NOT EXISTS reply_files(replica TEXT NOT NULL REFERENCES device_history(replica) ON DELETE CASCADE,
         turnId TEXT NOT NULL, userMessageIndex INTEGER NOT NULL, relative TEXT NOT NULL,
@@ -149,7 +152,10 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
   // key lookup walks its overflow pages just to reach the digest. Read it from
   // the small index instead, even when SQLite prefers the unique primary key.
   const historyVersion = db.prepare('SELECT digest FROM device_history INDEXED BY device_history_version WHERE replica=?');
-  const exact = id => db.prepare('SELECT r.* FROM replicas r JOIN aliases a ON r.id=a.replica WHERE a.alias=?').get(key(id));
+  const replicaByAlias = db.prepare('SELECT r.* FROM replicas r JOIN aliases a ON r.id=a.replica WHERE a.alias=?');
+  const otherAliases = db.prepare('SELECT alias FROM aliases WHERE replica=? AND alias<>?');
+  const addAlias = db.prepare('INSERT OR IGNORE INTO aliases VALUES(?,?)');
+  const exact = id => replicaByAlias.get(key(id));
   const resolve = id => {
     const wanted = key(id), direct = exact(wanted);
     if (direct) return direct;
@@ -165,7 +171,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
     return { ...JSON.parse(row.data), id: row.id, localReplica: true, archived: !!row.archived,
       deleted: !!row.deleted, replicaRevision: row.revision, replicaUpdatedAt: row.updated,
       revision: row.catalog_revision,
-      historyAliasIds: aliases || db.prepare('SELECT alias FROM aliases WHERE replica=? AND alias<>?').all(row.id, row.id).map(r => r.alias) };
+      historyAliasIds: aliases || otherAliases.all(row.id, row.id).map(r => r.alias) };
   }
   function projectPage(rows) {
     if (!rows.length) return [];
@@ -244,9 +250,9 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
     return transaction(() => rows.map(raw => {
       const id = key(raw.id), ids = [...new Set([id, ...(raw.historyAliasIds || [])].map(key))];
       if (ids.length > 100) throw Error('Too many conversation aliases');
-      const matches = ids.map(exact).filter(Boolean), canonical = matches[0]?.id || id;
+      const resolved = ids.map(exact), matches = resolved.filter(Boolean), canonical = matches[0]?.id || id;
       if (matches.some(row => row.id !== canonical)) throw Error('Conflicting conversation aliases');
-      const old = exact(canonical), previous = old ? JSON.parse(old.data) : {};
+      const old = matches[0], previous = old ? JSON.parse(old.data) : {};
       // A transfer may spend time verifying files after inspecting the target.
       // Assert the predecessor inside the same transaction as the index write.
       if (expectedAbsent && old) throw Error('目标会话在接收期间已创建');
@@ -293,8 +299,11 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         delete data[field];
       const updated = Number.isFinite(Number(raw.at)) ? Number(raw.at) : Date.parse(raw.at) || old?.updated || Date.now();
       const encoded = JSON.stringify(data);
-      const previousAliases = new Set(old ? db.prepare('SELECT alias FROM aliases WHERE replica=?').all(canonical).map(row => row.alias) : []);
-      if (!old || old.data !== encoded || old.updated !== updated || ids.some(alias => !previousAliases.has(alias))) {
+      // Badge refreshes are independent of catalog changes, including when
+      // the only difference in the incoming metadata is JSON key order.
+      const unchanged = old && old.updated === updated && matches.length === ids.length &&
+        (old.data === encoded || isDeepStrictEqual(previous, JSON.parse(encoded)));
+      if (!unchanged) {
         const revision = Number(db.prepare("INSERT INTO operations(replica,action,actor,created) VALUES(?,'upsert','{}',?)")
           .run(canonical, Date.now()).lastInsertRowid);
         db.prepare(`INSERT INTO replicas(id,data,updated,archived,catalog_revision) VALUES(?,?,?,?,?)
@@ -303,8 +312,9 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
         if (old && !localHistory.isLocalHistoryRow(data))
           db.prepare('DELETE FROM local_history_version WHERE replica=?').run(canonical);
       }
-      for (const alias of ids) db.prepare('INSERT OR IGNORE INTO aliases VALUES(?,?)').run(alias, canonical);
+      for (const [i, alias] of ids.entries()) if (!resolved[i]) addAlias.run(alias, canonical);
       if (localBadge !== undefined && rows.length === 1 && !old?.deleted) saveBadge(data, localBadge);
+      if (unchanged) return project(old);
       return project(resolve(canonical));
     }));
   }
@@ -355,15 +365,10 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
     const page = rows.slice(0, limit), last = page.at(-1);
     return { items: projectPage(page), next: rows.length > limit ? { at: last.updated, id: last.id } : null };
   }
-  function readDeviceHistory(id) {
-    const saved = db.prepare('SELECT * FROM device_history WHERE replica=?').get(id);
-    if (!saved) return null;
-    if (crypto.createHash('sha256').update(saved.data).digest('hex') !== saved.digest)
-      throw Error('Device history checksum mismatch');
-    return { ...JSON.parse(saved.data), digest: saved.digest, savedAt: saved.updated };
-  }
+  const images = historyImages.create(db);
   const { localHistoryPage, localHistoryWindow, indexSnapshot, saveBadge } = localHistory.create({
-    db, exact, transaction, bounded, project, projectPage, readCatalog, listPage, historyVersion, readDeviceHistory,
+    db, exact, transaction, bounded, project, projectPage, readCatalog, listPage, historyVersion,
+    readDeviceHistory: id => images.load(id, { summary: true }),
   });
   return {
     register, localHistoryPage, localHistoryWindow,
@@ -637,7 +642,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
     },
     saveDeviceHistory(id, value, { expectedRevision, expectedTransferId, expectedHistoryDigest, expectedCatalogRevision, transcriptTail, replyFiles } = {}) {
       const data = JSON.stringify(value);
-      if (!value || !Array.isArray(value.snapshot?.messages) || !Array.isArray(value.snapshot?.tools) ||
+      if (!value || value.deferredHistoryImages || !Array.isArray(value.snapshot?.messages) || !Array.isArray(value.snapshot?.tools) ||
           Buffer.byteLength(data) > 128 * 1024 * 1024) throw Error('Invalid device history snapshot');
       return transaction(() => {
         const row = resolve(id);
@@ -651,9 +656,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
             !value.coverage.unresolvedTools?.length)
           reconcileNativeTail(id, transcriptTail, value.snapshot);
         const digest = crypto.createHash('sha256').update(data).digest('hex');
-        db.prepare(`INSERT INTO device_history VALUES(?,?,?,?) ON CONFLICT(replica)
-          DO UPDATE SET data=excluded.data,digest=excluded.digest,updated=excluded.updated
-          WHERE device_history.digest<>excluded.digest`).run(row.id, data, digest, Date.now());
+        if (historyVersion.get(row.id)?.digest !== digest) images.write(row.id, value, data, digest);
         indexSnapshot(row, value, digest);
         // Private to this database. Never add source text to a transcript,
         // portable bundle, artifact inventory or the replication queue.
@@ -682,7 +685,7 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       const row = resolve(id);
       if (!row || row.deleted || !Number.isSafeInteger(position) || position < 0 || this.deviceHistoryVersion(id) !== digest) return null;
       if (db.prepare('SELECT digest FROM history_turn_version WHERE replica=?').get(row.id)?.digest !== digest) {
-        const saved = this.deviceHistory(row.id);
+        const saved = this.deviceHistory(row.id, { summary: true });
         transaction(() => indexTurns(row.id, saved.digest, saved.snapshot.messages));
       }
       return db.prepare('SELECT max(position) AS position FROM history_turn_index WHERE replica=? AND position<=?')
@@ -700,17 +703,17 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       return version;
     },
     requirementHistoryWindow(id, limit, before, profile, journals, toolBefore) {
-      const body = require('./requirement-runner-history.cjs').project(this.deviceHistory(id), profile, journals);
+      const body = require('./requirement-runner-history.cjs').project(this.deviceHistory(id, { summary: true }), profile, journals);
       return require('./requirement-history-preview.cjs').window(body,
         bounded(limit, 100, 2000), bounded(before, undefined, Number.MAX_SAFE_INTEGER), toolBefore);
     },
     requirementToolDetail(id, toolId, profile, journals) {
-      const body = require('./requirement-runner-history.cjs').project(this.deviceHistory(id), profile, journals);
+      const body = require('./requirement-runner-history.cjs').project(this.deviceHistory(id, { toolId }), profile, journals);
       const tool = body && require('../pi-session/tool-detail').find(body.snapshot.tools, toolId);
       return tool ? { digest: body.digest, tool } : null;
     },
     requirementArtifactHistory(id, expected, options) {
-      const body = this.deviceHistory(id);
+      const body = this.deviceHistory(id, { summary: true });
       if (!body || body.digest !== expected) return null;
       return require('./requirement-history-artifacts.cjs').project(body, options);
     },
@@ -721,10 +724,12 @@ function create(file, { maxImportBytes = 512 * 1024 * 1024 } = {}) {
       const row = resolve(id);
       return row && !row.deleted ? historyVersion.get(row.id)?.digest : null;
     },
-    deviceHistory(id) {
-      const row = resolve(id);
-      if (!row || row.deleted) return null;
-      return readDeviceHistory(row.id);
+    deviceHistory(id, options) {
+      return transaction(() => {
+        const row = resolve(id);
+        if (!row || row.deleted) return null;
+        return images.load(row.id, options);
+      }, false);
     },
     cache(id, messages, { start = 0, expectedRevision, complete = false, onlyIfEmpty = false, runSnapshot } = {}) {
       bounded(start, 0, 1000000000);

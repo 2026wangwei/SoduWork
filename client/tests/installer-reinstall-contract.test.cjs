@@ -27,6 +27,73 @@ test('enabled desktop/start-menu shortcuts use the exact upstream global', () =>
   assert.match(source, /!insertmacro addStartMenuLink \$keepShortcuts/);
   assert.match(source, /!insertmacro addDesktopLink \$keepShortcuts/);
 });
+// Exercise the same transaction reset that runs under the exclusive lock,
+// before registry checks or context writes can delay the first fresh snapshot.
+function progressReset() {
+  const reset = read('build/install-versioned.nsh').match(/StrCpy \$soduworkLock \$0\s+([\s\S]*?)!insertmacro soduworkDetectPreviousInstall/);
+  assert.ok(reset, 'reset progress immediately after taking the installation lock');
+  return reset[1];
+}
+test('installer phases publish atomically and discard stale transaction state', () => {
+  const hook = read('build/installer.nsh');
+  const install = read('build/install-versioned.nsh');
+  const phase = hook.match(/!macro soduworkPhase phase[\s\S]*?!macroend/);
+  assert.ok(phase, 'phase writer must remain a dedicated macro');
+  assert.match(phase[0], /\.soduwork-update-phase\.next/);
+  assert.match(phase[0], /!insertmacro soduworkMoveLauncher/);
+  assert.match(phase[0], /phase-write-failed phase=\$\{phase\}/);
+  assert.doesNotMatch(install, /!insertmacro soduWorkProgress 100\b/);
+  assert.match(phase[0], /!if "\$\{phase\}" == "committed"\s+\$\{Else\}[\s\S]*?!insertmacro soduWorkProgress 100 0 0/);
+  const reset = progressReset();
+  assert.match(reset, /Delete "\$soduWorkRoot\\\.soduwork-update-phase"/);
+  assert.match(reset, /Delete "\$soduWorkRoot\\\.soduwork-update-phase\.next"/);
+  assert.match(reset, /Delete "\$soduWorkRoot\\\.soduwork-update-progress"/);
+  assert.match(reset, /Delete "\$soduWorkRoot\\\.soduwork-update-progress\.next"/);
+});
+test('blocked phase publication leaves progress at 99 until the next successful commit',
+  { skip: process.platform !== 'win32' }, async t => {
+    const { spawnSync } = require('node:child_process');
+    const { getMakeNsisPath } = require('app-builder-lib/out/toolsets/windows');
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'soduwork-phase-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+    const compiler = await getMakeNsisPath();
+    const exe = path.join(dir, 'phase.exe'), script = path.join(dir, 'phase.nsi');
+    const hook = path.resolve(__dirname, '../build/installer.nsh');
+    fs.writeFileSync(script, `Unicode true
+RequestExecutionLevel user
+SilentInstall silent
+OutFile "${exe}"
+!include "LogicLib.nsh"
+!define VERSION "test"
+!include "${hook}"
+Var soduWorkRoot
+Var soduWorkStartedAt
+Section
+StrCpy $soduWorkRoot "$EXEDIR"
+StrCpy $soduWorkStartedAt 0
+!insertmacro soduworkPhase "committed"
+${progressReset()}
+CopyFiles /SILENT "$EXEDIR\\.soduwork-update-progress" "$EXEDIR\\reset.txt"
+!insertmacro soduworkPhase "activating"
+!insertmacro soduWorkProgress 99 0 0
+CreateDirectory "$EXEDIR\\.soduwork-update-phase.next"
+!insertmacro soduworkPhase "committed"
+CopyFiles /SILENT "$EXEDIR\\.soduwork-update-progress" "$EXEDIR\\blocked.txt"
+RMDir "$EXEDIR\\.soduwork-update-phase.next"
+!insertmacro soduworkPhase "committed"
+SectionEnd
+`);
+    const compiled = spawnSync(compiler.path, ['/V2', '/INPUTCHARSET', 'UTF8', script],
+      { env: { ...process.env, ...compiler.env }, encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
+    const result = spawnSync(exe, [], { windowsHide: true, timeout: 30000 });
+    assert.equal(result.status, 0, result.error?.message);
+    const snapshot = name => fs.readFileSync(path.join(dir, name), 'ascii');
+    assert.equal(snapshot('reset.txt'), '0|0|0');
+    assert.equal(snapshot('blocked.txt'), '99|0|0');
+    assert.equal(snapshot('.soduwork-update-phase'), 'committed');
+    assert.equal(snapshot('.soduwork-update-progress'), '100|0|0');
+  });
 test('stable launcher waits for the installer and can recover the original layout', () => {
   const s = read('build/launcher.nsi');
   assert.match(s, /CreateFileW/);

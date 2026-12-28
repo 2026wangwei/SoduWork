@@ -199,7 +199,8 @@
   function pinnedCards(pins) {
     return '<header class="cap-pin-heading"><h3><svg viewBox="0 0 24 24" aria-hidden="true">' +
       '<path d="m15 3 6 6-3 1-4 5-1 5-9-9 5-1 5-4z M8 16l-5 5"/></svg>常用</h3>' +
-      '<button type="button" id="capPluginPins">管理常用</button></header>' +
+      '<button type="button" id="capPluginPins" title="管理常用"><svg viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path d="m4 15 11-11 5 5-11 11H4z M13 6l5 5"/></svg>编辑</button></header>' +
       (pins.length ? '<div class="cap-library-pins">' + pins.map((item, index) =>
         '<article class="cap-plugin-card cap-library-pick">' +
         '<span class="cap-pin-art" aria-hidden="true">' + (global.SoduWorkCapabilityArt?.image(index) || '') + '</span>' +
@@ -221,6 +222,8 @@
     const source = item.builtIn ? 'SoduWork 内置' : item.personal ? '个人插件' : '企业插件';
     const publication = item.creatorPublication;
     const receipt = publication?.submission, company = publication?.company;
+    const versionSuffix = version => version && version !== item.version
+      ? ' · <span data-user-content>v' + h(version) + '</span>' : '';
     const publicationLabel = receipt && (global.SoduWorkPluginPublication?.submissionLabel?.(receipt) ||
       trustName(receipt.trustState, receipt.enabled, receipt.reviewDecision)[0]);
     return '<article class="cap-plugin-card' + (item.personal ? ' is-personal' : '') +
@@ -238,9 +241,9 @@
         (category ? '<i>·</i><em class="cap-plugin-category">' + h(category) + '</em>' : '') + '</span></span>' +
       '</button>' + (receipt ? '<div class="cap-plugin-publication"><button type="button" class="btn-mini" data-plugin-submission="' +
         h(receipt.pluginId) + '" data-plugin-draft="' + h(item.pluginId) + '" data-plugin-submission-version="' + h(receipt.versionId || receipt.version) + '">' +
-        systemCopy('我的申请') + ' · <span data-user-content>v' + h(receipt.version) + '</span> · ' + systemCopy(publicationLabel) + '</button>' +
+        systemCopy('我的申请') + versionSuffix(receipt.version) + ' · ' + systemCopy(publicationLabel) + '</button>' +
         (company ? '<button type="button" class="btn-mini" data-plugin="' + h(company.pluginId) + '">' +
-          systemCopy('企业插件') + ' · <span data-user-content>v' + h(company.version) + '</span></button>' : '') + '</div>' : '') +
+          systemCopy('企业插件') + versionSuffix(company.version) + '</button>' : '') + '</div>' : '') +
       '<div class="cap-plugin-side"><span class="cap-plugin-card-status is-' + h(!platformReady || readiness.runtimeBlocked ? 'warning' : life.tone) + '">' +
         h(!platformReady ? '待连接账号' : readiness.runtimeBlocked ? '暂不可用' : life.label) + '</span>' +
       '<span class="cap-plugin-card-actions">' +
@@ -250,7 +253,9 @@
       '</span></div></article>';
   }
   function render(content, query, ctx) {
+    const actions = content.closest?.('.cap-hub')?.querySelector('#capActions');
     if (catalog.error) {
+      if (actions) content.closest('.cap-hub').querySelector('.cap-hub-actions').append(actions);
       content.innerHTML = '<div class="cap-empty"><b>插件目录没有加载成功</b>' +
         h(catalog.error) + '<br><button class="btn-mini primary" id="capPluginRetry">重试</button></div>';
       content.querySelector('#capPluginRetry').addEventListener('click', async function () {
@@ -275,13 +280,22 @@
     const pins = eligible.length ? libraryPins(eligible, key) : [];
     const remaining = view.items.filter(item => !pins.includes(item));
     content.innerHTML = '<section class="cap-plugin-library" aria-label="我的插件">' + catalogWarning() +
-      (eligible.length ? pinnedCards(pins) : '') +
-      presentation.libraryToolbar(view, catalog.submissions || [], { list: listView, hasPins: !!pins.length }) +
+      (eligible.length ? pinnedCards(pins) : '<header class="cap-pin-heading"><h3>全部插件</h3></header>') +
+      presentation.libraryToolbar(view, catalog.submissions || [], { list: listView, hasPins: !!pins.length, hasShelf: !!eligible.length }) +
       (view.filtered && view.items.length ? '<div class="cap-library-summary"><span role="status" aria-live="polite">' +
         '找到 ' + view.items.length + ' 个插件</span><button type="button" id="capPluginClear">清除筛选</button></div>' : '') +
       (remaining.length ? '<div class="cap-plugin-grid' + (listView ? ' is-list' : '') + '">' +
         remaining.map(card).join('') + '</div>' : view.items.length ? '' : presentation.libraryEmpty(view, ICON.plugin)) +
       '</section>';
+    if (actions) content.querySelector('.cap-pin-heading').append(actions);
+    content.querySelectorAll('[data-clear-plugin-filter]').forEach(button => {
+      button.onclick = () => {
+        const key = button.dataset.clearPluginFilter;
+        libraryFilters[key] = key === 'category' ? '' : 'all';
+        render(content, query, ctx);
+        content.querySelector('#capPluginFilter')?.focus({ preventScroll: true });
+      };
+    });
     content.querySelector('#capPluginPins')?.addEventListener('click', () =>
       managePins(eligible, pins, key, ctx, () => render(content, query, ctx)));
     content.querySelector('#capPluginLayout')?.addEventListener('click', () => {
@@ -290,7 +304,9 @@
     });
     [['capPluginSource', 'source'], ['capPluginCategory', 'category'], ['capPluginStatus', 'status']].forEach(([id, key]) => {
       content.querySelector('#' + id)?.addEventListener('change', event => {
-        libraryFilters[key] = event.target.value; render(content, query, ctx);
+        libraryFilters[key] = event.target.value;
+        render(content, query, ctx);
+        content.querySelector('#capPluginFilter')?.focus?.({ preventScroll: true });
       });
     });
     content.querySelector('#capPluginClear')?.addEventListener('click', () => {
@@ -383,6 +399,7 @@
     const platformReady = !global.SoduWorkPlatformConnections || global.SoduWorkPlatformConnections.ready(item);
     const canUse = item.personal || item.permissions?.canUse !== false;
     const canTry = platformReady && !taskOnly && !isBuilder && item.enabled !== false && canUse &&
+      !global.SoduWorkPluginAccess?.requiresUpgrade?.(item) &&
       (item.personal ? !runtimeBlocked && entrypoints.conversation !== false :
         item.installed && (item.conversationUse ? item.conversationUse.available :
           !runtimeBlocked && entrypoints.conversation !== false));
@@ -473,17 +490,29 @@
     const heading = layer.querySelector('#capModalTitle');
     if (heading) heading.innerHTML = displayCopy(item, 'name');
     const subtitle = layer.querySelector('#capModalSub');
-    if (subtitle) subtitle.innerHTML = systemCopy('作者') + ' · <span data-user-content>' + h(authorName) + '</span> · v' + h(item.version);
+    const access = global.SoduWorkPluginAccess?.permissionLabel?.(item);
+    if (subtitle) subtitle.innerHTML = (access ? '<span data-plugin-access>' + systemCopy(access) + ' · </span>' : '') +
+      systemCopy('作者') + ' · <span data-user-content>' + h(authorName) + '</span> · v' + h(item.version);
     global.SoduWorkPluginPresentation.detail(layer, ctx);
     global.SoduWorkPluginAccess?.bind(layer, item, ctx, openMaker, async function (permissions, isCurrent) {
       const snapshot = await load();
       if (!isCurrent() || snapshot.error || snapshot.remoteError) return;
-      const next = (snapshot.items || []).find(row => row.pluginId === item.pluginId) ||
-        { ...item, permissions: { canUse: false, canEdit: false } };
+      const latest = (snapshot.items || []).find(row => row.pluginId === item.pluginId);
+      // Never revive controls from a stale catalog after a denial.
+      const next = { ...(latest || item), permissions: {
+        canUse: !!latest && permissions.canUse === true && latest.permissions?.canUse !== false,
+        canEdit: !!latest && permissions.canEdit === true && latest.permissions?.canEdit !== false,
+      } };
       const selected = layer.querySelector('.cap-detail-tabs [aria-selected="true"]')?.id;
+      const focused = layer.ownerDocument?.activeElement;
+      const focusId = focused && layer.contains(focused) ? focused.id : '';
       const scroll = layer.querySelector('#capModalBody')?.scrollTop || 0;
       openDetail(next, ctx);
       if (selected) layer.querySelector('#' + selected)?.click();
+      if (focusId) {
+        const target = layer.ownerDocument.getElementById(focusId);
+        if (target && layer.contains(target) && !target.disabled && !target.hidden) target.focus({ preventScroll: true });
+      }
       const body = layer.querySelector('#capModalBody');
       if (body) body.scrollTop = scroll;
     });
@@ -541,8 +570,10 @@
     if (publish) publish.addEventListener('click', async function () {
       const label = this.textContent;
       this.disabled = true; this.textContent = '正在准备…';
-      try { await openPersonalPublish(item, ctx); }
+      const canOpen = () => !layer.hidden && layer.querySelector('#capPersonalPublish') === publish;
+      try { await openPersonalPublish(item, ctx, canOpen); }
       catch (error) {
+        if (!canOpen()) return;
         ctx.say(ctx.errorText(error, '没有读取到企业成员或插件版本'));
         this.disabled = false; this.textContent = label;
       }
@@ -584,7 +615,9 @@
         const detail = result && result.plugin || {};
         if (!detail.localDraft) throw new Error('没有读取到当前插件版本');
         if (typeof ctx.createWithAgent !== 'function') throw new Error('插件开发助手暂不可用');
-        await ctx.createWithAgent(detail.localDraft, item.pluginId);
+        // A local revision may already have been approved since this draft was saved.
+        const { baseVersionId, ...localDraft } = detail.localDraft;
+        await ctx.createWithAgent(localDraft, item.pluginId);
       } catch (error) {
         ctx.say(ctx.errorText(error, '没有打开插件改进会话'));
         this.disabled = false;
@@ -679,9 +712,9 @@
       });
     });
   }
-  async function openPersonalPublish(item, ctx) {
+  async function openPersonalPublish(item, ctx, canOpen) {
     return global.SoduWorkPluginPublication.openPersonalPublish(item, ctx, {
-      api: SoduWorkAPI, copyText, load,
+      api: SoduWorkAPI, copyText, load, canOpen,
     });
   }
   function detailGroup(title, rows, empty) {

@@ -104,6 +104,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (images) localArtifactHistory = await recoverImages(row, data, localArtifactHistory, check, createdOriginals);
     current();
     if (localArtifactHistory === data.localArtifactHistory) return data;
+    if (data.deferredHistoryImages) {
+      const complete = await store.deviceHistory(row.id);
+      current();
+      if (!complete || complete.digest !== data.digest) throw historyChanged();
+      data = complete;
+    }
     const { digest: oldDigest, savedAt, ...body } = data;
     const updated = { ...body, localArtifactHistory };
     let result;
@@ -305,7 +311,6 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
             if (!previous?.digest || !previous.coverage?.complete || !previous.coverage.sources?.length ||
                 previous.imported || previous.nativeConflict || previous.historyProtection || row.deviceTransferId ||
                 !row.cwd || !record.cwd || path.relative(row.cwd, record.cwd) ||
-                !piRecovery.matchesPrefix(record.prefix, previous.snapshot) ||
                 !await verifySources()) return false;
             if (hasUnresolvedTools(previous)) {
               // A reserved segment can close before its first send. Only the exact
@@ -320,7 +325,11 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
             const dialogue = await store.conversationTranscript(row.id, { includeDraftState: true });
             const digest = await store.deviceHistoryVersion(row.id);
             check();
-            return digest === previous.digest && withTranscript(previous, dialogue) === previous;
+            if (digest !== previous.digest) return false;
+            const body = withTranscript(previous, dialogue);
+            if (body !== previous && (!body.piDraftDigest ||
+                !require('./retired-pi-continuation.cjs').sourcesFor(record, body, row))) return false;
+            return piRecovery.matchesPrefix(record.prefix, body.snapshot);
           },
           mayPreviewOversizedPrefix: () => allowOversizedPrefix && !previous?.imported &&
             usesDeviceDialogue(check.evidence()) && !requiresNativeEvidence(check.evidence()),
@@ -515,7 +524,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     if (retry) retry.check(row);
     if (!row || row.deleted || row.cached) return null;
     const check = readGuard(row, verify); check();
-    const priorBody = await store.deviceHistory(row.id);
+    const priorBody = await store.deviceHistory(row.id, { preview: options.previewImages === true });
     check(priorBody?.historyProtection ? { historyProtection: priorBody.historyProtection } : undefined);
     let data = priorBody;
     if (data?.snapshot?.messages && data.digest) indexedMessages.set(data.snapshot.messages, data.digest);
@@ -589,7 +598,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
           checkSource: retry?.check,
           idlePi: continuationPreview && manifest?.active?.adapterId === 'pi' && manifest.active.started === false
             ? session.findBySessionId?.(row.id) : options.idlePi,
-        }, priorBody);
+        }, priorBody?.deferredHistoryImages ? undefined : priorBody);
         refreshed = true;
         if (checkTail || continuationPreview) inspected = false;
       }
@@ -661,7 +670,10 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
           await archive.retire(profile, row.id, prior.archive, updated.archive, !!result?.ok).catch(() => {});
         }
         if (!result.ok) throw Object.assign(Error('历史记录已变化，请重新读取'), { code: 'HISTORY_CONCURRENT_UPDATE' });
-        data = { ...data, localArtifactHistory: updated, digest: result.digest };
+        const snapshot = data.deferredHistoryImages ? { ...data.snapshot,
+          tools: data.snapshot.tools.map(tool => tool?.detailsDeferred && tool.detailVersion === oldDigest
+            ? { ...tool, detailVersion: result.digest } : tool) } : data.snapshot;
+        data = { ...data, snapshot, localArtifactHistory: updated, digest: result.digest };
         check();
         artifactsChanged(row.id, prior, updated);
       }
@@ -896,8 +908,10 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     return { ok: true, id: row.id, revision: row.revision };
   }
   const executionsIdle = ids => session.historyExecutionsIdle?.(ids);
+  const transcriptDigest = id => store.conversationTranscriptDigest(id);
   async function retiredToolSources(row, data) {
-    if (!data?.coverage?.complete || !data.coverage.unresolvedTools?.length || data.nativeConflict ||
+    const missingReceipts = data?.coverage?.complete && data.coverage.unresolvedTools?.length;
+    if ((!data?.piDraftDigest && !missingReceipts) || data.nativeConflict ||
         data.historyProtection || data.imported || row.deviceTransferId || row.cached || row.deleted ||
         requiresNativeEvidence(row) || !usesDeviceDialogue(row)) return null;
     const check = guard(row), record = require('./runtime-segments').read(app, row.id);
@@ -914,14 +928,14 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     } catch { check(); return null; }
     const retired = require('./retired-tool-continuation.cjs');
     const scope = record || { id: row.id, cwd: row.cwd, segments: [], active: { sessionId: row.id, adapterId: row.adapterId } };
-    const sources = retired.sourcesFor(scope, data);
+    const sources = missingReceipts && retired.sourcesFor(scope, data);
     if (sources) {
       const verified = await retired.idle(app, runtime, executionsIdle, scope, sources, check, record);
       return verified ? { retiredRunnerSources: verified } : null;
     }
     const pi = require('./retired-pi-continuation.cjs');
     const piSources = pi.sourcesFor(record, data, row);
-    if (piSources && await pi.idle({ app, session, runtime, row, record, sources: piSources, guard: check }))
+    if (piSources && await pi.idle({ app, session, runtime, row, record, sources: piSources, guard: check, transcriptDigest }))
       return { retiredPiSources: piSources };
     return null;
   }
@@ -945,8 +959,9 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
           !runnerSources.some(source => source.backgroundCommands && !source.backgroundCommands.binding) &&
           (!runnerSources.length || await tools.idle(app, runtime, executionsIdle, record, runnerSources, check)) &&
           (!piSources.length || await require('./retired-pi-continuation.cjs').idle({
-            app, session, runtime, row, record, sources: piSources, guard: check }))) return;
+            app, session, runtime, row, record, sources: piSources, guard: check, transcriptDigest }))) return;
     }
+    if (sources?.some(source => source.draftDigest)) throw pendingTailChanged();
     throw Object.assign(Error('无法确认原执行段已空闲，请重新打开历史后再发送。'), { code: 'HISTORY_UNRESOLVED_TOOLS' });
   }
   async function checkpointRetiringRunner(id, nativeId, checkpointIdle = executionsIdle) {
@@ -995,11 +1010,11 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
       throw pendingTailChanged();
     if (data?.nativeReadError?.code === 'RUNNER_HISTORY_BUSY')
       throw Object.assign(Error(data.nativeReadError.reason), { code: data.nativeReadError.code });
-    if (!data?.coverage?.complete && !(refresh && allowUndispatchedTail && data?.pendingUserTail))
+    const retired = refresh && allowRetiredTools && await retiredToolSources(row, data);
+    if (!data?.coverage?.complete && !retired && !(refresh && allowUndispatchedTail && data?.pendingUserTail))
       throw Object.assign(Error(incompleteReason(data)), { code: 'HISTORY_INCOMPLETE' });
     if (data.nativeReadError && data.nativeReadError.code !== 'NATIVE_HISTORY_MISSING')
       throw Object.assign(Error(data.nativeReadError.reason), { code: data.nativeReadError.code });
-    const retired = refresh && allowRetiredTools && await retiredToolSources(row, data);
     if (!retired) assertSettled(data);
     const verified = mergeNativeEvidence(row, data.historyProtection ? { historyProtection: data.historyProtection } : undefined);
     const references = await attachments(data.snapshot);
@@ -1016,7 +1031,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     return require('./unstarted-pi-recovery.cjs').carry(data.nativeReadError, { row: verified, prefix,
       ...(data.localArtifactHistory && !data.historyProtection && (locallyReceivedArtifacts(row, data) || !data.imported && allowsArtifacts(verified))
         ? { artifactHistory: data.localArtifactHistory } : {}), historyRecovery: { mode: 'device-history',
-      ...(data.coverage?.complete && piDisplayRanges.length ? { piDisplayRanges } : {}),
+      ...((data.coverage?.complete || data.piDraftDigest) && piDisplayRanges.length ? { piDisplayRanges } : {}),
       ...(data.pendingUserTail ? { transcriptTail: data.pendingUserTail.marker } : {}),
       ...retired,
       nativeArchiveMissing, savedAt: data.savedAt || Date.now(), attachments: references } });

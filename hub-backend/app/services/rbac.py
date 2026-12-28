@@ -95,7 +95,7 @@ async def subtree_org_ids(session: AsyncSession, root_id: str, *, parents=None) 
     return out
 
 
-async def ancestor_org_ids(session: AsyncSession, leaf_id: str) -> set[str]:
+async def ancestor_org_ids(session: AsyncSession, leaf_id: str, *, parents=None) -> set[str]:
     """Return leaf_id and every parent organization up to the root.
 
     Employee-facing enterprise capabilities are inherited from parent
@@ -105,8 +105,9 @@ async def ancestor_org_ids(session: AsyncSession, leaf_id: str) -> set[str]:
     """
     if not leaf_id:
         return set()
-    res = await session.execute(select(models.OrgUnit.id, models.OrgUnit.parent_id))
-    parents = {str(oid): (str(pid) if pid else "") for oid, pid in res.all()}
+    if parents is None:
+        res = await session.execute(select(models.OrgUnit.id, models.OrgUnit.parent_id))
+        parents = {str(oid): (str(pid) if pid else "") for oid, pid in res.all()}
     out: set[str] = set()
     current = str(leaf_id)
     while current and current not in out:

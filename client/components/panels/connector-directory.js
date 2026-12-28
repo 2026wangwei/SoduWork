@@ -2,6 +2,19 @@
 (function(global) {
   'use strict';
   let cleanup = null;
+  const compactLimit = 12;
+
+  function overflowButton(expand) {
+    const more = button('', () => {
+      expand.focus({preventScroll:true});
+      expand.click();
+    }, 'connector-overflow');
+    more.append(global.SoduWorkMcpManagement.moreIcon());
+    more.setAttribute('aria-label', '查看全部');
+    more.setAttribute('aria-controls', expand.getAttribute('aria-controls'));
+    more.title = '查看全部';
+    return more;
+  }
   const platform = () => global.SoduWorkPlatformDirectory;
   const entries = () => platform()?.entries?.() || [];
   const guided = () => global.SoduWorkCreation?.enabled('connector') === true;
@@ -226,7 +239,18 @@
   function menu(label='更多操作') {
     const el=text('details','connector-row-menu');const summary=text('summary');summary.setAttribute('aria-label',label);summary.append(global.SoduWorkMcpManagement.moreIcon());
     const body=text('div','connector-menu-body');el.append(summary,body);
-    el.addEventListener('toggle',()=>{if(el.open){const bounds=el.getBoundingClientRect(),frame=el.closest('.cap-content')?.getBoundingClientRect();el.classList.toggle('drop-up',bounds.bottom+body.offsetHeight+8>Math.min(innerHeight,frame?.bottom||innerHeight));}if(el.open)el.closest('.cap-connections-view')?.querySelectorAll('details[open]').forEach(x=>{if(x!==el)x.open=false;});});
+    // Keep the existing actions in the top layer, outside the four-row scrollport.
+    body.popover = 'manual';
+    el.addEventListener('toggle', () => {
+      if (!el.open || !el.isConnected) {
+        if (body.matches(':popover-open')) body.hidePopover();
+        return;
+      }
+      el.closest('.cap-connections-view')?.querySelectorAll('details[open]').forEach(x => {
+        if (x !== el) x.open = false;
+      });
+      body.showPopover({source:summary});
+    });
     el.addEventListener('keydown',e=>{if(e.key==='Escape'&&el.open){e.stopPropagation();el.open=false;summary.focus();}});
     return{el,body};
   }
@@ -250,12 +274,16 @@
     const copy=text('span','connector-row-copy');
     const name=text('b','connector-row-name',model.name);
     if(model.item.account || model.kind==='personal'&&!model.item.builtIn)name.dataset.userContent='';
-    copy.append(name,text('span','connector-row-description'));
+    copy.append(name);
     manage.append(mark(model.item),copy);
     const editable = tags() && (model.kind!=='native' || global.soduWorkAPI?.platformConnections?.update);
     const edit = () => { const current = latest(); if (current) editTags(ctx,current); };
     const tagList = editable ? button('',edit,'connector-row-tags') : text('div','connector-row-tags');
-    row.append(manage,tagList,text('span','connector-state'),text('time','connector-checked'));
+    const meta = text('div','connector-meta');
+    meta.append(text('span','connector-row-description'),tagList);
+    const health = text('div','connector-health');
+    health.append(text('span','connector-state'),text('time','connector-checked'));
+    row.append(manage,meta,health);
     const ops=text('div','connector-row-actions');row.append(ops);
     {
       const quick = button('', () => {
@@ -345,8 +373,23 @@
     const shown = matches.filter(m => view.filter==='all' || m.group===view.filter);
     if (view.order==='name') shown.sort((a,b) => a.name.localeCompare(b.name));
     if (view.order==='state') shown.sort((a,b) => a.status.label.localeCompare(b.status.label));
-    const keep = new Set(shown.map(x => x.key));
-    const rows = new Map([...list.children].map(row => [row.dataset.connectionKey,row]));
+    const filtered = Boolean(needle || view.filter !== 'all');
+    const expanded = filtered ? !view.foldedResults : view.mineExpanded;
+    const expand = root.querySelector('[data-mine-expand]');
+    expand.hidden = !shown.length;
+    expand.textContent = expanded ? '收起' : '展开';
+    expand.setAttribute('aria-expanded', String(expanded));
+    const choice = root.querySelector('[data-connection-choice]');
+    choice.disabled = !all.length;
+    choice.querySelector('b').textContent = filters[view.filter];
+    choice.querySelector('span').textContent = String(shown.length);
+    list.classList.toggle('compact', !expanded);
+    list.hidden = !shown.length;
+    const more = root.querySelector('[data-mine-more]');
+    more.hidden = expanded || shown.length <= compactLimit;
+    const visible = expanded ? shown : shown.slice(0,compactLimit);
+    const keep = new Set(visible.map(x => x.key));
+    const rows = new Map([...list.querySelectorAll('[data-connection-key]')].map(row => [row.dataset.connectionKey,row]));
     for (const [key,row] of rows) {
       if (keep.has(key)) continue;
       if (row.contains(document.activeElement)) {
@@ -355,7 +398,7 @@
       }
       row.remove();
     }
-    shown.forEach((model,index) => {
+    visible.forEach((model,index) => {
       const row = rows.get(model.key) || makeRow(model,ctx,actions);
       const {item,status:state} = model;
       if (list.children[index] !== row) list.insertBefore(row,list.children[index] || null);
@@ -371,10 +414,12 @@
         chips.title = tSegment('编辑标签');
         chips.setAttribute('aria-label',[chips.title,model.name,display(item)].filter(Boolean).join(' '));
       }
-      chips.replaceChildren(...labels.map(tagChip));
-      if (!labels.length) chips.textContent = '—';
+      chips.replaceChildren(...labels.slice(0,2).map(tagChip));
+      if (labels.length > 2) chips.append(text('span','connector-extra-tags','+'+(labels.length-2)));
+      chips.hidden = !labels.length;
+      if (labels.length) chips.title = [chips.tagName==='BUTTON'?tSegment('编辑标签'):'',display(item)].filter(Boolean).join(' · ');
       const time = row.querySelector('time');
-      time.textContent = model.checked || '—';
+      time.textContent = model.checked;
       const toggle = row.querySelector('[data-toggle-mcp]');
       if (toggle) toggle.textContent = item.enabled ? '停用' : '启用';
       const discard = row.querySelector('[data-discard-connection]');
@@ -394,12 +439,11 @@
         model.kind==='native' && item.state==='disconnected' ? '重新连接' : '';
       quick.hidden = !quick.textContent;
     });
-    root.querySelector('.connector-table-head').hidden = !shown.length;
+    if (!expanded) list.append(more);
     list.parentElement.classList.toggle('has-check-time',shown.some(model => model.checked));
     const empty = root.querySelector('[data-connections-empty]');
     empty.hidden = !!shown.length;
-    const filtered = view.filter!=='all';
-    const canClear = Boolean(needle || filtered);
+    const canClear = filtered;
     empty.querySelector('b').textContent = canClear ? '没有找到匹配的连接' : '连接工作中使用的工具';
     empty.querySelector('p').textContent = needle ? '可以换个关键词，或添加新的连接。' : filtered ? '' : '添加后，可在对话、插件和自动化中使用。';
     empty.querySelector('button').textContent = '清除筛选';
@@ -410,23 +454,28 @@
     const view = content._connectorContext?.isCurrent?.() ? content._connectorView : null;
     cleanup?.(view);
     content._connectorContext = ctx;
-    content._connectorView = view || {filter:'all',order:'default',expanded:false};
+    content._connectorView = view || {filter:'all',order:'default',expanded:false,mineExpanded:false};
     const directory = content._connectorView;
+    if (directory.query !== ctx.query) directory.foldedResults = false;
+    directory.query = ctx.query;
+    const controls = document.getElementById('capActions');
     content.innerHTML =
       '<div class="cap-connections-view"><section class="connector-mine" aria-labelledby="myConnectorsHeading">'+
         '<div hidden><b id="myConnectorsHeading">我的连接器</b><span data-my-connection-count></span></div>'+
-        '<header class="cap-hub-tools"><div class="cap-hub-filters"></div><div data-connection-tools>'+
+        '<header class="cap-hub-tools"><div class="connector-heading"><b>已添加</b><div class="connector-view-switch">'+
+          '<button type="button" data-connection-choice popovertarget="connectionGroups"><b></b><span></span>'+ctx.ICON.chevron+'</button>'+
+          '<div id="connectionGroups" class="cap-choice-list" popover></div>'+
+          '<button type="button" data-mine-expand aria-controls="myConnections"></button></div></div><div data-connection-tools>'+
           '<select data-connection-order aria-label="默认排序"><option value="default">默认排序</option><option value="name">按名称排序</option><option value="state">按状态排序</option></select>'+
           '<button class="connector-refresh" title="刷新" aria-label="刷新">'+ctx.ICON.refresh+'</button>'+
         '</div></header>'+
         '<div class="cap-connector-save" role="status" hidden><span></span><button class="btn-mini" data-connector-retry>重试保存</button></div>'+
         (ctx.data && !ctx.data.summary?.mcpReady?'<p class="connector-access-note">公司尚未开放连接执行能力；已保存的配置会为你保留。</p>':'')+
-        '<div class="connector-table-head"><span>连接</span><span>标签</span><span>状态</span><span class="connector-checked">上次检查</span></div>'+
-        '<div class="connector-connections" data-my-connections></div><div class="connector-empty sw-empty-state sw-empty-state--compact" data-connections-empty><span class="connector-empty-icon sw-empty-state-icon">' + ctx.ICON.connections + '</span><b class="sw-empty-state-title"></b><p class="sw-empty-state-description"></p><button class="btn-mini sw-empty-state-action" data-connection-empty-add hidden>清除筛选</button></div></section>'+
+        '<div id="myConnections" class="connector-connections" data-my-connections></div><div class="connector-empty sw-empty-state sw-empty-state--compact" data-connections-empty><span class="connector-empty-icon sw-empty-state-icon">' + ctx.ICON.connections + '</span><b class="sw-empty-state-title"></b><p class="sw-empty-state-description"></p><button class="btn-mini sw-empty-state-action" data-connection-empty-add hidden>清除筛选</button></div></section>'+
       '<section class="connector-common-section" aria-labelledby="commonConnectorsHeading"><header class="connector-section-heading">'+
         '<b id="commonConnectorsHeading" tabindex="-1">常用连接器</b><span data-connector-results hidden></span>'+
-        '<button class="connector-link" data-library-expand></button></header>'+
-        '<div class="connector-library-grid" data-connector-library></div><p class="connector-library-empty" data-library-empty hidden>没有找到匹配的产品，试试其他名称，或使用连接地址添加。</p></section></div>';
+        '<button class="connector-link" data-library-expand aria-controls="commonConnectors"></button></header>'+
+        '<div class="connector-library-grid" id="commonConnectors" data-connector-library></div><p class="connector-library-empty" data-library-empty hidden>没有找到匹配的产品，试试其他名称，或使用连接地址添加。</p></section></div>';
     content.querySelector('[data-connector-retry]').onclick=ctx.retry;
     content.querySelector('[data-connection-empty-add]').onclick=()=>{
       if (directory.filter!=='all' || ctx.query) {
@@ -437,7 +486,9 @@
     };
     const actions = global.SoduWorkMcpManagement.enhance(content,{...ctx.editorContext(),compactConnections:true});
     const bar = content.querySelector('.cap-mcp-manage-bar');
-    content.querySelector('[data-connection-tools]').append(bar);
+    const tools = content.querySelector('[data-connection-tools]');
+    if (controls) tools.append(controls);
+    tools.append(bar);
     bar.querySelector('[data-mcp-import]').dataset.connectorImport = '';
     const custom = button('使用连接地址',() => {
       if (ctx.isCurrent()) guided()?ctx.createConnection():ctx.openMcpEditor(null,null);
@@ -446,11 +497,29 @@
     bar.querySelector('.connector-menu-body').prepend(custom);
     content._connectorActions = actions;
     content._connectorUpdate = () => reconcile(content,ctx,actions,directory);
+    const expand = content.querySelector('[data-mine-expand]');
+    const more = overflowButton(expand);
+    more.dataset.mineMore = '';
+    const mine = content.querySelector('[data-my-connections]');
+    mine.append(more);
+    expand.onclick = () => {
+      if (String(ctx.query || '').trim() || directory.filter !== 'all') directory.foldedResults = !directory.foldedResults;
+      else directory.mineExpanded = !directory.mineExpanded;
+      content._connectorUpdate();
+    };
+    const groups = content.querySelector('#connectionGroups');
     for (const [id,label] of Object.entries(filters)) {
-      const filter = button('',() => { directory.filter = id; content._connectorUpdate(); },'');
+      const filter = button('',() => {
+        groups.hidePopover();
+        directory.filter = id;
+        directory.foldedResults = false;
+        content._connectorUpdate();
+        mine.scrollTop = 0;
+        content.querySelector('[data-connection-choice]').focus({preventScroll:true});
+      },'');
       filter.dataset.connectionGroup = id;
       filter.append(text('b','',label),text('span'));
-      content.querySelector('.cap-hub-filters').append(filter);
+      groups.append(filter);
     }
     const order = content.querySelector('[data-connection-order]');
     order.value = directory.order;
@@ -548,6 +617,7 @@
     const expand=content.querySelector('[data-library-expand]');
     const view=content._connectorView;
     expand.onclick=()=>{view.expanded=!view.expanded;refresh();};
+    const more = overflowButton(expand);
     const current=()=>content.isConnected&&content._connectorContext===ctx&&content.querySelector('[data-connector-library]')===holder&&api.taskStorageKey?.('ops')===owner;
     const cards=[];
     function addCard(kind,item){
@@ -579,17 +649,18 @@
     }
     (ctx.getMcp().company||[]).forEach(item=>addCard('company',item));
     [...(ctx.data?.mcpTemplates||[])].sort((a,b)=>Number(String(b.key||'').startsWith('connector-'))-Number(String(a.key||'').startsWith('connector-'))).forEach(item=>addCard('template',item));
+    holder.append(more);
     function refresh(){
       if(!current())return;let count=0;const needle=String(ctx.query||'').trim().toLowerCase();
-      const limit=7;
       const expanded=!!needle||view.expanded;
       holder.classList.toggle('compact',!expanded);
-      expand.hidden=!!needle||cards.length<=limit;
+      expand.hidden=!!needle||!cards.length;
+      more.hidden=expanded||cards.length<=compactLimit;
       expand.setAttribute('aria-expanded',String(expanded));
       expand.textContent=expanded?'收起':'查看全部';
       cards.forEach((x,index)=>{
         const match=!needle||x.search.includes(needle);
-        x.card.hidden=!match||!expanded&&index>=limit;if(match)count++;
+        x.card.hidden=!match||!expanded&&index>=compactLimit;if(match)count++;
         let added=false;
         if(x.kind==='native')added=entries().some(e=>e.key===x.item.key && e.added);
         else if(x.kind==='template')added=selected(ctx,x.item.key).length>0;

@@ -222,6 +222,7 @@ function create(ctx) {
         let releaseImageTool = () => {};
         let releaseSetupTool = () => {};
         let releaseReminder;
+        let releaseSearch;
         let modelRequestError = null;
         let checkingImageInput = false;
         try {
@@ -371,9 +372,16 @@ function create(ctx) {
             },
           });
           if (!samePermissions() || !pluginGate.canStart()) return { ok: true, cancelled: true, manualStop: true };
+          if (ordinaryChat && !files.length && !selectedSkills.names.length && !turn.modelRecovery &&
+              !ctx.opts.appContext && !ctx.handle.appPluginId && !ctx.opts.ephemeral) {
+            releaseSearch = require('./fresh-answer.cjs').prepare(ctx, inputPrepText);
+          }
           let completion, verifyTarget;
           try {
             completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [], drawingRequest,
+                // A replacement session must not replay a checked question
+                // as an ordinary model request after access was revoked.
+                ...(releaseSearch ? { canResume: () => false } : {}),
                 fileCreation: Boolean(creationKind),
                 reasoningRecovery: turn.reasoningRecovery,
                 workflowOutputFiles: ctx.opts.workflowOutputFiles });
@@ -716,6 +724,7 @@ function create(ctx) {
           finally { pluginGate?.dispose(); }
           if (ctx.opts.recallPersonal) require('../conversation/local-fork-recall.cjs').release(ctx.piSession);
           runControl.finishTurn(ctx.run);
+          releaseSearch?.();
           releaseReminder?.();
           releaseImageTool();
           releaseSetupTool();

@@ -6,6 +6,12 @@ Command examples use `sh start.sh` on macOS/Linux. On Windows, use `.\start.cmd`
 
 Hub provides identity, authorization, execution governance, plugins, shared materials, and desktop connectivity. It uses FastAPI and asynchronous SQLAlchemy with PostgreSQL; local development can use SQLite.
 
+## Optional native web search for Pi
+
+Hub operators can enable [Zhipu Web Search in Chat](https://docs.bigmodel.cn/cn/guide/tools/web-search) for an exact, platform-funded OpenAI-compatible route. Set `ZHIPU_WEB_SEARCH_MODELS` to a JSON array of provider ID and upstream model ID pairs, for example `[["provider-id","model-id"]]`, then restart Hub. The default is an empty list. Enable only routes whose Chat Completions API accepts the Zhipu web search tool and returns structured `web_search` records. Search and model calls can incur charges.
+
+The desktop sends a short public query to the selected route with its existing Pi ticket. Hub rechecks the route at dispatch. Private local models and personal credentials are excluded. When the provider returns no usable source records, the desktop can fall back to Browser Use if permitted.
+
 ## Changing account email settings
 
 Only a super administrator can save the platform's SMTP settings. To set or change the SMTP host or sender address, enter the current administrator login password. API clients send it as `currentPassword` in the same `PUT /api/v1/admin/mail-settings` request. The separate `password` field is the SMTP provider's credential. A save that retains the same host and sender address does not need a new confirmation.
@@ -224,6 +230,13 @@ Recovery files are bounded to three times the configured outbox byte budget, inc
 encoding overhead. Archive failures retain the original packets and emit a diagnostic;
 unrelated Hub delivery and collection continue subject to actual outbox capacity.
 Keep these recovery files private and retain them until their contents have been reviewed.
+
+When Hub returns `DELIVERY_FORBIDDEN` for an attempted stream head, Runner saves a retry
+delay of 5 seconds, 30 seconds, 5 minutes, 30 minutes, then 1 hour per further rejection.
+The delay survives reconnects and restarts. Later events in the stream wait for the head.
+Other streams remain eligible for delivery. Retained packets count toward the original
+outbox limits, and a matching ACK can still clear the head during the delay.
+
 Run `python3 -m unittest test_runner_event_scope test_runner_event_delivery` to verify
 routing, restart recovery, interrupted archive writes, and Hub delivery preservation.
 
@@ -633,6 +646,8 @@ For chat usage, supply the local session ID in `sourceId` or `conversationId`. I
 Disabling an account invalidates its existing device sessions and AI/tool tickets, returns devices to pending sign-in, and closes their event, terminal and Runner channels. Device keys, configuration and historical ownership are retained. Another active account can sign in on the same device; re-enabling the original account requires a new sign-in and never restores old sessions. Explicit administrator device bans remain revoked and block every account. Devices already revoked by older account-disable behavior require an administrator to review and activate them; account re-enablement does not automatically lift device bans.
 
 PC history and its directory belong to the owning device. The retired `POST /api/v1/account-conversations/sync` returns HTTP 410 with `LOCAL_CONVERSATION_SYNC_DISABLED`. Access to retained legacy titles, messages, lifecycle operations and change notifications requires the original account and device. Explicit recovery delivers old Hub archives to that device. On the original device, the owner can explicitly branch from a retained Hub transcript. Device-only content uses direct transfer or explicit cloud handoff. The Hub rejects legacy endpoint history reads before contacting a desktop, and plugin receipts contain only plugin data. Cloud conversations and verified cloud project members remain shared with authorized devices on the account.
+
+After migration `0106_cloud_history_hide`, the owner can hide a finished direct cloud chat with `POST /api/v1/cloud-conversations/{taskId}/hide` and its current `ref`. The Hub keeps the task, execution history and outputs. Pending messages or approvals prevent hiding. Cloud directories and chat groups omit hidden chats across devices. Clients that support `supportsHistoryHide` request `GET /api/v1/cloud-execution-sync?includeHidden=true` to reconcile cached entries marked `hidden: true`.
 
 Legacy `personal-conversation-relay` lookup, creation and claim routes return HTTP 410. Compatibility polls return an empty result, including for requests prepared before upgrade. Authorized historical receipts can still be reconciled. When the original PC explicitly imports an old Hub archive, the server accepts a fixed receipt containing the identity, checksum and size.
 

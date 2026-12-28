@@ -26,6 +26,7 @@ from . import (
     execution_policy,
     git_ops,
     local_artifacts,
+    runner_event_scope,
     runner_usage_receipts,
 )
 from .local_artifacts import (
@@ -934,11 +935,22 @@ def status_sync(cfg: dict, ref: str, *, read_only: bool = False) -> dict:
         comments = len(lines)
         last = " / ".join(item.get("text", "")[:80] for item in lines[-3:])
         final_text = ""
+        output_answer = ""
+        output_request = str(run.get("outputRequest") or run.get("contextRequest") or run.get("title") or "")
+        latest_user: dict = next((row for row in reversed(lines) if row.get("kind") == "user"), {})
+        boundary = int(run.get("admissionStartSeq") or 0)
+        if latest_user and int(latest_user.get("seq") or 0) >= boundary:
+            output_request = str(latest_user.get("full") or latest_user.get("text") or "")
+            boundary = int(latest_user.get("seq") or 0)
         for item in reversed(lines):
             if item.get("kind") == "say":
                 final_text = str(item.get("full") or item.get("text") or "").strip()[:20000]
                 if final_text:
+                    if not boundary or int(item.get("seq") or 0) > boundary:
+                        output_answer = final_text
                     break
+        # Follow-ups replace the baseline while status may still be reading the previous round.
+        output_run = dict(run)
         metadata = {runner_usage_receipts.PRIVACY_MARKER: runner_usage_receipts.private_model(run),
                      'status': access_policy.visible_state(run),
                      'running': run['state'] == 'running', 'done': run['state'] != 'running',
@@ -954,28 +966,29 @@ def status_sync(cfg: dict, ref: str, *, read_only: bool = False) -> dict:
                      'policyGuard': execution_policy.guard_status(run.get('executionPolicy'),
                          run.get('executionPolicyState'), run.get('executionPolicyViolation')),
                      'contextReport': copy.deepcopy(run.get('contextReport') or {})}
-    artifact_mode = str(run.get("artifactMode") or ("git" if run.get("codeTask") else "files"))
+    artifact_mode = str(output_run.get("artifactMode") or ("git" if output_run.get("codeTask") else "files"))
     code_task = artifact_mode == "git"
     # When the remote branch is authoritative, skip full repository snapshots and ZIP creation.
-    entries = [] if run["state"] == "running" or code_task else _fresh_entries(run)
+    entries = [] if metadata["running"] or code_task else _fresh_entries(output_run)
     declared = []
-    if run["state"] != "running":
-        declared = declared_outputs.changed_entries(run)
+    if not metadata["running"]:
+        declared = declared_outputs.changed_entries(output_run)
         by_path = {str(rel).replace("\\", "/"): (rel, mtime)
                    for rel, mtime in entries}
         for rel, mtime in declared:
             by_path[str(rel).replace("\\", "/")] = (rel, mtime)
         entries = sorted(by_path.values(), key=lambda item: (-(item[1] or 0), item[0]))
-        entries = local_artifacts.report_entries(run, entries, declared)
+        entries = local_artifacts.report_entries(output_run, entries, declared, answer=output_answer, request=output_request)
     files = [rel for rel, _m in entries]
-    bundle = _bundle_artifact(run, entries) if entries and not read_only else None
+    bundle = _bundle_artifact(output_run, entries) if entries and not read_only else None
     room = _ART_CAP - (1 if bundle else 0)
     shown = files[:max(0, room)]
     hidden = max(0, len(files) - len(shown))
     dropped = 0 if bundle else hidden
     if not read_only:
         with _LOCK:
-            run["artDropped"] = dropped
+            if int(run.get("round") or 1) == metadata["round"]:
+                run["artDropped"] = dropped
     # Office/files tasks have no branch delivery. Running Git in their temp folders
     # only adds latency and used to trigger the Runner worker-pool storm.
     git_delivery: dict = {}
@@ -1084,7 +1097,7 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
     """Return incremental console activity plus current context occupancy, segment count, and
     state. Use memory when available and archives for older or restarted sessions.
     """
-    from . import local_task_goal, runner_event_scope
+    from . import local_task_goal
     device_transfer = {"schemaVersion": 1, "quiescent": False}
     strict = (cfg or {}).get("historyRead") is True
     unavailable = {"ok": False, "ref": ref, "items": [], "code": "NATIVE_HISTORY_UNAVAILABLE",
@@ -1209,9 +1222,17 @@ def session_sync(cfg: dict, ref: str, since: int = 0, limit: int = 400) -> dict:
             "canStop": state == "running"}
 
 
-def console_list_sync(cfg: dict, task_ids: list[str] | None = None) -> dict:
-    """List local sessions from the in-memory mirror without network calls or directory scans; this
-    endpoint is polled frequently.
+def session_state_mark(run: dict) -> str:
+    """Track silent launches and new turns even when the event sequence has not moved."""
+    return ":".join((str(run.get("state") or ""), str(run.get("executionStartedAt") or 0),
+                     str(int(run.get("round") or 1)), str(run.get("admissionKey") or "")))
+
+
+def console_list_sync(cfg: dict, task_ids: list[str] | None = None, *,
+                      hub_marks: dict[str, tuple[int, str]] | None = None) -> dict:
+    """List the in-memory console, or prefilter Hub deltas before copying history metadata.
+
+    The Runner supplies its durable cursors and handles ordering and final ownership checks.
     """
     keep = set(task_ids) if task_ids else None
     out = []
@@ -1219,6 +1240,12 @@ def console_list_sync(cfg: dict, task_ids: list[str] | None = None) -> dict:
         for ref, run in _RUNS.items():
             if keep is not None and run.get("taskId") not in keep:
                 continue
+            if hub_marks is not None:
+                if not ref or not run.get("taskId") or runner_event_scope.is_local(run, ref):
+                    continue
+                mark = hub_marks.get(ref)
+                if mark and int(run.get("seq") or 0) <= mark[0] and session_state_mark(run) == mark[1]:
+                    continue
             prof = _PROFILES.get(run.get("cli") or "") or {}
             item = {
                 "ref": ref, "taskId": run.get("taskId") or "", "title": run.get("title") or "",
@@ -1244,7 +1271,8 @@ def console_list_sync(cfg: dict, task_ids: list[str] | None = None) -> dict:
                 "workDir": run.get("ws") or "", "baseHead": run.get("baseHead") or "", "local": True,
             }
             out.append(item)
-    out.sort(key=lambda x: (x["state"] != "running", -(x["started"] or 0)))
+    if hub_marks is None:
+        out.sort(key=lambda x: (x["state"] != "running", -(x["started"] or 0)))
     return {"ok": True, "runs": out}
 
 

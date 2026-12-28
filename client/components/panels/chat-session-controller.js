@@ -281,8 +281,17 @@
       execution: { ...ctx._snap?.execution, canContinueOnDevice: false } };
   }
 
+  function _markTranscriptRead(chatId) {
+    // A successful history read can contain only a title while the archive is recovered.
+    const snapshot = ctx._snap;
+    if (chatId && snapshot?.messages?.length && !snapshot.openBlocked && !snapshot.historyRecovery?.bodyMissing)
+      global.WorkspaceShell?.markChatRead?.(String(chatId));
+  }
+
   async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() || '', isCurrent, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId, previewOnly = false, onPreviewDeferred) {
     const current = () => epoch === ctx._viewEpoch && ownerScope === (ctx._draftOwnerScope?.() || '') && (!isCurrent || isCurrent());
+    const readScope = ctx._draftScopeEpoch;
+    const retryingBlocked = ctx._snap?.openBlocked === true || ctx._sessionOptions?.relocateWorkspace === true;
     const previewSnapshot = previewRef && ctx._snap, previousListener = ctx._off;
     // A requirement editor can add a card without changing the conversation id.
     const cardState = () => JSON.stringify(ctx._workCards?.timeline?.(ctx._snap?.messages));
@@ -725,6 +734,14 @@
       }
       // The session listener outlives the composer. Only retain a flag.
       const followUpGuard = firstIntentId && ctx._sendPreflight?.followUpGuard;
+      // A live event may replace the empty opening snapshot before the
+      // initial refresh replies. Acknowledge only the first readable frame.
+      const firstBody = before => (chatId || firstIntentId) && (!before?.messages?.length || before.historyRecovery?.bodyMissing) &&
+        ctx._snap?.messages?.length && !ctx._snap.historyRecovery?.bodyMissing;
+      const acknowledgeBody = () => {
+        if (epoch === ctx._viewEpoch && activeRef === ctx._ref && readScope === ctx._draftScopeEpoch &&
+            ownerScope === (ctx._draftOwnerScope?.() || '')) _markTranscriptRead(openedSessionId);
+      };
       const handleEvent = (p, effects) => {
         if (!p || p.ref !== activeRef || activeRef !== ctx._ref || epoch !== ctx._viewEpoch) return;
         if (Array.isArray(p?.events)) {
@@ -819,6 +836,7 @@
           ctx._sessionOptions = { ...ctx._sessionOptions, intent: '', mode: 'chat', goal: '', acceptance: '' };
         }
         ctx._scheduleRender();
+        if (firstBody(before)) global.requestAnimationFrame?.(acknowledgeBody);
         if (effects) effects.proposal = true; else ctx._maybeProposal(ctx._snap);
         if (global.ChatOutputLinks ? ChatOutputLinks.shouldRefresh(p, before) :
             was === 'streaming' && ctx._lastStatus !== 'streaming') {
@@ -846,6 +864,7 @@
               if (ctx._snap?.taskGoal) _syncRunnerTaskGoal();
               ctx._rememberConversationSnapshot(ctx._sessionId, ctx._snap);
               ctx._render();
+              if (firstBody(initialSnapshot)) acknowledgeBody();
               // The turn can settle between opening the handle and subscribing.
               // The opening scan may already have returned an empty workspace.
               if (global.ChatOutputLinks?.shouldRefresh?.({ kind: 'snapshot', snapshot: ctx._snap }, initialSnapshot))
@@ -867,6 +886,9 @@
         if (previewRef !== openedRef) void Promise.resolve(api.release?.(previewRef)).catch(() => {});
       }
       if ((!chatId || previewRef) && !ctx._snap?.cloudHandoff) ctx._bindHistoryReading?.(ctx._sessionId, ownerScope);
+      // Passive recovery and explicit retries can finish after the original navigation.
+      if (chatId && (previewSnapshot?.historyRecovery?.bodyMissing || resumeAsOrdinary || retryingBlocked) && current())
+        acknowledgeBody();
       return true;
     } catch (e) {
       if (previewOnly && !e?.code && current()) onPreviewDeferred?.('retry');
@@ -1211,6 +1233,10 @@
       return false;
     }
     const entryInput = input?.value, entryRevision = input?.dataset?.editRevision;
+    const pluginSelection = () => JSON.stringify((ctx._pluginMention?.selected?.() || []).map(item => item.pluginId));
+    const composerSend = textOverride === null || textOverride === undefined;
+    const entryPlugins = composerSend && !sendOptions?.taskId ? pluginSelection() : null;
+    const samePlugins = () => entryPlugins === null || entryPlugins === pluginSelection();
     const accessEpoch = ctx._viewEpoch, sendScopeEpoch = ctx._draftScopeEpoch, sendOwnerScope = ctx._draftOwnerScope();
     const previousPreflight = ctx._sendPreflight;
     const ordinaryFirst = global.ChatSessionController?.ordinaryFirstSend?.(ctx, sendOptions);
@@ -1326,7 +1352,7 @@
           sendOptions?.onRefusal?.(error?.detail);
           if (ctx._runtimeBusy()) global.petSay?.(reason);
           else ctx._fail('这一轮没发出去', reason, starter ? { text: starter.text, files: starter.files || [],
-            skills: sendOptions.skills || [], plugins: sendOptions.plugins || [] } : null, preflightFailure);
+            skills: sendOptions.skills || [], plugins: starter.plugins || sendOptions.plugins || [] } : null, preflightFailure);
         }
         return false;
       } finally {
@@ -1403,8 +1429,18 @@
     let retainedRef = String(ctx._ref || '').trim(), retainedApi = retainedRef ? ctx._api() : null;
     const appAttachments = !useComposer && Array.isArray(sendOptions?.attachments) ? sendOptions.attachments : [];
     const attachmentNames = fromComposer ? ctx._messageAttachments.names() : appAttachments.length ? appAttachments.map(file => file.name) : ctx._pendingAttachmentNames.slice();
-    if (!typed.trim() && !attachmentNames.length) return false;
+    if (fromComposer && !samePlugins()) return false;
     const creators = global.SoduWorkCreation;
+    const pluginOnly = !typed.trim() && !attachmentNames.length;
+    if (pluginOnly) {
+      // Only an explicit ordinary chat send can supply a plugin-only turn.
+      if (!fromComposer || !composerSend || requestedTaskId || sendOptions?.taskExecution ||
+          sendOptions?.plugins?.length || draftRework || taskEntry || creators?.restricted?.(ctx) ||
+          ctx._sessionOptions.executionLocation === 'cloud' || ctx._snap?.execution?.cloud ||
+          ctx._sessionOptions.mode === 'goal' || ctx._sessionOptions.reworkSession) return false;
+      typed = ctx._pluginMention?.pluginOnlyText?.();
+      if (!typed) return false;
+    }
     const checkCreation = fromComposer && !requestedTaskId && !annotations.length && creators;
     // Annotations and task replies bypass creator selection but still carry user input.
     const sensitive = global.CreationCredentials?.sensitiveSubmission;
@@ -1415,8 +1451,8 @@
     const creation = checkCreation
       ? creators?.prepare(ctx, originalText, ctx._messageAttachments.files(),
         !draftRework && originalText === composerInput && !sendOptions?.inputPreparation && !sendOptions?.plugins?.length) : undefined;
-    if (creation === false) return false;
-    if (checkCreation) {
+    if (creation === false || (pluginOnly && creation?.kind)) return false;
+    if (checkCreation && !pluginOnly) {
       const message = creators.submission?.(creation, typed) ?? typed;
       if (message === false) return false;
       typed = composerText = message;
@@ -1439,6 +1475,7 @@
       (!input?.ownerDocument || input.ownerDocument.getElementById('nchatInput') === input);
     const sameInput = () => sameComposer() &&
       input?.value === composerInput && input?.dataset?.editRevision === composerRevision;
+    if (fromComposer && !creation?.kind && (!sameInput() || !samePlugins())) return false;
     let checkHistorySelection;
     if (ctx._snap?.execution?.canContinueOnDevice === true) {
       const previewRef = ctx._ref;
@@ -1537,7 +1574,9 @@
       } else if (!resolvedPlugins.length && selectedPlugins.length) {
         ctx._pluginResolveBusy = true;
         const prepared = await ctx._pluginMention.resolve(
-          ctx._sessionId || ctx._ref, ctx._sessionOptions.projectId || '', typed, { attachmentNames });
+          ctx._sessionId || ctx._ref, ctx._sessionOptions.projectId || '', typed, {
+            attachmentNames, inputText: sendTaskId ? typed : originalText,
+          });
         if (!prepared) return false;
         resolvedPlugins = prepared.items;
         typed = prepared.text || typed;
@@ -1553,6 +1592,8 @@
     if (sendOptions?.afterStarter && !sendOptions.afterStarter()) return false;
     const historyInputTaken = Boolean(composerPreflight?.restoreHistoryDraft);
     if (useComposer && !(historyInputTaken ? sameComposer() : sameInput())) return false;
+    if (pluginOnly && !resolvedPlugins.length) return false;
+    if (fromComposer && !checkHistorySelection && !creation?.kind && !samePlugins()) return false;
     if (checkHistorySelection && !checkHistorySelection()) return false;
     if (reworkSession) {
       const current = ctx._composerRework(useComposer);
@@ -1561,10 +1602,13 @@
     const text = typed.trim() ? typed : '请查看并处理我附上的文件。';
     const sentAt = Date.now();
     const markSent = global.WorkspaceShell?.captureChatSend?.(ctx._sessionId, sentAt);
-    const draftText = annotations.length || composerText.trim() ? composerText : text;
+    // Retrying a blank plugin prompt must not infer a field from a generated skill or attachment label.
+    const blankPluginDraft = fromComposer && !sendTaskId && resolvedPlugins.length && !originalText.trim();
+    const visibleDraft = annotations.length || composerText.trim() ? composerText : text;
+    const draftText = blankPluginDraft ? originalText : visibleDraft;
     const retrySource = useComposer && !sendTaskId && ctx._conversationDrafts?.get(sendDraftKey)?.firstSendRetry;
     const sentFiles = fromComposer ? ctx._messageAttachments.files() : []; const attachmentRefsPromise = fromComposer ? ctx._messageAttachments.refs(retainedApi || ctx._api()) : Promise.resolve(appAttachments);
-    const pluginDraft = fromComposer ? (ctx._pluginMention?.draft?.() || selectedPlugins) : [];
+    const pluginDraft = fromComposer ? (ctx._pluginMention?.draft?.() || selectedPlugins) : homeDraft?.plugins || [];
     const failedDraft = { text: homeDraft?.text ?? draftText, files: (homeDraft?.files || sentFiles).slice(), skills: skillSubmission.skills.slice(), plugins: resolvedPlugins.map(item =>
       ({ ...item, ...pluginDraft.find(draft => draft.pluginId === item.pluginId) })) };
     if (sendOptions?.taskId || draftRework || (sendTaskId && (pendingBrief || reworkSession))) failedDraft.requirement = {
@@ -1649,7 +1693,7 @@
           throw Error(result?.row?.reason || result?.reason || '请在侧栏查看首条消息的状态');
         if (!currentSendScope()) return false;
         if (result.row.sessionId) {
-          if (result.row.status === 'accepted') markSent?.(result.row.sessionId, open.sidebarProjectId);
+          if (result.row.status === 'accepted') markSent?.(result.row.sessionId, open.sidebarProjectId, result.row);
           ctx._moveConversationDraft(intentId, result.row.sessionId);
           if (currentSendView() && ctx._draftKey === intentId) {
             ctx._draftKey = result.row.sessionId;
@@ -1665,6 +1709,7 @@
           return true;
         }
         if (!await _ensure(undefined, '', intentId, attemptId)) return true;
+        if (currentSendView()) _markTranscriptRead(result.row.sessionId);
         // Completion may have arrived before this renderer subscribed to the handle.
         let accepted = result.row.status === 'accepted' && !result.workflowRun;
         if (currentSendView() && ctx._submissionDrafts?.has(attemptId)) {
@@ -1925,7 +1970,7 @@
             '<span class="nchat-opening-line"></span><span class="nchat-opening-line"></span>' +
             '<span class="nchat-opening-line"></span></div></div></div>';
   }
-  return { _dismissHistoryWait, _ensureOnce, _ensure, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _awaitBounded, _send, _sendCore, _paintOpening, _syncRunnerTaskGoal };
+  return { _dismissHistoryWait, _ensureOnce, _ensure, _markTranscriptRead, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _awaitBounded, _send, _sendCore, _paintOpening, _syncRunnerTaskGoal };
   }
   function ordinaryFirstSend(ctx, turn = {}) {
     const options = ctx._sessionOptions || {};

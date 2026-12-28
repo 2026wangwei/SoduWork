@@ -1,14 +1,23 @@
 """Administration and live employee checks for use/edit plugin access."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import automation_models as am, models
+from .. import automation_models as am
 from ..db import get_session
 from ..deps import current_client, require_perm
-from ..services import audit, file_io, plugin_access, plugin_audience, plugin_packages, rbac
+from ..services import (
+    audit,
+    file_io,
+    plugin_access,
+    plugin_audience,
+    plugin_installations,
+    plugin_marketplace,
+    plugin_packages,
+    rbac,
+)
 
 admin_router = APIRouter(prefix="/api/v1/admin/plugins", tags=["plugins"])
 router = APIRouter(prefix="/api/v1/plugins", tags=["plugins"])
@@ -48,59 +57,61 @@ async def update_access_policy(plugin_id: str, body: dict = Body(default_factory
 
 
 @admin_router.get("/{plugin_id}/access-candidates")
-async def access_candidates(plugin_id: str, user=Depends(require_perm("plugin.manage")),
+async def access_candidates(plugin_id: str, version_id: str = Query("", alias="versionId", max_length=64),
+                            user=Depends(require_perm("plugin.manage")),
                             session: AsyncSession = Depends(get_session)):
     plugin = await _managed(session, user, plugin_id)
-    scope = await rbac.subtree_org_ids(session, plugin.org_id) if plugin.org_id else None
-    members = select(models.User).where(models.User.is_active.is_(True))
-    teams = select(models.OrgUnit)
-    if scope is not None:
-        members = members.where(models.User.org_id.in_(scope))
-        teams = teams.where(models.OrgUnit.id.in_(scope))
-    users = (await session.execute(members.order_by(models.User.display_name, models.User.username))).scalars()
-    orgs = (await session.execute(teams.order_by(models.OrgUnit.sort, models.OrgUnit.name))).scalars()
-    return {"items": [{"id": u.id, "name": u.display_name or u.username,
-                        "username": u.username, "orgId": u.org_id or ""} for u in users],
-            "orgUnits": [{"id": o.id, "name": o.name, "parentId": o.parent_id or ""} for o in orgs]}
+    result = await plugin_access.preview_candidates(session, plugin, version_id)
+    if result is None:
+        raise HTTPException(404, "插件版本不存在")
+    return result
 
 
 async def _employee(session, client, plugin_id):
     from .plugin_client_catalog import _client_actor
     actor = await _client_actor(session, client)
     plugin = await session.get(am.Plugin, plugin_id)
-    company_scope = await rbac.company_org_ids(session, actor)
+    company_scope = await rbac.company_org_ids_for_org(session, actor.org_id)
     if plugin is None or (plugin.org_id is not None
-                          and company_scope is not None
                           and plugin.org_id not in company_scope):
         raise HTTPException(404, "插件不存在或不属于当前组织")
-    decision = (await plugin_access.decisions(session, [plugin], actor.user_id))[plugin.id]
     versions = (await session.execute(select(am.PluginVersion).where(
         am.PluginVersion.plugin_id == plugin.id).order_by(
         am.PluginVersion.created_at.desc(), am.PluginVersion.id.desc()))).scalars().all()
-    from ..services.plugin_catalog import _version_key
-    versions.sort(key=_version_key, reverse=True)
-    allowed = await plugin_audience.allowed_version_ids(session, [v.id for v in versions], actor.user_id)
-    can_use = bool(plugin.enabled and any(v.enabled and v.trust_state == "approved"
-                                         and plugin_audience.visible(v, allowed) for v in versions))
-    return actor, plugin, versions, {"canUse": can_use, "canEdit": bool(decision["canEdit"])}
+    allowed = await plugin_audience.allowed_version_ids(
+        session, [v.id for v in versions], actor.user_id, plugins=[plugin])
+    return actor, plugin, versions, allowed
 
 
 @router.get("/{plugin_id}/permissions")
-async def employee_permissions(plugin_id: str, client=Depends(current_client),
+async def employee_permissions(plugin_id: str,
+                               include_installation: bool = Query(False, alias="includeInstallation"),
+                               client=Depends(current_client),
                                session: AsyncSession = Depends(get_session)):
-    _, _, _, permissions = await _employee(session, client, plugin_id)
+    actor, plugin, versions, allowed = await _employee(session, client, plugin_id)
+    can_edit = allowed.decisions[plugin.id]["canEdit"]
+    usable_ids = {v.id for v in versions if plugin.enabled and v.enabled and v.trust_state == "approved"
+                  and plugin_audience.visible(v, allowed)}
+    permissions = plugin_access.employee_permissions(
+        versions, actor.user_id, can_use=bool(usable_ids), can_edit=can_edit)
+    if include_installation:
+        # A visible update cannot authorize a preview of a revoked, pinned release.
+        rows = await plugin_installations.by_plugin(session, actor.user_id, [plugin_id])
+        installation = rows.get(plugin_id)
+        policies = await plugin_marketplace.by_plugin(session, [plugin_id])
+        policy = plugin_marketplace.public_policy(policies.get(plugin_id))
+        installed = bool(installation and installation.enabled
+                         and policy["installation"] != plugin_marketplace.NOT_AVAILABLE)
+        permissions.update(installed=installed, installedVersionAvailable=bool(
+            installed and installation and installation.version_id in usable_ids))
     return {"pluginId": plugin_id, **permissions}
 
 
 async def _editable_version(session, client, plugin_id):
-    actor, plugin, versions, permissions = await _employee(session, client, plugin_id)
-    if not permissions["canEdit"]:
+    actor, plugin, versions, allowed = await _employee(session, client, plugin_id)
+    if not allowed.decisions[plugin.id]["canEdit"]:
         raise HTTPException(403, "你没有这个插件的编辑改进权限，或权限已被管理员收回")
-    # Prefer the published version; a creator can also continue their own
-    # quarantined initial submission without needing a publication first.
-    version = next((v for v in versions if v.enabled and v.trust_state == "approved"), None)
-    version = version or next((v for v in versions if v.created_by == actor.user_id
-                               and v.trust_state == "quarantined"), None)
+    version = plugin_access.editable_version(versions, actor.user_id)
     if version is None:
         raise HTTPException(409, "插件没有可供编辑的版本")
     return plugin, version

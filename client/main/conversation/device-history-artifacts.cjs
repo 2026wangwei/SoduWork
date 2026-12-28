@@ -302,6 +302,11 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
         if (verifiedTurn && !requirement && report && !entry.metadata.primary && !entry.metadata.role &&
             /\.(?:md|markdown|html?)$/i.test(relative))
           entry.source.workingNote = true;
+        // Keep the turn's negative selection on replay. A clickable reference
+        // to an input or working file must not become a new primary result.
+        if (verifiedTurn && !verifiedTransfer && !requirement && !entry.metadata.primary &&
+            !entry.metadata.role && !entry.metadata.processEvidence)
+          entry.metadata.role = 'supporting';
         if (verifiedTurn) entry.source.completedTurn = true;
         // Only the host's completed Studio turn can issue a connector receipt.
         if (verifiedTurn && !verifiedTransfer && !requirement && !journal.failedTurn && journal.mcpStudio === true &&

@@ -61,13 +61,16 @@ function distinguishPiCalls(entries) {
   }
   return original;
 }
-function piTools(entries, snapshot) {
+function piTools(entries, snapshot, turns) {
   const ledger = new Map(), epoch = require('./message-time').epoch;
   let after = -1;
   for (const [index, entry] of entries.entries()) {
     const message = entry.type === 'message' ? entry.message : null;
     const at = epoch(message?.completedAt) || epoch(message?.timestamp) || epoch(entry.timestamp);
-    if (['user', 'assistant'].includes(message?.role)) after++;
+    // Replay hides automatic continuation prompts. Counting them as visible
+    // messages would move an unresolved receipt into the next user turn.
+    if (message?.role === 'user') after = turns.get(entry)?.userMessageIndex ?? after;
+    else if (message?.role === 'assistant') after++;
     if (message?.role === 'assistant' && !['error', 'aborted', 'length'].includes(message.stopReason)) {
       // Failed or truncated argument drafts never reach SDK tool execution.
       for (const [block, call] of (Array.isArray(message.content) ? message.content : []).entries()) {
@@ -266,7 +269,7 @@ async function pi(app, session, id, guard, previous, row, { retired = false, kno
       turns.set(entry, { turnId, userMessageIndex });
     } });
   guard();
-  const snapshot = publicSnapshot(acc.state); piTools(entries, snapshot);
+  const snapshot = publicSnapshot(acc.state); piTools(entries, snapshot, turns);
   if (original.size) {
     for (const tool of snapshot.tools) if (original.has(tool.id)) tool.callId = original.get(tool.id);
     for (const message of snapshot.messages) for (const block of message.blocks || []) {

@@ -1791,7 +1791,9 @@
     const allLocalFiles = asFiles(local.files);
     if (local.delivery?.presentation === 'summary' || local.deliveryPresentation === 'summary' ||
         local.deliveryMode === 'git' || local.codeDelivery) {
-      return files.map(file => ({ ...file, primary: false }));
+      // The output index can carry a summary policy independently of the chat
+      // snapshot. Its links must never be mistaken for legacy missing cards.
+      return files.map(file => ({ ...file, primary: false, summaryOnly: true }));
     }
     const ids = [...new Set(taskIds)].filter(Boolean);
     // Local history has already been verified. Only display the compact

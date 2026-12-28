@@ -118,6 +118,59 @@ test('cold history and unrelated terminal events are quiet, deletion or cancel c
   assert.equal(h.timers.size, 0);
 });
 
+test('read-only task snapshots cannot keep the companion working after login or reconnect', () => {
+  const shared = { id: 'shared', status: 'doing', readOnly: true, canViewExecution: false, myRoles: [] };
+  const assigned = {
+    ...shared, id: 'assigned', canViewExecution: true, myRoles: ['assignee'],
+    workRouting: { conversationTurn: { state: 'running', updatedAt: '2020-01-01' } },
+  };
+  const h = overlay([shared]);
+  assert.equal(h.state(), 'ready');
+  assert.equal(h.skin.at(-1), 'ready');
+  h.tasks([assigned]);
+  assert.equal(h.state(), 'ready');
+  assert.equal(h.skin.at(-1), 'ready');
+  h.tasks([shared, assigned, { id: 'restricted', status: 'doing', canViewExecution: false }]);
+  h.event('soduwork-task-source', { state: 'stale' });
+  h.event('soduwork-task-source', { online: true });
+  assert.equal(h.state(), 'ready');
+  assert.equal(h.skin.at(-1), 'ready');
+  h.tasks([shared, { ...assigned, readOnly: false }]);
+  assert.equal(h.state(), 'working');
+  assert.equal(h.skin.at(-1), 'working');
+});
+
+test('live work still wins over read-only snapshots, including a Runner awaiting permission', () => {
+  const row = { id: 'bound', status: 'doing', readOnly: true, canViewExecution: true, ai: { state: 'running' } };
+  const h = overlay([row]);
+  for (const key of ['local:turn', 'cloud:turn']) {
+    h.send(key, 'working', row.id);
+    h.tasks([row]);
+    assert.equal(h.state(), 'working');
+    h.send(key, 'stopped', row.id);
+    assert.equal(h.state(), 'ready');
+  }
+  h.runner('job', 'waiting-permission', 1, row.id);
+  assert.equal(h.state(), 'waiting');
+  assert.deepEqual(h.action(), { kind: 'task', id: row.id });
+  h.runner('job', 'running', 2, row.id);
+  h.tasks([row]);
+  assert.equal(h.state(), 'working');
+  h.tasks([{ ...row, status: 'done' }]);
+  h.settle();
+  assert.deepEqual(h.changes.at(-1), { state: 'complete', fallback: 'resting' });
+});
+
+test('read-only approvals and private review invitations remain actionable', () => {
+  const row = { id: 'pending', status: 'doing', readOnly: true, canViewExecution: true };
+  const h = overlay([{ ...row, ai: { executionState: 'waiting_human' } }]);
+  assert.equal(h.state(), 'waiting');
+  assert.deepEqual(h.action(), { kind: 'task', id: row.id });
+  h.tasks([{ ...row, canViewExecution: false, canReview: true, requirementStage: 'reviewing' }]);
+  assert.equal(h.state(), 'waiting');
+  assert.deepEqual(h.action(), { kind: 'review', id: row.id });
+});
+
 test('a static or newly selected companion cannot inherit a queued reaction', () => {
   const h = overlay();
   h.ctx.CompanionHost.activeId = null;

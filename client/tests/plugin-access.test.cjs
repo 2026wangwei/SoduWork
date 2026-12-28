@@ -27,6 +27,31 @@ function setup(options = {}) {
   access.bind(layer, item, ctx, (_, draft) => calls.push(['edit', draft]), options.refreshDetail);
   return { events, buttons, layer, calls, api, access, item, window };
 }
+test('the access label reflects explicit grants and stays separate from installation', () => {
+  const { access } = setup();
+  const granted = { permissions: { canUse: true, canEdit: true } };
+  assert.equal(access.permissionLabel(granted), '可使用和编辑');
+  assert.equal(access.permissionLabel({ ...granted, installed: true }), '可使用和编辑');
+  assert.equal(access.permissionLabel({ permissions: { canUse: true, canEdit: false } }), '仅可使用');
+  assert.equal(access.permissionLabel({ permissions: { canUse: false, canEdit: true } }), '');
+  assert.equal(access.permissionLabel({ ...granted, personal: true }), '');
+  assert.equal(access.permissionLabel({}), '');
+});
+test('a withdrawn installation requires an upgrade instead of suggesting continued use', () => {
+  const { window } = setup();
+  for (const file of ['plugin-lifecycle.js', 'plugin-dependency-ux.js']) vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, '../components/panels', file), 'utf8'), { window });
+  const { SoduWorkPluginLifecycle: life, SoduWorkPluginDependencies: dependencies } = window;
+  const item = { installed: true, updateAvailable: true, installedVersionAvailable: false,
+    permissions: { canUse: true, canEdit: true } };
+  assert.equal(life.resolve(item).nextAction, 'upgrade');
+  assert.equal(life.resolve(item).blocking, true);
+  assert.equal(dependencies.quickUse(item, {}, String), '');
+  assert.equal(dependencies.installNote(item, {}), '');
+  assert.equal(life.resolve({ ...item, updateAvailable: false }).code, 'blocked');
+  assert.equal(life.resolve({ ...item, installedVersionAvailable: true }).blocking, false);
+  assert.equal(life.resolve({ ...item, personal: true }).code, 'ready');
+});
 test('enterprise edit and improve each fetch a freshly authorized draft', async () => {
   const s = setup();
   await s.buttons.capEnterpriseEdit.click();
@@ -36,7 +61,7 @@ test('enterprise edit and improve each fetch a freshly authorized draft', async 
   assert.equal(s.calls[4][1].sourcePluginId, 'enterprise');
 });
 
-test('granting use to an open edit-only detail requests fresh authoritative actions', async () => {
+test('restoring use for an open detail requests fresh authoritative actions', async () => {
   const refreshed = [];
   const s = setup({ permissions: { canUse: false, canEdit: true },
     refreshDetail: async (permissions, isCurrent) => refreshed.push([permissions.canUse, isCurrent()]) });
@@ -104,6 +129,18 @@ test('derived personal drafts recheck edit access every time, native personal dr
   s.api.enterprisePluginPermissions = async () => { throw Error('offline'); };
   await assert.rejects(s.access.assertEditable({ sourcePluginId: 'source' }), /offline/);
 });
+test('a draft grant permits maintenance without showing editor or install actions for a release', async () => {
+  const s = setup();
+  const permissions = { canUse: false, canEdit: false, canEditDraft: true };
+  s.api.enterprisePluginPermissions = async () => permissions;
+  await s.access.assertEditable({ sourcePluginId: 'enterprise' });
+  await s.events['soduwork-plugin-policy']({ detail: { pluginId: 'enterprise' } });
+  assert.equal(s.buttons.capEnterpriseEdit.hidden, true);
+  assert.equal(s.buttons.capEnterpriseInstall.disabled, true);
+  assert.equal(s.buttons.capPluginTry.disabled, true);
+  permissions.canEditDraft = false;
+  await assert.rejects(s.access.assertEditable({ sourcePluginId: 'enterprise' }), /编辑改进权限/);
+});
 test('live permissions immediately disable an open detail without overriding other blockers', async () => {
   const s = setup();
   s.buttons.capEnterpriseInstall.disabled = true;
@@ -145,15 +182,21 @@ test('a hidden reusable modal ignores a pending draft and policy events', async 
   assert.equal(s.calls.length, 0);
   assert.equal(s.buttons.capPluginTry.disabled, false);
 });
-test('an uninstalled edit-only plugin is discoverable without offering use', () => {
+test('editors can install approved releases while legacy use denials and task policies remain authoritative', () => {
   const window = {}, context = { window };
-  for (const file of ['plugin-presentation.js', 'plugin-lifecycle.js']) vm.runInNewContext(
+  for (const file of ['plugin-presentation.js', 'plugin-lifecycle.js', 'plugin-dependency-ux.js']) vm.runInNewContext(
     fs.readFileSync(path.join(__dirname, '../components/panels', file), 'utf8'), context);
-  const item = { pluginId: 'editable', installed: false, listed: false, permissions: { canUse: false, canEdit: true } };
+  const item = { pluginId: 'editable', installed: false, listed: true, trustState: 'approved', permissions: { canUse: true, canEdit: true } };
   const model = window.SoduWorkPluginPresentation.libraryModel({ items: [item] }, {}, () => true, () => 'attention');
   assert.equal(model.items.length, 1);
-  const state = window.SoduWorkPluginLifecycle.resolve(item);
-  assert.equal(state.code, 'editOnly');
+  const lifecycle = window.SoduWorkPluginLifecycle;
+  assert.equal(lifecycle.resolve(item).code, 'install');
+  assert.equal(lifecycle.resolve({ ...item, installed: true }).code, 'ready');
+  assert.equal(lifecycle.resolve({ ...item, marketPolicy: { installation: 'not_available' } }).code, 'taskOnly');
+  const denied = { ...item, permissions: { canUse: false, canEdit: true } };
+  const state = lifecycle.resolve(denied);
+  assert.equal(state.code, 'permissionDenied');
   assert.equal(state.blocking, true);
   assert.notEqual(state.nextAction, 'use');
+  assert.match(window.SoduWorkPluginDependencies.quickUse(denied, {}, String), /刷新插件目录/);
 });

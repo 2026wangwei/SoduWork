@@ -222,6 +222,32 @@ def requested(run):
     return "image" if drawing else ""
 
 
+def output_clause(text: str) -> str:
+    """Match filenames and formats against the output request, not the source description."""
+    verb = _MAKE.search(text)
+    output = text[verb.end():] if verb else text
+    conversion = re.search(r"转(?:换)?(?:为|成)|\binto\b", output, re.I)
+    if conversion:
+        output = output[conversion.end():]
+    return re.split(r"根据|参考|基于|使用|不要|不需要|无需|\b(?:using|from|based on|without|not)\b",
+                    output, maxsplit=1, flags=re.I)[0]
+
+
+def output_extensions(output: str) -> set[str]:
+    """Recognize multiple export formats in one request."""
+    if not output or len(output) > 4096 or _INLINE.search(output):
+        return set()
+    extensions = {ext for kind, pattern in _FORMATS if kind != "document"
+                  and re.search(pattern, output, re.I | re.ASCII) for ext in FORMATS[kind]}
+    extensions.update("." + ext.lower() for ext in re.findall(
+        r"\b(md|markdown|txt|json|html?|zip|mp3|mp4)\b", output, re.I | re.ASCII))
+    if re.search(r"网页|\bhtml?\b", output, re.I | re.ASCII):
+        extensions.update(FORMATS["html"])
+    if ".markdown" in extensions:
+        extensions.add(".md")
+    return extensions
+
+
 def claims_delivery(text):
     return bool(text and _CLAIM.search(text) and not _NEGATIVE.search(text))
 

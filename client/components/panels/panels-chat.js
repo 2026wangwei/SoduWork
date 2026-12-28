@@ -181,7 +181,7 @@
   const _readingPosition = global.ChatReadingPosition?.create(context);
   const _workCards = global.ChatWorkCards?.create(context);
   const {
-    _dismissHistoryWait, _ensure, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _send,
+    _dismissHistoryWait, _ensure, _markTranscriptRead, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _send,
     _sendCore, _paintOpening,
   } = global.ChatSessionController.create(context);
   const { _mount } = global.ChatComposerBindings.create(context);
@@ -211,6 +211,7 @@
   let _goalActionPending = '';
   let _viewEpoch = 0;         // Invalidate pending open operations when switching conversations.
   let _entryRequest = 0;      // An app redirect keeps the live view but supersedes older navigation preflights.
+  let _pendingDeviceEntry = null;
   let _openingEpoch = -1;
   let _openingTask = null;
   // Slow archives offer recovery actions; new chat and first-send opens retain their deadline.
@@ -251,6 +252,68 @@
      and replaces it as soon as open() completes. */
   const _conversationSnapshots = new Map();
   const MAX_CONVERSATION_SNAPSHOTS = 12;
+  const NAVIGATION_BUDGET = 6 * 1024 * 1024;
+
+  // Estimate IPC payloads without allocating a serialized copy. Bound the walk
+  // as well as string storage so a very deep or wide tool result cannot stall a switch.
+  function _navigationCost(snapshot) {
+    let bytes = 0, nodes = 0;
+    function visit(value, depth) {
+      if (++nodes > 8192 || depth > 24) return false;
+      bytes += 24;
+      if (typeof value === 'string') bytes += value.length * 2;
+      if (bytes > NAVIGATION_BUDGET) return false;
+      if (!value || typeof value !== 'object') return true;
+      if (ArrayBuffer.isView(value)) bytes += value.buffer.byteLength;
+      else if (value instanceof ArrayBuffer) bytes += value.byteLength;
+      else if (Array.isArray(value)) {
+        if (value.length > 8192 - nodes) return false;
+        for (const item of value) if (!visit(item, depth + 1)) return false;
+      } else {
+        for (const key in value) {
+          if (!Object.hasOwn(value, key)) continue;
+          bytes += 16 + key.length * 2;
+          if (!visit(value[key], depth + 1)) return false;
+        }
+      }
+      return bytes <= NAVIGATION_BUDGET;
+    }
+    return visit(snapshot, 0) ? bytes : Infinity;
+  }
+
+  function _navigationBadge(snapshot, owner, providerId, preview) {
+    const selection = snapshot.modelSelection;
+    if (!owner || (preview && !snapshot.execution?.canContinueOnDevice)) return null;
+    const access = snapshot.execution?.continuationAccess;
+    let previewAccessMode;
+    if (!preview) previewAccessMode = snapshot.nextAccessPolicy?.mode || snapshot.accessPolicy?.mode;
+    else if (access && access.adapterId === snapshot.adapterId) previewAccessMode = access.mode;
+    else if (snapshot.devicePage && selection?.name) previewAccessMode = snapshot.previewAccessMode;
+    if (!['readonly', 'standard', 'full'].includes(previewAccessMode)) previewAccessMode = undefined;
+    return selection?.name || previewAccessMode ? {
+      adapterId: snapshot.adapterId, previewAccessMode,
+      modelSelection: selection?.name ? { name: selection.name, providerId,
+        model: { id: selection.name, label: selection.model?.label || selection.name,
+          ...(selection.model?.missing ? { unavailable: true, missing: true } : {}) } } : null,
+      messages: [], tools: [], navigationBadge: true
+    } : null;
+  }
+
+  // Only measure the outgoing snapshot, never every streaming update. Keep
+  // recent transcripts that fit and let IPC reload the rest on the next visit.
+  function _trimConversationSnapshots() {
+    let remaining = NAVIGATION_BUDGET;
+    for (const entry of [..._conversationSnapshots.values()].reverse()) {
+      if (!entry.snapshot) continue;
+      entry.bytes ??= _navigationCost(entry.snapshot);
+      if (entry.bytes > remaining) {
+        entry.snapshot = _navigationBadge(entry.snapshot, entry.owner, entry.providerId, false);
+        entry.bytes = 0;
+      }
+      remaining -= entry.bytes;
+    }
+  }
+
   function _rememberConversationSnapshot(id, snapshot, confirmedHubLabel = false) {
     const key = String(id || '').trim();
     if (!key || !snapshot || typeof snapshot !== 'object') return;
@@ -272,20 +335,9 @@
         previous?.adapterId === snapshot.adapterId && previous.snapshot?.modelSelection) return;
     _conversationSnapshots.delete(key);
     const preview = snapshot.localReplica && snapshot.execution?.readOnly;
-    const access = snapshot.execution?.continuationAccess;
-    let previewAccessMode;
-    if (access && access.adapterId === snapshot.adapterId) previewAccessMode = access.mode;
-    else if (snapshot.devicePage && selection?.name) previewAccessMode = snapshot.previewAccessMode;
-    if (!['readonly', 'standard', 'full'].includes(previewAccessMode)) previewAccessMode = undefined;
-    const badge = preview && owner && snapshot.execution.canContinueOnDevice && (selection?.name || previewAccessMode) ? {
-      adapterId: snapshot.adapterId, previewAccessMode,
-      modelSelection: selection?.name ? { name: selection.name, providerId,
-        model: { id: selection.name, label: selection.model?.label || selection.name,
-          ...(selection.model?.missing ? { unavailable: true, missing: true } : {}) } } : null,
-      messages: [], tools: []
-    } : null;
     _conversationSnapshots.set(key, { owner, adapterId: snapshot.adapterId, modelName: selection?.name, providerId,
-      snapshot: preview ? badge : snapshot, hubLabel });
+      snapshot: preview ? _navigationBadge(snapshot, owner, providerId, true) : snapshot,
+      bytes: preview ? 0 : undefined, hubLabel });
     while (_conversationSnapshots.size > MAX_CONVERSATION_SNAPSHOTS) {
       _conversationSnapshots.delete(_conversationSnapshots.keys().next().value);
     }
@@ -868,22 +920,49 @@
     if (input) input.focus();
   }
   async function enter(first, chatId, options, homeDraft) {
-    const entryRequest = ++_entryRequest;
-    _rememberConversationDraft();
     if (!first && !chatId && !_ref && _sessionId) chatId = _sessionId;
+    const launchOptions = { ...(options || {}) };
+    const routed = global.WorkspaceNavigation?.consumeApplicationRoute?.(launchOptions.applicationRoute, chatId);
+    const deviceRoute = routed && launchOptions.applicationRoute?.deviceHistory === true &&
+      launchOptions.passiveHistory && !launchOptions.taskRef && !first && chatId && _api()?.readLocalHistory;
+    delete launchOptions.applicationRoute;
+    // A repeated sidebar click can share only the current device read. Never
+    // reuse a handle across navigation, account changes or distinct intents.
+    const ordinary = deviceRoute && !launchOptions.taskSession && !launchOptions.requireTaskBinding &&
+      !launchOptions.restoreRef && launchOptions.restoreReadingPosition !== false &&
+      !launchOptions.inputFiles?.length && !launchOptions.previewInput && !launchOptions.inputTitle;
+    const pending = _pendingDeviceEntry;
+    if (ordinary && pending && pending.request === _entryRequest && pending.epoch === _viewEpoch &&
+        pending.scope === _draftScopeEpoch && _sessionId === pending.id &&
+        pending.id === String(chatId) && pending.owner === _draftOwnerScope()) return pending.task;
+
+    _pendingDeviceEntry = null;
+    const entryRequest = ++_entryRequest;
+    const device = deviceRoute ? { api: _api() } : null;
+    const task = _enterConversation(first, chatId, launchOptions, homeDraft, entryRequest, routed, device);
+    if (!device?.read) return task;
+    if (ordinary) _pendingDeviceEntry = { request: entryRequest, epoch: _viewEpoch, scope: device.readScope,
+      owner: device.readOwner, id: String(chatId), task };
+    try { return await task; }
+    finally {
+      if (_pendingDeviceEntry?.task === task) _pendingDeviceEntry = null;
+      // Mounting can fail before the overlapping read hands off its reference.
+      if (device.read) void device.read.then(page => page?.ref && device.api.release(page.ref)).catch(() => {});
+    }
+  }
+  async function _enterConversation(first, chatId, launchOptions, homeDraft, entryRequest, routed, device) {
+    const entryScope = _draftScopeEpoch, entryOwner = chatId && _draftOwnerScope();
+    // Direct device switches synchronously call reset(), which captures the
+    // outgoing draft after restoring any pending send. Avoid copying it twice.
+    if (!device || !_sessionId || String(chatId) === _sessionId) _rememberConversationDraft();
     const openingHistory = !first && chatId && (!_ref || String(chatId) !== _sessionId);
     if (openingHistory) global.ConversationAttachments?.closeMessagePreview?.();
-    const launchOptions = { ...(options || {}) };
     const historyBadge = launchOptions.historyBadge;
     delete launchOptions.historyBadge;
     const restoreReading = launchOptions.restoreReadingPosition !== false;
     delete launchOptions.restoreReadingPosition;
     const requestedAt = launchOptions.requestedAt;
     delete launchOptions.requestedAt;
-    const routed = global.WorkspaceNavigation?.consumeApplicationRoute?.(launchOptions.applicationRoute, chatId);
-    const deviceRoute = routed && launchOptions.applicationRoute?.deviceHistory === true &&
-      launchOptions.passiveHistory && !launchOptions.taskRef && !first && chatId && _api()?.readLocalHistory;
-    delete launchOptions.applicationRoute;
     if (!routed && !first && chatId && !launchOptions.taskRef && !launchOptions.taskSession && !launchOptions.requireTaskBinding && _api()?.openApplication) {
       const capturedEpoch = _viewEpoch;
       const result = await _api().openApplication(String(chatId)).catch(error => ({ ok: false, reason: error.message }));
@@ -903,7 +982,8 @@
       ? _cachedConversationSnapshot(chatId) : null;
     // Keep the saved badge during IPC. Never reuse a live transcript or
     // authorization from a previous view as the new passive device page.
-    const showCached = cachedSnapshot && (!deviceRoute || (!cachedSnapshot.execution && !cachedSnapshot.messages?.length));
+    const showCached = cachedSnapshot && (device
+      ? !cachedSnapshot.execution && !cachedSnapshot.messages?.length : !cachedSnapshot.navigationBadge);
     const initialPlugins = Array.isArray(launchOptions.initialPlugins)
       ? launchOptions.initialPlugins.slice() : [];
     const initialSkills = Array.isArray(launchOptions.skills) ? launchOptions.skills.slice() : [];
@@ -938,7 +1018,7 @@
     // Navigation must preserve both a live handle and a work-only archive's
     // pending execution choices. Another archive has been reset above.
     const retainedWorkDraft = chatId && String(chatId) === _sessionId && _snap?.workOnly === true &&
-      (!deviceRoute || _workCards?.draftActive?.() !== false);
+      (!device || _workCards?.draftActive?.() !== false);
     // Bind the history target before mounting controls or waiting for its work cards.
     if (chatId) _sessionId = String(chatId);
     if (!_ref && !retainedWorkDraft) {
@@ -951,7 +1031,7 @@
     }
     _pendingAttachmentNames = _sessionInputs.map((item) => item && (item.name || item.filename)).filter(Boolean);
     if (openingHistory && typeof _choices !== 'undefined') {
-      const indexed = deviceRoute && historyBadge;
+      const indexed = device && historyBadge;
       // A sidebar refresh can lag behind a change in the active chat.
       const recent = !indexed || indexed.adapterId === cachedSnapshot?.adapterId ? cachedSnapshot : null;
       _choices?.open(String(chatId), recent ? {
@@ -962,6 +1042,13 @@
       } : indexed);
     }
     if (showCached && !_ref) _snap = cachedSnapshot;
+    if (device && !_ref && !retainedWorkDraft) {
+      // Start SQLite/IPC work while the composer and draft are mounted.
+      device.began = performance.now();
+      device.readScope = _draftScopeEpoch;
+      device.readOwner = _draftOwnerScope();
+      device.read = device.api.readLocalHistory(String(chatId)).catch(() => null);
+    }
     if (first && !global.ChatSessionController?.ordinaryFirstSend?.(context)) _clearConversationDraft(_draftKey);
     const chatRoot = _mount({ sendingStarter: Boolean(first && homeDraft) });
     if (chatRoot?.dataset?.firstSendDraftId) delete chatRoot.dataset.firstSendDraftId;
@@ -973,10 +1060,13 @@
     }
     if (inputFiles.length) _messageAttachments?.addReferences(inputFiles);
     if (global.WorkIntent) WorkIntent.showGoal(chatRoot, _sessionOptions, 'nchat');
-    if (showCached) {
-      if (launchOptions.chatTitle && global.ChatChrome) ChatChrome.resume(launchOptions.chatTitle);
-      _render();
-    } else if (_snap) _render();                 // Render restored messages immediately instead of flashing an empty conversation.
+    if (showCached && launchOptions.chatTitle && global.ChatChrome) ChatChrome.resume(launchOptions.chatTitle);
+    // A device badge is already mounted by the composer. There is no
+    // transcript to reconcile until its freshly admitted page arrives.
+    if (_snap && !device?.read) {
+      // Re-selecting a mounted device page paints once below after draft recovery.
+      if (!device || !_snap.devicePage) _render();
+    }
     else if (chatId) _paintOpening();
     if (chatId) global.WorkspaceShell?.setActiveChat?.(String(chatId));
     const focusLater = () => {
@@ -1006,11 +1096,10 @@
       return accepted;
     }
     let localRead;
-    if (deviceRoute && !_ref && !retainedWorkDraft) {
-      const api = _api();
-      const began = performance.now();
-      const readScope = _draftScopeEpoch, readOwner = _draftOwnerScope();
-      localRead = await api.readLocalHistory(String(chatId)).catch(() => null);
+    if (device?.read) {
+      const { api, began, readScope, readOwner } = device;
+      localRead = await device.read;
+      device.read = null;
       // A login can change the draft owner while a device page is being read.
       // Only a newer navigation may replace this reading target.
       if (entryRequest !== _entryRequest || _sessionId !== String(chatId)) {
@@ -1128,6 +1217,8 @@
       }
       if (!current()) return false;
     }
+    if (chatId && entryRequest === _entryRequest && entryScope === _draftScopeEpoch && entryOwner === _draftOwnerScope())
+      _markTranscriptRead(chatId);
     if (inputFiles.length) _rememberConversationDraft(_sessionId);
     if (previewInput) global.ChatWorkbench?.openInput(previewInput);
     if (inputTitle && _sessionId && _api()?.renameHistory) {
@@ -1137,10 +1228,12 @@
     return true;
   }
   function reset() {
+    _pendingDeviceEntry = null;
     global.LocalChatFork?.closeHistory?.();
     if (_sessionOptions.localForkId) global.LocalChatFork?.finish(_sessionOptions.localForkId);
     _dismissHistoryWait();
     global.ConversationAttachments?.closeMessagePreview?.();
+    global.ConversationAttachments?.resetMessageImages?.();
     if (_ref && _sessionId) _readingPosition?.leave?.(_sessionId, _draftOwnerScope());
     _readingPosition?.closeEarlier();
     global.SoduWorkQuotaNotice?.modelChanged?.();
@@ -1181,6 +1274,7 @@
       else if (typeof api.close === 'function') api.close(releasedRef);
     }
     if (global.PluginDebugCard) PluginDebugCard.close();
+    _trimConversationSnapshots();
     _ref = ''; _sessionId = ''; _snap = null; _model = null; _pending = ''; _pendingSentAt = 0; _pendingBaseline = null; _lastProposal = ''; _sessionOptions = {};
     _draftKey = 'new';
     _messageWindowSize = 80;

@@ -74,7 +74,13 @@ html[data-desk-panel="workspace"] #capPanel > .sch-head.ws-page-head:has(.cap-to
   margin:0; font:650 var(--ui-font-28, 28px)/1.3 var(--font-display); letter-spacing:-.025em; color:var(--cap-ink);
 }
 .cap-hub-actions, #capActions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; max-width:100% }
-#capRemoteSlot:empty, #capSkillSaveState[hidden] { display:none }
+/* Keep the page name for assistive technology when the actions move to the section. */
+#capPanel .cap-hub-heading:not(:has(#capActions)) { padding-block:0; height:0; min-height:0 }
+#capPanel .cap-hub-heading:not(:has(#capActions)) h1 {
+  position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden;
+}
+#capPanel .cap-hub-heading:not(:has(#capActions)) + #capContent { padding-top:22px }
+#capRemoteSlot[hidden], #capRemoteSlot:empty, #capSkillSaveState[hidden] { display:none }
 #capActions .btn-mini {
   height:36px; padding:0 12px; display:inline-flex; align-items:center; justify-content:center; gap:6px;
   border-radius:10px; box-shadow:none;
@@ -94,6 +100,43 @@ html[data-desk-panel="workspace"] #capPanel > .sch-head.ws-page-head:has(.cap-to
 }
 .cap-hub-filters button:hover { color:var(--cap-ink); background:var(--cap-tint) }
 .cap-hub-filters button[aria-pressed="true"] { font-weight:600; color:var(--cap-primary); background:var(--cap-subtle) }
+#capPanel #capContent #capActions :is(.cap-refresh,.cap-add-more):enabled {
+  background:transparent; border-color:transparent; color:var(--cap-muted);
+}
+#capPanel #capContent #capActions :is(.cap-refresh,.cap-add-more):enabled:hover {
+  background:var(--cap-subtle); color:var(--cap-primary);
+}
+.cap-hub .cap-choice-list, .cap-hub .cap-filter-panel,
+.cap-hub :is([data-connection-order],.cap-library-select select)::picker(select) {
+  border:1px solid var(--cap-line); border-radius:12px; padding:6px; margin:6px 0;
+  color:var(--cap-ink); background:var(--cap-paper); box-shadow:0 10px 32px color-mix(in srgb,var(--cap-ink) 12%,transparent);
+  min-width:168px; max-height:min(360px,70vh); overflow:auto; overscroll-behavior:contain;
+}
+.cap-hub :is(.cap-choice-list,.cap-filter-panel) {
+  position:fixed; inset:auto; position-area:bottom span-right; justify-self:start;
+  position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline;
+}
+.cap-hub :is([data-connection-order],.cap-library-select select),
+.cap-hub :is([data-connection-order],.cap-library-select select)::picker(select) { appearance:base-select }
+.cap-hub :is([data-connection-order],.cap-library-select select)::picker-icon {
+  content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0;
+  transform:translateY(-2px) rotate(45deg); margin-inline:5px;
+}
+.cap-hub .cap-choice-list button:not([hidden]), .cap-hub :is([data-connection-order],.cap-library-select select) option {
+  display:flex; align-items:center; gap:12px; width:100%; min-height:36px; padding:7px 10px; cursor:pointer;
+  background:transparent; color:var(--cap-ink); border:0; border-radius:7px; font:var(--ui-font-14,14px)/1.45 var(--font-ui);
+}
+.cap-hub .cap-choice-list button b { font:inherit; color:inherit; margin-inline-end:auto }
+.cap-hub .cap-choice-list button span { color:var(--cap-muted); font-variant-numeric:tabular-nums }
+.cap-hub .cap-choice-list button:hover, .cap-hub :is([data-connection-order],.cap-library-select select) option:hover { background:var(--cap-tint) }
+.cap-hub .cap-choice-list button[aria-pressed=true], .cap-hub :is([data-connection-order],.cap-library-select select) option:checked {
+  background:var(--cap-subtle); color:var(--cap-primary); font-weight:600;
+}
+.cap-hub .cap-choice-list button::after, .cap-hub :is([data-connection-order],.cap-library-select select) option::checkmark {
+  content:""; width:6px; height:11px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-1px) rotate(45deg);
+}
+.cap-hub .cap-choice-list button[aria-pressed=false]::after { visibility:hidden }
+.cap-hub :is([data-connection-order],.cap-library-select select) option::checkmark { order:1; margin-inline-start:auto }
 /* Only catalog rows share dividers. Pinned shortcuts, banners and compact connectors keep their own surfaces. */
 .cap-hub :is(.cap-skill-list, .cap-plugin-grid, .cap-market-list, .connector-library-grid:not(.compact)) {
   gap:0 clamp(24px, 3vw, 42px);

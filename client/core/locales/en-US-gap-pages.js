@@ -260,7 +260,7 @@
     '开发者': 'Developer',
     '即用分类': 'App category',
     '开发者：': 'Developer: ',
-    '修改分类会保存为新版本；提交后由管理员审核，按所选范围开放。': 'Changing the category saves a new version. An administrator reviews it before it becomes available to your selected audience.',
+    "修改分类会保存为新版本，提交后由管理员审核。": "Changing the category saves a new version for administrator review.",
     '即用信息保存失败': 'Could not save app details',
     '请选择有效的即用分类': 'Choose an app category',
     '填写开发者或工作室名称': 'Developer or studio name',

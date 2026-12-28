@@ -293,6 +293,7 @@ app.add_middleware(
 
 
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{8,64}$")
+_DEFAULT_CSP = "default-src 'self'; script-src 'self'"
 
 
 @app.middleware("http")
@@ -330,7 +331,7 @@ async def request_observability(request: Request, call_next):
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         "X-XSS-Protection": "1; mode=block",
-        "Content-Security-Policy": "default-src 'self'; script-src 'self'",
+        "Content-Security-Policy": _DEFAULT_CSP,
         "Referrer-Policy": "strict-origin-when-cross-origin",
         "Cache-Control": "no-store",
     }
@@ -341,10 +342,22 @@ async def request_observability(request: Request, call_next):
         directives = response.headers["Cache-Control"].lower().split(",")
         if "no-store" not in (directive.strip() for directive in directives):
             response.headers["Cache-Control"] = "no-store"
+        # Starlette's ``add_vary_header`` reads ``get("Vary")``.  When a
+        # response contains multiple Vary header lines, that returns only the
+        # first line and silently drops the remaining cache dimensions.  Fold
+        # every line into one canonical header before applying the admin
+        # authorization dimension.
         vary = {field.strip().lower() for value in response.headers.getlist("Vary")
-                for field in value.split(",")}
-        if not vary.intersection({"authorization", "*"}):
-            response.headers.add_vary_header("Authorization")
+                for field in value.split(",") if field.strip()}
+        if "*" in vary:
+            # Vary: * already disables shared caching.  Keep its wildcard
+            # semantics and avoid adding meaningless dimensions beside it.
+            response.headers["Vary"] = "*"
+        else:
+            if "authorization" not in vary:
+                vary.add("authorization")
+            if vary:
+                response.headers["Vary"] = ", ".join(sorted(vary))
     timing = getattr(request.state, "model_timing", None) or {}
     parts = [f"app;dur={elapsed:.1f}"]
     for key, label in (("admissionMs", "model-admission"),
@@ -465,6 +478,9 @@ def _mount_frontend() -> None:
         def file_response(self, full_path, *args, **kwargs):
             response = super().file_response(full_path, *args, **kwargs)
             name = Path(full_path).name
+            if name == "index.html":
+                # The admin UI renders normalized WebP cover snapshots as data URLs.
+                response.headers.setdefault("Content-Security-Policy", _DEFAULT_CSP + "; img-src 'self' data:")
             if name == "index.html" or "." not in name:
                 response.headers["Cache-Control"] = "no-cache"
             else:

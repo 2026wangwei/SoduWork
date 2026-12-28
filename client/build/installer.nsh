@@ -170,13 +170,41 @@
   Pop $0
 !macroend
 
-; Fixed phase identifiers only; this file is presentation, never authority for
-; installation success or pointer switching. A partial read is ignored by the UI.
+; Fixed phase identifiers only. Publish through a temporary file and the same
+; retrying atomic replacement used for the launcher.
 !macro soduworkPhase phase
-  FileOpen $9 "$soduWorkRoot\.soduwork-update-phase" w
-  FileWrite $9 "${phase}"
-  FileClose $9
+  Push $0
+  Push $1
+  Push $9
+  Delete "$soduWorkRoot\.soduwork-update-phase.next"
   ClearErrors
+  FileOpen $0 "$soduWorkRoot\.soduwork-update-phase.next" w
+  ${IfNot} ${Errors}
+    FileWrite $0 "${phase}"
+    FileClose $0
+    ${IfNot} ${Errors}
+      !insertmacro soduworkMoveLauncher "$soduWorkRoot\.soduwork-update-phase.next" "$soduWorkRoot\.soduwork-update-phase"
+      ${If} $0 == 0
+        !insertmacro soduworkLog "phase-write-failed phase=${phase}"
+        Delete "$soduWorkRoot\.soduwork-update-phase.next"
+      !if "${phase}" == "committed"
+      ${Else}
+        ; Only publish 100 after the launcher can read the committed phase.
+        ; Presentation failures never roll back the active payload.
+        !insertmacro soduWorkProgress 100 0 0
+      !endif
+      ${EndIf}
+    ${Else}
+      !insertmacro soduworkLog "phase-write-failed phase=${phase}"
+      Delete "$soduWorkRoot\.soduwork-update-phase.next"
+    ${EndIf}
+  ${Else}
+    !insertmacro soduworkLog "phase-open-failed phase=${phase}"
+  ${EndIf}
+  ClearErrors
+  Pop $9
+  Pop $1
+  Pop $0
 !macroend
 
 ; Best-effort presentation channel, never an installation decision. Preserve the
@@ -196,7 +224,15 @@
       FileWrite $0 "${percent}|${completed}|${total}"
       FileClose $0
       ${IfNot} ${Errors}
-        System::Call 'kernel32::MoveFileExW(w "$soduWorkRoot\.soduwork-update-progress.next", w "$soduWorkRoot\.soduwork-update-progress", i 1) i .r1'
+        !if ${percent} == 100
+          ; Unlike intermediate snapshots, the final one has no later refresh.
+          !insertmacro soduworkMoveLauncher "$soduWorkRoot\.soduwork-update-progress.next" "$soduWorkRoot\.soduwork-update-progress"
+          ${If} $0 == 0
+            Delete "$soduWorkRoot\.soduwork-update-progress.next"
+          ${EndIf}
+        !else
+          System::Call 'kernel32::MoveFileExW(w "$soduWorkRoot\.soduwork-update-progress.next", w "$soduWorkRoot\.soduwork-update-progress", i 1) i .r1'
+        !endif
       ${EndIf}
     ${EndIf}
   ${EndIf}

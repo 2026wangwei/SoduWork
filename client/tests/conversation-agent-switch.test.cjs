@@ -439,7 +439,7 @@ test('the last turn keeps its receipt warning when an unresolved tool cannot be 
   assert.equal(hasUnresolvedToolsInLatestTurn({ messages: [{ role: 'assistant' }], tools: [prior] }), true);
 });
 
-for (const outcome of ['ended', 'interrupted before restart', 'parallel writes interrupted', 'partial batch interrupted']) test(
+for (const outcome of ['ended', 'interrupted before restart', 'interrupted after reasoning cutoff', 'parallel writes interrupted', 'partial batch interrupted']) test(
   'Pi turn ' + outcome + ' with an unknown publication accepts only new messages in the original chat', async t => {
   const f = fixture(t, { persistPiTurns: true }), actor = identity('alice'), id = 'original-pi';
   const file = path.join(f.root, 'pi-agent', 'sessions', 'fixture', id + '.jsonl');
@@ -461,6 +461,14 @@ for (const outcome of ['ended', 'interrupted before restart', 'parallel writes i
     { type: 'message', id: 'operation', parentId: 'policy', message: { role: 'assistant', stopReason: 'toolUse',
       content: [{ type: 'thinking', thinking: 'fixture' }, { type: 'text', text: 'Publishing the fixture' },
         { type: 'toolCall', id: 'lost-call', name: 'bash', arguments: { command: 'publish-fixture-agent' } }] } }];
+  if (outcome === 'interrupted after reasoning cutoff') {
+    entries.splice(-1, 0,
+      { type: 'message', id: 'limit', parentId: 'policy', message: { role: 'assistant', stopReason: 'length',
+        content: [{ type: 'thinking', thinking: 'fixture' }] } },
+      { type: 'message', id: 'retry', parentId: 'limit', message: { role: 'user', content: [{ type: 'text',
+        text: require('../main/pi-session/output-continuation').continuationPrompt(1, 'reasoning-limit') }] } });
+    entries.at(-1).parentId = 'retry';
+  }
   if (outcome.endsWith('interrupted')) {
     entries.at(-1).message.content.push({ type: 'toolCall', id: 'parallel-write', name: 'write', arguments: { path: 'output.txt' } });
     if (outcome === 'partial batch interrupted') entries.push({ type: 'message', id: 'partial', parentId: 'operation',
@@ -525,7 +533,10 @@ for (const outcome of ['ended', 'interrupted before restart', 'parallel writes i
     const next = await preview();
     assert.equal(next.execution.canContinueOnDevice, true);
     assert.equal(next.messages.at(-1).text, 'Pi reply');
-    assert.equal(next.tools.find(tool => tool.id === id + ':lost-call').state, 'unknown');
+    const lost = next.tools.find(tool => tool.id === id + ':lost-call');
+    assert.equal(lost.state, 'unknown');
+    assert.ok(lost.after >= 0 && lost.after < next.messages.findLastIndex(message => message.role === 'user'),
+      'the missing receipt stays on the original visible turn');
     assert.notEqual(next.historyRecovery?.reasonCode, 'HISTORY_RETIRED_TOOL_RECEIPT');
     await assert.rejects(history.exportPortable(id), { code: 'HISTORY_UNRESOLVED_TOOLS' });
     const resumed = await f.bridge.open({ ...options(f), runtimeConversationId: id });

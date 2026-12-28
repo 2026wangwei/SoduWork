@@ -24,6 +24,7 @@ from ..services import (
     plugin_mcp_gateway,
     resource_leases,
     task_mcp_receipts,
+    task_parse_contract,
 )
 from ..services import tasks as svc
 from .ai_proxy import _client_by_bearer
@@ -59,6 +60,8 @@ async def _client_by_mcp_bearer(
     return SimpleNamespace(client=client, claims={})
 
 _STR = {"type": "string"}
+_NOTE = {"type": "string", "description": "用 Markdown 说明背景、目标和边界，保留段落、列表和代码缩进。正文不重复列出验收要点，不复制内部注释。"}
+_CHECKLIST = {"type": "array", "items": _STR, "description": "验收要点，每条一个字符串，不加序号或复选框前缀"}
 _TOOLS: list[dict] = [
     {
         "name": "task_options",
@@ -78,10 +81,10 @@ _TOOLS: list[dict] = [
             "required": ["title"],
             "properties": {
                 "title": {"type": "string", "description": "一句话标题，40 字以内"},
-                "note": {"type": "string", "description": "要办什么，说清楚背景和边界"},
+                "note": _NOTE,
                 "kind": {"type": "string", "enum": ["requirement", "bug", "ticket", "improvement", "other"],
                          "description": "事项类型：新增需求、缺陷修复、支持工单、体验优化或其他"},
-                "checklist": {"type": "array", "items": _STR, "description": "验收要点：做到这几条才算完"},
+                "checklist": _CHECKLIST,
                 "priority": {"type": "string", "enum": ["low", "normal", "high", "critical"]},
                 "due": {"type": "string", "description": "期望完成日，YYYY-MM-DD"},
                 "assigneeKind": {"type": "string", "enum": ["me", "ai"]},
@@ -100,9 +103,8 @@ _TOOLS: list[dict] = [
             "required": ["title"],
             "properties": {
                 "title": {"type": "string", "description": "一句话标题，40 字以内"},
-                "note": {"type": "string", "description": "要办什么，说清楚背景和边界"},
-                "checklist": {"type": "array", "items": _STR,
-                              "description": "验收要点：做到这几条才算完（会并进说明里）"},
+                "note": _NOTE,
+                "checklist": _CHECKLIST,
                 "idempotencyKey": {"type": "string", "minLength": 1, "maxLength": 128,
                                    "pattern": "^[A-Za-z0-9._:-]+$",
                                    "description": "创建操作唯一键，重试时保持不变"},
@@ -163,18 +165,6 @@ def _due_ms(s: str) -> int | None:
     except ValueError:
         return None
     return int(d.replace(hour=18, minute=0).timestamp() * 1000)
-
-
-def _note_with(note: str, checklist) -> str:
-    """Append acceptance criteria using exactly the same format as the desktop confirmation card's
-    _noteWith helper.
-    """
-    items = [str(x).strip() for x in (checklist or []) if str(x).strip()]
-    if not items:
-        return note or ""
-    head = (note.rstrip() + "\n\n") if (note or "").strip() else ""
-    return head + "验收要点（做到这些算完）：\n" + "\n".join(
-        "%d. %s" % (i + 1, s) for i, s in enumerate(items))
 
 
 async def _options(session: AsyncSession, client: Client) -> dict:
@@ -255,12 +245,13 @@ async def _call_tool(name: str, args: dict, session: AsyncSession, client: Clien
         title = str(args.get("title") or "").strip()
         if not title:
             raise ValueError("title 不能为空")
+        note, checklist = task_parse_contract.draft_content(args)
         return {
             "proposal": {
                 "title": title[:80],
-                "note": str(args.get("note") or ""),
-                "kind": svc._sanitize_parsed(args).get("kind", "requirement"),
-                "checklist": [str(x).strip() for x in (args.get("checklist") or []) if str(x).strip()][:8],
+                "note": note,
+                "kind": svc._sanitize_parsed({"kind": args.get("kind")}).get("kind", "requirement"),
+                "checklist": checklist,
                 "priority": str(args.get("priority") or "normal"),
                 "due": str(args.get("due") or ""),
                 "assigneeKind": str(args.get("assigneeKind") or "me"),
@@ -275,10 +266,11 @@ async def _call_tool(name: str, args: dict, session: AsyncSession, client: Clien
         title = str(args.get("title") or "").strip()
         if not title:
             raise ValueError("title 不能为空")
-        note = _note_with(str(args.get("note") or ""), args.get("checklist"))
+        note, checklist = task_parse_contract.draft_content(args)
         data = {
             "title": title[:80],
             "note": note,
+            "acceptanceCriteria": checklist,
             "source": "对话",
             "status": "todo",
             "priority": str(args.get("priority") or "normal"),

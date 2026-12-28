@@ -47,12 +47,12 @@
     const available = approved && (row.catalogReady || (taskOnly && row.bindingCount > 0))
       ? { label: '企业目录', detail: taskOnly
           ? '已配置需求与自动化使用范围，不开放个人安装'
-          : '已上架，可按选定范围安装使用', state: 'done' }
+          : '已上架，获授权的成员可安装使用', state: 'done' }
       : approved
         ? { label: '企业目录', detail: taskOnly
             ? '仅供需求与自动化使用，等待管理员配置使用范围'
             : '已批准，等待管理员开放目录', state: 'waiting' }
-        : { label: '企业目录', detail: '审核通过后按选定范围开放', state: 'waiting' };
+        : { label: '企业目录', detail: '审核发布后按 Hub 权限设置开放', state: 'waiting' };
     // Match the Hub's internal-light review contract. Unknown/legacy scope
     // stays strict; signing checks remain part of the administrator's review.
     const internal = row.reviewMode === 'internal-light' ||
@@ -102,30 +102,35 @@
   }
 
   function openUpgrade(item, ctx, onConfirm) {
-    const impact = item && item.upgradeImpact || {};
+    // A withdrawn installation must not supply old version details or a compatibility verdict.
+    const unavailable = global.SoduWorkPluginAccess?.requiresUpgrade?.(item);
+    const impact = unavailable ? {} : item.upgradeImpact || {};
     const info = levelInfo(impact.level);
-    const fromVersion = impact.fromVersion || item.installedVersion || '旧版本';
-    const toVersion = impact.toVersion || item.version || '新版本';
+    const fromVersion = !unavailable && (impact.fromVersion || item.installedVersion);
+    const toVersion = impact.toVersion || item.version;
+    const versionPath = (fromVersion ? 'v' + fromVersion + ' → ' : '') + (toVersion ? 'v' + toVersion : '新版本');
     const changes = Array.isArray(impact.changes) ? impact.changes : [];
-    const needsConsent = impact.level === 'review' || impact.level === 'breaking';
+    const needsConsent = impact.level !== 'safe';
+    const emptyMessage = impact.level
+      ? '未检测到权限、调用入口或交付契约的破坏性变化。'
+      : '无法比较已安装版本，请核对目标版本的权限和功能。';
     const changeRows = changes.length
       ? changes.slice(0, 20).map(function (change) {
           const level = levelInfo(change.level);
           return '<li><i class="' + h(level[1]) + '"></i><span>' +
             h(change.message || '能力契约发生变化') + '</span></li>';
         }).join('')
-      : '<li class="is-empty"><span>未检测到权限、调用入口或交付契约的破坏性变化。</span></li>';
+      : '<li class="is-empty"><span>' + h(emptyMessage) + '</span></li>';
     const consent = needsConsent
       ? '<label class="cap-upgrade-confirm"><input type="checkbox" id="capUpgradeConsent">' +
         '<span>我已查看上述变化，同意将个人工具箱升级到这个不可变版本。</span></label>'
       : '<p class="cap-upgrade-safe-note">系统已完成兼容性核对；点击确认后，仅更新你的个人对话工具箱。</p>';
     const layer = ctx.openModal(
       '确认插件升级',
-      String(item.name || '企业插件') + ' · v' + String(fromVersion) +
-      ' → v' + String(toVersion),
+      String(item.name || '企业插件') + ' · ' + versionPath,
       '<div class="cap-upgrade-head"><span class="cap-upgrade-level ' + h(info[1]) + '">' +
       h(info[0]) + '</span><div><b>升级影响</b><p>' +
-      h(impact.summary || '请确认新版能力、权限和工作流契约后再升级。') +
+      h(unavailable ? '已安装版本已失效，请升级后再使用。' : impact.summary || '请确认新版能力、权限和工作流契约后再升级。') +
       '</p></div></div><section class="cap-upgrade-changes"><b>本次变化</b><ul>' +
       changeRows + '</ul></section>' + consent,
       '<button class="btn-mini" id="capUpgradeCancel">取消</button><span class="push"></span>' +
@@ -160,7 +165,7 @@
 
   function submissionStrip(rows, trustName) {
     if (!rows.length) return '';
-    return '<section class="cap-plugin-submissions"><div><b>我的提交</b><span>查看审核进度；通过后按所选范围开放</span></div>' +
+    return '<section class="cap-plugin-submissions"><div><b>我的提交</b><span>查看审核进度和上架状态</span></div>' +
       '<div class="cap-submission-list">' + rows.slice(0, 5).map(function (item) {
         const state = trustName(item.trustState, item.enabled, item.reviewDecision);
         const progress = global.SoduWorkPluginPublication.progress(item);
@@ -228,7 +233,7 @@
     const layer = ctx.openModal('企业发布进度', item.name + ' · v' + item.version,
       '<div class="cap-submission-detail"><span class="' + state[1] + '">' +
       state[0] + "</span><div><b data-user-content>" + h(item.name) + '</b><small>' +
-      h(scope) + ' · ' + h(sourceName(item.sourceKind)) + '</small></div></div>' +
+      '<span>版本发布范围</span> · ' + h(scope) + ' · ' + h(sourceName(item.sourceKind)) + '</small></div></div>' +
       currentStepHtml(item) +
       '<ol class="cap-publication-progress" style="--cap-publication-steps:' + progress.length + '">' + progress.map(function (step) {
         return '<li class="is-' + h(step.state) + "\"><i></i><span><b>" +
@@ -259,57 +264,120 @@
     return layer;
   }
 
+  function deviceEnrollment(profile, publisher) {
+    const keys = Array.isArray(profile?.keys) ? profile.keys.filter(row =>
+      row?.signerKind === 'device' && row.keyId === publisher.keyId) : [];
+    if (keys.some(row => row.status === 'revoked')) {
+      return { blocked: true, label: '本机公钥已撤销，请联系管理员' };
+    }
+    if (keys.some(row => !/^[a-f0-9]{64}$/.test(row.fingerprint) || row.fingerprint !== publisher.fingerprint)) {
+      return { blocked: true, label: '本机公钥与登记指纹不符，请联系管理员' };
+    }
+    return { blocked: false, label: keys.some(row => row.status === 'active')
+      ? '本机公钥已登记' : '本机公钥未登记，提交后由管理员核对' };
+  }
+
+  // Search the full directory, rendering only one batch at a time. Selections
+  // belong to the dialog so filtering or changing scope never drops an ID.
+  function bindAudiencePicker(layer, items, teams) {
+    const prefix = teams ? '#capAudienceUnit' : '#capAudience';
+    const selected = new Set();
+    const search = layer.querySelector(prefix + 'Search');
+    const list = layer.querySelector(prefix + 'List');
+    const more = layer.querySelector(prefix + 'More');
+    const count = layer.querySelector(prefix + 'Count');
+    const rows = items.map(item => {
+      const detail = teams ? item.path || item.orgPath || item.name :
+        [item.username, item.orgPath].filter(Boolean).join(' · ');
+      return { id: item.id, name: item.name, detail, index: (item.name + ' ' + detail).toLowerCase() };
+    });
+    let matches = rows, offset = 0;
+    function appendBatch() {
+      const batch = matches.slice(offset, offset + 100);
+      list.insertAdjacentHTML('beforeend', batch.map(row =>
+        '<label title="' + h(row.detail) + '"><input type="checkbox" value="' + h(row.id) + '"' +
+        (selected.has(row.id) ? ' checked' : '') + '><span data-user-content><b>' + h(row.name) +
+        '</b><em>' + h(row.detail) + '</em></span></label>').join(''));
+      offset += batch.length;
+      more.hidden = offset >= matches.length;
+    }
+    function updateCount() {
+      count.textContent = '已选择 ' + selected.size + (teams ? ' 个团队/部门' : ' 位成员');
+    }
+    list.addEventListener('change', ({ target }) => {
+      if (target.checked) selected.add(target.value);
+      else selected.delete(target.value);
+      updateCount();
+    });
+    search.addEventListener('input', () => {
+      const query = search.value.trim().toLowerCase();
+      matches = query ? rows.filter(row => row.index.includes(query)) : rows;
+      offset = 0;
+      list.textContent = matches.length ? '' : '（没有结果）';
+      list.scrollTop = 0;
+      appendBatch();
+    });
+    more.addEventListener('click', appendBatch);
+    appendBatch();
+    updateCount();
+    return selected;
+  }
+
   async function openPersonalPublish(item, ctx, options) {
     const opts = options || {};
     const SoduWorkAPI = opts.api || global.SoduWorkAPI;
     const copyText = opts.copyText;
     const load = opts.load;
+    const taskScope = SoduWorkAPI.taskStorageKey?.('ops');
+    const inScope = () => taskScope === SoduWorkAPI.taskStorageKey?.('ops') && (!opts.isCurrent || opts.isCurrent());
     const [detailResult, peopleResult, publisherResult] = await Promise.all([
       SoduWorkAPI.personalPlugin(item.pluginId), SoduWorkAPI.pluginAudienceCandidates(),
       SoduWorkAPI.personalPluginPublisherIdentity(),
     ]);
-    if (opts.isCurrent && !opts.isCurrent()) return;
+    if (!inScope() || (opts.canOpen && !opts.canOpen())) return;
     const detail = detailResult && detailResult.plugin || {};
     let draft = detail.localDraft || {};
     const application = opts.application === true || draft.template === 'app';
     const appCategories = [['office','工具办公'],['game','小游戏'],['robot','机器人'],['other','其他']];
     const publisher = publisherResult && publisherResult.identity || {};
     const authorName = draft.author || detail.authorName || item.authorName || publisher.displayName || publisher.name || '\u0053odo \u4e2a\u4eba\u4f5c\u8005';
-    const people = (peopleResult && peopleResult.items || []).slice(0, 500);
-    const orgUnits = (peopleResult && peopleResult.orgUnits || []).slice(0, 500);
+    const people = peopleResult?.items || [];
+    const orgUnits = peopleResult?.orgUnits || [];
     if (!draft.name || !draft.version) throw new Error(application ? '应用版本不完整，请重新安装后再提交审核' : '个人插件版本不完整，请重新安装后再上传');
+    const profile = await SoduWorkAPI.pluginPublisherIdentity?.(draft.sourcePluginId, taskScope);
+    if (!inScope() || (opts.canOpen && !opts.canOpen())) return;
+    // The account supplies enrollment status only. The local signer stays pinned to the preview.
+    const baseVersionId = draft.sourcePluginId && (draft.baseVersionId || profile?.baseVersionId);
+    let enrollment = deviceEnrollment(profile, publisher);
+    const account = profile ? '<b>发布账号</b><em><span data-user-content>' +
+      h(profile.publisherName || profile.publisherId) + '</span> · <span id="capPublisherStatus" role="status">' +
+      h(enrollment.label) + '</span></em>' : '';
     const layer = ctx.openModal(opts.application ? '申请上架' : '上传到企业', item.name + ' · v' + item.version,
       (global.SoduWorkPluginMakerUtils ? global.SoduWorkPluginMakerUtils.resourceMarkup(draft.resources) : '') +
       '<section class="cap-publish-summary"><span><small>\u63d0\u4ea4\u7248\u672c</small><b>' + h(draft.name) + ' \u00b7 v' + h(draft.version) + '</b></span><span><small>' + (draft.template === 'app' ? '开发者' : '作者') + '</small><b>' + h(authorName) + '</b></span></section>' +
       (draft.template === 'app' ? '<label class="cap-field"><span>即用分类</span><select class="cap-select" id="capPublishAppCategory">' + appCategories.map(([id,label]) => '<option value="' + id + '"' + (id === (draft.appCategory || 'other') ? ' selected' : '') + '>' + label + '</option>').join('') + '</select></label>' : '') +
-      (draft.template === 'app' ? '<p class="cap-governance-note">修改分类会保存为新版本；提交后由管理员审核，按所选范围开放。</p>' : '<p class="cap-governance-note"><b>本地版本不会改变。</b>上传的是当前不可变快照，先进入企业隔离区；管理员审核发布后，才按下面的范围可用。</p>') +
+      (draft.template === 'app' ? '<p class="cap-governance-note">修改分类会保存为新版本，提交后由管理员审核。</p>' : '<p class="cap-governance-note"><b>本地版本不会改变。</b>当前版本的副本将上传到企业隔离区，等待管理员审核发布。</p>') +
       '<section class="cap-publisher-proof"><span><b>本机发布身份</b><em>私钥由系统安全存储保护，只上传签名与公钥</em>' +
         '<code title="' + h(publisher.fingerprint || '') + '">' + h(publisher.keyId || '') +
-        ' · ' + h(String(publisher.fingerprint || '').slice(0, 16)) + '…</code></span>' +
+        ' · ' + h(String(publisher.fingerprint || '').slice(0, 16)) + '…</code>' + account + '</span>' +
         '<button class="btn-mini" id="capCopyPublisher">复制登记信息</button></section>' +
+      '<p class="cap-governance-note"><b>版本发布范围</b>编辑者自动获得使用权限。以下选择只申请使用权限，实际范围以 Hub 设置为准。</p>' +
       '<div class="cap-audience-options">' +
-        '<label class="on"><input type="radio" name="capAudience" value="organization" checked><span><b>全公司</b><em>审核发布后，全体成员可发现和使用</em></span></label>' +
-        '<label><input type="radio" name="capAudience" value="users"><span><b>指定人员</b><em>只有选中的成员可以发现和使用</em></span></label>' +
-        '<label><input type="radio" name="capAudience" value="org_units"><span><b>团队 / 部门</b><em>所选部门及其下级团队成员可使用</em></span></label>' +
+        '<label class="on"><input type="radio" name="capAudience" value="organization" checked><span><b>全公司</b><em>公司内的全体成员</em></span></label>' +
+        '<label><input type="radio" name="capAudience" value="users"><span><b>指定人员</b><em>按成员账号选择</em></span></label>' +
+        '<label><input type="radio" name="capAudience" value="org_units"><span><b>团队 / 部门</b><em>包含下级部门的成员</em></span></label>' +
       '</div><section class="cap-audience-people" id="capAudiencePeople" hidden>' +
         '<input class="cap-input" id="capAudienceSearch" placeholder="搜索姓名、账号或部门">' +
-        '<div class="cap-audience-list" id="capAudienceList">' + people.map(function (person) {
-          return '<label data-person-search="' +
-            h((person.name + ' ' + person.username + ' ' + (person.orgPath || '')).toLowerCase()) + '">' +
-            '<input type="checkbox" value="' + h(person.id) + "\"><span><b data-user-content>" + h(person.name) +
-            '</b><em>' + h(person.username + (person.orgPath ? ' · ' + person.orgPath : '')) +
-            '</em></span></label>';
-        }).join('') + '</div>' +
+        '<div class="cap-audience-list" id="capAudienceList"></div>' +
+        '<button type="button" class="btn-mini" id="capAudienceMore" hidden>加载更多</button>' +
         (!people.length ? '<p class="cap-audience-empty">当前组织还没有可选成员。</p>' : '') +
-      '<p class="cap-audience-count" id="capAudienceCount">\u5168\u516c\u53f8\u53ef\u7528</p>' +
+        '<p class="cap-audience-count" id="capAudienceCount" aria-live="polite"></p>' +
       '</section><section class="cap-audience-people" id="capAudienceUnits" hidden>' +
         '<input class="cap-input" id="capAudienceUnitSearch" placeholder="搜索团队或部门">' +
-        '<div class="cap-audience-list" id="capAudienceUnitList">' + orgUnits.map(function (unit) {
-          return '<label data-unit-search="' + h((unit.path || unit.name).toLowerCase()) + '">' +
-            '<input type="checkbox" value="' + h(unit.id) + "\"><span><b data-user-content>" + h(unit.name) +
-            '</b><em>' + h(unit.path || unit.name) + '</em></span></label>';
-        }).join('') + '</div>' +
+        '<div class="cap-audience-list" id="capAudienceUnitList"></div>' +
+        '<button type="button" class="btn-mini" id="capAudienceUnitMore" hidden>加载更多</button>' +
         (!orgUnits.length ? '<p class="cap-audience-empty">当前组织还没有可选团队。</p>' : '') +
+        '<p class="cap-audience-count" id="capAudienceUnitCount" aria-live="polite"></p>' +
       '</section>',
       '<button class="btn-mini" id="capPublishCancel">取消</button><span class="push"></span>' +
       '<button class="btn-mini primary" id="capPublishDo">提交审核</button>');
@@ -332,51 +400,45 @@
         const mode = layer.querySelector('input[name="capAudience"]:checked').value;
         peopleBox.hidden = mode !== 'users';
         unitBox.hidden = mode !== 'org_units';
-        updateAudienceSummary();
       });
     });
-    function updateAudienceSummary() {
-      const mode = layer.querySelector('input[name="capAudience"]:checked').value;
-      const count = mode === 'users'
-        ? layer.querySelectorAll('#capAudienceList input:checked').length
-        : mode === 'org_units'
-          ? layer.querySelectorAll('#capAudienceUnitList input:checked').length
-          : 0;
-      const summary = layer.querySelector('#capAudienceCount');
-      if (summary) summary.textContent = mode === 'organization'
-        ? '\u5168\u516c\u53f8\u53ef\u7528'
-        : (mode === 'users' ? '\u5df2\u9009\u62e9 ' : '\u5df2\u9009\u62e9 ') + count + (mode === 'users' ? '\u4f4d\u6210\u5458' : '\u4e2a\u56e2\u961f/\u90e8\u95e8');
-    }
-    layer.querySelectorAll('#capAudienceList input, #capAudienceUnitList input').forEach(function (input) {
-      input.addEventListener('change', updateAudienceSummary);
-    });
-    const search = layer.querySelector('#capAudienceSearch');
-    if (search) search.addEventListener('input', function () {
-      const query = search.value.trim().toLowerCase();
-      layer.querySelectorAll('[data-person-search]').forEach(function (row) {
-        row.hidden = Boolean(query) && !row.dataset.personSearch.includes(query);
-      });
-    });
-    const unitSearch = layer.querySelector('#capAudienceUnitSearch');
-    if (unitSearch) unitSearch.addEventListener('input', function () {
-      const query = unitSearch.value.trim().toLowerCase();
-      layer.querySelectorAll('[data-unit-search]').forEach(function (row) {
-        row.hidden = Boolean(query) && !row.dataset.unitSearch.includes(query);
-      });
-    });
+    const selectedUsers = people.length ? bindAudiencePicker(layer, people, false) : [];
+    const selectedUnits = orgUnits.length ? bindAudiencePicker(layer, orgUnits, true) : [];
     layer.querySelector('#capPublishCancel').addEventListener('click', ctx.closeModal);
-    layer.querySelector('#capPublishDo').addEventListener('click', async function () {
-      const current = () => (!opts.isCurrent || opts.isCurrent()) && !layer.hidden && layer.querySelector('#capPublishDo') === this;
-      if (!current()) return;
+    const submit = layer.querySelector('#capPublishDo');
+    submit.disabled = enrollment.blocked;
+    submit.addEventListener('click', async function () {
+      const current = () => inScope() && !layer.hidden && layer.querySelector('#capPublishDo') === this;
+      if (this.disabled || enrollment.blocked || !current()) return;
       const mode = layer.querySelector('input[name="capAudience"]:checked').value;
-      const userIds = mode === 'users' ? [...layer.querySelectorAll('#capAudienceList input:checked')].map(x => x.value) : [];
-      const orgUnitIds = mode === 'org_units' ?
-        [...layer.querySelectorAll('#capAudienceUnitList input:checked')].map(x => x.value) : [];
+      const userIds = mode === 'users' ? [...selectedUsers] : [];
+      const orgUnitIds = mode === 'org_units' ? [...selectedUnits] : [];
       if (mode === 'users' && !userIds.length) { ctx.say(application ? '至少选择一位可以使用应用的成员' : '至少选择一位可以使用插件的成员'); return; }
       if (mode === 'org_units' && !orgUnitIds.length) { ctx.say(application ? '至少选择一个可以使用应用的团队或部门' : '至少选择一个可以使用插件的团队或部门'); return; }
       this.disabled = true; this.textContent = '正在上传…';
       const categoryControl=layer.querySelector('#capPublishAppCategory');if(categoryControl)categoryControl.disabled=true;
       try {
+        if (profile) {
+          // Recheck revocation before signing or saving any category change. Keep the original revision.
+          const latest = await SoduWorkAPI.pluginPublisherIdentity(draft.sourcePluginId, taskScope);
+          if (!current()) return;
+          if (latest?.publisherId !== profile.publisherId || latest?.orgId !== profile.orgId) {
+            ctx.closeModal();
+            ctx.say('当前账号或设备已切换，请重新打开后再操作');
+            return;
+          }
+          if (draft.sourcePluginId && (baseVersionId || null) !== (latest.baseVersionId || null)) {
+            ctx.closeModal();
+            ctx.say('原版本已变化，请重新获取最新版本并核对修改后再提交');
+            return;
+          }
+          enrollment = deviceEnrollment(latest, publisher);
+          layer.querySelector('#capPublisherStatus').textContent = enrollment.label;
+          if (enrollment.blocked) {
+            this.textContent = '提交审核';
+            return;
+          }
+        }
         const category = layer.querySelector('#capPublishAppCategory');
         if (category && draft.appCategory !== category.value) {
           const saved = await global.soduWorkAPI.personalPlugins.updateMetadata(item.pluginId,{author:authorName,appCategory:category.value,expectedChecksum:detail.checksum});
@@ -388,19 +450,20 @@
         let result;
         if (Object.keys(draft.sharedMedia || {}).length) {
           result = await global.soduWorkAPI.personalPlugins.publishArchive(item.pluginId, {
-            checksum: detail.checksum, visibility: mode, userIds, orgUnitIds,
+            checksum: detail.checksum, visibility: mode, userIds, orgUnitIds, publisherKeyId: publisher.keyId,
+            ...(baseVersionId ? { baseVersionId } : {}),
           });
         } else {
-          const signed = await SoduWorkAPI.signPersonalPluginDraft(draft);
+          const signed = await SoduWorkAPI.signPersonalPluginDraft(draft, publisher.keyId, taskScope, baseVersionId);
           if (!current()) return;
           result = await SoduWorkAPI.publishPersonalPlugin(
-            draft, mode, userIds, orgUnitIds, signed.signature, signed.identity);
+            draft, mode, userIds, orgUnitIds, signed.signature, signed.identity, taskScope, baseVersionId);
         }
         if (!current()) return;
         const proof = result && result.preview && result.preview.signature || {};
         const message = application ? (proof.state === 'unknown-key'
           ? '应用已签名并提交审核；管理员确认发布身份后可继续审核上架'
-          : '应用已提交审核，管理员审核发布后按所选范围可用') : proof.state === 'unknown-key'
+          : '应用已提交审核，等待管理员审核发布') : proof.state === 'unknown-key'
           ? '插件已签名并进入隔离区；管理员可在版本审查中核对指纹并一键登记发布身份'
           : (result.message || '插件已使用本机发布身份提交企业审核');
         ctx.closeModal(); ctx.say(message); await load(); ctx.refresh();
@@ -416,7 +479,9 @@
   // Receipts come from the authenticated catalog, never infer a submission from a local click.
   function personalSubmission(item, rows) {
     if (!item?.personal || !item.key || !item.version) return null;
-    return (rows || []).filter(row => row.key === item.key && row.version === item.version)
+    const source = item.sourcePluginId || item.localDraft?.sourcePluginId;
+    return (rows || []).filter(row => row.key === item.key && row.version === item.version &&
+      (!source || row.pluginId === source))
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))[0] || null;
   }
 

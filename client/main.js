@@ -43,9 +43,14 @@ const _piSessionIpc = require('./main/pi-session/ipc');
 require('./main/native-theme.cjs').install({ BrowserWindow, ipcMain });
 require('./main/screenshot-service.cjs').install({ getRendererRoot: rendererRoot });
 const _piSessions = require('./main/agent-runtime/pi-session-bridge');
-let _conversationWarmup;
+const _desktopHost = require('./main/desktop-host.cjs').desktop;
+app.once('will-quit', () => {
+  void _desktopHost.close(() => _piSessions.dispose()).catch(error => console.warn('[desktop] shutdown', error));
+});
+const _conversationWarmup = require('./main/desktop-plugins/conversation-warmup.cjs').createWarmupBridge(_desktopHost.context);
 function _pauseRunnerForIdentityChange() {
-  _conversationWarmup?.reset();
+  _conversationWarmup.reset();
+  void require('./main/desktop-plugins/dsh-plugins.cjs').current(app)?.resetMarket();
   _piSessions.invalidateRuntimes();
   _runnerRuntime.pauseForHubChange();
 }
@@ -54,7 +59,7 @@ const _catalogChanges = require('./main/agent-runtime/catalog-changes.cjs').crea
   invalidateModels: () => {
     require('./main/pi-session/model-config').invalidate();
     require('./main/agent-runtime/process-session').invalidateModels();
-    _conversationWarmup?.refresh();
+    _conversationWarmup.refresh();
   },
 });
 require('./main/agent-runtime/process-session').installLifecycle(app, powerMonitor);
@@ -177,15 +182,19 @@ const _ordinaryConversations = _piSessionIpc.install({ app, ipcMain, BrowserWind
   authorizeAI: _authorizeAI, onQuotaExceeded: _onQuotaExceeded });
 require('./main/device-direct-install.cjs').install({ app, ipcMain, BrowserWindow, dialog, safeStorage,
   deviceAuth: _deviceAuth, getRendererRoot: rendererRoot, conversation: _ordinaryConversations, session: _piSessions });
+const _macUpdateLaunch = _clientUpdater.macLaunchGate(app);
 _clientUpdater.install({ app, ipcMain, dialog: require('electron').dialog, BrowserWindow,
+  macLaunch: _macUpdateLaunch,
   shell: require('electron').shell,
   identityOf: _sessionIdentity, getWindow: () => _desktopOverlay.window,
   beforeExit: (reason) => _lifecycleDiagnostics.setExitReason(reason),
+  macEvent: (reasonType) => _lifecycleDiagnostics.record('mac-update', { reasonType, version: app.getVersion() }),
   setUpdateQuit: (value) => _quitRelaunch.setUpdateQuit(value),
   localWorkloads: () => _updateWorkloads.snapshot(_piSessions),
   stopLocalWorkload: (ref) => _updateWorkloads.stop(_piSessions, ref),
   setLocalDrain: _updateWorkloads.setDraining });
 _workPreview.install({ ipcMain, BrowserWindow, WebContentsView, screen, shell, app, appIcon: _appIcon,
+  capabilityContext: _desktopHost.context,
   authorizeAI: _authorizeAI,
   identityOf: _deviceAuth.identity, authenticatedIdentityOf: _deviceAuth.authenticatedIdentity });
 require('./main/app-settings-ipc.cjs').install({ app, ipcMain, safeStorage,
@@ -225,7 +234,9 @@ require('./main/personal-connectors/index.cjs').install({
 const _platformConnections = require('./main/platform-connections/index.cjs').install({
   app, ipcMain, identityOf: _sessionIdentity, onSessionIssued: _deviceAuth.onSessionIssued, safeStorage, shell });
 require('./main/connector-secrets.cjs').cleanupLegacy(app);
-require('./main/automation-conversations').install({ app, ipcMain, identityOf: _sessionIdentity, conversation: _ordinaryConversations, platformConnections: _platformConnections, safeStorage: _modelSafeStorage });
+require('./main/automation-conversations').install({ app, ipcMain, identityOf: _sessionIdentity,
+  conversation: _ordinaryConversations, platformConnections: _platformConnections, safeStorage: _modelSafeStorage,
+  launchReady: _macUpdateLaunch?.schedulesReady });
 
 // Allow notification audio triggered by WebSocket events without a user gesture.
 // Set autoplay policy before app readiness so Web Audio can resume for application notifications.
@@ -759,24 +770,40 @@ if (!gotTheLock) {
   });
 
   function startDesktop(credentials) {
+    _desktopHost.mount((_ctx, plugins) => installDesktop(credentials, plugins), {
+      pluginStateFile: path.join(app.getPath('userData'), 'desktop-plugins.json'),
+    });
+  }
+
+  function installDesktop(credentials, plugins) {
+    require('./main/desktop-plugins/capability-service.cjs').register(plugins);
+    require('./main/desktop-plugins/ui-extensions.cjs').register(plugins);
+    require('./main/desktop-plugins/jiyong-bridge.cjs').register(plugins, _workPreview.dispatchAppRequest);
+    const confirmDshExtension = require('./main/desktop-plugins/dsh-market-ipc.cjs').install({
+      app, ipcMain, dialog, workspace: () => _workWindows.get('workspace'), context: _desktopHost.context,
+    });
+    require('./main/desktop-plugins/dsh-plugins.cjs').register(plugins, {
+      app, auth: _deviceAuth, confirm: confirmDshExtension,
+    });
+    require('./main/desktop-plugins/dsh-ui.cjs').register(plugins);
     if (_linuxModelStorage) _linuxModelStorage.bindVault(credentials);
     _deviceAuth.install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable: _pauseRunnerForIdentityChange });
     _runnerRuntime.install({ app, ipcMain, identityOf: _deviceAuth.identity, sessionOf: _deviceAuth.session,
       canConnect: _deviceAuth.canConnect, localOwnerOf: _deviceAuth.localOwner, onSessionIssued: _deviceAuth.onSessionIssued,
-      onStarted: () => _conversationWarmup?.runnerStarted() });
+      onStarted: () => _conversationWarmup.runnerStarted() });
     /*
      * Adopt the Runner-managed office engine so client probes and child processes use the same
      * installation. Missing engines must not block startup.
      */
     try { _officeEngine.syncManagedOfficeCliEnv(); }
     catch (e) { console.warn('[office] managed engine adoption skipped:', e && e.message); }
-    _conversationWarmup = require('./main/agent-runtime/conversation-warmup.cjs').install({
+    _conversationWarmup.register(plugins, () => ({
       app, auth: _deviceAuth, pi: require('./main/agent-runtime/process-session'), session: _piSessions,
       resources: async () => ({
         skillDirs: await require('./main/conversation/skill-roots').discoverAsync(app),
         cwd: _piSessionIpc._defaultCwd(app),
       }),
-    });
+    }));
     _workspaceTitlebar.installMenu();
     _desktopOverlay.start();
     ensureAutostartDefault();
@@ -891,6 +918,13 @@ ipcMain.on('desk-content-ready', (event) => {
     win._pendingDeskTarget = null;
   }
   win._revealDesk(false);
+});
+
+// desk-content-ready also reveals the sidebar and startup recovery UI. Retire
+// the backup only when the current workspace has mounted a usable page.
+if (_macUpdateLaunch) ipcMain.on('workspace-page-opened', (event) => {
+  const win = _workWindows.get('workspace');
+  if (win && !win.isDestroyed() && win.webContents === event.sender) _macUpdateLaunch.resolve();
 });
 
 /*

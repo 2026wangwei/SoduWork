@@ -6,6 +6,7 @@ fixture-only authentication on loopback and never imports the production app.
 import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 import sys
@@ -317,7 +318,7 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
         allowed = await plugin_audience.allowed_version_ids(self.session, [self.version.id], user)
         return plugin_audience.visible(self.version, allowed)
 
-    async def test_inherit_preserves_version_audience_and_only_author_or_manager_edits(self):
+    async def test_inherited_author_and_manager_can_use_a_restricted_approved_version(self):
         self.assertTrue(await self.visible())
         self.version.visibility = "users"
         await self.session.commit()
@@ -325,18 +326,25 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
         for user, expected in (("employee", False), ("author", True), ("admin", True), ("outside", False)):
             decision = (await plugin_access.decisions(self.session, [self.plugin], user))[self.plugin.id]
             self.assertEqual(decision["canEdit"], expected)
+            self.assertEqual(await self.visible(user), expected)
 
-    async def test_use_and_edit_are_independent_and_apply_to_all_versions(self):
-        await self.save(use={"mode": "none"}, edit={"mode": "users", "userIds": ["employee"]})
-        self.assertFalse(await self.visible())
-        result = (await plugin_access.decisions(self.session, [self.plugin], "employee"))[self.plugin.id]
-        self.assertTrue(result["canEdit"])
+    async def test_existing_editor_grants_enable_use_without_rewriting_the_stored_rule(self):
+        # Simulate a policy stored before editors received effective use permission.
+        key = plugin_access.PREFIX + self.plugin.id
+        legacy = json.dumps({"use": {"mode": "none"}, "edit": {"mode": "users", "userIds": ["employee"]}})
+        self.session.add(models.AppSetting(key=key, value=legacy))
+        await self.session.commit()
+        self.assertTrue(await self.visible())
+        self.assertFalse(await self.visible("author"))
         rows = await plugin_catalog.client_catalog(self.session, "subteam", "employee", "employee",
                                                     visible_org_ids={"company", "team", "subteam"})
         item = next(x for x in rows["items"] if x["pluginId"] == self.plugin.id)
-        self.assertEqual(item["permissions"], {"canUse": False, "canEdit": True})
-        self.assertFalse(item["conversationUse"]["available"])
-        self.assertFalse(item["taskReady"])
+        self.assertEqual(item["permissions"], {"canUse": True, "canEdit": True})
+        self.assertTrue(item["conversationUse"]["available"])
+        self.assertTrue(item["taskReady"])
+        self.assertEqual((await self.session.get(models.AppSetting, key)).value, legacy)
+        await self.save(edit={"mode": "none"})
+        self.assertFalse(await self.visible())
         await self.save(use={"mode": "organization"}, edit={"mode": "none"})
         self.assertTrue(await self.visible())
         self.version.visibility = "users"
@@ -362,13 +370,11 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
             self.session, "subteam", "employee", [self.plugin.id])
         self.assertEqual(resolved[0][1].id, self.version.id)
 
-        await self.save(use={"mode": "none"})
+        await self.save(use={"mode": "none"}, edit={"mode": "none"})
         denied = await plugin_catalog.client_catalog(
             self.session, "subteam", "employee", "employee",
             visible_org_ids={"company", "team", "subteam"})
-        item = next(row for row in denied["items"]
-                    if row["pluginId"] == self.plugin.id)
-        self.assertFalse(item["permissions"]["canUse"])
+        self.assertNotIn(self.plugin.id, {row["pluginId"] for row in denied["items"]})
         with self.assertRaises(ValueError):
             await plugin_installed.resolve(
                 self.session, "subteam", "employee", [self.plugin.id])
@@ -422,7 +428,7 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
         client = await self.session.get(models.Client, "device-employee")
         await plugin_installed.resolve(self.session, "subteam", "employee", [self.plugin.id])
         await plugin_mcp_gateway._installed_names(self.session, client, {"pvids": [self.version.id]})
-        await self.save(use={"mode": "none"})
+        await self.save(use={"mode": "none"}, edit={"mode": "none"})
         with self.assertRaises(ValueError):
             await plugin_installed.resolve(self.session, "subteam", "employee", [self.plugin.id])
         with self.assertRaises(ValueError):
@@ -466,7 +472,7 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.http.get(path, headers={"If-None-Match": etag})).status_code, 409)
         installation.enabled = True
         await self.session.commit()
-        await self.save(use={"mode": "none"})
+        await self.save(use={"mode": "none"}, edit={"mode": "none"})
         self.assertEqual((await self.http.get(path)).status_code, 409)
         self.assertEqual((await self.http.get(path, headers={"If-None-Match": etag})).status_code, 409)
         await self.save(use={"mode": "organization"})
@@ -479,7 +485,7 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
     async def test_revocation_blocks_task_start_even_with_known_binding_id(self):
         task = SimpleNamespace(id="", repo_id=None, project_id=None, owner_client_id="device-employee")
         await plugin_service.resolve_binding(self.session, task, binding_id="permission-binding")
-        await self.save(use={"mode": "none"})
+        await self.save(use={"mode": "none"}, edit={"mode": "none"})
         with self.assertRaises(ValueError):
             await plugin_service.resolve_binding(self.session, task, binding_id="permission-binding")
 
@@ -520,7 +526,7 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
             second = await self.http.post(path, json=body)
             self.assertEqual(second.json()['items'][0]['resourceBundle'], untouched)
             self.assertEqual(parse.call_count, 1)
-            await self.save(use={'mode': 'none'})
+            await self.save(use={'mode': 'none'}, edit={'mode': 'none'})
             denied = await self.http.post(path, json=body)
             self.assertEqual(denied.status_code, 409)
             self.assertEqual(parse.call_count, 1)
@@ -541,6 +547,9 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_edit_media_uses_current_edit_version_and_grant_without_installation(self):
         self.prepare_media_version(self.version)
+        installation = await self.session.scalar(select(am.PluginInstallation).where(
+            am.PluginInstallation.user_id == "employee", am.PluginInstallation.plugin_id == self.plugin.id))
+        await self.session.delete(installation)
         await self.session.commit()
         base = '/api/v1/plugins/permission-plugin'
         media = base + '/versions/permission-v1/edit-media/demo.mp4'
@@ -573,15 +582,284 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
             "use": {"mode": "none"}, "edit": {"mode": "users", "userIds": ["employee"]},
             "expectedUpdatedAt": 0})
         self.assertEqual(result.status_code, 200, result.text)
-        self.assertEqual((await self.http.get(path + "/permissions")).json()["canEdit"], True)
+        self.assertEqual((await self.http.get(path + "/permissions")).json(), {
+            "pluginId": self.plugin.id, "canUse": True, "canEdit": True})
         response = await self.http.get(path + "/draft")
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["draft"]["sourcePluginId"], self.plugin.id)
         self.assertEqual((await self.http.put(path + "/installation", json={
-            "enabled": True, "expectedVersionId": self.version.id})).status_code, 403)
+            "enabled": True, "expectedVersionId": self.version.id})).status_code, 200)
         await self.save(edit={"mode": "none"})
         self.assertEqual((await self.http.get(path + "/draft")).status_code, 403)
-        self.assertEqual((await self.http.get(path + "/permissions")).json()["canEdit"], False)
+        self.assertEqual((await self.http.get(path + "/permissions")).json(), {
+            "pluginId": self.plugin.id, "canUse": False, "canEdit": False})
+
+    async def test_pending_initial_version_remains_maintainable_only_by_its_author(self):
+        self.version.enabled = False
+        self.version.trust_state = "quarantined"
+        await self.session.commit()
+        await self.save(use={"mode": "none"}, edit={"mode": "organization"})
+        path = "/api/v1/plugins/permission-plugin"
+        for user in ("author", "employee"):
+            with self.subTest(user=user):
+                headers = {"x-test-user": user}
+                permissions = (await self.http.get(path + "/permissions", headers=headers)).json()
+                self.assertFalse(permissions["canUse"])
+                self.assertFalse(permissions["canEdit"])
+                self.assertEqual(permissions.get("canEditDraft", False), user == "author")
+                listing = (await self.http.get("/api/v1/plugins/catalog", headers=headers)).json()
+                self.assertEqual(listing["items"], [])
+                source = await self.http.get(path + "/draft", headers=headers)
+                if user == "author":
+                    receipt, = listing["submissions"]
+                    self.assertEqual(receipt["permissions"], {
+                        "canUse": False, "canEdit": False, "canEditDraft": True})
+                    self.assertEqual(source.status_code, 200, source.text)
+                    self.assertEqual(source.json()["versionId"], self.version.id)
+                else:
+                    self.assertEqual(listing["submissions"], [])
+                    self.assertEqual(source.status_code, 409)
+
+    async def test_disabled_plugin_keeps_author_draft_without_advertising_an_approved_release(self):
+        headers = {"x-test-user": "author"}
+        self.plugin.enabled = False
+        await self.session.commit()
+        listing = (await self.http.get("/api/v1/plugins/catalog", headers=headers)).json()
+        self.assertEqual(listing["items"], [])
+        receipt, = listing["submissions"]
+        self.assertFalse(receipt["catalogReady"])
+        self.assertEqual(receipt["permissions"], {"canUse": False, "canEdit": False, "canEditDraft": True})
+        source = await self.http.get("/api/v1/plugins/permission-plugin/draft", headers=headers)
+        self.assertEqual(source.status_code, 200, source.text)
+        self.assertEqual(source.json()["versionId"], self.version.id)
+
+    async def publish_signed_snapshot(self, headers, body, previous=None, other_org=None, base=None, audience=None):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from app.services import plugin_signatures
+
+        private = Ed25519PrivateKey.generate()
+        raw = private.public_key().public_bytes_raw()
+        fingerprint = hashlib.sha256(raw).hexdigest()
+        key_id = "soduwork." + fingerprint[:24]
+        publisher = {"keyId": key_id, "publicKey": base64.b64encode(raw).decode()}
+        snapshot = {"draft": body}
+        if base:
+            snapshot["baseVersionId"] = base
+        response = await self.http.post("/api/v1/plugins/drafts/signing-payload", headers=headers,
+            json={**snapshot, "keyId": key_id, "signedAt": datetime.now(timezone.utc).isoformat()})
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()["payload"]
+        signature = {k: payload[k] for k in ("schema", "algorithm", "keyId", "signedAt")}
+        signature["signature"] = base64.b64encode(private.sign(plugin_signatures.canonical_bytes(payload))).decode()
+
+        async def submit(candidate):
+            return await self.http.post("/api/v1/plugins/personal-publish", headers=headers,
+                json={**snapshot, **(audience or {}), "signature": signature, "publisher": candidate})
+
+        if previous:
+            for mismatch, detail in (({"fingerprint": previous["fingerprint"]}, "发布者公钥指纹不一致"),
+                                     ({"publicKey": previous["publicKey"]}, "无法验证")):
+                rejected = await submit({**publisher, **mismatch})
+                self.assertEqual(rejected.status_code, 400, rejected.text)
+                self.assertIn(detail, rejected.json()["detail"])
+        if other_org:
+            # Trust in the author's current department must not apply to the original package.
+            await plugin_signatures.create_key(self.session, {**publisher, "publisherName": "Author"},
+                                               await self.session.get(models.User, "admin"), other_org)
+        # The original client sends a full fingerprint. The replacement sends only the signer.
+        response = await submit(publisher if previous else {**publisher, "fingerprint": fingerprint})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["created"])
+        self.assertEqual(response.json()["preview"]["signature"]["state"], "unknown-key")
+        plugin = response.json()["plugin"]
+        version = plugin["latestVersion"]
+        self.assertEqual(version["provenance"]["signatureFingerprint"], fingerprint)
+        self.assertEqual(version["provenance"]["signatureState"], "unknown-key")
+        return plugin, {**publisher, "fingerprint": fingerprint}
+
+    async def test_review_responses_preserve_the_requested_audience(self):
+        plugin, _ = await self.publish_signed_snapshot(
+            {"X-Test-User": "author"}, draft(key="targeted-review"),
+            audience={"visibility": "users", "userIds": ["employee"]})
+        review = f"/api/v1/admin/plugins/versions/{plugin['latestVersion']['id']}"
+        for action, body in (("publisher-candidate/trust", {}), ("trust", {"trusted": True}),
+                             ("trust", {"trusted": False})):
+            response = await self.http.post(f"{review}/{action}", json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            version = response.json()["version"] if action == "publisher-candidate/trust" else response.json()
+            self.assertEqual((version["visibility"], version["audienceCount"]), ("users", 1))
+
+    async def check_publisher_on_replacement_device(self, body, move_to=None):
+        from app.services import device_auth, plugin_signatures
+
+        def headers(client):
+            return {"Authorization": "Device " + device_auth.issue_session(client)[0]}
+
+        # Exercise the real account binding with distinct devices and signing keys.
+        del self.app.dependency_overrides[current_client]
+        original = await self.session.get(models.Client, "device-author")
+        profile_path = "/api/v1/plugins/publisher-identity"
+        initial = (await self.http.get(profile_path, headers=headers(original))).json()
+        self.assertEqual(initial["publisherId"], "author")
+        self.assertEqual(initial["keys"], [])
+        self.assertFalse(initial["capabilities"]["cloudSigning"])
+        published, previous = await self.publish_signed_snapshot(headers(original), body)
+        plugin_id, version_id = published["id"], published["latestVersion"]["id"]
+        original_version = await self.session.get(am.PluginVersion, version_id)
+        repeated = await self.http.post("/api/v1/plugins/submissions", headers=headers(original),
+            files={"file": ("again.zip", Path(original_version.package_path).read_bytes())})
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        self.assertFalse(repeated.json()["created"])
+        self.assertEqual(repeated.json()["plugin"]["latestVersion"]["provenance"]["channel"], "personal-publish")
+        review = f"/api/v1/admin/plugins/versions/{version_id}"
+        for action, data in (("publisher-candidate/trust", {"ownerUserId": "admin", "signerKind": "cloud"}),
+                             ("trust", {"trusted": True})):
+            response = await self.http.post(f"{review}/{action}", json=data)
+            self.assertEqual(response.status_code, 200, response.text)
+            if action == "publisher-candidate/trust":
+                key = response.json()["publisher"]
+                self.assertEqual((key["publisherId"], key["createdBy"], key["signerKind"]),
+                                 ("author", "admin", "device"))
+
+        device_auth.revoke(original)
+        replacement = models.Client(id="device-replacement")
+        user = await self.session.get(models.User, "author")
+        if move_to:
+            user.org_id = move_to
+        device_auth.activate(replacement, user)
+        self.session.add(replacement)
+        await self.session.commit()
+        author = headers(replacement)
+        other = headers(await self.session.get(models.Client, "device-employee"))
+        catalog = "/api/v1/plugins/catalog"
+        source = f"/api/v1/plugins/{plugin_id}/draft"
+        profile_path += f"?sourcePluginId={plugin_id}"
+        profile = (await self.http.get(profile_path, headers=author)).json()
+        self.assertEqual(profile["publisherId"], initial["publisherId"])
+        self.assertEqual(profile["orgId"], "company")
+        self.assertEqual(profile["baseVersionId"], version_id)
+        self.assertEqual(profile["keys"], [{
+            "keyId": previous["keyId"], "fingerprint": previous["fingerprint"],
+            "status": "active", "signerKind": "device",
+        }])
+        self.assertEqual((await self.http.get(profile_path, headers=other)).status_code, 403)
+        listing = (await self.http.get(catalog, headers=author)).json()
+        if move_to:
+            self.assertFalse(listing["submissions"])
+        else:
+            submission, = [row for row in listing["submissions"] if row["pluginId"] == plugin_id]
+            self.assertEqual(submission["versionId"], version_id)
+            self.assertTrue(submission["catalogReady"])
+            self.assertEqual(submission["permissions"], {"canUse": True, "canEdit": True})
+            self.assertEqual(submission["reviewDecision"], "approve")
+        self.assertFalse((await self.http.get(catalog, headers=other)).json()["submissions"])
+        self.assertEqual((await self.http.get(source, headers=other)).status_code, 403)
+
+        response = await self.http.get(source, headers=author)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["versionId"], version_id)
+        restored = response.json()["draft"]
+        self.assertEqual(restored["sourcePluginId"], plugin_id)
+        self.assertEqual(restored["key"], body["key"])
+        self.assertEqual(restored["template"], body["template"])
+        if body["template"] == "app":
+            self.assertEqual(restored["jiyong"]["collections"], body["jiyong"]["collections"])
+            self.assertEqual(restored["resources"][0]["content"], body["resources"][0]["content"])
+        self.assertIsNone(await self.session.scalar(select(am.PluginInstallation.id).where(
+            am.PluginInstallation.user_id == "author", am.PluginInstallation.plugin_id == plugin_id)))
+
+        update = {**restored, "version": "1.0.1", "instructions": "Summarize verified changes."}
+        result, signer = await self.publish_signed_snapshot(author, update, previous, move_to, version_id)
+        self.assertEqual(result["id"], plugin_id)
+        self.assertEqual(result["orgId"], "company")
+        pending = result["latestVersion"]
+        self.assertEqual((pending["version"], pending["trustState"], pending["enabled"]),
+                         ("1.0.1", "quarantined", False))
+        self.assertEqual((await self.session.get(am.PluginVersion, pending["id"])).created_by, "author")
+        listing = (await self.http.get(catalog, headers=author)).json()
+        # Receipts follow the department that submitted each version, even after a device change.
+        expected_receipts = {pending["id"]} if move_to else {version_id, pending["id"]}
+        self.assertEqual({row["versionId"] for row in listing["submissions"] if row["pluginId"] == plugin_id},
+                         expected_receipts)
+        current, = [row for row in listing["items"] if row["pluginId"] == plugin_id]
+        self.assertEqual(current["versionId"], version_id)
+        self.assertEqual((await self.http.get(source, headers=author)).json()["draft"], restored)
+
+        review = f"/api/v1/admin/plugins/versions/{pending['id']}"
+        blocked = await self.http.post(f"{review}/trust", json={"trusted": True})
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        self.assertIn("尚未登记", blocked.json()["detail"])
+        for action, data in (("publisher-candidate/trust", {}), ("trust", {"trusted": True})):
+            response = await self.http.post(f"{review}/{action}", json=data)
+            self.assertEqual(response.status_code, 200, response.text)
+        listing = (await self.http.get(catalog, headers=author)).json()
+        receipts = {row["versionId"]: row for row in listing["submissions"] if row["pluginId"] == plugin_id}
+        self.assertEqual(set(receipts), expected_receipts)
+        self.assertEqual(receipts[pending["id"]]["trustState"], "approved")
+        self.assertNotIn("_submittedOrgId", receipts[pending["id"]]["provenance"])
+        active, = [row for row in listing["items"] if row["pluginId"] == plugin_id]
+        self.assertEqual(active["versionId"], pending["id"])
+        self.assertEqual(active["provenance"]["signatureFingerprint"], signer["fingerprint"])
+        self.assertEqual(response.json()["provenance"]["publisherId"], initial["publisherId"])
+        profile = (await self.http.get(profile_path, headers=author)).json()
+        self.assertEqual(profile["baseVersionId"], pending["id"])
+        self.assertEqual({r["keyId"] for r in profile["keys"]}, {previous["keyId"], signer["keyId"]})
+        for endpoint in ("drafts/signing-payload", "personal-publish"):
+            conflict = await self.http.post(f"/api/v1/plugins/{endpoint}", headers=author,
+                json={"draft": {**update, "version": "1.0.2"}, "baseVersionId": version_id})
+            self.assertEqual(conflict.status_code, 409, conflict.text)
+        first_key = await self.session.scalar(select(am.PluginPublisherKey).where(
+            am.PluginPublisherKey.key_id == previous["keyId"]))
+        await plugin_signatures.revoke_key(self.session, first_key)
+        profile = (await self.http.get(profile_path, headers=author)).json()
+        self.assertEqual({r["keyId"]: r["status"] for r in profile["keys"]},
+                         {previous["keyId"]: "revoked", signer["keyId"]: "active"})
+
+        plugin = await self.session.get(am.Plugin, plugin_id)
+        await plugin_access.save(self.session, plugin, {"edit": {"mode": "none"}}, "admin")
+        self.assertEqual((await self.http.get(source, headers=author)).status_code, 403)
+        self.assertEqual((await self.http.get(profile_path, headers=author)).status_code, 403)
+        for actor in (author, other):
+            denied = await self.http.post("/api/v1/plugins/personal-publish", headers=actor,
+                                          json={"draft": {**update, "version": "1.0.2"}})
+            self.assertEqual(denied.status_code, 403, denied.text)
+        user.org_id = "other"
+        await self.session.commit()
+        listing = (await self.http.get(catalog, headers=author)).json()
+        self.assertFalse([row for row in listing["submissions"] if row["pluginId"] == plugin_id])
+
+    async def test_plugin_publisher_can_update_from_replacement_device(self):
+        await self.check_publisher_on_replacement_device(draft(key="portable-method"), move_to="subteam")
+
+    async def test_publication_rejects_unapproved_cloud_signing_and_invalid_base(self):
+        for endpoint in ("drafts/signing-payload", "personal-publish"):
+            for extra in ({"signerKind": "cloud"}, {"publisher": {"signerKind": "cloud"}},
+                          {"baseVersionId": "missing-source"}):
+                response = await self.http.post(f"/api/v1/plugins/{endpoint}",
+                    json={"draft": draft(key="new-application"), **extra})
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertIn("基准版本" if "baseVersionId" in extra else "云端签名", response.json()["detail"])
+
+    async def test_desktop_admin_author_sees_company_catalog_but_not_previous_department_reviews(self):
+        author = await self.session.get(models.User, "author")
+        author.is_super = True
+        for org_id, visible in (("subteam", True), ("other", False)):
+            author.org_id = org_id
+            await self.session.commit()
+            response = await self.http.get("/api/v1/plugins/catalog", headers={"X-Test-User": "author"})
+            self.assertEqual(response.status_code, 200, response.text)
+            ids = {row["pluginId"] for row in response.json()["items"]}
+            self.assertEqual(self.plugin.id in ids, visible)
+            self.assertFalse(response.json()["submissions"])
+
+    async def test_jiyong_publisher_can_update_from_replacement_device(self):
+        await self.check_publisher_on_replacement_device(draft(
+            template="app", key="portable-notes", jiyong={"version": 1,
+                "collections": [{"key": "notes", "indexes": ["status"]}]},
+            ui={"contributions": [{"id": "main", "title": "Notes", "slot": "workspace.navigation",
+                "source": {"type": "package", "entry": "ui/index.html", "openMode": "workspace"}}]},
+            resources=[{"path": "ui/index.html", "kind": "ui", "encoding": "base64",
+                        "content": base64.b64encode(b"<!doctype html><title>Notes</title>").decode()}]))
 
     async def test_http_grants_reach_catalog_without_granting_admin_authority(self):
         response = await self.http.patch("/api/v1/admin/plugins/permission-plugin/access-policy", json={
@@ -601,19 +879,25 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
                 return user
 
         self.app.dependency_overrides[current_user] = employee_admin_identity
+        preview = await self.http.get("/api/v1/admin/plugins/permission-plugin/access-candidates",
+                                      params={"versionId": self.version.id})
+        self.assertEqual(preview.status_code, 403, preview.text)
         response = await self.http.patch("/api/v1/admin/plugins/permission-plugin/access-policy",
                                          json={"use": {"mode": "none"}})
         self.assertEqual(response.status_code, 403, response.text)
         self.assertTrue((await self.http.get("/api/v1/plugins/permission-plugin/permissions")).json()["canUse"])
 
-    async def test_admin_management_scope_and_member_use_remain_independent(self):
+    async def test_manager_use_is_limited_to_the_scope_of_their_edit_authority(self):
         await self.save(use={"mode": "none"}, edit={"mode": "none"})
         response = await self.http.get("/api/v1/plugins/permission-plugin/permissions",
                                        headers={"X-Test-User": "admin"})
-        self.assertEqual(response.json(), {"pluginId": self.plugin.id, "canUse": False, "canEdit": True})
+        self.assertEqual(response.json(), {"pluginId": self.plugin.id, "canUse": True, "canEdit": True})
         admin = await self.session.get(models.User, "admin")
         admin.org_id = "team"
         await self.session.commit()
+        response = await self.http.get("/api/v1/plugins/permission-plugin/permissions",
+                                       headers={"x-test-user": "admin"})
+        self.assertEqual(response.json(), {"pluginId": self.plugin.id, "canUse": False, "canEdit": False})
         before = await plugin_access.get(self.session, self.plugin.id)
         response = await self.http.patch("/api/v1/admin/plugins/permission-plugin/access-policy", json={
             "use": {"mode": "organization"}, "expectedUpdatedAt": before["updatedAt"]})
@@ -677,7 +961,7 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
                              plugin_version_id=self.version.id, binding_id="permission-binding", state="failed")
         self.session.add_all([task, run])
         await self.session.commit()
-        await self.save(use={"mode": "none"})
+        await self.save(use={"mode": "none"}, edit={"mode": "none"})
         with self.assertRaisesRegex(ValueError, "权限已被管理员收回"):
             await workflow_runs.retry_failed_quality(self.session, run)
         run.state = "running"
@@ -1009,20 +1293,77 @@ class PluginAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(result["counts"].values()))
         self.assertFalse(any(result["queues"].values()))
 
-    async def test_edit_grant_does_not_replace_older_usable_version_with_restricted_new_one(self):
+    async def test_editor_upgrade_and_revocation_do_not_leak_the_restricted_installed_version(self):
+        self.version.manifest = {**self.version.manifest, "description": ""}
+        self.plugin.description = "Restricted description"
         self.session.add(am.PluginVersion(
             id="restricted-v2", plugin_id=self.plugin.id, version="2.0.0", checksum="restricted-v2",
-            trust_state="approved", enabled=True, visibility="users", manifest=self.version.manifest,
-            workflow=self.version.workflow, capability_report=self.version.capability_report))
+            trust_state="approved", enabled=True, visibility="users",
+            manifest={**self.version.manifest, "name": "Restricted edition", "description": self.plugin.description},
+            workflow={"nodes": [{"key": "private", "type": "ai", "name": "Restricted step"}]},
+            capability_report=self.version.capability_report))
         await self.session.commit()
         await self.save(edit={"mode": "users", "userIds": ["employee"]})
         result = await plugin_catalog.client_catalog(
             self.session, "subteam", "employee", "employee", visible_org_ids={"company", "team", "subteam"})
         item = result["items"][0]
-        self.assertEqual(item["versionId"], self.version.id)
+        self.assertEqual(item["versionId"], "restricted-v2")
+        self.assertTrue(item["updateAvailable"])
+        self.assertEqual(item["conversationVersionId"], self.version.id)
         self.assertTrue(item["permissions"]["canUse"])
         self.assertTrue(item["permissions"]["canEdit"])
         self.assertTrue(item["conversationUse"]["available"])
+        installed = await self.http.put("/api/v1/plugins/permission-plugin/installation",
+                                        json={"enabled": True, "expectedVersionId": "restricted-v2"})
+        self.assertEqual(installed.status_code, 200, installed.text)
+        listing = (await self.http.get("/api/v1/plugins/catalog")).json()["items"][0]
+        self.assertEqual(listing["conversationName"], "Restricted edition")
+        self.assertEqual(listing["conversationVersionId"], "restricted-v2")
+        check = "/api/v1/plugins/permission-plugin/permissions?includeInstallation=true"
+        self.assertTrue((await self.http.get(check)).json()["installedVersionAvailable"])
+        await self.save(edit={"mode": "none"})
+        self.assertEqual((await self.http.get(check)).json(), {
+            "pluginId": self.plugin.id, "canUse": True, "canEdit": False,
+            "installed": True, "installedVersionAvailable": False})
+        result = await self.http.get("/api/v1/plugins/catalog")
+        item = next(row for row in result.json()["items"] if row["pluginId"] == self.plugin.id)
+        self.assertEqual(item["versionId"], self.version.id)
+        self.assertEqual(item["permissions"], {"canUse": True, "canEdit": False})
+        self.assertEqual(item["conversationUse"]["code"], "version_unavailable")
+        self.assertFalse(item["installedVersionAvailable"])
+        self.assertNotIn("conversationName", item)
+        self.assertNotIn("conversationVersionId", item)
+        self.assertNotIn("Restricted edition", result.text)
+        self.assertNotIn("Restricted description", result.text)
+        self.assertNotIn("Restricted step", result.text)
+        with self.assertRaises(ValueError):
+            await plugin_installed.resolve(self.session, "subteam", "employee", [self.plugin.id])
+
+    async def test_installed_platform_and_author_are_scoped_to_each_accepted_version(self):
+        # Legacy platform packages infer the connector from their own plugin key.
+        self.plugin.key = "feishu"
+        self.version.capability_report = {}
+        self.version.manifest = {"name": "Installed platform"}
+        self.version.provenance = {"publisherName": "Platform publisher"}
+        self.session.add_all([
+            am.PluginVersion(id="platform-v2", plugin_id=self.plugin.id, version="2.0.0",
+                             checksum="platform-v2", trust_state="approved", enabled=True,
+                             provenance={"publisherName": "New publisher"}),
+            am.Plugin(id="another", org_id="company", key="another", name="Another", enabled=True),
+            am.PluginVersion(id="another-v1", plugin_id="another", version="1.0.0",
+                             checksum="another-v1", trust_state="approved", enabled=True,
+                             provenance={"publisherName": "Another publisher"}),
+            am.PluginInstallation(plugin_id="another", version_id="another-v1", user_id="employee", enabled=True),
+        ])
+        await self.session.commit()
+        result = await self.http.get("/api/v1/plugins/catalog")
+        rows = {row["pluginId"]: row for row in result.json()["items"]}
+        platform = rows[self.plugin.id]
+        self.assertEqual(platform["authorName"], "New publisher")
+        self.assertEqual(platform["conversationAuthorName"], "Platform publisher")
+        self.assertEqual(platform["conversationCapabilities"]["platforms"], ["feishu"])
+        self.assertEqual(rows["another"]["conversationAuthorName"], "Another publisher")
+        self.assertEqual(rows["another"]["conversationCapabilities"]["platforms"], [])
 
 
 async def serve(port):
