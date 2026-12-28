@@ -67,6 +67,9 @@ async def candidates(session: AsyncSession, org_id: str | None) -> dict:
         scope = await rbac.company_org_ids_for_org(session, org_id)
         teams = teams.where(unit.id.in_(scope))
         members = members.where(user.org_id.in_(scope))
+    else:
+        # Even platform plugins require an organization-bound employee session.
+        members = members.where(user.org_id.is_not(None), user.org_id != "")
     orgs = {row.id: row for row in (await session.execute(teams)).all()}
 
     def path(org):

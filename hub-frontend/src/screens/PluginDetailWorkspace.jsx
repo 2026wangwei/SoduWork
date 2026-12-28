@@ -138,7 +138,7 @@ export default function PluginDetailWorkspace({
       {!internalReview && <PluginLifecycleRail version={version} evaluationData={evaluationData} bindings={bindings}
         runs={runs || []} onNavigate={(target) => actions.selectSection(target === 'bindings' ? 'settings' : target)} />}
       {version.trustState === 'quarantined' && canReview && <ReviewCallout plugin={plugin} version={version}
-        overridesAudience={savedScope?.overridesAudience} provenance={provenance} busy={busy} actions={actions} />}
+        provenance={provenance} busy={busy} actions={actions} />}
       {reviewing && savedScope?.rules && <PluginReviewAccess key={version.id} pluginId={plugin.id}
         version={version} platform={!internalReview} scope={savedScope} onConfigure={() => actions.selectSection('settings')} />}
       <PluginInstallContract version={version} />
@@ -297,7 +297,7 @@ function CapabilitySummary({ version, hasWorkflow }) {
   </section>
 }
 
-function ReviewCallout({ plugin, version, overridesAudience, provenance, busy, actions }) {
+function ReviewCallout({ plugin, version, provenance, busy, actions }) {
   useLocale();
   const warning = provenance.signatureState === 'unknown-key'
     ? tx("先核对发布者指纹并登记可信身份，再完成本次审核。无需让作者重新上传。")
@@ -306,7 +306,7 @@ function ReviewCallout({ plugin, version, overridesAudience, provenance, busy, a
   return <section className="plugin-review-callout">
     <span><Icon name="shield" /></span><div><b>{plugin.orgId ? tx("审核并上架") : tx("平台发布审查")}<PluginAppTag version={version} /></b>
       {warning && <p>{warning}</p>}
-      <p>{overridesAudience && tx('“使用配置”已覆盖版本发布范围。') + ' '}{tx('编辑者自动获得使用权限。单独授予使用权限不会开放编辑。')}</p></div>
+      <p>{tx('编辑者自动获得使用权限。单独授予使用权限不会开放编辑。')}</p></div>
       <div>{provenance.signatureState === 'unknown-key' && <button className="btn btn-ghost"
       onClick={() => actions.publisher({ version, pluginName: plugin.name })}>{tx("核对发布者")}</button>}
       <button className="btn btn-ghost" disabled={busy === version.id}

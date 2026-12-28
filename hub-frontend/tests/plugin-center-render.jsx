@@ -260,6 +260,10 @@ function noOverflow() {
     check(rect.left >= -1 && rect.right <= innerWidth + 1, 'element is not clipped by viewport: ' + element.className)
   }
   if (q('.plugin-title-copy')) check(q('.plugin-title-copy').getBoundingClientRect().width >= Math.min(240, innerWidth - 125), 'detail title has readable width')
+  for (const scroller of all('.plugin-access-policy .access-scroll')) {
+    const title = scroller.querySelector('table').getAttribute('aria-label')
+    check(scroller.scrollWidth <= scroller.clientWidth + 1, title + ' shows both grant columns without horizontal scrolling')
+  }
 }
 try {
   await until(() => all('.plugin-card').length === plugins.length - 1)
@@ -451,6 +455,12 @@ try {
       await choose('use', '指定人员')
       await click(grant('reader', 'use'))
       await choose('edit', '指定团队 / 部门')
+      await filterRows('.plugin-access-teams', '开发')
+      for (const [team, branch] of [['north-dev', '华北'], ['south-dev', '华南']]) {
+        const field = teamGrant(team, 'edit')
+        check(field.closest('tr').textContent.includes(branch) && field.getAttribute('aria-label').includes(branch),
+          'duplicate department names retain their branch in search and the checkbox label')
+      }
       await filterRows('.plugin-access-teams', '华南 开发')
       check(all('tr[data-team-id]').length === 1 && Boolean(teamGrant('south-dev', 'edit')), 'department path disambiguates teams with the same name')
       await filterRows('.plugin-access-teams', '')
@@ -1006,7 +1016,10 @@ try {
     await click(button('审核与版本', q('.plugin-detail-drawer')))
     await until(() => q('.plugin-access-review .plugin-access-summary'))
     document.activeElement.blur()
-    q('.plugin-detail-drawer-body').scrollTop = 0
+    if (innerWidth <= 720) {
+      const card = q('.plugin-access-review')
+      q('.plugin-detail-drawer-body').scrollTop += card.getBoundingClientRect().top - q('.plugin-detail-tabs').getBoundingClientRect().bottom - 12
+    } else q('.plugin-detail-drawer-body').scrollTop = 0
     if (view === 'nested') { await click(button('退回修改')); await until(() => q('.modal-mask')) }
   }
   await new Promise((resolve) => setTimeout(resolve, 350)); noOverflow()

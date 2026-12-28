@@ -102,6 +102,7 @@ async def save(session, plugin, body, actor_id):
                 users = plugin_audience.ids(raw.get("userIds"))
                 active = set((await session.execute(select(models.User.id).where(
                     models.User.id.in_(users), models.User.is_active.is_(True),
+                    models.User.org_id.is_not(None), models.User.org_id != "",
                     models.User.account_deleted_at.is_(None)))).scalars())
                 if not users or set(users) != active:
                     raise ValueError("指定人员中包含无效或停用账号，且至少需要选择一位成员")

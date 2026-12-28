@@ -33,7 +33,7 @@ function AccessSummary({ model, dirty }) {
 
 function previewHelp(member) {
   if (!member.canUse) return tx('该成员在客户端看不到此版本。')
-  if (!member.canEdit) return tx('可安装和使用已上架版本，不能编辑或提交新版本。')
+  if (!member.canEdit) return tx('可使用，不能编辑或提交新版本。能否安装取决于上架状态和目录策略。')
   if (member.isPluginManager) return tx('插件管理员保留编辑和使用权限。')
   return member.useSource ? tx('撤销编辑后仍可使用。') : tx('使用权限来自编辑。撤销编辑后将同时失去使用权限。')
 }
@@ -42,7 +42,7 @@ function MemberPreview({ members, member, onSelect }) {
   return <div className="plugin-access-preview">
     <b><Icon name="monitor" />{tx('客户端预览')}</b>
     <SelectMenu searchable value={member.id} aria-label={tx('预览成员')} searchPlaceholder={tx('搜索姓名、账号或部门')}
-      onChange={event => onSelect(event.target.value)}>
+      emptyText={tx('没有匹配的人员或团队')} onChange={event => onSelect(event.target.value)}>
       {members.map(item => <option key={item.id} value={item.id}>{personLabel(item)}</option>)}
     </SelectMenu>
     <div aria-live="polite">
@@ -61,7 +61,7 @@ function Grant({ kind, item, direct, inherited, viaEdit, disabled, onToggle }) {
   else if (included) hint = tx('编辑已含使用权限，可勾选以单独授权。')
   return <label className="access-check" title={hint || title}>
     <input type="checkbox" data-grant={kind} data-included={Boolean(included)} checked={Boolean(direct || included)}
-      aria-label={[item.name, title, hint].filter(Boolean).join(' · ')}
+      aria-label={[personLabel(item), title, hint].filter(Boolean).join(' · ')}
       disabled={disabled || locked} onChange={() => onToggle(kind, item.id)} />
     {included && <Icon name="lock" />}
   </label>
@@ -72,6 +72,8 @@ function TeamTable({ model, draft, disabled, onToggle }) {
   const [limit, setLimit] = useState(pageSize)
   const columns = kinds.filter(kind => draft[kind].mode === 'org_units')
   const rows = model.teams.filter(team => matchesOption(team.orgPath || team.name, search))
+  const names = new Map()
+  for (const team of model.teams) names.set(team.name, (names.get(team.name) || 0) + 1)
   const direct = kind => new Set(draft[kind].mode === 'org_units' ? draft[kind].orgUnitIds : [])
   const selected = { use: direct('use'), edit: direct('edit') }
   return <div className="plugin-access-teams access-grid">
@@ -85,8 +87,11 @@ function TeamTable({ model, draft, disabled, onToggle }) {
       </tr></thead>
       <tbody>{rows.slice(0, limit).map(team => <tr key={team.id} data-team-id={team.id}>
         <th scope="row" title={team.orgPath}>
-          <span className="access-team" style={{ paddingInlineStart: Math.min(team.depth, 5) * 12 }}>
-            <Icon name={team.depth ? 'tree' : 'building'} />{team.name}
+          <span className="access-team" style={{ '--team-depth': Math.min(team.depth, 5) }}>
+            <Icon name={team.depth ? 'tree' : 'building'} /><span>{team.name}
+              {team.orgPath && team.orgPath !== team.name && (search.trim() || names.get(team.name) > 1) &&
+                <small>{team.orgPath}</small>}
+            </span>
           </span>
         </th>
         <td>{team.count}</td>

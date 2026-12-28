@@ -163,6 +163,7 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.org_id = None
         self.version.enabled = False
         self.employee.role_id = "manager"
+        self.db.add(models.User(id="unbound", username="unbound", org_id=None, is_super=True))
         await self.db.commit()
         url = ADMIN + "/access-candidates"
         self.assertEqual((await self.http.get(url)).status_code, 403)
@@ -171,7 +172,11 @@ class CompanyAccessTests(unittest.IsolatedAsyncioTestCase):
         preview = (await self.http.get(url)).json()
         self.assertEqual((preview["versionId"], preview["version"], preview["visibility"]), ("", "", ""))
         self.assertFalse(any(row["inVersionAudience"] for row in preview["items"]))
+        self.assertNotIn("unbound", [row["id"] for row in preview["items"]])
         self.assertEqual([row["id"] for row in preview["items"] if row["isPluginManager"]], ["admin"])
+        response = await self.http.patch(ADMIN + "/access-policy", json={
+            "use": {"mode": "users", "userIds": ["unbound"]}})
+        self.assertEqual(response.status_code, 422)
 
     async def test_live_modes_override_the_version_and_label_without_widening_bindings(self):
         await plugin_audience.replace(self.db, self.version, "users", ["author"],

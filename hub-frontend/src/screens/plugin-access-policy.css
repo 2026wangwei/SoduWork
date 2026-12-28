@@ -16,7 +16,8 @@
 .plugin-access-policy > header > div { flex: 1; min-width: 0; }
 .plugin-access-policy > header > button { flex: 0 0 auto; }
 .plugin-access-policy .select-menu { min-width: 0; max-width: 100%; }
-.plugin-access-policy .select-menu-trigger { min-width: 0; max-width: 100%; }
+.plugin-access-policy .select-menu .select-menu-trigger { min-width: 0; max-width: 100%; border: 1px solid var(--line-3); border-radius: 8px; background: var(--surface); }
+.plugin-access-policy .select-menu .select-menu-input { width: 100%; padding-inline-end: 36px; text-overflow: ellipsis; }
 .plugin-access-policy .access-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .plugin-access-policy .access-notice { display: flex; gap: 9px; align-items: center; color: var(--accent); background: var(--accent-soft); padding: 10px 12px; font-size: 13px; line-height: 1.5; margin-top: 16px; border-radius: 9px; }
 .plugin-access-policy .access-notice.is-warning { color: var(--warn); background: var(--warn-soft); }
@@ -49,7 +50,9 @@
 .plugin-access-policy .access-grid p { margin: 0; padding: 10px 14px; font-size: 12px; }
 .plugin-access-policy .access-scroll { max-height: 368px; overflow: auto; overscroll-behavior: contain; border-radius: 0 0 12px 12px; }
 .plugin-access-policy .access-scroll > button { margin: 6px auto; display: block; }
-.plugin-access-policy .access-grid table { table-layout: fixed; width: 100%; border-collapse: separate; border-spacing: 0; }
+.plugin-access-policy .access-grid table { table-layout: fixed; width: 100%; min-width: 0; border-collapse: separate; border-spacing: 0; }
+.plugin-access-policy .access-team { padding-inline-start: calc(var(--team-depth) * 12px); }
+.plugin-access-policy .access-team small { display: block; font-weight: 400; }
 .plugin-access-policy .access-grid :is(th, td) { background: var(--surface); white-space: normal; overflow-wrap: anywhere; padding: 10px; border: 0; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 13px; line-height: 1.45; text-align: center; }
 .plugin-access-policy .access-grid th:first-child { width: 38%; text-align: start; font-weight: 550; padding-inline-start: 14px; }
 .plugin-access-policy .access-grid thead th { font-size: 12px; background: var(--surface-1); font-weight: 600; position: sticky; top: 0; z-index: 1; }
@@ -88,7 +91,7 @@
   .plugin-access-policy .access-grid :is(th, td) { padding: 8px 3px; font-size: 12px; }
   .plugin-access-policy .access-grid th:first-child { width: 34%; padding-inline-start: 7px; }
   .plugin-access-policy .access-badge { padding: 3px 5px; }
-  .plugin-access-policy .access-team { padding-inline-start: 0 !important; }
+  .plugin-access-policy .access-team { padding-inline-start: calc(var(--team-depth) * 5px); }
   .plugin-access-policy .access-team svg { display: none; }
   .plugin-access-policy > header { flex-wrap: wrap; }
   .plugin-access-policy > header > div { flex: 1; min-width: 160px; }
