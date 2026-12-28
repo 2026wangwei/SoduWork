@@ -32,6 +32,7 @@ if (typeof electron === 'string') {
       '<link rel="stylesheet" href="' + asset('components/panels/panels-schedules.css') + '">' +
       '<link rel="stylesheet" href="' + asset('components/panels/panels-capability-plugins.css') + '">' +
       '<style>*{box-sizing:border-box}body{margin:0;background:var(--bg-0);font:14px "Segoe UI",sans-serif}.sch-panel.appsx{display:none}.sch-panel.appsx.show{display:flex;flex-direction:column;width:100%;height:100vh;max-height:none}</style>' +
+      '<script src="' + asset('components/panels/plugin-access.js') + '"></script>' +
       '<script src="' + asset('components/panels/panels-plugin-builder-entry.js') + '"></script>' +
       '<script src="' + asset('core/plugin-icon.js') + '"></script>' +
       '<script src="' + asset('components/panels/plugin-install-setup.js') + '"></script>' +
@@ -181,7 +182,18 @@ if (typeof electron === 'string') {
     await js(`window.publishCalls=[];window.signCalls=[];window.failAudience=false;window.deferDetail=false;window.notices=[];window.petSay=text=>notices.push(text);
       SoduWorkAPI.personalPlugin=async id=>{if(deferDetail)await new Promise(r=>window.releaseDetail=r);return {plugin:{localDraft:{template:'app',author:'即用实验室',appCategory:'other',name:'示例云端资料库',version:'1.2.0',ui:{contributions:[{id:'main',slot:'workspace.navigation'}]}}}}};
       soduWorkAPI.personalPlugins={updateMetadata:async(id,options)=>{const plugin=fixtureItems.find(p=>p.pluginId===id);Object.assign(plugin,{authorName:options.author,appCategory:options.appCategory,version:'1.2.1',checksum:'library-category'});plugin.localDraft={template:'app',key:plugin.key,name:plugin.name,version:plugin.version,author:options.author,appCategory:options.appCategory,ui:plugin.ui};return {ok:true,plugin:{...plugin}}}};
-      SoduWorkAPI.pluginAudienceCandidates=async()=>{if(failAudience)throw Error('fixture audience unavailable');return {items:[{id:'person-1',name:'成员',username:'member'}],orgUnits:[]}};
+      SoduWorkAPI.pluginAudienceCandidates=async()=>{
+        if (failAudience) throw Error('fixture audience unavailable');
+        return {
+          items: Array.from({length: 520}, (_, number) => ({
+            id: 'person-' + (number + 1), name: '成员', username: 'member-' + (number + 1),
+            orgPath: number === 519 ? '公司 / 财务 <分部>' : '公司 / 研发'
+          })),
+          orgUnits: Array.from({length: 520}, (_, number) => ({
+            id: 'team-' + (number + 1), name: '团队', path: '公司 / 部门 ' + (number + 1) + ' / 团队'
+          })),
+        };
+      };
       SoduWorkAPI.personalPluginPublisherIdentity=async()=>({identity:{keyId:'fixture-key',fingerprint:'fixture-fingerprint'}});
       SoduWorkAPI.signPersonalPluginDraft=async draft=>{signCalls.push(draft);return {signature:'fixture-signature',identity:{keyId:'fixture-key'}}};
       SoduWorkAPI.publishPersonalPlugin=async(...args)=>{publishCalls.push(args);fixtureSubmissions=[{key:'library-fixture',version:args[0].version,trustState:'quarantined',enabled:false}];return {message:'插件已上传企业隔离区，管理员审核发布后按所选范围可用'}};
@@ -210,11 +222,30 @@ if (typeof electron === 'string') {
     await until(()=>js('!capModalLayer.hidden'),'publication retry');
     await js(`document.querySelector('input[name="capAudience"][value="users"]').click();capPublishDo.click()`);
     assert.equal(await js('publishCalls.length'),0,'empty audience blocks upload');
-    await js('document.querySelector("#capAudienceList input").click();capPublishAppCategory.value="game";capPublishDo.click()');
+    assert.ok(await js('capAudienceList.querySelectorAll("input").length < 520 && !capAudienceMore.hidden'));
+    await js(`window.searchAudience = (input, query) => {
+      input.value = query; input.dispatchEvent(new Event('input'));
+    };
+    capAudienceList.querySelector('input').click();
+    capAudienceMore.click();
+    searchAudience(capAudienceSearch, '财务')`);
+    assert.equal(await js('capAudienceList.querySelector("input").value'), 'person-520');
+    assert.equal(await js('capAudienceList.querySelector("em").textContent'), 'member-520 · 公司 / 财务 <分部>');
+    await js(`capAudienceList.querySelector('input').click();
+      searchAudience(capAudienceSearch, ' MEMBER-520 ');
+      document.querySelector('input[name="capAudience"][value="org_units"]').click();
+      searchAudience(capAudienceUnitSearch, '部门 520')`);
+    assert.equal(await js('capAudienceUnitList.querySelector("input").value'), 'team-520');
+    await js(`capAudienceUnitList.querySelector('input').click(); searchAudience(capAudienceUnitSearch, '');
+      searchAudience(capAudienceUnitSearch, '部门 520')`);
+    assert.equal(await js('capAudienceUnitList.querySelector("input").checked'), true);
+    await js(`document.querySelector('input[name="capAudience"][value="users"]').click()`);
+    assert.equal(await js('capAudienceList.querySelector("input").checked'), true);
+    await js('capPublishAppCategory.value="game";capPublishDo.click()');
     await until(()=>js('publishCalls.length===1 && capModalLayer.hidden'),'signed publication');
     assert.match(await js('notices.at(-1)'), /应用已提交审核/);
     assert.doesNotMatch(await js('notices.at(-1)'), /插件/);
-    assert.deepEqual(await js('publishCalls[0].slice(1,5)'),['users',['person-1'],[],'fixture-signature']);
+    assert.deepEqual(await js('publishCalls[0].slice(1,5)'),['users',['person-1','person-520'],[],'fixture-signature']);
     assert.equal(await js('publishCalls[0][0].author'),'即用实验室');
     assert.equal(await js('publishCalls[0][0].appCategory'),'game');
     assert.equal(await js('publishCalls[0][0].version'),'1.2.1','category selection creates a new immutable version before signing');
@@ -423,9 +454,50 @@ if (typeof electron === 'string') {
     await until(()=>js('appsSettingsMask.classList.contains("show")'),'developer settings reopen');
     assert.equal(await js('appsSetDeveloper.value'),'即用实验室');
     assert.equal(await js('appsSetCategory.value'),'game');
-    await js(`window.editCalls=[];window.WorkspaceHost={open:(route,payload)=>editCalls.push({route,payload})};window.SoduWorkPluginAccess={assertEditable:async()=>{}};SoduWorkAPI.personalPlugin=async id=>({plugin:{...fixtureItems.find(p=>p.pluginId===id),template:'app',localDraft:{template:'app',name:'示例资料库'}}});appsSetEdit.click()`);
+    await js(`window.editCalls=[];window.WorkspaceHost={open:(route,payload)=>editCalls.push({route,payload})};SoduWorkAPI.personalPlugin=async id=>({plugin:{...fixtureItems.find(p=>p.pluginId===id),template:'app',localDraft:{template:'app',name:'示例资料库'}}});appsSetEdit.click()`);
     await until(()=>js('editCalls.length===1'),'edit starts development chat');
     const editEntry=await js('editCalls[0]');assert.equal(editEntry.route,'create');assert.equal(editEntry.payload.newSession,true);assert.equal(editEntry.payload.pluginId,'local:app-developer');assert.equal(editEntry.payload.pluginEditId,'local:library-fixture');assert.equal(editEntry.payload.sessionId,undefined);
+    await js(`(async () => {
+      window.editOnlyApp = makeApp('editor-app', 'Edit-only app', {
+        template:'app', listed:false, permissions:{canEdit:true,canUse:false}
+      });
+      fixtureItems.push(editOnlyApp);
+      window.beforePolicy = [installs.length, opened.length];
+      window.editAllowed = true;
+      SoduWorkAPI.enterprisePluginPermissions = async id => ({canEdit:id === editOnlyApp.pluginId && editAllowed});
+      await SoduWorkApps.render(true);
+    })()`);
+    assert.equal(await js('document.querySelectorAll(".appsx-edit").length'), 1);
+    assert.equal(await js('document.querySelector(".appsx-edit").closest("[data-apps-section]").dataset.appsSection'), 'mine');
+    assert.equal(await js('!!document.querySelector(".appsx-edit").closest(".appsx-card").querySelector(".appsx-set,.appsx-fav,.appsx-card-add,.appsx-card-open")'), false);
+    await js('document.querySelector(".appsx-edit").closest(".appsx-card").click()');
+    await until(()=>js('editCalls.length===2'), 'edit-only grant starts a development chat');
+    assert.equal(await js('editCalls[1].payload.pluginEditId'), 'editor-app');
+    await assert.rejects(js('SoduWorkApps.openAppFromItem(editOnlyApp)'), /权限/);
+    await js('editAllowed=false; document.querySelector(".appsx-edit").click()');
+    await until(()=>js('!document.querySelector(".appsx-edit").disabled'), 'fresh edit permission checked');
+    assert.equal(await js('editCalls.length'),2,'a revoked grant cannot launch from an old card');
+    await js(`window.setAppRights = (canUse, canEdit) => {
+      editAllowed = canEdit;
+      editOnlyApp.listed = canUse;
+      editOnlyApp.permissions = {canUse,canEdit};
+      window.dispatchEvent(new CustomEvent('soduwork-plugin-policy', {detail:{pluginId:'editor-app'}}));
+    }; setAppRights(true,false)`);
+    await until(()=>js('!document.querySelector(".appsx-edit") && document.querySelector("[data-apps-section=market]").textContent.includes("Edit-only app")'), 'use-only card has no editor');
+    await js('setAppRights(true,true)');
+    await until(()=>js('!!document.querySelector("[data-apps-section=market] .appsx-edit")'), 'editor available alongside use');
+    await js('document.querySelector(".appsx-edit").click()');
+    await until(()=>js('editCalls.length===3'), 'editing a market app does not install or launch it');
+    await js(`window.editorCheck = SoduWorkAPI.enterprisePluginPermissions;
+      SoduWorkAPI.enterprisePluginPermissions = () => new Promise(resolve => {window.releaseEdit = resolve;});
+      document.querySelector(".appsx-edit").click();
+      setAppRights(false,false)`);
+    await until(()=>js('!appsBody.textContent.includes("Edit-only app")'), 'both permissions revoked');
+    await js('releaseEdit({canEdit:true}); SoduWorkAPI.enterprisePluginPermissions = editorCheck; true');
+    assert.equal(await js('editCalls.length'), 3, 'a stale grant cannot reopen editing after revocation');
+    assert.deepEqual(await js('[installs.length,opened.length]'), await js('beforePolicy'));
+    await js('fixtureItems.pop()');
+    report.cases.push('Enterprise apps honor separate edit and use access, including revocation and edit-only grants before installation.');
     report.cases.push('Developer metadata saves/reopens and editing uses a fresh app-developer chat with an installed full-source reference.');
     await js(`document.querySelector('.appsx-cover-card .appsx-set').click()`);
     await until(()=>js('appsSettingsMask.classList.contains("show")'),'remove after editing');

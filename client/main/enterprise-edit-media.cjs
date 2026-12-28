@@ -3,7 +3,7 @@ const fs = require('node:fs/promises'), path = require('node:path'), os = requir
 const { fetchWithDeviceAuthRetry, accountScopeKey, grantLifetime } = require('./device-auth-request');
 const contract = require('../core/plugin-shared-media.cjs');
 
-async function hydrate({ app, identityOf, fetchImpl }, pluginId, versionId) {
+async function hydrate({ app, identityOf, fetchImpl, allowInline = false }, pluginId, versionId) {
   if (![pluginId, ...(versionId === undefined ? [] : [versionId])].every(id => typeof id === 'string' && /^[a-zA-Z0-9_:-]{1,64}$/.test(id)))
     throw Error('请选择有效的企业插件版本');
   const identity = await identityOf?.(app);
@@ -40,7 +40,13 @@ async function hydrate({ app, identityOf, fetchImpl }, pluginId, versionId) {
   versionId = result.versionId;
   require('./personal-plugins').build(body);
   const entries = Object.entries(contract.normalize(body.sharedMedia));
-  if (!entries.length) throw Error('企业插件共享媒体清单已变化');
+  if (!entries.length) {
+    // The app editor also accepts drafts whose resources are entirely inline.
+    // A version-pinned media request must still reject a missing manifest.
+    if (!allowInline) throw Error('企业插件共享媒体清单已变化');
+    await owner();
+    return result;
+  }
   const endpoint = name => '/versions/' + encodeURIComponent(versionId) + '/edit-media/' +
     name.split('/').slice(1).map(encodeURIComponent).join('/');
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-edit-'));

@@ -32,7 +32,9 @@ My submissions retains each submitted version and its review history when a newe
 
 - Personal identity is `local:<uuid>`, stored in the current client profile.
 - Package definitions contain no passwords, tokens, private keys, or API keys. Organization credentials use Secret References.
-- Version audiences are immutable and restricted to active accounts in the organization. Runtime checks repeat visibility validation.
+- In the Hub, **Use and edit permissions** applies to plugins and apps. Set each permission separately. Company access includes active members across departments in the same company. Selecting people grants access by account, even after an internal transfer. Selecting a team includes its current members and descendant departments.
+- Inherit uses the published version's audience for use and the original author and plugin administrators for editing. Denial removes the corresponding member permission. Administrators retain their management scope. A grant to edit does not grant permission to use the app or run project workflows. Submitted changes still require review.
+- Saved rules apply to existing installations on the next permission check. Use the department path to distinguish people or teams with the same name. Moving to a different company or deactivating an account ends employee access.
 - Discoverability, personal installation, and organization execution binding are separate decisions.
 - Organization installation state follows the user's account across clients and pins the accepted version. A new version needs explicit upgrade acceptance.
 - Personal disabling/deletion does not remove a published version. Tasks and organization automations remain governed by bindings.
