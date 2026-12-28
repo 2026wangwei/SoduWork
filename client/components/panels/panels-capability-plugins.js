@@ -221,6 +221,8 @@
     const source = item.builtIn ? 'SoduWork 内置' : item.personal ? '个人插件' : '企业插件';
     const publication = item.creatorPublication;
     const receipt = publication?.submission, company = publication?.company;
+    const versionSuffix = version => version && version !== item.version
+      ? ' · <span data-user-content>v' + h(version) + '</span>' : '';
     const publicationLabel = receipt && (global.SoduWorkPluginPublication?.submissionLabel?.(receipt) ||
       trustName(receipt.trustState, receipt.enabled, receipt.reviewDecision)[0]);
     return '<article class="cap-plugin-card' + (item.personal ? ' is-personal' : '') +
@@ -238,9 +240,9 @@
         (category ? '<i>·</i><em class="cap-plugin-category">' + h(category) + '</em>' : '') + '</span></span>' +
       '</button>' + (receipt ? '<div class="cap-plugin-publication"><button type="button" class="btn-mini" data-plugin-submission="' +
         h(receipt.pluginId) + '" data-plugin-draft="' + h(item.pluginId) + '" data-plugin-submission-version="' + h(receipt.versionId || receipt.version) + '">' +
-        systemCopy('我的申请') + ' · <span data-user-content>v' + h(receipt.version) + '</span> · ' + systemCopy(publicationLabel) + '</button>' +
+        systemCopy('我的申请') + versionSuffix(receipt.version) + ' · ' + systemCopy(publicationLabel) + '</button>' +
         (company ? '<button type="button" class="btn-mini" data-plugin="' + h(company.pluginId) + '">' +
-          systemCopy('企业插件') + ' · <span data-user-content>v' + h(company.version) + '</span></button>' : '') + '</div>' : '') +
+          systemCopy('企业插件') + versionSuffix(company.version) + '</button>' : '') + '</div>' : '') +
       '<div class="cap-plugin-side"><span class="cap-plugin-card-status is-' + h(!platformReady || readiness.runtimeBlocked ? 'warning' : life.tone) + '">' +
         h(!platformReady ? '待连接账号' : readiness.runtimeBlocked ? '暂不可用' : life.label) + '</span>' +
       '<span class="cap-plugin-card-actions">' +
