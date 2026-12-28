@@ -64,9 +64,14 @@
       return job;
     }
 
+    // A direct catalog load can update the visible revision without moving the next poll.
+    function remember(seed) {
+      if (seed !== undefined && opts.revision) revision = String(opts.revision(seed) || '');
+    }
+
     function start(seed) {
       active = true;
-      if (seed !== undefined && opts.revision) revision = String(opts.revision(seed) || '');
+      remember(seed);
       schedule();
     }
 
@@ -75,7 +80,7 @@
       clear();
     }
 
-    return { start, stop, refresh, isRunning: function () { return Boolean(running); } };
+    return { start, stop, refresh, remember, isRunning: function () { return Boolean(running); } };
   }
 
   global.SoduWorkPluginCatalogSync = { create };

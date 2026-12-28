@@ -91,6 +91,32 @@ test('pending plugin review refreshes quietly and only repaints real changes', a
   controller.stop();
 });
 
+test('a direct catalog update keeps the pending poll and only redraws a later change', async () => {
+  const { api, timers, fireNext } = runtime();
+  const updates = [];
+  let current = 1;
+  const controller = api.create({
+    pollWhenIdle: true,
+    revision: String,
+    load: async () => current,
+    onUpdate: value => updates.push(value),
+  });
+  controller.start(current);
+  const [pending] = timers.keys();
+  controller.remember(++current);
+  assert.deepEqual([...timers.keys()], [pending]);
+  fireNext();
+  await flush();
+  assert.deepEqual(updates, []);
+  current++;
+  fireNext();
+  await flush();
+  assert.deepEqual(updates, [current]);
+  controller.stop();
+  controller.remember(++current);
+  assert.equal(timers.size, 0);
+});
+
 test('catalog sync waits while a modal is editing and coalesces manual refreshes', async () => {
   const { api, timers, fireNext } = runtime();
   let blocked = true;

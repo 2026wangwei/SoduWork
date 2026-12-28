@@ -239,7 +239,10 @@
         if (revision !== loadRevision) return;
         recordCatalog(value);
         update('plugins');
-      }), recordCatalog),
+      }), value => {
+        recordCatalog(value);
+        pluginSync?.remember?.(value);
+      }),
       (async () => {
         if (onlySection) return;
         // Keep the last inventory when the optional runtime is temporarily offline.

@@ -222,6 +222,11 @@ if (typeof electron === 'string') {
     await motion('reduce');
     // Suppress only the transient "Skin changed" toast in the offscreen fixture.
     await js('window.petSay = () => {}; void 0');
+    // Keep the real controller so we can request an idle poll without waiting for the timer.
+    await js(`(() => {
+      const create = SoduWorkPluginCatalogSync.create;
+      SoduWorkPluginCatalogSync.create = options => (window.marketSync = create(options));
+    })()`);
     await js("SoduWorkI18n.setLocale('zh-CN'); WorkspaceHost.open('skills', {}); void 0");
     await until('document.querySelector(".cap-library-pick")');
     const skins = await js('SkinRegistry.getSelectableSkins().map(s => s.id)');
@@ -423,6 +428,15 @@ if (typeof electron === 'string') {
         await until(hero + ' === "example-0"');
         await until('document.querySelector(".sw-rec-current .cap-market-art img")?.naturalWidth === 1200');
         await until(progress + '?.playState === "paused"');
+        await click('.sw-rec-next');
+        assert.equal(await js(hero), 'example-1');
+        assert.ok(await js(`(async () => {
+          const banner = document.querySelector('.cap-market-carousel');
+          const updated = await window.marketSync.refresh({ quiet: true });
+          return !!updated && banner === document.querySelector('.cap-market-carousel');
+        })()`), 'an unchanged poll after a cover update must preserve the carousel');
+        assert.equal(await js(hero), 'example-1');
+        await click('.sw-rec-prev');
         await click('.sw-rec-play');
         await until(progress + '?.playState === "running"');
         await until(hero + ' === "example-1"', 225);
