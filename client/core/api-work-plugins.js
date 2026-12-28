@@ -24,6 +24,13 @@
     var { jfetch, uploadFile, _fetch, parseJSON, mark, markFromError, pluginsChanged,
       taskStorageKey, registrationEpoch, staleTaskScope, registrationBoundaryError } = dependencies;
     var catalogFlight = null;
+    // One discovery request can serve both surfaces. Only the conversation
+    // picker may append the current desktop's temporary DSH selections.
+    function catalogFor(flight, options) {
+      if (!options?.conversation) return flight.promise;
+      return flight.promise.then(data => flight.dshSelections?.length
+        ? { ...data, items: [...data.items, ...flight.dshSelections] } : data);
+    }
     return {
       /*
        * Clients may start approved project plugins only for their own tasks. Plugin import,
@@ -87,10 +94,10 @@
         mark(true);
         return r || { items: [] };
       },
-      async pluginCatalog() {
+      async pluginCatalog(options) {
         var scope = taskStorageKey('ops'), generation = registrationEpoch();
         if (catalogFlight && catalogFlight.scope === scope && catalogFlight.generation === generation) {
-          return catalogFlight.promise;
+          return catalogFor(catalogFlight, options);
         }
         var flight = { scope: scope, generation: generation };
         catalogFlight = flight;
@@ -119,6 +126,7 @@
           if (result.status === 'rejected' && registrationBoundaryError(result.reason)) throw result.reason;
         });
         if (results[0].status === 'fulfilled' && results[0].value) local = results[0].value;
+        if (Array.isArray(local.dshSelections)) flight.dshSelections = local.dshSelections.map(presentPlugin);
         var remote = { items: [], submissions: [] };
         if (results[1].status === 'fulfilled') { remote = results[1].value || remote; mark(true); }
         else {
@@ -137,7 +145,7 @@
             Array.isArray(results[0].value?.items))
         };
         })();
-        try { return await flight.promise; }
+        try { return await catalogFor(flight, options); }
         finally { if (catalogFlight === flight) catalogFlight = null; }
       },
       async enterprisePluginDraft(pluginId) {

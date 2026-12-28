@@ -714,6 +714,37 @@
     paint();
     return () => { if (tab.content === content && WB.tabs.includes(tab)) closeTab(tab.id); };
   }
+  function openDshExtension({ pluginId, name }, input) {
+    // The starter shares this plugin picker with chat. Never attach a starter
+    // selection to a previous conversation that happens to remain mounted.
+    const api = global.soduWorkAPI?.dshExtensions;
+    if (!WB.root?.contains(input) || !api?.request || !global.SoduWorkExtensionPanel?.render) return false;
+    const current = previewOwner();
+    WB.manualClosed = false;
+    const tab = addTab({ key: 'dsh:' + workScope() + ':' + pluginId, kind: 'dsh', label: name, autoPreview: false }, true);
+    if (tab.loading) { paint(); return true; }
+    const content = global.document.createElement('section');
+    content.className = 'ncw-extension-panel';
+    content.setAttribute('aria-live', 'polite');
+    content.textContent = tr('加载中…');
+    tab.content = content;
+    tab.loading = true;
+    paint();
+    async function load() {
+      try {
+        const reply = await api.request('status');
+        if (!current() || !WB.tabs.includes(tab)) return;
+        const panel = reply?.ok && reply.data?.panels?.find(row =>
+          row.state === 'running' && row.action?.type === 'compose' && row.action.pluginId === pluginId);
+        if (!panel) throw Error('DSH_PANEL_UNAVAILABLE');
+        content.innerHTML = global.SoduWorkExtensionPanel.render(panel, esc);
+      } catch {
+        if (current() && WB.tabs.includes(tab)) content.textContent = tr('无法加载 DSH 扩展，请重新打开。');
+      } finally { tab.loading = false; }
+    }
+    void load();
+    return true;
+  }
   function openSavedDelivery(id, options = {}) {
     if (!id || !WB.root || !global.LibraryDelivery?.open) return false;
     WB.manualClosed = false;
@@ -923,7 +954,7 @@
     let html = '<button type="button" class="ncw-tooltab" data-wb-files' + (WB.active && tabById(WB.active)?.kind === 'files' ? ' aria-pressed="true"' : '') + ' title="打开文件面板（Ctrl+Shift+O）">' + ICONS.file + '<span>文件</span></button>';
     html += WB.tabs.map((tab) => '<span class="ncw-tabwrap"><button type="button" role="tab" data-wb-tab="' +
       esc(tab.id) + '" aria-selected="' + (WB.active === tab.id) + '">' + tabIcon(tab) +
-      '<span data-wb-tab-label="' + esc(tab.id) + '"' + (tab.file || tab.kind === 'service' || tab.url ? ' data-user-content' : '') + '>' + esc(tab.label) + '</span></button>' +
+      '<span data-wb-tab-label="' + esc(tab.id) + '"' + (tab.file || tab.kind === 'service' || tab.kind === 'dsh' || tab.url ? ' data-user-content' : '') + '>' + esc(tab.label) + '</span></button>' +
       '<button type="button" class="ncw-tabclose" data-wb-tab-close="' + esc(tab.id) +
       '" aria-label="关闭 ' + esc(tab.label) + '">×</button></span>').join('');
     return html + '<button type="button" class="ncw-newtab" data-wb-new aria-label="新建浏览页签">＋</button>';
@@ -1413,10 +1444,13 @@
   global.ChatWorkbench = { bind: bindWorkbench, render: renderWorkbench, reset: resetWorkbench,
                            restoreConversation: (snapshot, continuingHistory) => autoTurns.restore(snapshot, continuingHistory),
                            toggle: toggleWorkbench, maximize: maximizeWorkbench,
-                           openOutput, openInput, openLink, openPath, openSavedDelivery, openConnectorPreview, openConnectorWebsite, state: workbenchState, syncAnnotations };
+                           openOutput, openInput, openLink, openPath, openSavedDelivery, openDshExtension, openConnectorPreview, openConnectorWebsite, state: workbenchState, syncAnnotations };
   global.addEventListener?.('soduwork-data-scope-changed', resetWorkbench);
+  global.addEventListener?.('soduwork:plugins-changed', event => {
+    if (event.detail?.dshChanged) for (const tab of WB.tabs) if (tab.kind === 'dsh') closeTab(tab.id);
+  });
   global.addEventListener?.('soduwork-client-auth-required', () => {
-    for (const tab of WB.tabs) if (tab.replyRequest) closeTab(tab.id);
+    for (const tab of WB.tabs) if (tab.replyRequest || tab.kind === 'dsh') closeTab(tab.id);
   });
   // Re-translate the cached, protected labels when the client language changes
   // mid-session; the DOM adapter never touches them (user content).

@@ -206,8 +206,8 @@ function read(app) {
 
 function pruneUnavailableInherited(app, rawIds) {
   const ids = Array.isArray(rawIds) ? rawIds.slice() : [];
-  const builtins = new Set([BUILDER_ID, APP_DEVELOPER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID, PRODUCT_INCUBATOR_ID, dshPlugins.ID]);
-  const personalIds = ids.filter(id => id.startsWith('local:') && !builtins.has(id));
+  const builtins = new Set([BUILDER_ID, APP_DEVELOPER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID, PRODUCT_INCUBATOR_ID]);
+  const personalIds = ids.filter(id => id.startsWith('local:') && !builtins.has(id) && !dshPlugins.isSelection(id));
   if (!personalIds.length) return ids;
   let state;
   try {
@@ -519,14 +519,25 @@ function normalizeBuiltinBody(body) {
   return normalizeBody(require('./builtin-plugin-locales.cjs').withLocales(body));
 }
 
+function dshBuiltinPlugins(app, ids) {
+  if (ids && !ids.some(dshPlugins.isSelection)) return [];
+  const adapter = dshPlugins.current(app);
+  if (!adapter?.available()) return [];
+  const choices = [{ pluginId: dshPlugins.ID }, ...adapter.selections()];
+  return choices.filter(row => !ids || ids.includes(row.pluginId)).map(row => {
+    const body = normalizeBuiltinBody(dshPlugins.body(row));
+    const version = build(body);
+    return { id: row.pluginId, key: body.key, name: body.name, description: body.description,
+      enabled: true, builtIn: true, currentVersion: body.version, versions: [{ ...version, version: body.version }],
+      createdAt: '2026-12-26T00:00:00.000Z', updatedAt: '2026-12-26T00:00:00.000Z' };
+  });
+}
+
 function builtinPlugins(app, ids) {
   const items = !ids || ids.includes(BUILDER_ID) ? [builderPlugin()] : [];
-  if ((!ids || ids.includes(dshPlugins.ID)) && dshPlugins.current(app)?.available()) {
-    const body = normalizeBuiltinBody(dshPlugins.body()), version = build(body);
-    items.push({ id: dshPlugins.ID, key: body.key, name: body.name, description: body.description,
-      enabled: true, builtIn: true, currentVersion: body.version, versions: [{ ...version, version: body.version }],
-      createdAt: '2026-12-26T00:00:00.000Z', updatedAt: '2026-12-26T00:00:00.000Z' });
-  }
+  // Full library reads (including hosted apps and schedules) get only the
+  // shared adapter. Explicit turn selections resolve their own opaque ids.
+  items.push(...dshBuiltinPlugins(app, ids || [dshPlugins.ID]));
   if (!ids || ids.includes(APP_DEVELOPER_ID)) {
     try {
       const body = normalizeBuiltinBody(require('./app-developer-plugin.cjs').body(app)), version = build(body);
@@ -908,8 +919,10 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
     const items = await require('./personal-plugin-catalog-worker.cjs').catalog(app, Boolean(options?.includeDisabled), checksumsOnly);
     // Only the desktop owns the live Cordis providers. Keep the catalog
     // worker independent, and never mutate its shared in-flight result.
-    const extra = checksumsOnly ? [] : builtinPlugins(app, [dshPlugins.ID]).map(item => publicPlugin(item, false));
-    return { ok: true, items: extra.length ? [...items, ...extra] : items };
+    // The shared DSH tool entry is a built-in. Session-specific choices
+    // belong only to the conversation picker, never the Agent Plugin library.
+    const [shared, ...dshSelections] = checksumsOnly ? [] : dshBuiltinPlugins(app).map(item => publicPlugin(item, false));
+    return { ok: true, items: shared ? [...items, shared] : items, ...(dshSelections.length ? { dshSelections } : {}) };
   });
   ipcMain.handle('personal-plugin-get', (_event, pluginId) => ({ ok: true, plugin: get(app, pluginId) }));
   ipcMain.handle('personal-plugin-connection-draft', async (event, pluginId, checksum, name) => {

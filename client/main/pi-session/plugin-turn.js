@@ -46,7 +46,7 @@ async function authorize(opts, input, ids, turnContext = {}) {
     let resolved = { items: [], resourceBundles: [] };
     // Explicit plugins require strict authorization; ordinary connector fallback must not hide plugin grant failures.
     if (ids.length) {
-      if (ids.includes(require('../desktop-plugins/dsh-plugins.cjs').ID) &&
+      if (ids.some(require('../desktop-plugins/dsh-plugins.cjs').isSelection) &&
           (opts.readOnly || input.internal || input.controlled || input.taskId || input.goalMode ||
             input.source === 'automation' || opts.taskRef || opts.intent === 'goal' || opts.appContext)) {
         throw Error('请在允许使用工具的普通对话中使用 DSH 工具');

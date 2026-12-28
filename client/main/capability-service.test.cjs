@@ -24,6 +24,53 @@ function fixture(t) {
 const entry = { id: 'sample.read', source: 'sample', permission: 'sample.read', requires: ['mcp'] };
 const grant = { source: 'sample', adapterId: 'pi', authorize: info => info.permission === 'sample.read' };
 
+test('describe uses current catalog filters and never exposes private registration data', t => {
+  const { registry, service } = fixture(t);
+  const remove = registry.register(runtime('pi'));
+  registry.register(runtime('chat', []));
+  const schema = { type: 'object', properties: { title: { type: 'string' } } };
+  const unregister = service.register({ ...entry, inputSchema: schema, internal: () => {} },
+    () => assert.fail('discovery must not execute a handler'));
+  const filters = { source: 'sample', adapterId: 'pi' };
+  schema.properties.title.type = 'boolean';
+  const copy = service.describe(entry.id, filters);
+  assert.deepEqual(copy, { ...entry, inputSchema: { type: 'object', properties: { title: { type: 'string' } } } });
+  copy.inputSchema.properties.title.type = 'number';
+  copy.requires.length = 0;
+  assert.equal(service.describe(entry.id).inputSchema.properties.title.type, 'string');
+  assert.deepEqual(service.list(filters), [entry]);
+  for (const filter of [{ source: 'other' }, { adapterId: 'chat' }, { adapterId: 'missing' }]) {
+    assert.equal(service.describe(entry.id, filter), undefined);
+    assert.deepEqual(service.list(filter), []);
+  }
+  remove();
+  assert.equal(service.describe(entry.id, filters), undefined);
+  unregister();
+  service.register(entry, () => {});
+  assert.deepEqual(service.describe(entry.id), entry);
+});
+
+test('invalid or oversized metadata cannot reserve an id or execute schema getters', t => {
+  const { service } = fixture(t);
+  let accessed = false;
+  const accessor = { get type() { accessed = true; return 'object'; } };
+  for (const fields of [
+    { version: '1.2' }, { description: '  ' }, { description: '大'.repeat(24000) },
+    { inputSchema: { type: 'array' } }, { outputSchema: null }, { inputSchema: accessor },
+    { outputSchema: { type: 'object', transform() {} } },
+  ]) {
+    assert.throws(() => service.register({ ...entry, ...fields }, () => {}));
+    assert.equal(service.describe(entry.id), undefined);
+  }
+  assert.throws(() => service.register({
+    ...entry, get inputSchema() { accessed = true; return { type: 'object' }; },
+  }, () => {}));
+  assert.equal(accessed, false);
+  service.register({ ...entry, requires: [], version: '1.0.0' }, () => {});
+  assert.equal(service.describe(entry.id, { adapterId: 'missing' }), undefined);
+  assert.equal(service.describe(entry.id).version, '1.0.0');
+});
+
 test('capabilities follow dynamic runtime compatibility and require an explicit synchronous grant', async t => {
   const { registry, service } = fixture(t);
   const remove = registry.register(runtime('pi'));

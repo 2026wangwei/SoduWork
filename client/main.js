@@ -777,13 +777,15 @@ if (!gotTheLock) {
 
   function installDesktop(credentials, plugins) {
     require('./main/desktop-plugins/capability-service.cjs').register(plugins);
+    require('./main/desktop-plugins/ui-extensions.cjs').register(plugins);
     require('./main/desktop-plugins/jiyong-bridge.cjs').register(plugins, _workPreview.dispatchAppRequest);
     const confirmDshExtension = require('./main/desktop-plugins/dsh-market-ipc.cjs').install({
-      app, ipcMain, dialog, workspace: () => _workWindows.get('workspace'),
+      app, ipcMain, dialog, workspace: () => _workWindows.get('workspace'), context: _desktopHost.context,
     });
     require('./main/desktop-plugins/dsh-plugins.cjs').register(plugins, {
       app, auth: _deviceAuth, confirm: confirmDshExtension,
     });
+    require('./main/desktop-plugins/dsh-ui.cjs').register(plugins);
     if (_linuxModelStorage) _linuxModelStorage.bindVault(credentials);
     _deviceAuth.install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable: _pauseRunnerForIdentityChange });
     _runnerRuntime.install({ app, ipcMain, identityOf: _deviceAuth.identity, sessionOf: _deviceAuth.session,

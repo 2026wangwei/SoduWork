@@ -29,11 +29,13 @@ function setup(t, options) {
   const observed = [];
   desktop.mount((_ctx, plugins) => {
     capabilities.register(plugins);
+    require('./desktop-plugins/ui-extensions.cjs').register(plugins);
     dsh.register(plugins, { app, locate: () => dir, createProcess() {
       observed.push('start');
       return { call(method, params) { observed.push(method); return { example: params }; },
         dispose() { observed.push('stop'); } };
     }, ...options });
+    require('./desktop-plugins/dsh-ui.cjs').register(plugins);
   });
   t.after(async () => {
     await desktop.close(() => bridge.dispose());
@@ -138,6 +140,111 @@ test('account changes, plugin reload, provider shutdown and missing installation
   assert.equal(missing.observed.length, 0);
 });
 
+test('a per-bundle selection exposes only its live tools and cannot fall back to the shared DSH grant', async t => {
+  const market = require('./desktop-plugins/dsh-market.cjs');
+  const create = market.createMarket;
+  const identity = actor(), login = new AbortController();
+  const first = '@sample/alpha', second = '@sample/beta';
+  const installed = [first, second].map(name => ({ name, version: '1.0.0', enabled: true }));
+  const tools = [['hello', first], ['other', second], ['unowned']].map(([name, pluginName]) =>
+    ({ name, pluginName, pluginVersion: '1.0.0', description: 'Fixture', inputSchema: { type: 'object' } }));
+  const approvals = [];
+  t.mock.method(market, 'createMarket', options => create({ ...options, spawn: async ({ native }) => ({
+    async call(action, args) {
+      if (!native && action === 'status') return { installed };
+      if (!native && action === 'resolve') throw Object.assign(Error(), { code: 'DSH_INDEX_STALE' });
+      if (native && action === 'start') return tools;
+      if (native && action === 'invoke') return { value: args.name };
+      assert.fail(action);
+    },
+    async close() {},
+  }) }));
+  const { app, open, observed, live, desktop } = setup(t, {
+    auth: { identity: () => identity, requestAdmission: () => ({ identity, signal: login.signal }) },
+    confirm(action, data) { if (action === 'invoke') approvals.push(data.name); return true; },
+  });
+  fs.writeFileSync(path.join(app.getPath('userData'), 'package.json'),
+    JSON.stringify({ name: '@deepseek-ai/dsh', version: '1.0.0' }));
+  const adapter = dsh.current(app);
+  assert.deepEqual((await adapter.manage('status')).selections, []);
+  const { selections } = await adapter.manage('start');
+  assert.deepEqual(selections.map(s => s.pluginName), [first, second]);
+  assert.deepEqual((await adapter.manage('status')).selections, selections);
+  const selected = selections[0].pluginId;
+  const pluginIds = [selected];
+  assert.ok(selected.startsWith('local:soduwork-dsh-scope-'));
+  assert.notEqual(selected, selections[1].pluginId);
+  assert.equal(personal.get(app, selected).name, selections[0].name);
+  const ipc = new Map();
+  const ipcMain = { handle: (name, fn) => ipc.set(name, fn) };
+  personal.install({ app, ipcMain });
+  const senderFrame = { url: require('node:url').pathToFileURL(path.resolve(__dirname, '../desk.html')).href };
+  const sender = { mainFrame: senderFrame };
+  require('./desktop-plugins/dsh-market-ipc.cjs').install({
+    app, ipcMain, context: desktop.context, workspace: () => ({ webContents: sender }),
+  });
+  const status = async () => (await ipc.get('dsh-extension-request')({ sender, senderFrame }, 'status')).data;
+  const snapshot = await status();
+  assert.equal('selections' in snapshot, false);
+  assert.deepEqual(snapshot.panels.map(p => p.action.pluginId), selections.map(s => s.pluginId));
+  assert.deepEqual(snapshot.panels[0].tools, [{ name: 'extension.hello', description: 'Fixture' }]);
+  desktop.plugins.setEnabled('dsh-ui', false);
+  await desktop.plugins.idle();
+  assert.deepEqual((await status()).panels, []);
+  assert.deepEqual(adapter.selections(), selections);
+  desktop.plugins.setEnabled('dsh-ui', true);
+  await desktop.plugins.idle();
+  assert.deepEqual((await status()).panels, snapshot.panels);
+  const catalog = () => ipc.get('personal-plugin-list')(null, { includeDisabled: true });
+  const { items: library, dshSelections: choices } = await catalog();
+  assert.deepEqual(library.filter(row => dsh.isSelection(row.pluginId)).map(row => row.pluginId), [dsh.ID]);
+  assert.deepEqual(personal.catalog(app, true).filter(row => dsh.isSelection(row.pluginId)).map(row => row.pluginId), [dsh.ID]);
+  assert.deepEqual(choices.map(row => row.pluginId), selections.map(row => row.pluginId));
+  assert.ok(choices.every(row => row.builtIn && row.conversationUse.available && !row.entrypoints.automation));
+  assert.deepEqual(personal._read(app).plugins, []);
+  assert.deepEqual(personal.pruneUnavailableInherited(app, pluginIds), pluginIds);
+  assert.equal(dsh.unavailableSelection(app, pluginIds), false);
+  await assert.rejects(open('pi', { pluginIds: [selected + 'x'] }), /DSH 扩展.*重新选择/);
+  await assert.rejects(open('pi', { pluginIds: [selected, dsh.ID] }), /单独/);
+  await assert.rejects(open('pi', { pluginIds, dshTurn: null }), /普通会话/);
+  const restricted = await require('./pi-session/plugin-turn').authorize({
+    readOnly: true, resolvePlugins() { assert.fail('should not resolve a read-only turn'); },
+  }, {}, pluginIds);
+  assert.match(restricted.reason, /普通对话/);
+  const pin = { name: 'test-extension', version: '1.0.0', revision: 'old' };
+  for (const id of ['pi', 'codex', 'claude-acp', 'dsh']) {
+    const { grant, items } = await open(id, { pluginIds });
+    try {
+      assert.equal(items[0].pluginId, selected);
+      await assert.rejects(adapter.manage('installAndStart', pin), { code: 'DSH_IN_USE' });
+      const invoke = client(grant);
+      const result = await invoke();
+      assert.deepEqual(result.tools.map(item => item.name), ['extension.hello']);
+      assert.equal(Object.hasOwn(result.tools[0], 'pluginName'), false);
+      for (const name of ['table.read', 'extension.other', 'extension.unowned']) {
+        assert.equal((await invoke(name)).denied, true);
+      }
+      assert.deepEqual(await invoke('extension.hello'), { value: 'hello' });
+    } finally { grant.cleanup(); }
+  }
+  assert.deepEqual(observed, []);
+  assert.deepEqual(approvals, Array(4).fill('hello'));
+  live.identity = actor('another-account');
+  await assert.rejects(open('pi', { pluginIds }));
+  live.identity = identity;
+  await assert.rejects(adapter.manage('installAndStart', pin), { code: 'DSH_INDEX_STALE' });
+  const { grant } = await open('pi', { pluginIds });
+  await adapter.manage('stop');
+  assert.equal(fs.existsSync(leases.location(grant.configFile)), false);
+  assert.equal(dsh.unavailableSelection(app, pluginIds), true);
+  assert.equal((await catalog()).dshSelections, undefined);
+  const restarted = await adapter.manage('start');
+  assert.notEqual(restarted.selections[0].pluginId, selected);
+  await assert.rejects(open('pi', { pluginIds }), /DSH 扩展.*重新选择/);
+  login.abort();
+  assert.deepEqual(adapter.selections(), []);
+});
+
 test('offline installed DSH packages work through the desktop grant, without an Agent or Hub',
   { skip: !process.env.SODUWORK_TEST_DSH_ROOT }, async t => {
     const { open } = setup(t, { locate: () => process.env.SODUWORK_TEST_DSH_ROOT, createProcess: undefined });
@@ -178,7 +285,15 @@ test('a profile bundle is discovered at runtime, confirmed per call across four 
     const manage = (action, payload) => market.manage(action, payload);
     const service = desktop.context.get('soduWorkCapabilities');
     assert.equal((await manage('status')).running, false);
-    assert.equal((await manage('start')).running, true);
+    const started = await manage('start');
+    assert.equal(started.running, true);
+    assert.deepEqual(started.tools, [{
+      name: 'extension.fixture_hello', description: 'Greet the sample user', pluginName: name,
+    }]);
+    assert.deepEqual((await manage('status')).tools, started.tools);
+    const detail = service.describe('dsh.extension.fixture_hello');
+    assert.equal(detail.description, 'Greet the sample user');
+    assert.equal(detail.inputSchema.properties.who.type, 'string');
     assert.deepEqual(confirmations[0].details.map(pkg => pkg.name), [name]);
     await assert.rejects(manage('remove', { name }), { code: 'DSH_RUNNING' });
     for (const adapter of ['pi', 'codex', 'claude-acp', 'dsh']) {
@@ -194,11 +309,18 @@ test('a profile bundle is discovered at runtime, confirmed per call across four 
         assert.equal((await invoke('extension.fixture_hello', { who: 'Ada' })).denied, true);
         allow = true;
         assert.deepEqual(await invoke('extension.fixture_hello', { who: 'Ada' }), { value: 'Hello Ada' });
-        assert.deepEqual(confirmations.at(-1).details, { adapterId: adapter, name: 'fixture_hello', args: '{"who":"Ada"}' });
+        assert.deepEqual(confirmations.at(-1).details, {
+          adapterId: adapter, pluginName: name, name: 'fixture_hello', args: '{"who":"Ada"}',
+        });
       } finally { grant.cleanup(); }
     }
     assert.equal(confirmations.filter(item => item.action === 'invoke').length, 8);
-    const { grant } = await open('pi');
+    assert.deepEqual(started.selections.map(item => item.pluginName), [name]);
+    const { grant } = await open('pi', { pluginIds: [started.selections[0].pluginId] });
+    const invoke = client(grant);
+    assert.deepEqual((await invoke()).tools.map(tool => tool.name), ['extension.fixture_hello']);
+    assert.equal((await invoke('table.read', { text: 'a,b' })).denied, true);
+    assert.deepEqual(await invoke('extension.fixture_hello', { who: 'Ada' }), { value: 'Hello Ada' });
     login.abort();
     assert.equal(fs.existsSync(leases.location(grant.configFile)), false);
     assert.equal(service.list({ source: 'dsh' }).some(row => row.id.includes('extension.')), false);

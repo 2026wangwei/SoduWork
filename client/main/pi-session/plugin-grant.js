@@ -212,18 +212,20 @@ async function resolveTurn(options, register) {
   const opts = options || {};
   const ids = unique(opts.pluginIds);
   if (!ids.length) return { items: [], grant: null };
-  if (ids.includes(dshPlugins.ID)) {
+  if (ids.some(dshPlugins.isSelection)) {
     if (ids.length !== 1 || !opts.dshTurn || opts.appContext || opts.personalMcpServers?.length) {
       throw Error('请在普通会话中单独选择 DSH 工具');
     }
+    if (dshPlugins.unavailableSelection(opts.app, ids)) {
+      throw Error(ids[0] === dshPlugins.ID ? 'DSH 工具未启用或未安装' : '所选 DSH 扩展已停止或重新运行，请重新选择');
+    }
     const adapter = dshPlugins.current(opts.app);
-    if (!adapter?.available(true)) throw Error('DSH 工具未启用或未安装');
     // Resolve only the shipped definition. A user package must never be
     // substituted for a builtin when the optional provider disappears.
     const { items } = personalPlugins.resolve(opts.app, ids, {}, []);
     const identity = opts.dshTurn.identity;
     const { connection, signal, interactive } = await adapter.lease({ app: opts.app, identity, identityOf: opts.identityOf,
-      turn: opts.dshTurn, lifetime: grantLifetime(identity) });
+      pluginId: ids[0], turn: opts.dshTurn, lifetime: grantLifetime(identity) });
     const grant = bridgeGrant(opts.app, opts.ref, [dshPlugins.NAME], connection, undefined, interactive);
     // Revoke both the listener and the lease file on logout or provider reload.
     // Keep the grant's non-enumerable redaction rules across the process boundary.

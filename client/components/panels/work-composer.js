@@ -142,7 +142,7 @@
     const flight = Promise.race([
       Promise.resolve().then(() => {
         if (!global.SoduWorkAPI?.pluginCatalog) throw Error('Plugin service unavailable');
-        return global.SoduWorkAPI.pluginCatalog();
+        return global.SoduWorkAPI.pluginCatalog({ conversation: true });
       }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Plugin catalog timeout')), 12000); }),
     ]).then(result => {

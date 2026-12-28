@@ -14,11 +14,11 @@ async function request(action, options) {
   if (mode !== native) throw Error('Unexpected process role');
   if (native) {
     if (action === 'invoke') return runtime.invoke(options, this.signal);
-    runtime = await require('./dsh-market-runtime.cjs').launch(root);
+    runtime = await require('./dsh-market-runtime.cjs').launch(root, options.expected);
     return runtime.tools;
   }
   catalog ||= require('./dsh-market-catalog.cjs').catalog({ root, home });
-  if (['search', 'resolve', 'refresh'].includes(action)) return catalog[action](options, this.signal);
+  if (['search', 'resolve', 'refresh', 'marketPage'].includes(action)) return catalog[action](options, this.signal);
   const profile = require('./dsh-market-profile.cjs').createProfile({ root, home, signal: this.signal });
   switch (action) {
     case 'status':

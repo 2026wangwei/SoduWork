@@ -469,7 +469,7 @@
         (guided ? '' : '<button data-cap-add="plugin-create"><b>制作插件</b><span>让 SoduWork 整理工作方法并先在本机试用</span></button>') +
         '<button data-cap-add="plugin-import"><b>导入插件</b><span>从包或会话成果安装到本机</span></button>') +
       '</div></div>');
-    document.getElementById('capDshExtensions')?.addEventListener('click', openDshExtensions);
+    document.getElementById('capDshExtensions')?.addEventListener('click', () => openDshExtensions());
     const refresh = document.getElementById('capCatalogRefresh');
     if (refresh) {
       syncCatalogRefreshButton(pluginSync && pluginSync.isRunning());
@@ -503,12 +503,27 @@
   }
 
   // Keep the native DSH profile separate from the Agent Plugin catalog and its refresh cycle.
-  function openDshExtensions() {
-    const layer = openModal('DSH 扩展', '开发者扩展在独立的 DSH 中运行，不会加入会话插件或自动获得会话授权。',
+  function openDshExtensions(pluginId) {
+    const layer = openModal('DSH 扩展', '启用并运行扩展后，可以在会话中单独使用它的工具。',
       '<div class="cap-dsh">加载中…</div>', '<div class="cap-dsh-runtime"></div>');
+    const badge = document.createElement('span');
+    badge.className = 'cap-dsh-labs';
+    badge.textContent = '实验室';
+    layer.querySelector('#capModalTitle').append(badge);
     const root = layer.querySelector('.cap-dsh');
-    window.SoduWorkDshExtensions.mount(root, layer.querySelector('.cap-dsh-runtime'),
-      window.soduWorkAPI.dshExtensions, h);
+    return window.SoduWorkDshExtensions.mount(root, layer.querySelector('.cap-dsh-runtime'),
+      window.soduWorkAPI.dshExtensions, h, {
+        pluginId,
+        compose(id) {
+          // The composer resolves the live catalog again. Never send a prompt
+          // on behalf of the user or write over the regular home draft.
+          const payload = { newSession: true, pluginTrial: true, pluginId: id };
+          closeModal();
+          if (window.WorkspaceHost?.open) return WorkspaceHost.open('create', payload);
+          closeCapabilityPanel();
+          openComposePanel(payload);
+        },
+      });
   }
 
   function canCreate(kind) {
@@ -950,6 +965,7 @@
   function openModal(title, sub, body, foot) {
     viewRevision++;
     const layer = ensureModal();
+    layer.dshMarketCleanup?.(); layer.dshMarketCleanup = null;
     layer._cancelPluginReview?.();
     layer.classList.remove('cap-hub-drawer');
     layer._publicationClose = null;
@@ -982,6 +998,7 @@
     viewRevision++;
     if (layer) {
       const publicationClose = layer._publicationClose;
+      layer.dshMarketCleanup?.(); layer.dshMarketCleanup = null;
       layer._publicationClose = null;
       layer._cancelPluginReview?.();
       layer.connectorDirectoryCleanup?.(); layer.connectorDirectoryCleanup = null;
@@ -1096,6 +1113,7 @@
   window.openConversationConnectorDraft = (ref, target, button) =>
     window.SoduWorkMcpManagement.openConversationDraft(ref, target, button, editorContext());
   window.SoduWorkCapabilities = {
+    openDshExtensions,
     reviewSkillDraft: (review, choose, cancel) => capabilityEditors().reviewSkillDraft(review, choose, cancel),
     reviewPluginDraft(review, choose, cancel) {
       // Use the local import UI only. The conversation owns revalidation and the write.

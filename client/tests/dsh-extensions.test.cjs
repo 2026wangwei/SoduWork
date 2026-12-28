@@ -4,6 +4,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { createHash } = require('node:crypto');
+
+test('the isolated market frame allows only its pinned bootstrap and local blobs', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../components/panels/dsh-market-frame.html'), 'utf8')
+    .replaceAll('\r\n', '\n');
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(scripts.length, 1);
+  const hash = createHash('sha256').update(scripts[0][1]).digest('base64');
+  assert.ok(html.includes("default-src 'none'; script-src 'sha256-" + hash + "' blob:;"));
+});
 
 const script = fs.readFileSync(path.join(__dirname, '../components/panels/dsh-extensions.js'), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -15,7 +25,7 @@ const page = {
   ],
 };
 
-function dialog({ state = {}, respond } = {}) {
+function dialog({ state = {}, respond, options } = {}) {
   const nodes = new Map();
   function node(id) {
     if (!nodes.has(id)) nodes.set(id, {
@@ -27,6 +37,7 @@ function dialog({ state = {}, respond } = {}) {
     return nodes.get(id);
   }
   const context = { document: {}, URL, SoduWorkI18n: { getLocale: () => 'ja-JP' } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/extension-panel.js'), 'utf8'), context);
   vm.runInNewContext(script, context);
   const calls = [];
   const root = node('root'), runtime = node('runtime');
@@ -37,7 +48,7 @@ function dialog({ state = {}, respond } = {}) {
       return { ok: true, data: action === 'status' ?
         { available: true, installed: [], version: '0.3.0', ...state } : page };
     },
-  }, text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'));
+  }, text => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'), options);
   return {
     calls, ready, node, root, runtime, list: node('.dsh-scroll'),
     async click(action, row = 0) {
@@ -50,6 +61,41 @@ function dialog({ state = {}, respond } = {}) {
     },
   };
 }
+
+test('extension details describe each step without starting code or authorizing another plugin', async () => {
+  const selected = [];
+  const panel = { key: 'notes', title: '<img>', version: '1.0', state: 'idle', tools: [] };
+  const state = { installed: [{ name: 'notes', version: '1.0', enabled: true }], panels: [panel] };
+  const view = dialog({ state, options: { compose: id => selected.push(id) } });
+  await view.ready;
+  await view.click('details');
+  assert.match(view.runtime.innerHTML, /运行已启用的扩展/);
+  assert.doesNotMatch(view.list.innerHTML, /<img/);
+  assert.deepEqual(view.calls.map(([action]) => action), ['status']);
+  panel.state = 'running';
+  state.running = true;
+  panel.tools = [{ name: 'extension.list', description: '<script>' }];
+  panel.action = { type: 'compose', pluginId: 'local:soduwork-dsh-scope-test' };
+  await view.click('start');
+  assert.match(view.list.innerHTML, /extension.list/);
+  assert.match(view.list.innerHTML, /&lt;script/);
+  assert.match(view.runtime.innerHTML, /在会话中使用/);
+  await view.click('compose');
+  assert.deepEqual(selected, ['local:soduwork-dsh-scope-test']);
+  assert.deepEqual(view.calls.map(([action]) => action), ['status', 'start', 'status', 'status']);
+});
+
+test('a stale selection cannot silently switch to a restarted bundle or generic DSH tools', async () => {
+  const panel = id => ({ key: 'notes', title: 'Notes', state: 'running', tools: [], action: { type: 'compose', pluginId: id } });
+  const state = { installed: [{ name: 'notes', enabled: true }], running: true, panels: [panel('old')] };
+  const used = [];
+  const view = dialog({ state, options: { pluginId: 'old', compose: id => used.push(id) } });
+  await view.ready;
+  state.panels = [panel('new')];
+  await view.click('compose');
+  assert.deepEqual(used, []);
+  assert.match(view.node('.dsh-feedback').textContent, /已变化/);
+});
 
 test('DSH discovery reads local status first, rejects credentials, and refreshes only on demand', async () => {
   const view = dialog();
@@ -92,6 +138,33 @@ test('profile control is separate from installation and requires explicit remova
   await view.click('review');
   await view.click('remove');
   assert.deepEqual(view.calls.slice(-2), [['remove', { name: 'sample' }], ['status', {}]]);
+});
+
+test('install and start pins the visible version and opens the newly registered bundle without sending', async () => {
+  const sent = [];
+  const state = { available: true, version: '0.3.0', installed: [], revision: 'snapshot1' };
+  const panel = { key: 'sample', title: 'Sample', version: '1.0.0', state: 'running',
+    tools: [{ name: 'extension.calc', description: 'Calculate' }], action: { type: 'compose', pluginId: 'new' } };
+  const view = dialog({ options: { compose: id => sent.push(id) }, respond(action) {
+    if (action === 'installAndStart') {
+      state.running = true;
+      state.installed = [{ name: 'sample', enabled: true }];
+      state.panels = [panel];
+      return { ok: true, data: { tools: panel.tools } };
+    }
+    return { ok: true, data: action === 'status' ? state : page };
+  } });
+  await view.ready;
+  await view.click('installAndStart', 1);
+  assert.equal(view.calls.length, 2);
+  await view.click('installAndStart');
+  assert.deepEqual(view.calls.slice(-2), [
+    ['installAndStart', { name: 'sample', version: '1.0.0', revision: 'snapshot1' }], ['status', {}],
+  ]);
+  assert.match(view.runtime.innerHTML, /在会话中使用/);
+  assert.deepEqual(sent, []);
+  await view.click('compose');
+  assert.deepEqual(sent, ['new']);
 });
 
 test('late status response cannot replace a newly opened dialog', async () => {

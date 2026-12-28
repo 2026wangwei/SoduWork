@@ -25,7 +25,9 @@ async function exerciseBundle(main, root) {
       console.log('Public DSH index verified: %d listings', page.total);
     }
     runtime = await spawn(true);
-    const tools = await runtime.call('start');
+    await assert.rejects(runtime.call('start', { expected: [{ name, version: '9.9.9' }] }),
+      { code: 'DSH_PROFILE_CHANGED' });
+    const tools = await runtime.call('start', { expected: [{ name, version: '1.0.0' }] });
     assert.deepEqual(tools.map(tool => tool.name), ['fixture_hello']);
     assert.deepEqual(await runtime.call('invoke', { name: 'fixture_hello', args: { who: 'Ada' } }),
       { value: 'Hello Ada' });

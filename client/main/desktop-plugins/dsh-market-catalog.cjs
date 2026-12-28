@@ -74,6 +74,11 @@ function catalog({ root, home, download = require('./dsh-market-source.cjs').dow
     if (revision !== snapshot.revision) throw stale();
     return snapshot.index.resolve(name, version);
   }
-  return { refresh, search, resolve, header };
+  async function marketPage(options) {
+    const { revision, index } = await load();
+    if (options.revision !== revision) throw stale();
+    return index.marketPage(options);
+  }
+  return { refresh, search, resolve, header, marketPage };
 }
 module.exports = { catalog };

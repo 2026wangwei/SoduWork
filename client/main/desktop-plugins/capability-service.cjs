@@ -1,9 +1,33 @@
 'use strict';
 
-const { validateId } = require('./state.cjs');
+const { cloneConfig, validateId } = require('./state.cjs');
 
 function denied(code = 'CAPABILITY_DENIED') {
   return Object.assign(Error(code), { code });
+}
+
+// Keep the contract separate from the small immutable summary used by grants.
+// Accept only bounded JSON, without retaining the provider's schema objects.
+function contractDetails(definition) {
+  const details = {};
+  for (const key of ['version', 'description', 'inputSchema', 'outputSchema']) {
+    const field = Object.getOwnPropertyDescriptor(definition, key);
+    if (!field) continue;
+    if (!Object.hasOwn(field, 'value')) throw TypeError('Invalid capability ' + key);
+    details[key] = field.value;
+  }
+  if (!Object.keys(details).length) return;
+  const snapshot = cloneConfig(details);
+  if ('version' in snapshot && (typeof snapshot.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(snapshot.version))) {
+    throw TypeError('Invalid capability version');
+  }
+  if ('description' in snapshot && (typeof snapshot.description !== 'string' || !snapshot.description.trim())) {
+    throw TypeError('Invalid capability description');
+  }
+  for (const key of ['inputSchema', 'outputSchema']) {
+    if (key in snapshot && snapshot[key]?.type !== 'object') throw TypeError('Invalid capability ' + key);
+  }
+  return snapshot;
 }
 
 // Trusted host API only. A grant belongs to one call, never to the catalog.
@@ -11,14 +35,15 @@ function denied(code = 'CAPABILITY_DENIED') {
 function createCapabilityService(registry) {
   const entries = new Map();
   let closed = false;
-  function register({ id, source, permission, requires = [] }, handler) {
+  function register(definition, handler) {
     if (closed) throw denied('CAPABILITY_UNAVAILABLE');
+    const { id, source, permission, requires = [] } = definition;
     if (entries.has(validateId(id))) throw denied('CAPABILITY_DUPLICATE');
     if (typeof handler !== 'function' || !Array.isArray(requires)) throw TypeError('Invalid capability provider');
     const info = Object.freeze({ id, source: validateId(source), permission: validateId(permission),
       requires: Object.freeze([...new Set(requires.map(validateId))]) });
     const calls = new Set();
-    const entry = { info, handler, calls, unregister };
+    const entry = { info, details: contractDetails(definition), handler, calls, unregister };
     function unregister() {
       if (entries.get(id) !== entry) return false;
       entries.delete(id);
@@ -33,11 +58,20 @@ function createCapabilityService(registry) {
     return info.requires.every(key => adapter?.capabilities.some(cap => cap.id === key));
   }
 
-  function list({ source, adapterId } = {}) {
+  function catalogFilter({ source, adapterId } = {}) {
     const adapter = adapterId == null ? null : registry.describe(adapterId);
-    if (adapterId != null && !adapter) return [];
-    return [...entries.values()].map(entry => entry.info).filter(info =>
-      (source == null || info.source === source) && (adapterId == null || compatible(info, adapter)));
+    return info => (source == null || info.source === source) &&
+      (adapterId == null || (adapter && compatible(info, adapter)));
+  }
+
+  function list(filters) {
+    return [...entries.values()].map(entry => entry.info).filter(catalogFilter(filters));
+  }
+
+  function describe(id, filters) {
+    const entry = entries.get(id);
+    if (!entry || !catalogFilter(filters)(entry.info)) return;
+    return structuredClone({ ...entry.info, ...entry.details });
   }
 
   async function invoke(id, payload, scope) {
@@ -80,7 +114,7 @@ function createCapabilityService(registry) {
     closed = true;
     for (const entry of entries.values()) entry.unregister();
   }
-  return { service: Object.freeze({ register, list, invoke }), dispose };
+  return { service: Object.freeze({ register, list, describe, invoke }), dispose };
 }
 
 function register(plugins) {

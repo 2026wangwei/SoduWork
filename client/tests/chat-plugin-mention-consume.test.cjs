@@ -12,9 +12,10 @@ function makeElement() {
     dataset: {}, style: {}, children: [],
     ownerDocument: null,
     setAttribute() {}, getAttribute() { return ''; }, removeAttribute() {},
-    addEventListener() {}, removeEventListener() {},
-    append() {}, appendChild() {}, insertBefore() {}, removeChild() {},
-    replaceChildren() {},
+    addEventListener(name, fn) { this[name] = fn; }, removeEventListener() {},
+    append(...nodes) { this.children.push(...nodes); }, appendChild(node) { this.children.push(node); },
+    insertBefore(node) { this.children.unshift(node); }, removeChild() {},
+    replaceChildren() { this.children = []; },
     contains() { return true; },
     remove() {}, focus() {},
     querySelector() { return null; }, querySelectorAll() { return []; },
@@ -225,6 +226,62 @@ function questionPicker(extra = {}) {
   const select = (id = item.pluginId) => api.select(id, () => true, { keepText: true });
   return { api, select, editor, events, item, prompts, sent };
 }
+
+test('the scoped DSH chip shows details in its own chat or the starter drawer without sending or clearing text', async () => {
+  const choice = { pluginId: 'local:soduwork-dsh-scope-test', name: 'DSH · Notes', personal: true, builtIn: true };
+  const myHost = makeElement();
+  const { api, select, editor, sent } = questionPicker({ host: myHost, catalog: () => ({ items: [choice] }) });
+  const target = editor.ownerDocument.defaultView;
+  const calls = [];
+  target.ChatWorkbench = { openDshExtension(item, anchor) {
+    assert.equal(anchor, editor);
+    calls.push(item.pluginId);
+    return calls.length === 1;
+  } };
+  target.SoduWorkCapabilities = { openDshExtensions(id) { calls.push('drawer:' + id); } };
+  editor.value = 'Keep draft';
+  await select(choice.pluginId);
+  const chip = myHost.children[0].children[0];
+  const details = chip.children.find(node => node.className.includes('nplugin-extension'));
+  assert.ok(details);
+  details.click();
+  details.click();
+  assert.deepEqual(calls, [choice.pluginId, choice.pluginId, 'drawer:' + choice.pluginId]);
+  assert.equal(editor.value, 'Keep draft');
+  assert.equal(api.selected().length, 1);
+  chip.children.at(-1).click({ stopPropagation() {} });
+  assert.equal(api.selected().length, 0);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(sent, []);
+  api.destroy();
+});
+
+test('stopped and restored DSH scopes block delivery until explicitly reselected, even when general DSH is available', async () => {
+  const old = { pluginId: 'local:soduwork-dsh-scope-first', name: 'DSH · Notes', personal: true, builtIn: true };
+  const next = { ...old, pluginId: 'local:soduwork-dsh-scope-next' };
+  const general = { ...old, pluginId: 'local:soduwork-dsh-tools', name: 'DSH' };
+  for (const restored of [true, false]) {
+    let items = [old, general];
+    const myHost = makeElement();
+    const { api, select, events, editor } = questionPicker({ host: myHost, catalog: () => ({ personalComplete: true, items }) });
+    editor.value = 'Preserve this draft';
+    if (!restored) await select(old.pluginId);
+    items = [next, general];
+    if (restored) api.restore([old]);
+    else events.get('soduwork:plugins-changed')({ detail: { dshChanged: true } });
+    await assert.rejects(api.resolve('conversation'), /所选 DSH 扩展已停止或重新运行/);
+    assert.deepEqual(api.draft().map(row => row.pluginId), [old.pluginId]);
+    const chip = myHost.children[0].children[0];
+    assert.ok(!chip.children.some(node => node.className.includes('nplugin-extension')));
+    assert.equal(editor.value, 'Preserve this draft');
+    await select(next.pluginId);
+    assert.deepEqual((await api.resolve('conversation')).items.map(row => row.pluginId), [next.pluginId]);
+    events.get('soduwork-data-scope-changed')();
+    assert.equal(api.selected().length, 0);
+    assert.equal(myHost.children[0].children.length, 0);
+    api.destroy();
+  }
+});
 
 test('an empty message can submit personal plugin answers without copying field values into chat', async () => {
   const { api, select, editor, prompts, sent } = questionPicker();

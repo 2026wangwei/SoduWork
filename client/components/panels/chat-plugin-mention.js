@@ -17,6 +17,8 @@
     typeof window.SoduWorkI18n.translateText === 'function' ? window.SoduWorkI18n.translateText(value) : value) || value;
 
   const MAX_SELECTED = 3;
+  const dshScope = item => item.pluginId?.startsWith('local:soduwork-dsh-scope-');
+  const dshUnavailable = () => _uiText('所选 DSH 扩展已停止或重新运行，请重新选择');
 
   const actionPaths = new Map([
     ['work.requirement.create', 'M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3M9 3h6v4H9zM8 13l3 3 5-5'],
@@ -107,7 +109,8 @@
       form.handle?.close?.();
       form.finish(false);
     }
-    const clearQuestions = () => dismissQuestions();
+    // Only the current catalog can validate a restored or restarted extension.
+    const staleDsh = item => dshScope(item) && (!item.builtIn || !item.enabled || !catalog.includes(item));
     const initialActions = typeof o.actions === 'function' ? o.actions() : o.actions;
     actions = normalizeActions(initialActions);
 
@@ -324,7 +327,26 @@
           renderStrip();
           input.focus();
         });
-        chip.append(mark, label, hint, remove);
+        if (staleDsh(item)) {
+          chip.title = dshUnavailable();
+          hint.textContent = _uiText('已停用');
+          hint.className = 'nplugin-stale';
+          chip.append(mark, label, hint, remove);
+        } else if (dshScope(item)) {
+          const details = document.createElement('button');
+          details.type = 'button';
+          details.className = 'sw-btn sw-btn-subtle nplugin-extension';
+          details.title = _uiText('查看扩展工具');
+          details.setAttribute('aria-label', details.title + ' · ' + label.textContent);
+          details.append(label);
+          details.addEventListener('click', () => {
+            if (destroyed || !selected.includes(item)) return;
+            if (!eventRoot?.ChatWorkbench?.openDshExtension?.(item, input)) {
+              eventRoot?.SoduWorkCapabilities?.openDshExtensions?.(item.pluginId);
+            }
+          });
+          chip.append(mark, details, hint, remove);
+        } else chip.append(mark, label, hint, remove);
         strip.appendChild(chip);
         if (!action && item.personal && (item.capabilities || {}).hasWorkflow && typeof o.debugPlugin === 'function') {
           const debug = document.createElement('button');
@@ -443,7 +465,9 @@
 
     function reconcileSelection(payload) {
       const byId = new Map(catalog.map(item => [item.pluginId, item]));
-      const removed = selected.filter(item => !byId.has(item.pluginId) &&
+      // Missing temporary DSH grants must fail closed. Dropping the selection
+      // would allow a retry to inherit the conversation's broader permissions.
+      const removed = selected.filter(item => !dshScope(item) && !byId.has(item.pluginId) &&
         item.pluginId.startsWith('local:') && payload.personalComplete === true);
       removed.forEach(item => {
         inputDrafts.delete(item.pluginId);
@@ -610,6 +634,7 @@
         openConversationInstall(item);
         return;
       }
+      if (dshScope(item)) selected = selected.filter(row => !staleDsh(row));
       if (!selected.some((row) => row.pluginId === item.pluginId)) {
         if (selected.length >= MAX_SELECTED) {
           say('\u4e00\u8f6e\u5bf9\u8bdd\u6700\u591a\u4f7f\u7528 ' + MAX_SELECTED + ' \u4e2a\u63d2\u4ef6');
@@ -676,12 +701,26 @@
       if ((!target || typeof target.closest !== 'function' || !target.closest('.nplugin-menu'))
           && target !== input) close();
     };
+    const onScopeChanged = () => {
+      dismissQuestions();
+      if (!selected.some(dshScope) && !catalog.some(dshScope)) return;
+      catalogRevision += 1;
+      loaded = false;
+      catalog = catalog.filter(row => !dshScope(row));
+      selected = selected.filter(row => !dshScope(row));
+      close();
+      renderStrip(false);
+    };
     const onCatalogChanged = event => {
       catalogRevision += 1;
       loaded = false;
       loadedAt = 0;
       const removed = event?.detail?.removed === true ? String(event.detail.pluginId || '') : '';
-      if (removed) {
+      const dshChanged = event?.detail?.dshChanged === true || dshScope({ pluginId: removed });
+      if (dshChanged) {
+        catalog = catalog.filter(row => !dshScope(row));
+        if (selected.some(dshScope)) renderStrip(false);
+      } else if (removed) {
         catalog = catalog.filter(item => item.pluginId !== removed);
         inputDrafts.delete(removed);
         dismissQuestions(removed);
@@ -690,7 +729,7 @@
           renderStrip();
         }
       }
-      if (query || selected.length || creator) void load(true);
+      if (query || selected.length || creator) void load(true, dshChanged);
     };
     const onLocaleChanged = () => { renderStrip(); renderMenu(); };
 
@@ -700,7 +739,8 @@
     document.addEventListener('mousedown', onDocumentMouseDown);
     if (eventRoot) eventRoot.addEventListener('soduwork:plugins-changed', onCatalogChanged);
     eventRoot?.addEventListener('soduwork-locale-change', onLocaleChanged);
-    eventRoot?.addEventListener('soduwork-data-scope-changed', clearQuestions);
+    eventRoot?.addEventListener('soduwork-data-scope-changed', onScopeChanged);
+    eventRoot?.addEventListener('soduwork-client-auth-required', onScopeChanged);
 
     return {
       setCreator(item) {
@@ -871,6 +911,7 @@
            resolves ids, immutable versions, instructions and grants exactly
            once when the turn reaches the queue head. */
         const questionScope = o.questionScope?.();
+        const requestedDsh = selected.find(dshScope);
         const pending = pendingQuestions;
         if (pending) {
           // A composer send can arrive before the answers arrive. Join it
@@ -880,6 +921,8 @@
         }
         if (selected.length) await load(false);
         if (destroyed || questionScope !== o.questionScope?.()) return null;
+        if (requestedDsh && !selected.some(item => item.pluginId === requestedDsh.pluginId)) return null;
+        if (selected.some(staleDsh)) throw new Error(dshUnavailable());
         const scopeProject = String(projectId || currentProjectId()).trim();
         const selectedForTurn = selected.slice();
         const blocked = selectedForTurn.map((item) => ({
@@ -917,7 +960,8 @@
         document.removeEventListener('mousedown', onDocumentMouseDown);
         if (eventRoot) eventRoot.removeEventListener('soduwork:plugins-changed', onCatalogChanged);
         eventRoot?.removeEventListener('soduwork-locale-change', onLocaleChanged);
-        eventRoot?.removeEventListener('soduwork-data-scope-changed', clearQuestions);
+        eventRoot?.removeEventListener('soduwork-data-scope-changed', onScopeChanged);
+        eventRoot?.removeEventListener('soduwork-client-auth-required', onScopeChanged);
         dismissQuestions();
         close();
         strip.remove();

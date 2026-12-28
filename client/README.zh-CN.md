@@ -211,28 +211,51 @@ Electron 主进程中的 Agent 注册表与 `soduwork-desktop` 插件共用一�
 
 ### 能力服务、即用与 DSH 插件
 
-三个内置插件共用桌面宿主。用 `desktop.plugins.setEnabled(id, false)` 停用，传入 `true` 恢复。等待 `desktop.plugins.idle()` 后检查状态。停用统一服务会暂停两个适配器，不注销会话底座。
+以下内置插件共用桌面宿主。用 `desktop.plugins.setEnabled(id, false)` 停用，传入 `true` 恢复。等待 `desktop.plugins.idle()` 后检查状态。停用统一服务会暂停两个适配器，不注销会话底座。
 
 | 插件 ID | 职责 |
 | --- | --- |
 | [capability-service](main/desktop-plugins/capability-service.cjs) | 在 `soduWorkCapabilities` 注册和路由能力。调用前后检查授权、底座身份和服务状态。注销时取消未完成的调用。 |
 | [jiyong-bridge](main/desktop-plugins/jiyong-bridge.cjs) | 把即用 v1 白名单方法映射为 `app.<method>`。主进程校验页面、来源、账号、已声明的权限和请求归属。 |
 | [dsh-plugins](main/desktop-plugins/dsh-plugins.cjs) | 通过独立的原生 DSH 配置管理 Cordis 扩展，按会话轮次将兼容工具授权给当前底座。 |
+| [ui-extensions](main/desktop-plugins/ui-extensions.cjs) | 通过 `soduWorkUiExtensions` 注册可信的面板数据提供方，控件由客户端渲染。 |
+| [dsh-ui](main/desktop-plugins/dsh-ui.cjs) | 按已核实的组合包归集运行中的工具，提供扩展详情和会话入口。停用后仍可管理 DSH 扩展和授权工具。 |
 
 只有可信主进程模块可以注册处理器。用 `ctx.get('soduWorkCapabilities').list({ adapterId: 'codex', source: 'dsh' })` 查看协议兼容的能力。实际调用还需要主进程提供的逐次授权。即用页面无法指定底座、加载模块或访问原生会话。默认使用 Pi。可在宿主中调用 `desktop.plugins.configure('jiyong-bridge', { conversationRuntimes: { 'plugin:local:reports': 'codex' } })` 为指定应用配置底座。映射键是完整应用 ID。已配置的底座不可用时拒绝请求，改变映射后需重新打开该应用的对话。
+
+#### 开发原生能力插件
+
+仅在可信主进程中使用此接口。内部模块直接通过 Cordis 注入服务。需要让其他调用方发现和请求的业务操作，由提供该操作的插件注册。即用页面和 Agent 仍各自经过原有入口和授权检查。注册能力不会自动扩展即用 SDK、MCP 工具列表或权限。
+
+1. 在插件描述的 `required` 中声明 `soduWorkCapabilities`，在 `apply` 中获取该服务并调用 `service.register(definition, handler)`。为每个操作选用稳定且唯一的 `id`，用 `source` 标识提供方，用 `permission` 声明权限。可选的 `requires` 列出调用所需的底座能力。
+2. 新插件可附带三段数字的契约版本 `version`、简短说明 `description` 和 `inputSchema`、`outputSchema`。结构说明的根类型为 `object`，使用纯 JSON，四个字段合计最多 64 KiB。只描述公开参数，禁止放入凭据、用户数据和宿主对象。处理器负责实际的参数校验和业务资源授权。
+3. 用 `service.list({ source, adapterId })` 查摘要，按需用 `service.describe(id, { source, adapterId })` 读取独立副本。两个筛选条件均可省略。能力缺失或不匹配时返回 `undefined`。未提供说明的旧能力仍返回原有四个字段。
+4. 由可信入口构造 `scope`，调用 `service.invoke(id, payload, scope)`。入口根据当前身份、资源和授权范围提供同步的 `authorize(info)`，执行前和返回结果前均须通过。禁止直接使用页面提交的授权上下文。处理器响应第三个参数 `signal`，写操作需考虑已执行但回执丢失的情况。
+5. 将注册返回的注销函数绑定到 `ctx.on('dispose', unregister)`，确保停用或重载时撤销在途调用。保持注册轻量，实际调用时再启动昂贵资源。
+
+参见[独立的文本计数插件示例](main/capability-provider.test.cjs)。在 `client/` 运行 `node --test main/capability-provider.test.cjs main/capability-service.test.cjs`。示例仅在测试中注册。
+
+#### 注册面板数据提供方
+
+可信桌面插件在依赖中声明必需的 `soduWorkUiExtensions`，用 `const unregister = ctx.get('soduWorkUiExtensions').register('example', project)` 注册同步转换函数，并绑定 `ctx.on('dispose', unregister)`。接入该面板的宿主模块按需传入自己的状态，调用 `panels('example', snapshot)`。返回数组中每项包含唯一的 `key`、`title`、`version`、`state`（`disabled`、`idle` 或 `running`）以及列出名称和说明的 `tools`。运行中的面板可提供 `action: { type: 'compose', pluginId }`，用于在会话中选中插件，不授予工具权限。宿主负责放置面板、处理操作，扩展无法通过该接口注入页面或回调。
 
 #### DSH 扩展与 Agent Plugins
 
 客户端内部采用 Cordis 插件化。DSH 扩展属于开发态插件，由本机 DSH 原生加载 Cordis 组合包。现有 Agent Plugins 市场独立管理面向智能体的可移植插件包。DSH 索引条目不会转成 Agent Plugin。会话中的 **DSH 工具** 只负责工具授权。
 
 1. 安装受信的 `@deepseek-ai/dsh`、兼容的独立 Node.js 和 pnpm。客户端检查 Windows 用户目录下的 npm 安装位置，或 macOS 和 Linux 的 `/opt/homebrew/lib`、`/usr/local/lib`、`/usr/lib`、`~/.npm-global/lib` 下的 `node_modules`。本次验证的 DSH 版本为 `0.3.0-rc.4`。
-2. 在工作台进入 **插件 → 我的插件 → DSH 扩展**。手动刷新社区索引，也可以填写可信的公网 HTTPS [格式 1 索引](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)。仅刷新时下载索引。按账号缓存最近一次校验通过的快照，支持离线搜索、分页。索引进程空闲 45 秒后退出。
-3. 核对 npm 精确版本或 Git 提交和来源后安装。新安装的扩展默认停用。启用需要的组合包，再确认运行。更新或移除前先停止运行。客户端按 Hub、设备和账号隔离配置，使用 [DSH 原生组合包和配置层机制](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.zh.md)，保留用户原有的 DSH 配置。
-4. 在允许执行工具的普通会话里单独选择 **DSH 工具**。Pi、Codex、Claude Code 和 DSH 均可申请调用兼容的 `extension.*` 工具，每次调用都需要在桌面确认。切换账号或停止运行会撤销对应授权。随附的 CSV 示例和徽章技能使用独立进程，空闲 15 秒后退出。`tools` 配置只控制随附示例。
+2. 在工作台进入 **插件 → 我的插件 → DSH 扩展 → DSH Market**。首次打开时下载并校验 [dshmarket](https://github.com/dsh-market/dsh-market) 1.89.1 的原版前端。界面在隔离页面运行，复用本机 DSH 的 React 和控件。没有索引快照时下载社区索引。页面可搜索、筛选符合当前 DSH 版本条件的 npm 组合包。安装、启停和卸载由桌面端负责。
+3. 搜索扩展（例如 `dsh-calc-tool`），点击安装。桌面弹窗会列出来源、目标版本及将要运行的所有扩展。确认后自动安装、启用并注册兼容工具。空闲时只重载扩展进程，若会话正在使用扩展，请等本轮结束。若重载失败，请在 **已安装** 中检查启用状态，按提示恢复运行。停用、更新或移除前先停止运行。客户端按 Hub、设备和账号隔离配置，使用 [DSH 原生组合包和配置层机制](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.zh.md)，保留用户原有的 DSH 配置。
+4. 在 **已安装 → 使用说明** 查看扩展状态和工具。点击 **在会话中使用** 只选中该组合包，不自动发送消息。也可以在允许执行工具的普通会话中从插件列表选择该组合包，点击标签上的按钮在右侧查看工具。此入口仅提供能核实所属包名和版本的工具。
+5. 单独选择 **DSH 工具** 会提供全部兼容工具，包括暂时无法核实归属的工具和随附示例。Pi、Codex、Claude Code 和 DSH 每次调用 `extension.*` 工具都需要在桌面确认。切换账号或停止运行会撤销对应授权，重启后需重新选择组合包。随附的 CSV 示例和徽章技能使用独立进程，空闲 15 秒后退出。`tools` 配置只控制随附示例。
 
-**信任和兼容性。** 原生扩展可以用当前系统用户的权限访问文件和网络。独立进程和逐次调用确认无法限制启动阶段执行的代码，请只启动可信组合包。手动启动的扩展会持续运行，直到停止、退出登录、关闭适配器或退出客户端。索引中的版本匹配仅作初筛。当前使用 DSH 基础配置加载已启用的组合包，将新增且支持独立调用的 JSON 工具接到原生执行流程。依赖 DSH 界面的主题、视图和需要专属会话或其他服务的工具，无法自动移植到其他底座。浏览索引不会授予会话权限。
+**索引与手动安装** 支持刷新社区索引或使用可信的公网 HTTPS [格式 1 索引](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)。按账号缓存最近一次校验通过的快照，支持离线搜索和分页。索引进程空闲 45 秒后退出。可核对 npm 精确版本或 Git 提交后选择 **安装**，此路径默认停用新包。
 
-在 `client/` 下执行 `node e2e/app-h5-postmessage.cjs` 验证即用桥接器。用 `node e2e/dsh-process.cjs "<已安装的 @deepseek-ai/dsh 包目录>" --electron` 验证独立进程。设置 `SODUWORK_TEST_DSH_ROOT` 为该目录后运行 `node --test main/dsh-plugins.test.cjs` 可离线验证跨底座授权，无需真实账号或模型。
+**信任和兼容性。** 原生扩展可以用当前系统用户的权限访问文件和网络。独立进程和逐次调用确认无法限制启动阶段执行的代码，请只启动可信组合包。已启动的扩展会持续运行，直到停止、退出登录、关闭适配器或退出客户端。索引中的版本匹配仅作初筛。当前使用 DSH 基础配置加载已启用的组合包，将新增且支持独立调用的 JSON 工具接到原生执行流程。依赖 DSH 界面的主题、视图和需要专属会话或其他服务的工具，无法自动移植到其他底座。浏览索引不会授予会话权限。
+
+联网验证可在设置 `SODUWORK_TEST_DSH_ROOT` 后运行 `node e2e/dsh-community-tool.cjs`，在一次性目录中安装并核验固定版本的计算器，测试四个底座的本地工具调用和撤销。另设 `SODUWORK_TEST_DSH_MARKET_UI=1` 后运行 `node e2e/dsh-extension-panels.cjs`，验证真实市场界面至桌面确认前的交互。
+
+在 `client/` 下执行 `node e2e/dsh-extension-panels.cjs` 用模拟数据检查扩展面板，执行 `node e2e/app-h5-postmessage.cjs` 验证即用桥接器。用 `node e2e/dsh-process.cjs "<已安装的 @deepseek-ai/dsh 包目录>" --electron` 验证独立进程。设置 `SODUWORK_TEST_DSH_ROOT` 为该目录后运行 `node --test main/dsh-plugins.test.cjs` 可离线验证跨底座授权，无需真实账号或模型。
 
 ### Agent 适配器与源码位置
 

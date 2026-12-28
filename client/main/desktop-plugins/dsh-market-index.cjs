@@ -75,6 +75,24 @@ async function createIndex({ root, source, data }) {
     rows.set(name, { name, title, description, versions, choice, text, category, labels });
   }
   return {
+    // The original market searches locally. Send bounded pages of just the
+    // compatible npm choices; install specs remain in the management worker.
+    marketPage({ locale, offset = 0 }) {
+      const items = [];
+      let index = 0;
+      for (const row of rows.values()) {
+        if (index++ < offset) continue;
+        const v = row.choice;
+        if (v?.source.type === 'npm') items.push({
+          name: row.name, version: v.version, title: localize(row.title, locale).slice(0, 150),
+          description: localize(row.description, locale).slice(0, 320),
+          requirement: v.engines.dsh || null, category: row.category || '',
+          categoryTitle: localize(metadata.categories[row.category]?.title, locale).slice(0, 80),
+        });
+        if (items.length >= 400) break;
+      }
+      return { items, next: index < rows.size ? index : null };
+    },
     search({ query, locale, offset, limit } = {}) {
       const needle = typeof query === 'string' ? query.trim().toLowerCase() : '';
       const start = Number.isSafeInteger(offset) ? Math.max(0, offset) : 0;

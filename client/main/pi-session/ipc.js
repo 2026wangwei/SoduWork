@@ -1484,7 +1484,7 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           // A switched conversation keeps its public ref. Bind the grant to the
           // active native session as well, even when switching back to the same Agent.
           const dshTurn = !automationContext && !appPluginId && !spec.taskRef && handle &&
-            pluginIds.includes(dshPlugins.ID)
+            pluginIds.some(dshPlugins.isSelection)
             ? require('../desktop-plugins/dsh-turn.cjs').bind(session, handle, identity) : undefined;
           const grants = await pluginGrant.resolve({ app, identityOf, appContext, dshTurn,
             allowUnavailableApp: turnContext?.allowUnavailableApp === true && !automationPluginLock,
