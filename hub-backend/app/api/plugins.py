@@ -288,10 +288,13 @@ async def preview_plugin_cover(
     session: AsyncSession = Depends(get_session),
 ):
     await _managed_plugin(session, user, plugin_id)
+    url = body.get("coverUrl", "")
+    current = await plugin_marketplace.get(session, plugin_id) if url else None
     try:
         preview = await plugin_cover_images.prepare(
-            cover_upload=body.get("coverUpload", ""), cover_url=body.get("coverUrl", ""))
-        if body.get("coverUrl"):
+            cover_upload=body.get("coverUpload", ""), cover_url=url,
+            legacy_link=plugin_marketplace.legacy_cover_link(current, url))
+        if url:
             preview["coverDigest"] = plugin_cover_images.digest(preview["coverImage"])
         return preview
     except ValueError as exc:
