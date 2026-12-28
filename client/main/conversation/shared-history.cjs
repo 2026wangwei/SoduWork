@@ -1006,7 +1006,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       hasArchivedOutputs: !shared && !content?.historyProtection && Boolean(localArtifacts?.items?.length || localArtifacts?.archive?.versions?.length),
       ...(localArtifacts && !content.historyProtection &&
         (localArtifacts.archivePending || localArtifacts.archive?.omitted > 0) ? { artifactBackupIncomplete: true } : {}),
-      ...(content ? { deviceHistory: true, historyContentState: !content.coverage?.complete && !content.pendingUserTail ? 'partial' :
+      ...(content ? { deviceHistory: true, historyContentState: !content.coverage?.complete && !content.pendingUserTail && !retired ? 'partial' :
         require('./tool-terminal-receipts.cjs').hasUnresolvedTools(content)
           ? (retired ? 'available' : 'unresolved-tools') : 'available' } : {}),
       ...(bodyMissing ? { historyContentState: 'missing' } : {}) };
@@ -1174,7 +1174,9 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       pendingUserTail: canContinue && !shared ? content?.pendingUserTail : null,
       retiredTools: Boolean(retired) && require('./tool-terminal-receipts.cjs').hasUnresolvedToolsInLatestTurn(content.snapshot),
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
-      canForkOnDevice: previewReasonCode !== 'WORKSPACE_RELOCATION_REQUIRED' && access.isDeviceChat(row, local),
+      // A provisional Pi reply belongs to this chat. If verification fails
+      // here or at first send, Enter must never submit it in a new chat.
+      canForkOnDevice: !content?.piDraftDigest && previewReasonCode !== 'WORKSPACE_RELOCATION_REQUIRED' && access.isDeviceChat(row, local),
       previewReasonCode, previewReason: reason,
       row: previewRow, readWindow,
       read: bodyMissing ? async () => ({ items: [], nextCursor: null }) :

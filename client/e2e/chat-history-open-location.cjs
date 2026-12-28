@@ -11,7 +11,9 @@ const { pathToFileURL } = require('node:url');
 const electron = require('electron');
 
 const interruptedPi = 'interrupted-pi';
-const priorJournal = profile => path.join(profile, 'pi-agent', 'sessions', 'prior-launch', interruptedPi + '.jsonl');
+const streamingPi = 'streaming-pi';
+const partialReply = '已读取笔记，下面是前两条';
+const priorJournal = (profile, id = interruptedPi) => path.join(profile, 'pi-agent', 'sessions', 'prior-launch', id + '.jsonl');
 const priorProject = profile => path.join(profile, 'configured-root', 'prior-project');
 function recordInterruptedPi(profile) {
   // A real process boundary matters here. A freshly written file in the running
@@ -30,6 +32,41 @@ function recordInterruptedPi(profile) {
         arguments: { command: 'cat notes.md' } }, { type: 'toolCall', id: 'pending-write', name: 'write',
         arguments: { path: 'notes.md', content: 'Unconfirmed update' } }] } }];
   fs.writeFileSync(journal, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
+
+  // The last tool finished, then Electron exited while the reply was streaming.
+  // Only the display transcript saw the partial answer before this process ended.
+  const file = priorJournal(profile, streamingPi);
+  const completed = [{ ...entries[0], id: streamingPi }, ...entries.slice(1, 3),
+    { type: 'message', id: 'first', parentId: 'access', message: { role: 'user', content: '确认笔记格式' } },
+    { type: 'message', id: 'failed', parentId: 'first', message: { role: 'assistant', stopReason: 'error',
+      errorMessage: 'HTTP 502', content: [] } },
+    { type: 'context_edit', id: 'omit', parentId: 'failed', targetId: 'failed', replacement: null },
+    { type: 'message', id: 'exhausted', parentId: 'omit', message: { role: 'assistant', stopReason: 'error',
+      errorMessage: 'HTTP 503', content: [] } },
+    { type: 'message', id: 'manual', parentId: 'exhausted', message: { role: 'user', content: '重试' } },
+    { type: 'message', id: 'retry', parentId: 'manual', message: { role: 'assistant', stopReason: 'stop',
+      content: [{ type: 'text', text: '是 Markdown 笔记。' }] } },
+    { ...entries[3], parentId: 'retry' },
+    { type: 'message', id: 'read', parentId: 'question', message: { role: 'assistant', stopReason: 'toolUse',
+      content: [{ type: 'text', text: '先检查文件。' }, { type: 'toolCall', id: 'read-once', name: 'read',
+        arguments: { path: 'notes.md' } }] } },
+    { type: 'message', id: 'receipt', parentId: 'read', message: { role: 'toolResult', toolCallId: 'read-once',
+      toolName: 'read', isError: false, content: [{ type: 'text', text: 'Saved notes' }] } }];
+  fs.writeFileSync(file, completed.map(entry => JSON.stringify(entry)).join('\n') + '\n');
+  const identity = require('../tests/helpers/platform-session-fixture.cjs').identity();
+  const store = require('../main/conversation/replica-store.cjs').create(path.join(profile, 'legacy.sqlite'));
+  try {
+    const [row] = store.register([{ id: streamingPi, path: file, cwd, count: 8, adapterId: 'pi',
+      workOwner: require('../main/conversation/runtime-segments').scope(identity), creator: { account: 'one', hub: identity.hub } }]);
+    const messages = [{ role: 'user', text: '确认笔记格式' }, { role: 'user', text: '重试' },
+      { role: 'assistant', text: '是 Markdown 笔记。' },
+      { role: 'user', text: '检查已保存的笔记' }, { role: 'assistant', text: '先检查文件。' },
+      { role: 'assistant', text: partialReply, done: false }];
+    assert.ok(store.saveConversationTranscript(streamingPi, messages, {
+      expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '',
+    }).ok);
+    assert.deepEqual(store.conversationTranscript(streamingPi, { includeDraftState: true }), messages);
+  } finally { store.close(); }
 }
 
 if (typeof electron === 'string') {
@@ -166,25 +203,30 @@ if (typeof electron === 'string') {
       requested.push(opts.chatId);
       if (opts.chatId === 'oversized-open-error') return { ok: false, code: 'HISTORY_TOO_LARGE', reason: '历史超过本机完整保存上限' };
       if (opts.chatId === 'delayed') await new Promise(resolve => { releaseOpen = resolve; });
-      const nativeHistory = [history.id, incomplete, unresolvedPi, interruptedPi].includes(opts.chatId);
+      const nativeHistory = [history.id, incomplete, unresolvedPi, interruptedPi, streamingPi].includes(opts.chatId);
       const copy = [taskCopy, ordinaryCopy].includes(opts.chatId);
       const activating = opts.chatId === taskCopy && opts.historyIntent === 'continue';
       if (activating) assert.equal(opts.adapterId, 'codex');
       if (activating && !releaseTask) await new Promise(resolve => { releaseTask = resolve; });
-      const resumingPi = opts.chatId === interruptedPi && opts.historyIntent === 'continue';
-      if (resumingPi) await new Promise(resolve => { releasePi = resolve; });
-      const recovered = resumingPi ? await history.prepareContinuation(interruptedPi,
-        { refresh: true, allowRetiredTools: true }) : null;
+      const resumingPi = [interruptedPi, streamingPi].includes(opts.chatId) && opts.historyIntent === 'continue';
+      if (resumingPi && opts.chatId === interruptedPi) await new Promise(resolve => { releasePi = resolve; });
+      const recovered = resumingPi ? await history.prepareContinuation(opts.chatId,
+        { refresh: true, allowRetiredTools: true, allowUndispatchedTail: true, expectedPendingUserDigest: null }) : null;
       if (resumingPi) {
         assert.equal(opts.adapterId, 'pi');
         assert.equal(opts.modelName, 'fixture-pi');
         assert.equal(opts.accessMode, 'standard');
-        for (const call of ['pending-bash', 'pending-write'])
-          assert.equal(recovered.prefix.tools.find(tool => tool.callId === call)?.state, 'unknown');
+        if (opts.chatId === streamingPi) {
+          assert.deepEqual(recovered.prefix.tools.map(tool => [tool.id, tool.state]), [[streamingPi + ':read-once', 'done']]);
+          assert.equal(recovered.prefix.messages.at(-1).text, partialReply);
+        } else {
+          for (const call of ['pending-bash', 'pending-write'])
+            assert.equal(recovered.prefix.tools.find(tool => tool.callId === call)?.state, 'unknown');
+        }
       }
       const modelSelection = { name: opts.modelName, model: { id: opts.modelName, label: opts.modelName } };
       const handle = activating || resumingPi ? {
-        ref: resumingPi ? 'resumed-pi' : 'continued-task-copy', sessionId: opts.chatId,
+        ref: activating ? 'continued-task-copy' : opts.chatId === streamingPi ? 'resumed-stream' : 'resumed-pi', sessionId: opts.chatId,
         cwd: resumingPi ? priorProject(profile) : liveCwd, adapterId: opts.adapterId,
         snapshot: () => ({ tools: [], messages: [], ...recovered?.prefix, status: 'idle', adapterId: opts.adapterId, modelSelection }),
       } : copy || nativeHistory ? await history.preview(opts.chatId) : {
@@ -503,6 +545,33 @@ if (typeof electron === 'string') {
     assert.match(await js('document.querySelector("#nchatList").innerText'), /检查已保存的笔记/);
     assert.deepEqual(fs.readFileSync(file), original);
     assert.equal(fs.readFileSync(path.join(cwd, 'notes.md'), 'utf8'), 'Saved notes');
+
+    const streamFile = priorJournal(profile, streamingPi), streamBytes = fs.readFileSync(streamFile);
+    binding.write(app, streamingPi, binding.capture(cwd), null);
+    await enter(streamingPi);
+    const stream = [...handles.values()].find(handle => handle.sessionId === streamingPi).snapshot();
+    assert.equal(stream.execution.canContinueOnDevice, true, JSON.stringify(stream.historyRecovery));
+    assert.notEqual(stream.execution.canForkOnDevice, true);
+    assert.equal(stream.execution.continuationAccess.mode, 'standard');
+    await checkComposer();
+    assert.equal(await js('document.querySelector("#nchatInput").placeholder'), '接着说…');
+    await until(() => js('document.querySelector("#nchatList").innerText.includes(' + JSON.stringify(partialReply) + ')'),
+      'interrupted response shown in the reopened chat');
+    assert.equal(sends.length, 2, 'Opening a partial answer does not resend the request');
+    await js('document.querySelector("#nchatInput").focus()');
+    await win.webContents.insertText('1');
+    await until(() => js('!document.querySelector("#nchatSend").disabled'), 'stream follow-up is ready');
+    for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Enter' });
+    await until(() => sends.length === 3, 'Enter continues the same Pi conversation after a partial reply');
+    assert.deepEqual(sends.slice(2), [{ ref: 'resumed-stream', text: '1', sessionId: streamingPi }]);
+    assert.equal(await js('drafts.length'), 7, 'No separate conversation was created');
+    assert.equal(await js('NativeChat.sessionInfo().sessionId'), streamingPi);
+    await until(() => js('document.querySelector("#nchatList").innerText.includes(' + JSON.stringify(partialReply) + ')'), 'reply after send');
+    const transcript = await js('document.querySelector("#nchatList").innerText');
+    assert.match(transcript, /是 Markdown 笔记。/);
+    assert.match(transcript, /检查已保存的笔记/);
+    assert.equal(transcript.split(partialReply).length - 1, 1);
+    assert.deepEqual(fs.readFileSync(streamFile), streamBytes);
   }
   app.whenReady().then(async () => {
     try { await main(); }

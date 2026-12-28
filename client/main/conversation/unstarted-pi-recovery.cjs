@@ -159,10 +159,15 @@ function carry(source, target) {
 }
 async function retire(previous, recovery, fallback) {
   const proof = proofs.get(recovery);
-  if (!proof) return previous ? [...previous.segments, previous.active] : fallback;
-  if (previous !== proof.record || !await proof.recheck())
+  if (proof && (previous !== proof.record || !await proof.recheck()))
     throw Object.assign(Error('执行段已变化，请重新打开会话'), { code: 'NATIVE_HISTORY_CHANGED' });
-  return [...previous.segments, { ...previous.active, piRetiredUnwritten: 1 }];
+  const parts = previous ? [...previous.segments, proof ? { ...previous.active, piRetiredUnwritten: 1 } : previous.active] : fallback;
+  // A later ordinary turn replaces historyRecovery. Keep the interrupted
+  // journal's revision on its own segment so another crash can recheck it.
+  const draft = recovery.historyRecovery?.retiredPiSources?.find(source => source.draftDigest);
+  if (!draft) return parts;
+  return parts.map(part => part.sessionId === draft.id && part.adapterId === 'pi'
+    ? { ...part, piInterruptedRevision: draft.revision } : part);
 }
 
 module.exports = { applies, frozen, matchesPrefix, verified, stillUnwritten, remember, covers, carry, retire };

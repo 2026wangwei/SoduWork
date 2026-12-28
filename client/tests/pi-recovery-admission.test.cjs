@@ -6,6 +6,333 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { archivedPiChat } = require('./fixture/archived-pi-chat.cjs');
 
+async function interruptedPiReply(t, { locked = true, previousLaunch = true, draft = true } = {}) {
+  // Pi persisted the write and its result. Only the desktop transcript has
+  // the following answer, which was still streaming when the process exited.
+  const chat = await archivedPiChat(t, { replies: [] });
+  const { f, id } = chat, store = f.installed.deviceHistory.store;
+  const partial = 'The delivery was saved. Here are the first';
+  async function saveReply(text, retry = true) {
+    const row = await store.get(id);
+    const saved = await store.saveConversationTranscript(id, [
+      { role: 'user', text: 'Save the delivery.' },
+      { role: 'assistant', text, done: !draft },
+    ], { expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '' });
+    // The initial handle observation may have just advanced the catalog.
+    if (saved.stale && retry) return saveReply(text, false);
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+  }
+  await saveReply(partial);
+  f.app.hasSingleInstanceLock = () => locked;
+  const startup = Date.now() + (previousLaunch ? 60000 : -60000);
+  t.mock.getter(require('node:perf_hooks').performance, 'timeOrigin', () => startup);
+  return { ...chat, partial, saveReply };
+}
+
+test('reopening an interrupted Pi answer keeps the visible draft and sends only the next turn in the original chat', async t => {
+  const { f, id, file, archiveBytes, artifact, admissions, openView, continueChat, close, partial } = await interruptedPiReply(t);
+  async function preview() {
+    const view = await openView();
+    assert.equal(view.ok, true, view.reason);
+    assert.equal(view.sessionId, id);
+    assert.equal(view.snapshot.execution.canContinueOnDevice, true, JSON.stringify(view.snapshot.historyRecovery));
+    assert.equal(view.snapshot.messages.filter(message => message.text === partial).length, 1);
+    assert.equal(view.snapshot.tools.filter(tool => tool.name === 'write' && tool.state === 'done').length, 1);
+    await close(view.ref);
+    return view.snapshot.messages;
+  }
+  await preview();
+  const unused = await continueChat();
+  assert.equal(unused.ok, true, unused.reason);
+  assert.equal(unused.sessionId, id);
+  await close(unused.ref);
+  await preview();
+  const resumed = await continueChat();
+  assert.equal(resumed.ok, true, resumed.reason);
+  assert.equal(resumed.sessionId, id);
+  const handle = f.bridge.get(resumed.ref), nativeId = handle.nativeSessionId;
+  assert.notEqual(nativeId, id);
+  assert.deepEqual(admissions, []);
+  assert.deepEqual(f.turns, []);
+  const next = 'Summarize the saved result.';
+  const sent = await f.send(handle, next, f.event);
+  assert.equal(sent.ok, true, sent.reason);
+  await close(resumed.ref);
+  const messages = await preview();
+  assert.deepEqual(messages.filter(message => message.role === 'user').map(message => message.text), ['Save the delivery.', next]);
+  assert.equal(messages.at(-1).text, 'Fixture reply: ' + next);
+  assert.deepEqual(admissions, [{ sessionId: nativeId, started: true }]);
+  assert.deepEqual(f.turns, [{ adapter: 'pi', text: next }]);
+  assert.deepEqual(fs.readFileSync(file), archiveBytes);
+  assert.equal(fs.readFileSync(artifact, 'utf8'), 'Delivered exactly once.\n');
+});
+
+async function interruptedAfterPiRetry(t, variant = 'retry') {
+  const chat = await archivedPiChat(t, { replies: [] });
+  const { original } = chat;
+  const append = message => original.appendMessage({ ...message, timestamp: Date.now() });
+  const call = id => ({ type: 'toolCall', name: 'read', id, arguments: { path: 'delivery.txt' } });
+  const read = id => {
+    append({ role: 'assistant', stopReason: 'toolUse', content: [call(id)] });
+    append({ role: 'toolResult', toolName: 'read', toolCallId: id,
+      isError: false, content: [{ type: 'text', text: 'Saved.' }] });
+  };
+  const dialogue = [{ role: 'user', text: 'Save the delivery.' }];
+  const ask = text => {
+    append({ role: 'user', content: text });
+    dialogue.push({ role: 'user', text });
+  };
+  const answer = text => {
+    append({ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] });
+    dialogue.push({ role: 'assistant', text });
+  };
+  // Pi omits the failed generation from model context with a branch-local edit.
+  // Both entries remain in the JSONL even after the retry has completed.
+  const receipt = original.getLeafId();
+  const failed = append({ role: 'assistant', stopReason: 'error', errorMessage: 'HTTP 502',
+    content: variant === 'tool in failed attempt' ? [call('uncertain')] : [] });
+  if (variant !== 'missing edit') original.appendContextEdit(variant === 'wrong target' ? receipt : failed,
+    variant === 'replacement' ? { content: 'Rewritten answer.' } : null);
+  if (variant !== 'next user without retry') {
+    read('retry-read');
+    answer('The delivery is ready.');
+  }
+  ask('What format is it?');
+  answer('Plain text.');
+  ask('Summarize the delivery.');
+  read('last-read');
+  return checkpointPiDraft(t, chat, dialogue, 'The saved delivery contains');
+}
+
+async function checkpointPiDraft(t, chat, dialogue, partial) {
+  const { f, id, file } = chat;
+  dialogue.push({ role: 'assistant', text: partial, done: false });
+  const store = f.installed.deviceHistory.store;
+  const row = await store.get(id);
+  const saved = await store.saveConversationTranscript(id, dialogue, {
+    expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '',
+  });
+  assert.equal(saved.ok, true, JSON.stringify(saved));
+  f.app.hasSingleInstanceLock = () => true;
+  const startup = Date.now() + 60000;
+  t.mock.getter(require('node:perf_hooks').performance, 'timeOrigin', () => startup);
+  return { ...chat, archiveBytes: fs.readFileSync(file), partial };
+}
+
+test('an earlier Pi retry does not block a later interrupted draft in the same chat', async t => {
+  const { f, id, file, archiveBytes, admissions, openView, continueChat, close, partial } = await interruptedAfterPiRetry(t);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const view = await openView();
+    assert.equal(view.ok, true, view.reason);
+    assert.equal(view.sessionId, id);
+    assert.equal(view.snapshot.execution.canContinueOnDevice, true, JSON.stringify(view.snapshot.historyRecovery));
+    assert.deepEqual(view.snapshot.messages.filter(m => m.role === 'assistant' && m.text).map(m => m.text),
+      ['The delivery is ready.', 'Plain text.', partial]);
+    assert.equal(view.snapshot.tools.filter(tool => tool.state === 'done').length, 3);
+    await close(view.ref);
+  }
+  const resumed = await continueChat();
+  assert.equal(resumed.ok, true, resumed.reason);
+  assert.equal(resumed.sessionId, id);
+  const handle = f.bridge.get(resumed.ref);
+  assert.notEqual(handle.nativeSessionId, id);
+  assert.deepEqual(f.turns, []);
+  const next = 'Finish the summary.';
+  const sent = await f.send(handle, next, f.event);
+  assert.equal(sent.ok, true, sent.reason);
+  await close(resumed.ref);
+  const after = await openView();
+  assert.equal(after.sessionId, id);
+  assert.equal(after.snapshot.messages.at(-1).text, 'Fixture reply: ' + next);
+  await close(after.ref);
+  assert.deepEqual(admissions, [{ sessionId: handle.nativeSessionId, started: true }]);
+  assert.deepEqual(f.turns, [{ adapter: 'pi', text: next }]);
+  assert.deepEqual(fs.readFileSync(file), archiveBytes);
+});
+
+test('a Pi context edit cannot hide ambiguous work before an interrupted draft', async t => {
+  for (const variant of ['wrong target', 'replacement', 'tool in failed attempt', 'missing edit', 'next user without retry']) {
+    await t.test(variant, async t => {
+      const { f, file, archiveBytes, admissions, openView, continueChat, close } = await interruptedAfterPiRetry(t, variant);
+      const view = await openView();
+      assert.equal(view.ok, true, view.reason);
+      assert.equal(view.snapshot.execution.canContinueOnDevice, false);
+      await close(view.ref);
+      assert.equal((await continueChat()).ok, false);
+      assert.deepEqual(admissions, []);
+      assert.deepEqual(f.turns, []);
+      assert.deepEqual(fs.readFileSync(file), archiveBytes);
+    });
+  }
+});
+
+async function interruptedAfterManualRetry(t, variant = 'manual') {
+  const chat = await archivedPiChat(t, { replies: [] });
+  const { original } = chat;
+  const append = message => original.appendMessage({ ...message, timestamp: Date.now() });
+  const fail = (content = []) => append({ role: 'assistant', stopReason: 'error', errorMessage: 'HTTP 503', content });
+  const autoRetry = () => original.appendContextEdit(fail(), null);
+  const write = { type: 'toolCall', name: 'write', id: 'retry-write',
+    arguments: { path: 'delivery.txt', content: 'Unsuccessful replacement.' } };
+  const dialogue = [{ role: 'user', text: 'Save the delivery.' }];
+
+  // Pi exhausts its automatic retries. The last error stays in the journal
+  // without a context edit, followed by a new user turn.
+  for (let attempt = 0; attempt < 6; attempt++) autoRetry();
+  fail(variant === 'tool in error' ? [{ ...write, id: 'unconfirmed' }] : []);
+  const retry = variant === 'hidden continuation' ? require('../main/pi-session/output-continuation').continuationPrompt(1, 'length')
+    : variant === 'blank user' ? '  \t ' : '重试';
+  append({ role: 'user', content: [{ type: 'text', text: retry }] });
+  if (variant !== 'hidden continuation') dialogue.push({ role: 'user', text: retry });
+  append({ role: 'assistant', stopReason: 'toolUse', content: [write] });
+  append({ role: 'toolResult', toolName: write.name, toolCallId: write.id, isError: true,
+    content: [{ type: 'text', text: 'Write failed.' }] });
+  for (let attempt = 0; attempt < 3; attempt++) autoRetry();
+  const answer = 'The original delivery is unchanged.';
+  append({ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: answer }] });
+  const question = 'Describe the original delivery.';
+  append({ role: 'user', content: question });
+  dialogue.push({ role: 'assistant', text: answer }, { role: 'user', text: question });
+  return checkpointPiDraft(t, chat, dialogue, 'The original delivery begins');
+}
+
+test('an exhausted Pi retry followed by a manual retry preserves a later interrupted answer', async t => {
+  const { f, id, file, artifact, archiveBytes, admissions, openView, continueChat, close, partial } =
+    await interruptedAfterManualRetry(t);
+  const view = await openView();
+  assert.equal(view.ok, true, view.reason);
+  assert.equal(view.sessionId, id);
+  assert.equal(view.snapshot.execution.canContinueOnDevice, true, JSON.stringify(view.snapshot.historyRecovery));
+  assert.notEqual(view.snapshot.execution.canForkOnDevice, true, 'A later admission error must not redirect Enter');
+  assert.equal(view.snapshot.messages.at(-1).text, partial);
+  assert.deepEqual(view.snapshot.tools.map(tool => [tool.name, tool.state]), [['write', 'done'], ['write', 'error']]);
+  await close(view.ref);
+  const resumed = await continueChat();
+  assert.equal(resumed.ok, true, resumed.reason);
+  assert.equal(resumed.sessionId, id);
+  const handle = f.bridge.get(resumed.ref), nativeId = handle.nativeSessionId;
+  assert.notEqual(nativeId, id);
+  assert.deepEqual(admissions, []);
+  assert.deepEqual(f.turns, []);
+  const next = 'Summarize only.';
+  const sent = await f.send(handle, next, f.event);
+  assert.equal(sent.ok, true, sent.reason);
+  await close(resumed.ref);
+  const after = await openView();
+  assert.equal(after.ok, true, after.reason);
+  assert.equal(after.sessionId, id);
+  assert.deepEqual(after.snapshot.messages.filter(m => m.text).map(m => m.text), [
+    'Save the delivery.', '重试', 'The original delivery is unchanged.', 'Describe the original delivery.',
+    partial, next, 'Fixture reply: ' + next,
+  ]);
+  await close(after.ref);
+  assert.deepEqual(admissions, [{ sessionId: nativeId, started: true }]);
+  assert.deepEqual(f.turns, [{ adapter: 'pi', text: next }]);
+  assert.deepEqual(fs.readFileSync(file), archiveBytes);
+  assert.equal(fs.readFileSync(artifact, 'utf8'), 'Delivered exactly once.\n');
+});
+
+test('an unedited Pi error requires an empty failure and a visible, nonblank new user turn', async t => {
+  for (const variant of ['blank user', 'hidden continuation', 'tool in error']) {
+    await t.test(variant, async t => {
+      const { f, file, archiveBytes, admissions, openView, continueChat, close, partial } =
+        await interruptedAfterManualRetry(t, variant);
+      const view = await openView();
+      assert.equal(view.ok, true, view.reason);
+      assert.equal(view.snapshot.messages.at(-1).text, partial);
+      assert.equal(view.snapshot.messages.some(m => m.historyTranscriptBoundary), false);
+      assert.equal(view.snapshot.execution.canContinueOnDevice, false);
+      await close(view.ref);
+      assert.equal((await continueChat()).ok, false);
+      assert.deepEqual(admissions, []);
+      assert.deepEqual(f.turns, []);
+      assert.deepEqual(fs.readFileSync(file), archiveBytes);
+    });
+  }
+});
+
+test('another interrupted Pi stream after a completed turn still belongs to the same chat', async t => {
+  const { f, id, file, archiveBytes, segments, openView, continueChat, close, partial } = await interruptedPiReply(t);
+  const store = f.installed.deviceHistory.store;
+  // Write the previous process's journals for a completed turn, followed by
+  // a second interruption before even the first assistant message was saved.
+  for (const complete of [true, false]) {
+    const opened = await continueChat();
+    assert.equal(opened.ok, true, opened.reason);
+    await close(opened.ref);
+    const record = segments.read(f.app, id);
+    const active = { ...record.active, started: true };
+    await segments.save(f.app, { ...record, active });
+    const text = complete ? 'Check the size.' : 'Describe the file.';
+    const entries = [
+      { type: 'session', version: 3, id: active.sessionId, cwd: record.cwd },
+      { type: 'message', id: 'u', parentId: null, message: { role: 'user', content: text } },
+    ];
+    if (complete) entries.push({ type: 'message', id: 'a', parentId: 'u', message: {
+      role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'Small.' }] } });
+    fs.writeFileSync(active.path, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
+    const row = await store.get(id);
+    const saved = await store.saveConversationTranscript(id, [
+      ...record.prefix.messages, { role: 'user', text },
+      { role: 'assistant', text: complete ? 'Small.' : 'It contains', done: complete },
+    ], { expectedRevision: row.replicaRevision, expectedCatalogRevision: row.revision, expectedTransferId: '' });
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+  }
+  const view = await openView();
+  assert.equal(view.snapshot.execution.canContinueOnDevice, true, JSON.stringify(view.snapshot.historyRecovery));
+  assert.deepEqual(view.snapshot.messages.filter(item => item.role === 'assistant' && item.text).map(item => item.text),
+    [partial, 'Small.', 'It contains']);
+  await close(view.ref);
+  const resumed = await continueChat();
+  assert.equal(resumed.ok, true, resumed.reason);
+  assert.equal(resumed.sessionId, id);
+  const sent = await f.send(f.bridge.get(resumed.ref), 'Just summarize.', f.event);
+  assert.equal(sent.ok, true, sent.reason);
+  await close(resumed.ref);
+  assert.deepEqual(f.turns, [{ adapter: 'pi', text: 'Just summarize.' }]);
+  assert.deepEqual(fs.readFileSync(file), archiveBytes);
+});
+
+test('the first send after an interrupted Pi answer rechecks both histories', async t => {
+  for (const change of ['native journal', 'display transcript']) await t.test(change, async t => {
+    const { f, original, admissions, continueChat, close, partial, saveReply } = await interruptedPiReply(t);
+    const opened = await continueChat();
+    assert.equal(opened.ok, true, opened.reason);
+    if (change === 'native journal') original.appendMessage({ role: 'assistant', stopReason: 'stop',
+      content: [{ type: 'text', text: partial + ' three items.' }], timestamp: Date.now() });
+    else await saveReply(partial + ' three');
+    const sent = await f.send(f.bridge.get(opened.ref), 'Do not dispatch from stale history.', f.event);
+    assert.equal(sent.ok, false);
+    assert.equal(sent.notSent, true);
+    assert.equal(sent.accepted, false);
+    assert.equal(sent.code, 'HISTORY_PENDING_USER_TAIL_CHANGED');
+    assert.deepEqual(admissions, []);
+    assert.deepEqual(f.turns, []);
+    await close(opened.ref);
+  });
+});
+
+test('a Pi transcript ahead of its journal must be a draft from a previous, exclusively owned desktop', async t => {
+  for (const [name, options] of [
+    ['current launch', { previousLaunch: false }], ['no single instance lock', { locked: false }], ['confirmed reply', { draft: false }],
+  ]) await t.test(name, async t => {
+    const { f, file, archiveBytes, admissions, openView, continueChat, close, partial } = await interruptedPiReply(t, options);
+    const view = await openView();
+    assert.equal(view.ok, true, view.reason);
+    assert.equal(view.snapshot.execution.canContinueOnDevice, false);
+    assert.equal(view.snapshot.messages.at(-1).text, partial);
+    if (options.draft !== false) {
+      assert.notEqual(view.snapshot.execution.canForkOnDevice, true, 'An unverified Pi draft stays in this chat');
+      assert.equal(view.snapshot.historyRecovery.reasonCode, 'HISTORY_INCOMPLETE');
+    }
+    await close(view.ref);
+    assert.equal((await continueChat()).ok, false);
+    assert.deepEqual(admissions, []);
+    assert.deepEqual(f.turns, []);
+    assert.deepEqual(fs.readFileSync(file), archiveBytes);
+  });
+});
+
 async function unstartedPiContinuation(t, legacy = true, options = {}) {
   const chat = await archivedPiChat(t, options);
   const { f, id, segments, continueChat, close } = chat;
