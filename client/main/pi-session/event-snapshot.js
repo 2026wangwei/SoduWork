@@ -25,7 +25,12 @@ function mergeContinuation(previous, visible, continuation) {
     ? previous.blocks.map((block, index) => index === last ? { ...block, reasoningPhase: 'limit' } : block) : previous.blocks;
   const first = afterLimit ? visible.blocks.findIndex(block => block.kind === 'thinking') : -1;
   const limited = reasoningLimit(visible) ? visible.blocks.findLastIndex(block => block.kind === 'thinking') : -1;
+  // The renderer needs the length boundary even after the two messages share
+  // one display row. Keep the original text and block indexes for checkpoints.
+  const resumedText = ['length', 'max_tokens'].includes(previous.stopReason)
+    ? visible.blocks.findIndex(block => block.kind !== 'thinking') : -1;
   const blocks = prior.concat(visible.blocks.map((block, index) => ({ ...block, index: prior.length + index,
+    ...(index === resumedText && block.kind === 'text' ? { piLengthContinuation: true } : {}),
     ...(index === first ? { reasoningPhase: 'recovery' } : index === limited ? { reasoningPhase: 'limit' } : {}) })));
   return { ...previous, blocks, done: visible.done, completedAt: visible.done ? visible.completedAt || 0 : 0,
     usage: visible.usage || previous.usage, stopReason: visible.stopReason || previous.stopReason,
