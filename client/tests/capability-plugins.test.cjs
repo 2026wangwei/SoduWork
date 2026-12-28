@@ -427,7 +427,7 @@ test('已审核企业插件无需需求绑定即可安装，撤销不能误报�
     catalogReady: true, bindingCount: 0, qualitySummary: { caseCount: 0 } };
   const steps = publication.progress(row);
   assert.ok(steps.every(x => x.state === 'done'));
-  assert.match(steps[2].detail, /按选定范围安装使用/);
+  assert.match(steps[2].detail, /获授权的成员可安装使用/);
   const revoked = publication.progress({ ...row, trustState: 'revoked', reviewDecision: 'revoke' });
   assert.equal(revoked[1].state, 'bad');
   assert.equal(revoked[2].state, 'waiting');

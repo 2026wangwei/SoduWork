@@ -1,4 +1,5 @@
-.plugin-access-policy { margin: 18px 0; padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); }
+.plugin-access-scope-note { margin-top: 8px; font-size: max(var(--font-min-readable, 14.5px), 14px); line-height: 1.6; color: var(--ink-2); overflow-wrap: anywhere; }
+.plugin-access-policy { container: access / inline-size; min-width: 0; overflow-wrap: anywhere; margin: 18px 0; padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); }
 .plugin-access-policy > header { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 22px; }
 .plugin-access-mark { display: grid; place-items: center; flex: 0 0 38px; height: 38px; border-radius: 11px; background: var(--accent-soft); color: var(--accent); }
 .plugin-access-policy h3 { margin: 0; font-size: 17px; font-weight: 700; }
@@ -10,20 +11,70 @@
 .plugin-access-rule > label { display: flex; align-items: center; gap: 7px; margin-bottom: 10px; font-size: 14px; font-weight: 650; }
 .plugin-access-rule > label svg { width: 16px; height: 16px; color: var(--ink-3); }
 .plugin-access-rule .select-menu { width: 100%; }
-.plugin-access-rule-help { min-height: 44px; }
-.plugin-access-picker { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-top: 10px; }
-.plugin-access-picker-head { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border-bottom: 1px solid var(--line); background: var(--surface-1); }
-.plugin-access-picker-head input { min-width: 0; width: 100%; border: 0; border-radius: 4px; padding: 5px 3px; background: transparent; color: var(--ink); font: inherit; font-size: 13px; }
-.plugin-access-picker-head input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.plugin-access-picker-head > span { flex: 0 0 auto; color: var(--ink-3); font-size: 12px; }
-.plugin-access-options { max-height: 230px; overflow-y: auto; overscroll-behavior: contain; padding: 5px; }
-.plugin-access-options > label { display: flex; align-items: center; gap: 10px; margin: 0; padding: 9px 8px; border-radius: 6px; cursor: pointer; }
-.plugin-access-options > label:hover { background: var(--surface-1); }
-.plugin-access-options input { flex: 0 0 auto; accent-color: var(--accent); }
-.plugin-access-options label > span { min-width: 0; display: grid; gap: 2px; font-size: 13px; overflow-wrap: anywhere; }
-.plugin-access-options b { font-weight: 550; }
-.plugin-access-options small { color: var(--ink-3); font-size: 12px; }
-.plugin-access-options > p, .plugin-access-required { padding: 8px 10px; }
+.plugin-access-rule small, .plugin-access-policy small { color: var(--ink-3); font-size: 12px; }
+.plugin-access-unavailable label { display: flex; gap: 6px; align-items: center; font-size: 13px; padding-block: 5px; }
+.plugin-access-policy > header > div { flex: 1; min-width: 0; }
+.plugin-access-policy > header > button { flex: 0 0 auto; }
+.plugin-access-policy .select-menu { min-width: 0; max-width: 100%; }
+.plugin-access-policy .select-menu .select-menu-trigger { min-width: 0; max-width: 100%; border: 1px solid var(--line-3); border-radius: 8px; background: var(--surface); }
+.plugin-access-policy .select-menu .select-menu-input { width: 100%; padding-inline-end: 36px; text-overflow: ellipsis; }
+.plugin-access-policy .access-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.plugin-access-policy .access-notice { display: flex; gap: 9px; align-items: center; color: var(--accent); background: var(--accent-soft); padding: 10px 12px; font-size: 13px; line-height: 1.5; margin-top: 16px; border-radius: 9px; }
+.plugin-access-policy .access-notice.is-warning { color: var(--warn); background: var(--warn-soft); }
+.plugin-access-policy :is(.access-notice, .plugin-access-preview, .access-team) svg { width: 16px; height: 16px; flex: none; }
+.plugin-access-policy .access-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 16px; font-size: 14px; }
+.plugin-access-policy .access-overview > div { min-width: 0; padding: 16px; border-radius: 12px; border: 1px solid var(--line); }
+.plugin-access-summary .access-totals { margin: 15px 0 12px; color: var(--ink-2); font-size: 13px; }
+.plugin-access-summary .access-totals span { flex: 1; }
+.plugin-access-summary .access-totals span + span { border-inline-start: 1px solid var(--line); padding-inline-start: 18px; }
+.plugin-access-summary .access-totals strong { display: block; font-size: 26px; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 1.3; }
+.plugin-access-summary .access-totals span + span strong { color: var(--accent); }
+.plugin-access-summary .access-bar { display: flex; border-radius: 6px; overflow: hidden; height: 7px; margin-bottom: 9px; background: var(--line-3); }
+.plugin-access-summary .access-key small::before { content: ""; display: inline-block; margin-inline-end: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--line-3); }
+.plugin-access-summary .access-bar i:first-child, .plugin-access-summary .access-key small:first-child::before { background: var(--ok); }
+.plugin-access-summary .access-bar i:nth-child(2), .plugin-access-summary .access-key small:nth-child(2)::before { background: var(--accent); }
+.plugin-access-preview { background: var(--surface-1); }
+.plugin-access-preview > b, .access-team { display: flex; gap: 7px; align-items: center; }
+.plugin-access-preview > b svg, .access-team svg { color: var(--accent); }
+.plugin-access-preview .select-menu { width: 100%; margin: 10px 0; }
+.plugin-access-preview .access-row { font-size: 13px; }
+.plugin-access-preview p { font-size: 13px; color: var(--ink-2); }
+.plugin-access-policy .access-badge { display: inline-block; font-size: 12px; line-height: 1.45; font-weight: 600; background: var(--surface-3); color: var(--ink-2); border-radius: 6px; padding: 4px 8px; }
+.plugin-access-policy .access-badge.is-editor { color: var(--accent); background: var(--accent-soft); }
+.plugin-access-policy .access-badge.is-user { color: var(--ok); background: var(--ok-soft); }
+.plugin-access-policy .access-grid { border: 1px solid var(--line); border-radius: 12px; margin-top: 16px; }
+.plugin-access-policy .access-grid > .access-row { padding: 12px 14px; font-size: 14px; }
+.plugin-access-policy .access-grid .access-row > b { margin-inline-end: auto; }
+.plugin-access-policy .access-grid input[type="search"] { font: inherit; font-size: 13px; padding: 8px 10px; min-width: 0; width: min(100%, 240px); border: 1px solid var(--line-3); background: var(--surface); border-radius: 8px; color: var(--ink); }
+.plugin-access-policy .access-grid .select-menu { width: 148px; }
+.plugin-access-policy .access-grid p { margin: 0; padding: 10px 14px; font-size: 12px; }
+.plugin-access-policy .access-scroll { max-height: 368px; overflow: auto; overscroll-behavior: contain; border-radius: 0 0 12px 12px; }
+.plugin-access-policy .access-scroll > button { margin: 6px auto; display: block; }
+.plugin-access-policy .access-grid table { table-layout: fixed; width: 100%; min-width: 0; border-collapse: separate; border-spacing: 0; }
+.plugin-access-policy .access-team { padding-inline-start: calc(var(--team-depth) * 12px); }
+.plugin-access-policy .access-team small { display: block; font-weight: 400; }
+.plugin-access-policy .access-grid :is(th, td) { background: var(--surface); white-space: normal; overflow-wrap: anywhere; padding: 10px; border: 0; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 13px; line-height: 1.45; text-align: center; }
+.plugin-access-policy .access-grid th:first-child { width: 38%; text-align: start; font-weight: 550; padding-inline-start: 14px; }
+.plugin-access-policy .access-grid thead th { font-size: 12px; background: var(--surface-1); font-weight: 600; position: sticky; top: 0; z-index: 1; }
+.plugin-access-policy .access-grid tbody tr:hover > *, .plugin-access-policy .access-grid tbody tr.is-active > * { background: var(--surface-1); }
+.plugin-access-policy .access-grid tbody tr.is-active th { box-shadow: inset 3px 0 var(--accent); }
+.plugin-access-policy [data-preview-member] { display: block; width: 100%; text-align: start; padding: 0; font: inherit; color: var(--ink); overflow-wrap: anywhere; background: none; border: none; cursor: pointer; }
+.plugin-access-policy [data-preview-member][aria-pressed="true"] b { color: var(--accent); }
+.plugin-access-policy [data-preview-member] span { display: block; font-size: 12px; font-weight: 400; margin-top: 2px; color: var(--ink-3); }
+.plugin-access-policy [data-preview-member] small { padding-inline-start: 6px; }
+.plugin-access-policy .access-check { display: inline-flex; align-items: center; justify-content: center; position: relative; min-width: 30px; min-height: 30px; margin: 0; cursor: pointer; }
+.plugin-access-policy .access-check input { margin: 0; width: 17px; height: 17px; cursor: pointer; accent-color: var(--accent); }
+.plugin-access-policy .access-check input[data-included="true"] { opacity: .65; }
+.plugin-access-policy .access-check svg { position: absolute; inset-inline-start: 86%; width: 13px; height: 13px; color: var(--accent); }
+.plugin-access-policy .access-check input:disabled { cursor: default; }
+.plugin-access-policy :is(input,button):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.plugin-access-policy .access-review-rules { display: grid; gap: 10px; align-content: center; background: var(--surface-1); }
+.plugin-access-policy .access-review-rules > div { display: flex; gap: 12px; justify-content: space-between; font-size: 13px; }
+.plugin-access-policy .access-review-rules b { flex: 0 0 38%; }
+.plugin-access-policy .access-review-rules span { color: var(--ink-2); text-align: end; }
+.plugin-access-policy .access-recipients { margin-top: 16px; font-size: 14px; }
+.plugin-access-policy .access-recipients > div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.plugin-access-policy .access-recipients span { display: inline-block; padding: 6px 10px; border-radius: 16px; background: var(--surface-1); font-size: 13px; }
 .plugin-access-policy .plugin-access-required { margin: 0; color: var(--warn); font-size: 12px; }
 .plugin-access-policy > footer { display: flex; gap: 20px; align-items: center; margin-top: 22px; padding-top: 17px; border-top: 1px solid var(--line); }
 .plugin-access-policy footer > p { margin: 0; flex: 1; font-size: 12px; }
@@ -31,7 +82,17 @@
 .plugin-access-policy .plugin-access-error { display: flex; align-items: center; gap: 12px; padding: 10px 12px; margin: 10px 0; border-radius: 8px; background: var(--warn-soft); color: var(--warn); font-size: 13px; overflow-wrap: anywhere; }
 .plugin-access-error button { flex: 0 0 auto; margin-left: auto; border: 0; background: transparent; color: inherit; text-decoration: underline; cursor: pointer; }
 @media (max-width: 700px) {
-  .plugin-access-policy { padding: 16px; }
+  .plugin-access-policy { padding: 14px; }
+}
+@container access (max-width: 580px) {
+  .plugin-access-policy .access-overview { grid-template-columns: minmax(0, 1fr); }
+  .plugin-access-policy .access-grid .access-row > b { flex-basis: 100%; }
+  .plugin-access-policy .access-grid .access-row > :is(input, .select-menu) { width: 100%; }
+  .plugin-access-policy .access-grid :is(th, td) { padding: 8px 3px; font-size: 12px; }
+  .plugin-access-policy .access-grid th:first-child { width: 34%; padding-inline-start: 7px; }
+  .plugin-access-policy .access-badge { padding: 3px 5px; }
+  .plugin-access-policy .access-team { padding-inline-start: calc(var(--team-depth) * 5px); }
+  .plugin-access-policy .access-team svg { display: none; }
   .plugin-access-policy > header { flex-wrap: wrap; }
   .plugin-access-policy > header > div { flex: 1; min-width: 160px; }
   .plugin-access-live { margin-left: 50px; }

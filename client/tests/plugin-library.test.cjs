@@ -30,6 +30,29 @@ function search(item, query) {
 function ids(items) { return Array.from(items, item => item.pluginId); }
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
 
+test('targeted use grants appear in the enterprise library without implying installation or edit access', () => {
+  const model = library();
+  const grant = { pluginId: 'assigned', name: 'Assigned helper', audienceLimited: true,
+    installed: false, listed: true, permissions: { canUse: true, canEdit: false } };
+  const catalog = { items: [
+    grant, { ...grant }, { ...grant, pluginId: 'team', audienceLabel: '指定团队' },
+    { ...grant, pluginId: 'market', audienceLimited: false },
+    { ...grant, pluginId: 'disabled', enabled: false },
+    { ...grant, pluginId: 'unlisted', listed: false },
+    { ...grant, pluginId: 'task', marketPolicy: { installation: 'not_available' } },
+    { ...grant, pluginId: 'denied', permissions: { canUse: false, canEdit: false } },
+    { ...grant, pluginId: 'unknown', permissions: {} },
+    { ...grant, pluginId: 'app', ui: { contributions: [{ slot: 'workspace.navigation' }] } },
+  ] };
+  const view = model(catalog, { source: 'enterprise', query: 'helper' });
+  assert.deepEqual(ids(view.items), ['assigned', 'team']);
+  assert.deepEqual(plain(view.counts), { all: 2, personal: 0, enterprise: 2 });
+  assert.equal(view.items[0].installed, false);
+  assert.equal(view.items[0].permissions.canEdit, false);
+  grant.installed = true;
+  assert.deepEqual(ids(model(catalog).items), ['assigned', 'team']);
+});
+
 function fixture() {
   const row = (pluginId, personal, category, fixtureState, name) => ({
     pluginId, personal, installed: !personal, name, description: 'Knowledge and office work',

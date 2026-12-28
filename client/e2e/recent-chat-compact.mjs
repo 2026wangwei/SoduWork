@@ -16,14 +16,32 @@ const geometry = async () => page.run(() => [...document.querySelectorAll('.ws-c
   const title = b.querySelector('.ws-chat-title');
   const rect = b.getBoundingClientRect();
   const tr = title.getBoundingClientRect();
+  const dot = b.querySelector('.st-chat');
+  // The spinner's transformed bounding box expands as it rotates. Measure its layout slot.
+  const dotLeft = rect.left + b.clientLeft + dot.offsetLeft;
+  const actions = b.parentElement.querySelector('.ws-chat-actions');
   return { id: b.dataset.chatId, task: b.dataset.taskSession,
-    left: tr.left - rect.left, right: rect.right - tr.right,
+    left: tr.left - rect.left, right: rect.right - (dot.offsetWidth ? dotLeft + dot.offsetWidth : tr.right),
     width: tr.width, height: rect.height, font: getComputedStyle(title).fontSize,
     icons: b.querySelectorAll('[data-agent-brand]').length,
-    dot: getComputedStyle(b.querySelector('.st-chat')).display,
-    actions: getComputedStyle(b.parentElement.querySelector('.ws-chat-actions')).opacity,
+    dot: getComputedStyle(dot).display, dotGap: dot.offsetWidth ? dotLeft - tr.right : null,
+    actions: getComputedStyle(actions).opacity, actionGap: actions.getBoundingClientRect().left - tr.right,
     x: rect.x, y: rect.y, rowWidth: rect.width };
 }));
+function checkRows(rows) {
+  assert.equal(rows.length, fixtureIds.length);
+  for (const row of rows) {
+    const live = fixtureIds.indexOf(row.id) >= 2;
+    assert.equal(row.dot, live ? 'block' : 'none');
+    if (live) assert.ok(Math.abs(row.dotGap - 12) <= 0.5, JSON.stringify(row));
+    assert.ok(row.height === 32 && row.right >= 0 && row.right <= 11 && row.icons === 0, JSON.stringify(row));
+  }
+}
+function checkActions(before, after) {
+  assert.equal(after.actions, '1');
+  assert.ok(after.actionGap >= 8 && after.actionGap <= 11, JSON.stringify(after));
+  for (const key of ['x', 'y', 'rowWidth', 'height', 'left']) assert.equal(after[key], before[key], key);
+}
 async function screenshot(name) {
   const clip = await page.run(() => {
     const r = document.querySelector('.ws-side').getBoundingClientRect();
@@ -74,15 +92,11 @@ try {
   }, fixtureIds);
   await move(600,100);
   const wide = (await geometry()).filter(r => fixtureIds.includes(r.id));
-  assert.equal(wide.length, 5);
+  checkRows(wide);
   const ordinary = wide.find(r => r.id === fixtureIds[0]);
   const task = wide.find(r => r.id === fixtureIds[1]);
   assert.equal(ordinary.left, task.left);
   assert.equal(task.task, '1', 'Task routing metadata must remain intact');
-  assert.equal(ordinary.dot, 'none');
-  assert.equal(task.dot, 'none');
-  assert.ok(wide.slice().filter(r => fixtureIds.slice(2).includes(r.id)).every(r => r.dot === 'block'));
-  assert.ok(wide.every(r => r.height === 32 && r.right <= 11 && r.icons === 0), JSON.stringify(wide));
   assert.ok(ordinary.left <= 11 && ordinary.width > 210);
   checks.push('Ordinary/task alignment, live status indicators, full title width and fixed row height');
   await screenshot('02-conversation-states');
@@ -90,9 +104,7 @@ try {
   const order = await page.run(() => [...document.querySelectorAll('.ws-chat')].map(b => b.dataset.chatId));
   await move(ordinary.x + 50, ordinary.y + ordinary.height / 2);
   const hovered = (await geometry()).find(r => r.id === ordinary.id);
-  assert.equal(hovered.actions, '1');
-  assert.equal(hovered.width, ordinary.width);
-  assert.equal(hovered.left, ordinary.left);
+  checkActions(ordinary, hovered);
   const hoverHit = await page.run(id => {
     const b = [...document.querySelectorAll('.ws-chat')].find(b => b.dataset.chatId === id);
     const pin = b.parentElement.querySelector('.ws-chat-pin');
@@ -102,18 +114,20 @@ try {
   assert.ok(hoverHit.hit && hoverHit.size >= 24);
   await screenshot('03-hover-actions');
   await move(600,100);
+  assert.equal((await geometry()).find(r => r.id === ordinary.id).width, ordinary.width);
   await page.run(id => {
     const b = [...document.querySelectorAll('.ws-chat')].find(b => b.dataset.chatId === id);
     b.parentElement.querySelector('.ws-chat-pin').focus();
   }, task.id);
   await delay(180);
-  assert.equal((await geometry()).find(r => r.id === task.id).actions, '1');
+  checkActions(task, (await geometry()).find(r => r.id === task.id));
   assert.deepEqual(await page.run(() => [...document.querySelectorAll('.ws-chat')].map(b => b.dataset.chatId)), order);
   checks.push('Hover and keyboard actions are reachable, do not reflow or reorder rows');
 
   await page.run(() => { document.activeElement?.blur(); document.documentElement.style.setProperty('--ws-side-w','220px'); });
   const narrow = (await geometry()).filter(r => fixtureIds.includes(r.id));
-  assert.ok(narrow.every(r => r.width > 65 && r.right <= 11 && r.icons === 0));
+  checkRows(narrow);
+  assert.ok(narrow.every(r => r.width > 65));
   await screenshot('04-narrow-sidebar');
   checks.push('220px sidebar uses the available width for titles without overflow');
   const errors = page.takeRuntimeErrors();

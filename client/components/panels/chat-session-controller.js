@@ -281,8 +281,17 @@
       execution: { ...ctx._snap?.execution, canContinueOnDevice: false } };
   }
 
+  function _markTranscriptRead(chatId) {
+    // A successful history read can contain only a title while the archive is recovered.
+    const snapshot = ctx._snap;
+    if (chatId && snapshot?.messages?.length && !snapshot.openBlocked && !snapshot.historyRecovery?.bodyMissing)
+      global.WorkspaceShell?.markChatRead?.(String(chatId));
+  }
+
   async function _ensureOnce(chatId, epoch, ownerScope = ctx._draftOwnerScope?.() || '', isCurrent, previewRef = '', firstIntentId = '', firstAttemptId = firstIntentId, previewOnly = false, onPreviewDeferred) {
     const current = () => epoch === ctx._viewEpoch && ownerScope === (ctx._draftOwnerScope?.() || '') && (!isCurrent || isCurrent());
+    const readScope = ctx._draftScopeEpoch;
+    const retryingBlocked = ctx._snap?.openBlocked === true || ctx._sessionOptions?.relocateWorkspace === true;
     const previewSnapshot = previewRef && ctx._snap, previousListener = ctx._off;
     // A requirement editor can add a card without changing the conversation id.
     const cardState = () => JSON.stringify(ctx._workCards?.timeline?.(ctx._snap?.messages));
@@ -725,6 +734,14 @@
       }
       // The session listener outlives the composer. Only retain a flag.
       const followUpGuard = firstIntentId && ctx._sendPreflight?.followUpGuard;
+      // A live event may replace the empty opening snapshot before the
+      // initial refresh replies. Acknowledge only the first readable frame.
+      const firstBody = before => (chatId || firstIntentId) && (!before?.messages?.length || before.historyRecovery?.bodyMissing) &&
+        ctx._snap?.messages?.length && !ctx._snap.historyRecovery?.bodyMissing;
+      const acknowledgeBody = () => {
+        if (epoch === ctx._viewEpoch && activeRef === ctx._ref && readScope === ctx._draftScopeEpoch &&
+            ownerScope === (ctx._draftOwnerScope?.() || '')) _markTranscriptRead(openedSessionId);
+      };
       const handleEvent = (p, effects) => {
         if (!p || p.ref !== activeRef || activeRef !== ctx._ref || epoch !== ctx._viewEpoch) return;
         if (Array.isArray(p?.events)) {
@@ -819,6 +836,7 @@
           ctx._sessionOptions = { ...ctx._sessionOptions, intent: '', mode: 'chat', goal: '', acceptance: '' };
         }
         ctx._scheduleRender();
+        if (firstBody(before)) global.requestAnimationFrame?.(acknowledgeBody);
         if (effects) effects.proposal = true; else ctx._maybeProposal(ctx._snap);
         if (global.ChatOutputLinks ? ChatOutputLinks.shouldRefresh(p, before) :
             was === 'streaming' && ctx._lastStatus !== 'streaming') {
@@ -846,6 +864,7 @@
               if (ctx._snap?.taskGoal) _syncRunnerTaskGoal();
               ctx._rememberConversationSnapshot(ctx._sessionId, ctx._snap);
               ctx._render();
+              if (firstBody(initialSnapshot)) acknowledgeBody();
               // The turn can settle between opening the handle and subscribing.
               // The opening scan may already have returned an empty workspace.
               if (global.ChatOutputLinks?.shouldRefresh?.({ kind: 'snapshot', snapshot: ctx._snap }, initialSnapshot))
@@ -867,6 +886,9 @@
         if (previewRef !== openedRef) void Promise.resolve(api.release?.(previewRef)).catch(() => {});
       }
       if ((!chatId || previewRef) && !ctx._snap?.cloudHandoff) ctx._bindHistoryReading?.(ctx._sessionId, ownerScope);
+      // Passive recovery and explicit retries can finish after the original navigation.
+      if (chatId && (previewSnapshot?.historyRecovery?.bodyMissing || resumeAsOrdinary || retryingBlocked) && current())
+        acknowledgeBody();
       return true;
     } catch (e) {
       if (previewOnly && !e?.code && current()) onPreviewDeferred?.('retry');
@@ -1671,7 +1693,7 @@
           throw Error(result?.row?.reason || result?.reason || '请在侧栏查看首条消息的状态');
         if (!currentSendScope()) return false;
         if (result.row.sessionId) {
-          if (result.row.status === 'accepted') markSent?.(result.row.sessionId, open.sidebarProjectId);
+          if (result.row.status === 'accepted') markSent?.(result.row.sessionId, open.sidebarProjectId, result.row);
           ctx._moveConversationDraft(intentId, result.row.sessionId);
           if (currentSendView() && ctx._draftKey === intentId) {
             ctx._draftKey = result.row.sessionId;
@@ -1687,6 +1709,7 @@
           return true;
         }
         if (!await _ensure(undefined, '', intentId, attemptId)) return true;
+        if (currentSendView()) _markTranscriptRead(result.row.sessionId);
         // Completion may have arrived before this renderer subscribed to the handle.
         let accepted = result.row.status === 'accepted' && !result.workflowRun;
         if (currentSendView() && ctx._submissionDrafts?.has(attemptId)) {
@@ -1947,7 +1970,7 @@
             '<span class="nchat-opening-line"></span><span class="nchat-opening-line"></span>' +
             '<span class="nchat-opening-line"></span></div></div></div>';
   }
-  return { _dismissHistoryWait, _ensureOnce, _ensure, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _awaitBounded, _send, _sendCore, _paintOpening, _syncRunnerTaskGoal };
+  return { _dismissHistoryWait, _ensureOnce, _ensure, _markTranscriptRead, _retryOpenChat, _openHistoryDraft, _retryRemoteWorkflow, _awaitBounded, _send, _sendCore, _paintOpening, _syncRunnerTaskGoal };
   }
   function ordinaryFirstSend(ctx, turn = {}) {
     const options = ctx._sessionOptions || {};

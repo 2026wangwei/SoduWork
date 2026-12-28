@@ -10,8 +10,9 @@ import uuid
 
 from sqlalchemy import or_, select, update
 
-from .. import automation_models as am, models
-from . import rbac
+from .. import automation_models as am
+from .. import models
+from . import plugin_audience, rbac
 from .agent_messages import descriptor
 
 PREFIX = "plugin-lifecycle:"
@@ -99,24 +100,43 @@ async def lock_plugin(session, plugin):
     await session.refresh(plugin)
 
 
+async def _recipient_names(session, plugin, version):
+    """Use the release known to each recipient, never a later release's title."""
+    install, release = am.PluginInstallation, am.PluginVersion
+    active = select(install.user_id, install.version_id).where(
+        install.plugin_id == plugin.id, install.enabled.is_(True))
+    if version is not None:
+        recipients = set(await session.scalars(active.where(install.version_id == version.id)))
+        recipients.add(version.created_by)
+        # The original creator may have lost access to a later editor's release.
+        if plugin.created_by and plugin.created_by not in recipients:
+            access = await plugin_audience.allowed_version_ids(
+                session, [version.id], plugin.created_by, plugins=[plugin])
+            if plugin_audience.visible(version, access):
+                recipients.add(plugin.created_by)
+        return dict.fromkeys(recipients, (version.manifest or {}).get("name") or plugin.key)
+
+    installed = dict((await session.execute(active)).all())
+    titles, names = {}, {plugin.created_by: plugin.key}
+    releases = select(release.id, release.created_by, release.trust_state,
+                      release.manifest["name"].as_string()).where(
+        release.plugin_id == plugin.id).order_by(release.created_at, release.id)
+    for version_id, author, state, title in await session.execute(releases):
+        titles[version_id] = title or plugin.key
+        if state == "approved":
+            names[author] = titles[version_id]
+    for user_id, version_id in installed.items():
+        names[user_id] = titles.get(version_id, plugin.key)
+    return names
+
+
 async def create(session, plugin, actor, event, *, version=None):
     """Add one notice per affected account, without committing or publishing."""
-    installation = select(am.PluginInstallation.user_id).where(
-        am.PluginInstallation.plugin_id == plugin.id,
-        am.PluginInstallation.enabled.is_(True))
-    publisher_ids = {str(plugin.created_by or "")}
-    if version is not None:
-        installation = installation.where(am.PluginInstallation.version_id == version.id)
-        publisher_ids.add(str(version.created_by or ""))
-    else:
-        publisher_ids.update(await session.scalars(select(am.PluginVersion.created_by).where(
-            am.PluginVersion.plugin_id == plugin.id,
-            am.PluginVersion.trust_state == "approved")))
-    recipient_ids = publisher_ids | set(await session.scalars(installation))
-    recipient_ids.discard("")
-    if not recipient_ids:
+    names = await _recipient_names(session, plugin, version)
+    names.pop("", None)
+    if not names:
         return []
-    query = select(models.User).where(models.User.id.in_(recipient_ids),
+    query = select(models.User).where(models.User.id.in_(names.keys()),
         models.User.is_active.is_(True), models.User.account_deleted_at.is_(None))
     company = ""
     if plugin.org_id:
@@ -128,10 +148,13 @@ async def create(session, plugin, actor, event, *, version=None):
         str(version.id if version else ""), event], separators=(",", ":"))
     if len(routing) > 180:
         raise ValueError("Plugin notification routing exceeds the inbox contract")
-    text = (f"「{plugin.name}」已从企业市场下架。" if event == "unpublished" else
-            f"「{plugin.name}」的 v{version.version} 版本已撤销，无法继续使用。")
+
+    def message(name):
+        return (f"「{name}」已从企业市场下架。" if event == "unpublished" else
+                f"「{name}」的 v{version.version} 版本已撤销，无法继续使用。")
+
     rows = [models.MateMessage(sender_id=actor.id, recipient_id=recipient.id,
-        client_message_id=event_id, conversation_id=routing, text=text,
+        client_message_id=event_id, conversation_id=routing, text=message(names[recipient.id]),
         status="accepted", attachments=[], website={}) for recipient in recipients]
     session.add_all(rows)
     await session.flush()

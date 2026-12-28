@@ -75,7 +75,7 @@ async def _plugin_context(session: AsyncSession, plugin: am.Plugin,
                 config.get("summary") or config.get("message") or config.get("action"), 600)
             controls.append(f"- {name}" + (f"：{summary}" if summary else ""))
 
-    description = _clip(manifest.get("description") or plugin.description, 600)
+    description = _clip(manifest.get("description"), 600)
     instructions = _block(manifest.get("instructions"), 4000)
     runtime = [str(x) for x in report.get("runtime") or []][:20]
     mcp_servers = [str(x) for x in report.get("mcpServers") or []][:20]

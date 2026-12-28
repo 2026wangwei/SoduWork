@@ -100,7 +100,9 @@ test('a title-only device page may recover the original transcript only through 
   const restored = opened('archive');
   restored.localReplica = restored.snapshot.localReplica = true;
   restored.snapshot.execution = { readOnly: true, canContinueOnDevice: false };
-  const { ctx, controller, opens, sends, released } = fixture(() => restored);
+  const { ctx, controller, opens, sends, released, window } = fixture(() => restored);
+  const reads = [];
+  window.WorkspaceShell = { markChatRead: id => reads.push(id) };
   ctx._sessionId = 'archive';
   ctx._ref = 'device-page-1';
   ctx._snap = { devicePage: true, deviceLive: true, localReplica: true, historyRecovery: { bodyMissing: true },
@@ -108,13 +110,36 @@ test('a title-only device page may recover the original transcript only through 
   const preview = ref => controller._ensure('archive', ref, '', '', { previewOnly: true });
   assert.equal(await preview('stale'), false);
   assert.equal(await controller._ensure('archive', ctx._ref), false);
+  assert.deepEqual(reads, []);
   ctx._sessionOptions = { restoreRef: 'live', relocateWorkspace: true };
   assert.equal(await preview(ctx._ref), true);
+  assert.deepEqual(reads, ['archive']);
   assert.deepEqual(opens, [{ chatId: 'archive', historyIntent: 'view', previewOnly: true }]);
   assert.deepEqual(released, ['device-page-1']);
   assert.equal(ctx._snap.messages[0].text, 'archive saved history');
   assert.equal(ctx._snap.execution.canContinueOnDevice, false);
   assert.equal(sends.length, 0);
+});
+
+test('a failed, empty or superseded preview leaves the missing transcript unread', async () => {
+  for (const situation of ['failed', 'empty', 'owner', 'scope', 'navigation']) {
+    const reply = deferred(), f = fixture(() => reply.promise), reads = [];
+    f.window.WorkspaceShell = { markChatRead: id => reads.push(id) };
+    Object.assign(f.ctx, { _sessionId: 'archive', _ref: 'device',
+      _snap: { devicePage: true, localReplica: true, historyRecovery: { bodyMissing: true }, messages: [] } });
+    const pending = f.controller._ensure('archive', 'device', '', '', { previewOnly: true });
+    await tick();
+    if (situation === 'navigation') f.ctx._viewEpoch++;
+    if (situation === 'scope') f.ctx._draftScopeEpoch++;
+    if (situation === 'owner') f.owner('another-account');
+    const result = opened('archive');
+    result.localReplica = result.snapshot.localReplica = true;
+    result.snapshot.execution = { readOnly: true, canContinueOnDevice: false };
+    if (situation === 'empty') result.snapshot.messages = [];
+    reply.resolve(situation === 'failed' ? { ok: false, reason: 'Unavailable' } : result);
+    assert.equal(await pending, false, situation);
+    assert.deepEqual(reads, [], situation);
+  }
 });
 
 function deviceDetails(options) {
@@ -893,14 +918,56 @@ for(const failure of ['task-binding','stalled','ui-hook']){
 
 test('explicit retry reopens the same archive as an ordinary conversation and clears the blocked state only on success',async()=>{
   const f=fixture(async(_value,count)=>count===1?{ok:false,code:'SESSION_FORBIDDEN',reason:'Access temporarily denied'}:opened('original'));
+  const reads = [];
+  f.window.WorkspaceShell = { markChatRead: id => reads.push(id) };
   f.ctx._sessionOptions={taskRef:'review-task',taskTitle:'Review task',taskSession:true,requireTaskBinding:true};
   f.ctx._activeCollabTaskId=f.ctx._collaborationTaskId='review-task';
   assert.equal(await f.controller._ensure('original'),false);assert.equal(await f.controller._sendCore(),false);
+  assert.deepEqual(reads, []);
   assert.equal(await f.controller._retryOpenChat(),true);
+  assert.deepEqual(reads, ['original']);
   assert.deepEqual(f.opens.map(row=>row.chatId),['original','original']);assert.equal(f.ctx._sessionId,'original');
   assert.equal(f.ctx._ref,'ref-original');assert.notEqual(f.ctx._snap.openBlocked,true);
   assert.equal(f.opens[1].resumeAsOrdinary,true);assert.equal(f.opens[1].taskRef,undefined);
   assert.equal(f.ctx._activeCollabTaskId,'');assert.equal(f.sends.length,0);assert.equal(f.input.value,'Retained review draft');
+});
+
+test('a live event can supply the first readable message before the initial refresh returns', async () => {
+  for (const situation of ['readable', 'navigation', 'owner']) {
+    const reply = deferred(), reads = [], frames = [], f = fixture(() => ({ ...opened('original'), snapshot: { messages: [] } }));
+    f.window.WorkspaceShell = { markChatRead: id => reads.push(id) };
+    f.window.requestAnimationFrame = fn => frames.push(fn);
+    f.native.snapshot = () => reply.promise;
+    let publish;
+    f.native.onEvent = fn => { publish = fn; return () => {}; };
+    f.ctx._scheduleRender = () => frames.push(f.ctx._render);
+    f.ctx._maybeProposal = () => {};
+    assert.equal(await f.controller._ensure('original'), true);
+    publish({ ...opened('original'), kind: 'snapshot' });
+    assert.deepEqual(reads, []);
+    if (situation === 'navigation') f.ctx._viewEpoch++;
+    if (situation === 'owner') f.owner('another-account');
+    frames.forEach(fn => fn());
+    reply.resolve({ ok: true, snapshot: { messages: [] } });
+    await tick();
+    assert.deepEqual(reads, situation === 'readable' ? ['original'] : []);
+  }
+});
+
+test('the first native refresh acknowledges an empty archive only after the same owner sees its messages', async () => {
+  for (const situation of ['empty', 'owner', 'scope', 'navigation', 'readable']) {
+    const reply = deferred(), reads = [], f = fixture(() => ({ ...opened('original'), snapshot: { messages: [] } }));
+    f.window.WorkspaceShell = { markChatRead: id => reads.push(id) };
+    f.native.snapshot = () => reply.promise;
+    assert.equal(await f.controller._ensure('original'), true);
+    assert.deepEqual(reads, []);
+    if (situation === 'navigation') f.ctx._viewEpoch++;
+    if (situation === 'scope') f.ctx._draftScopeEpoch++;
+    if (situation === 'owner') f.owner('another-account');
+    reply.resolve(situation === 'empty' ? { ok: true, snapshot: { messages: [] } } : opened('original'));
+    await tick();
+    assert.deepEqual(reads, situation === 'readable' ? ['original'] : [], situation);
+  }
 });
 
 for(const stale of ['owner','view'])for(const outcome of ['success','throw']){

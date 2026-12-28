@@ -10,8 +10,7 @@ export function PluginDistributionStatus({ plugin, version, evaluationData, audi
   const { policy, approved, bindings, catalogOpen, taskOpen, next, audience } =
     buildPluginDistributionState({ plugin, version, evaluationData, audienceData, lightweight, useMode })
   let taskSummary = tx("审核通过后才可绑定")
-  if (approved && useMode === 'none') taskSummary = tx('成员不能执行任务，已配置 {0} 个绑定', [bindings.length])
-  else if (taskOpen) taskSummary = tx("{0} 个生效绑定", [bindings.length])
+  if (taskOpen) taskSummary = tx("{0} 个生效绑定", [bindings.length])
   else if (approved) taskSummary = tx("尚未建立生效绑定")
 
   return <section className="plugin-distribution-status">

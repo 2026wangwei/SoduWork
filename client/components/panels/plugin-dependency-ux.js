@@ -37,7 +37,8 @@
   }
 
   function quickUse(item, readiness, escape) {
-    if (!item.personal && item.permissions?.canUse === false) return '<p class="cap-governance-note"><b>当前未获使用权限。</b>编辑改进权限单独配置；需要使用时请联系管理员。</p>';
+    if (!item.personal && item.permissions?.canUse === false) return '<p class="cap-governance-note"><b>当前未获使用权限。</b>请刷新插件目录或联系管理员确认权限。</p>';
+    if (global.SoduWorkPluginAccess?.requiresUpgrade?.(item)) return '';
     const missingMcp = Array.isArray(readiness && readiness.missingMcp) ?
       readiness.missingMcp.filter(Boolean) : [];
     if (readiness.taskOnly) {
@@ -69,6 +70,7 @@
         (readiness.installBlocked ? '安装前必须恢复连接。' : '可以先安装，调用前必须恢复连接。') +
         '</b>管理员在管理端配置并启用企业连接器后，目录会自动恢复可用状态。</p>';
     }
+    if (global.SoduWorkPluginAccess?.requiresUpgrade?.(item)) return '';
     if (!item.personal && (!item.installed || item.updateAvailable)) {
       return '<p class="cap-governance-note"><b>' +
         (item.updateAvailable ? '有新版本可升级，已获准的旧版本可以继续使用。' : '先安装再使用。') +

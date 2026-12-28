@@ -11,8 +11,8 @@ const access = require('../main/plugin-source-access');
 const body = { template: 'method', key: 'enterprise-derived', name: '企业改进副本', version: '1.0.0',
   description: '用于验证企业派生插件授权', instructions: '整理用户资料并交付总结。', sourcePluginId: 'source-plugin' };
 const identity = { hub: 'https://hub.invalid', clientId: 'fixture-device', session: 'fixture-session' };
-function response(canUse, canEdit) {
-  return { ok: true, status: 200, json: async () => ({ canUse, canEdit }) };
+function response(canUse, canEdit, canEditDraft) {
+  return { ok: true, status: 200, json: async () => ({ canUse, canEdit, canEditDraft }) };
 }
 function fixture(fetchImpl, identityOf = async () => identity) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-source-access-'));
@@ -66,7 +66,20 @@ test('every sourced local turn checks use before materializing any resource and 
   } finally { f.close(); }
 });
 
-test('edit-only grant can save improved drafts but cannot execute or configure a use session', async () => {
+test('pending draft maintenance can save a revision without granting execution or setup', async () => {
+  let canEditDraft = true;
+  const f = fixture(async () => response(false, false, canEditDraft));
+  try {
+    const { plugin } = await f.handlers.get('personal-plugin-create')(null, body);
+    assert.equal(plugin.sourcePluginId, 'source-plugin');
+    await assert.rejects(f.handlers.get('personal-plugin-resolve')(null, [plugin.pluginId]), /使用权限/);
+    await assert.rejects(f.handlers.get('personal-plugin-configure')(null, plugin.pluginId, plugin.checksum, {}), /使用权限/);
+    canEditDraft = false;
+    await assert.rejects(f.handlers.get('personal-plugin-create')(null, { ...body, version: '1.0.1' }), /编辑改进权限/);
+  } finally { f.close(); }
+});
+
+test('legacy Hub edit access never overrides an explicit use denial for improved drafts', async () => {
   const f = fixture(async () => response(false, true));
   try {
     const made = await f.handlers.get('personal-plugin-create')(null, body);

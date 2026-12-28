@@ -24,6 +24,8 @@ The desktop checks, previews and installs personal skills and plugins on this de
 
 New personal skills belong to the current account on this device. Existing Hub skills remain available. Local chats still respect company policy. Publishing a plugin for company review requires a separate submission.
 
+When an administrator grants you or your department permission to use or edit a listed plugin or app, it appears in **My plugins** or **My apps** before installation. You can find it in global search. For chat plugins, you can also open the installation card from the **+** menu. Editing always includes use. Members with use permission alone cannot edit or submit a new version.
+
 After a clean reinstall or a move to another computer, sign in to the same Hub account. With edit permission, keep the original plugin or app identifier and use a new version number. The desktop signs the update with a device-local key. The Hub calculates the fingerprint from the submitted public key. If the key is new, an administrator must verify and register it before approving the update. The published version stays available during review.
 
 The review dialog shows the publishing account and the registration status of this device's key. An upgrade from a shared device key creates a separate key for each Hub account on this installation. The old key file stays on disk. An administrator may need to register the new key once. See [publisher identity and version checks](../docs/plugin-authoring.en.md#publisher-identity-and-version-checks).

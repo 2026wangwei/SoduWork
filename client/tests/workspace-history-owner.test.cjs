@@ -1098,6 +1098,104 @@ function deletedDisplayFixture(initialState = {}) {
   return { ...f, native, account, foreign, ids: () => Array.from(f.ctx.paintedRows, row => row.id) };
 }
 
+function resultIndicator(f) {
+  f.ctx.active = 'create';
+  f.ctx.root = { querySelectorAll: () => [] };
+  f.ctx.wsT = (_key, fallback) => fallback;
+  return id => {
+    const button = chatButton(id);
+    button.querySelector = () => ({});
+    const row = { dataset: {}, querySelector: selector => selector === '.ws-chat' ? button : chatButton() };
+    f.api._paintChatRow(row, f.ctx.paintedRows.find(item => item.id === id), false);
+    return button.className.includes('is-completion-notice');
+  };
+}
+
+for (const state of ['completed', 'failed', 'stopped']) test('an older directory ' + state + ' cannot consume the observed live run', async () => {
+  const saved = { id: 'parent', title: 'Conversation', state, historyRunTag: 'run-tag', localReplica: true, at: 50 };
+  const f = fixture('user-a', { local: true, realHistory: true, history: async () => ({
+    ok: true, chats: [{ ...saved }], localCatalog: { workspace: 'local', revision: 1, items: [{ id: saved.id }] },
+  }) });
+  const unread = resultIndicator(f);
+  await f.api.refreshLocalHistory();
+  f.api.updateChatState({ presence: { ...saved, ref: 'live-run', live: true, state: 'running', at: 100 } });
+  await f.api.refreshLocalHistory();
+  assert.equal(unread(saved.id), false);
+  assert.equal(f.ctx.chatItems[0].state, 'running');
+  saved.at = 110;
+  saved.state = 'completed';
+  await f.api.refreshLocalHistory();
+  assert.equal(unread(saved.id), true);
+  f.api.updateChatState({ presence: { ...saved, ref: 'next', historyRunTag: 'next-tag', live: true, state: 'running', at: 120 } });
+  saved.state = 'stopped';
+  await f.api.refreshLocalHistory();
+  assert.equal(f.ctx.chatItems[0].state, 'stopped', 'Do not compare timestamps across distinct runs');
+});
+
+test('an indexed native alias retains background results and recognizes the already readable parent', async () => {
+  for (const completedBeforeIndex of [false, true]) {
+    const parent = { id: 'parent', title: 'Shared conversation', state: 'completed', at: 120 };
+    const f = fixture('user-a', { local: true, realHistory: true, history: async options => options.source === 'local'
+      ? { ok: true, chats: [parent], localCatalog: { workspace: 'alias-profile', revision: 1,
+        items: [{ id: parent.id, historyAliasIds: ['segment'] }] } }
+      : { ok: true, chats: [] } });
+    const unread = resultIndicator(f);
+    const update = (state, at) => f.api.updateChatState({ presence: { ...parent, id: 'segment', state, at } });
+    update('running', 100);
+    if (completedBeforeIndex) update('completed', 120);
+    await f.api.refreshLocalHistory();
+    assert.equal(unread(parent.id), true, 'The catalog may arrive before or after the completion');
+    f.api.setActiveChat(parent.id);
+    f.api.markChatRead('segment');
+    f.api.setActiveChat('');
+    assert.equal(unread(parent.id), false);
+    f.api.setActiveChat(parent.id);
+    f.api.markChatRead(parent.id);
+    update('running', 130); update('completed', 140);
+    f.api.setActiveChat('');
+    assert.equal(unread(parent.id), false, 'A visible child turn must not become unread on navigation');
+  }
+});
+
+test('switching accounts never applies the departing catalog to restored result IDs', async () => {
+  const f = fixture('user-a', { local: true, realHistory: true, history: async options => {
+    if (options.source !== 'local') return { ok: true, chats: [] };
+    const owner = options.viewer.user, id = owner === 'user-a' ? 'segment' : 'parent';
+    return { ok: true, chats: [{ id, title: 'Conversation', at: 100, state: 'completed' }],
+      localCatalog: { workspace: owner, revision: 1,
+        items: [{ id, historyAliasIds: owner === 'user-b' ? ['segment'] : [] }] } };
+  } });
+  const values = new Map();
+  f.window.localStorage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+  const unread = resultIndicator(f);
+  await f.api.refreshConversationHistory(); await tick();
+  for (const state of ['running', 'completed']) f.api.updateChatState({ presence: { id: 'segment', state, at: 100 } });
+  assert.equal(unread('segment'), true);
+  await f.switch('user-b');
+  assert.equal(unread('parent'), false);
+  await f.switch('user-a');
+  assert.equal(unread('segment'), true);
+});
+
+test('only verified account representatives display and acknowledge the hidden native result', async () => {
+  const f = deletedDisplayFixture({ state: 'completed' });
+  const unread = resultIndicator(f);
+  f.ctx.displayPlacement = () => new Set([f.account.id]);
+  await f.api.refreshConversationHistory(); await tick();
+  f.api.updateChatState({ presence: { ...f.native, state: 'running', at: 110 } });
+  f.api.updateChatState({ presence: { ...f.native, state: 'completed', at: 120 } });
+  assert.deepEqual(f.ids(), [f.account.id, f.foreign.id]);
+  assert.equal(unread(f.account.id), true);
+  assert.equal(unread(f.foreign.id), false);
+  f.api.setActiveChat(f.foreign.id); f.api.markChatRead(f.foreign.id);
+  assert.equal(unread(f.account.id), true, 'An unverified source must not clear the native result');
+  f.api.setActiveChat(f.native.id); f.api.markChatRead(f.account.id);
+  f.api.setActiveChat('');
+  f.ctx.displayPlacement = () => new Set();
+  f.api.renderChats();
+  assert.equal(unread(f.native.id), false, 'Removing the pin must not resurrect an acknowledged result');
+});
+
 for (const flag of ['deleted', 'archived']) test(`a ${flag} native source suppresses only its verified account display counterpart across reload`, async () => {
   const f = deletedDisplayFixture({ [flag]: true });
   await f.api.refreshConversationHistory(); await tick();

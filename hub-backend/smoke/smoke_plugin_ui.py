@@ -174,10 +174,10 @@ ok("reject-version" in screen and "PluginRiskConfirm" in screen
    and "修改要求" in review and "重新提交会生成新的不可变版本" in review
    and "note.trim()" in review,
    "plugin review must return actionable feedback before a rejected version can be resubmitted")
-ok("audienceText(version, audienceData, useMode)" in plugin_workspace
+ok("audienceText(version," in plugin_workspace and "editorText(" in plugin_workspace
    and "version.visibility === 'org_units'" in distribution_state and "个团队" in distribution_state
-   and "团队范围随当前不可变版本固化" in overview,
-   "team-scoped publication must be presented as teams rather than a member list")
+   and "item.type === 'org_unit'" in overview and "个团队" in overview and "版本发布范围" in overview,
+   "review must distinguish the submitted team audience from effective use and edit permissions")
 ok("PluginCatalogPolicy" in screen and "updatePluginCatalogPolicy" in client
    and '@router.patch("/{plugin_id}/catalog-policy")' in routes,
    "employee marketplace policy must be managed through a dedicated governed surface")

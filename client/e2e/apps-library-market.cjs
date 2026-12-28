@@ -37,6 +37,7 @@ if (typeof electron === 'string') {
       '<script src="' + asset('core/plugin-icon.js') + '"></script>' +
       '<script src="' + asset('components/panels/plugin-install-setup.js') + '"></script>' +
       '<script src="' + asset('components/panels/plugin-catalog-format.js') + '"></script>' +
+      '<script src="' + asset('components/panels/plugin-presentation.js') + '"></script>' +
       '<script src="' + asset('components/panels/plugin-publication-ux.js') + '"></script>' +
       '<script src="' + asset('components/panels/panels-capability-plugins.js') + '"></script>' +
       '<script src="' + asset('components/panels/panels-capabilities.js') + '"></script>' +
@@ -504,46 +505,95 @@ if (typeof electron === 'string') {
     await until(()=>js('editCalls.length===1'),'edit starts development chat');
     const editEntry=await js('editCalls[0]');assert.equal(editEntry.route,'create');assert.equal(editEntry.payload.newSession,true);assert.equal(editEntry.payload.pluginId,'local:app-developer');assert.equal(editEntry.payload.pluginEditId,'local:library-fixture');assert.equal(editEntry.payload.sessionId,undefined);
     await js(`(async () => {
-      window.editOnlyApp = makeApp('editor-app', 'Edit-only app', {
-        template:'app', listed:false, permissions:{canEdit:true,canUse:false}
+      window.editorApp = makeApp('editor-app', 'Shared app', {
+        template:'app', installed:false, audienceLimited:true, listed:false, permissions:{canEdit:true,canUse:false}
       });
-      fixtureItems.push(editOnlyApp);
+      fixtureItems.push(editorApp);
       window.beforePolicy = [installs.length, opened.length];
       window.editAllowed = true;
-      SoduWorkAPI.enterprisePluginPermissions = async id => ({canEdit:id === editOnlyApp.pluginId && editAllowed});
+      SoduWorkAPI.enterprisePluginPermissions = async id => ({canEdit:id === editorApp.pluginId && editAllowed});
       await SoduWorkApps.render(true);
     })()`);
     assert.equal(await js('document.querySelectorAll(".appsx-edit").length'), 1);
     assert.equal(await js('document.querySelector(".appsx-edit").closest("[data-apps-section]").dataset.appsSection'), 'mine');
     assert.equal(await js('!!document.querySelector(".appsx-edit").closest(".appsx-card").querySelector(".appsx-set,.appsx-fav,.appsx-card-add,.appsx-card-open")'), false);
     await js('document.querySelector(".appsx-edit").closest(".appsx-card").click()');
-    await until(()=>js('editCalls.length===2'), 'edit-only grant starts a development chat');
+    await until(()=>js('editCalls.length===2'), 'unlisted app management starts a development chat');
     assert.equal(await js('editCalls[1].payload.pluginEditId'), 'editor-app');
-    await assert.rejects(js('SoduWorkApps.openAppFromItem(editOnlyApp)'), /权限/);
+    await assert.rejects(js('SoduWorkApps.openAppFromItem(editorApp)'), /权限/);
     await js('editAllowed=false; document.querySelector(".appsx-edit").click()');
     await until(()=>js('!document.querySelector(".appsx-edit").disabled'), 'fresh edit permission checked');
     assert.equal(await js('editCalls.length'),2,'a revoked grant cannot launch from an old card');
     await js(`window.setAppRights = (canUse, canEdit) => {
       editAllowed = canEdit;
-      editOnlyApp.listed = canUse;
-      editOnlyApp.permissions = {canUse,canEdit};
+      editorApp.listed = canUse;
+      editorApp.permissions = {canUse,canEdit};
       window.dispatchEvent(new CustomEvent('soduwork-plugin-policy', {detail:{pluginId:'editor-app'}}));
     }; setAppRights(true,false)`);
-    await until(()=>js('!document.querySelector(".appsx-edit") && document.querySelector("[data-apps-section=market]").textContent.includes("Edit-only app")'), 'use-only card has no editor');
-    await js('setAppRights(true,true)');
+    await until(()=>js('!document.querySelector(".appsx-edit") && document.querySelector("[data-apps-section=market]").textContent.includes("Shared app")'), 'use-only card has no editor');
+    for (const section of ['mine', 'market']) {
+      const card = `[...document.querySelectorAll("[data-apps-section=${section}] .appsx-card")].find(node => node.textContent.includes("Shared app"))`;
+      assert.equal(await js(card + '?.querySelector(".appsx-card-add")?.checkVisibility()'), true,
+        'a targeted use-only grant offers installation in ' + section);
+      assert.equal(await js(card + '.querySelector(".appsx-access")?.innerText'), '仅可使用');
+      assert.equal(await js('!!' + card + '.querySelector(".appsx-edit,.appsx-set")'), false);
+    }
+    assert.deepEqual(await js('[installs.length,opened.length]'), await js('beforePolicy'));
+    await js('setAppRights(false,false)');
+    await until(()=>js('!appsBody.textContent.includes("Shared app")'), 'revoking use removes both copies of the uninstalled app');
+    await js('editorApp.audienceLimited=false; setAppRights(true,true)');
     await until(()=>js('!!document.querySelector("[data-apps-section=market] .appsx-edit")'), 'editor available alongside use');
-    await js('document.querySelector(".appsx-edit").click()');
+    assert.equal(await js('!!document.querySelector("[data-apps-section=mine] .appsx-edit")?.closest(".appsx-card").querySelector(".appsx-card-add")'),
+      true, 'an editor can install from My Apps without a separate assignment');
+    assert.deepEqual(await js('[...document.querySelectorAll(".appsx-access")].map(node=>node.innerText)'), ['可使用和编辑','可使用和编辑']);
+    const editorCard = 'document.querySelector("[data-apps-section=mine] .appsx-edit").closest(".appsx-card")';
+    await js(editorCard + '.focus()');
+    win.webContents.sendInputEvent({type:'keyDown',keyCode:'Tab'});win.webContents.sendInputEvent({type:'keyUp',keyCode:'Tab'});
+    await until(()=>js('document.activeElement.matches(".appsx-edit:focus-visible")'),'keyboard can reach the separate edit action');
+    const colors = [];
+    for (const theme of ['warm','minimal']) {
+      await js('document.documentElement.dataset.theme=' + JSON.stringify(theme));
+      assert.notEqual(await js('getComputedStyle(document.activeElement).outlineStyle'), 'none');
+      colors.push(await js('getComputedStyle(document.querySelector(".appsx-access")).color'));
+    }
+    await js('delete document.documentElement.dataset.theme');
+    assert.notEqual(colors[0],colors[1],'the permission label uses the current theme foreground');
+    report.cases.push('Access labels follow the theme on personal and market cards, and keyboard focus can enter Edit without opening or installing.');
+    await js('document.querySelector("[data-apps-section=market] .appsx-edit").click()');
     await until(()=>js('editCalls.length===3'), 'editing a market app does not install or launch it');
     await js(`window.editorCheck = SoduWorkAPI.enterprisePluginPermissions;
       SoduWorkAPI.enterprisePluginPermissions = () => new Promise(resolve => {window.releaseEdit = resolve;});
       document.querySelector(".appsx-edit").click();
       setAppRights(false,false)`);
-    await until(()=>js('!appsBody.textContent.includes("Edit-only app")'), 'both permissions revoked');
+    await until(()=>js('!appsBody.textContent.includes("Shared app")'), 'both permissions revoked');
     await js('releaseEdit({canEdit:true}); SoduWorkAPI.enterprisePluginPermissions = editorCheck; true');
     assert.equal(await js('editCalls.length'), 3, 'a stale grant cannot reopen editing after revocation');
     assert.deepEqual(await js('[installs.length,opened.length]'), await js('beforePolicy'));
+    await js('setAppRights(true,true)');
+    await until(()=>js('!!document.querySelector("[data-apps-section=mine] .appsx-edit")'), 'editor access restored');
+    await js('document.querySelector("[data-apps-section=mine] .appsx-edit").closest(".appsx-card").click()');
+    await until(()=>js('opened.at(-1)==="editor-app"'), 'editor may install and open the published app');
+    assert.deepEqual(await js('[installs.length,opened.length]'), await js('beforePolicy.map(count => count + 1)'));
+    assert.equal(await js('editCalls.length'), 3, 'opening the app never starts an edit');
+    await js(`editorApp.installedVersionAvailable=false;editorApp.updateAvailable=true;
+      editorApp.conversationUse={code:'entrypoint_disabled'};setAppRights(true,true)`);
+    await until(()=>js('document.querySelector("[data-apps-section=mine] .appsx-card-add")?.textContent==="升级"'),
+      'a withdrawn version prompts an upgrade for a non-chat application');
+    await assert.rejects(js('SoduWorkApps.openAppFromItem(editorApp)'), /不可用/);
+    assert.equal(await js('opened.length'), await js('beforePolicy[1]+1'), 'an unconfirmed upgrade cannot open the old UI');
+    await js(`editorApp.updateAvailable=true;window.loadBeforeUpgrade=SoduWorkAPI.pluginCatalog;
+      SoduWorkAPI.pluginCatalog=()=>new Promise(resolve=>{window.releaseUpgrade=resolve});
+      window.openingUpgrade=SoduWorkApps.openAppFromItem(editorApp);void 0`);
+    await until(()=>js('typeof releaseUpgrade==="function"'),'upgrade awaits a fresh catalog');
+    await js(`SoduWorkAPI.pluginCatalog=loadBeforeUpgrade;
+      window.oldRelease={...editorApp,installedVersionAvailable:true};setAppRights(false,false)`);
+    await until(()=>js('!appsBody.textContent.includes("Shared app")'),'the revoked app leaves both sections');
+    await js('releaseUpgrade({items:[oldRelease]});openingUpgrade');
+    assert.equal(await js('opened.length'), await js('beforePolicy[1]+1'));
+    assert.equal(await js('appsBody.textContent.includes("Shared app")'),false);
+    report.cases.push('Revocation during upgrade invalidates pending navigation and prevents a late response from restoring stale cards.');
     await js('fixtureItems.pop()');
-    report.cases.push('Enterprise apps honor separate edit and use access, including revocation and edit-only grants before installation.');
+    report.cases.push('Editors can install and open published apps. Targeted users can install without editing, and revocation removes both cards.');
     report.cases.push('Developer metadata saves/reopens and editing uses a fresh app-developer chat with an installed full-source reference.');
     await js(`document.querySelector('.appsx-cover-card .appsx-set').click()`);
     await until(()=>js('appsSettingsMask.classList.contains("show")'),'remove after editing');
@@ -741,6 +791,15 @@ if (typeof electron === 'string') {
     await js('SoduWorkI18n.setLocale("en-US")');
     await until(()=>js('document.querySelector("[data-apps-section=mine] .appsx-empty b")?.textContent === "No apps yet"'),'English empty state restored');
     report.cases.push('Mine/market empty states use English without Chinese UI, and switch back and forth without stale text.');
+    await js(`fixtureItems=[makeApp('assigned:locale','Assigned app',{installed:false,listed:true,audienceLimited:true,
+      marketPolicy:{featured:true},permissions:{canUse:true,canEdit:true}})];void SoduWorkApps.render(true)`);
+    for (const [locale,label] of [['en-US','Use and edit'],['ja-JP','使用・編集可'],['ko-KR','사용 및 편집 가능'],['en-US','Use and edit']]) {
+      await js('SoduWorkI18n.setLocale(' + JSON.stringify(locale) + ')');
+      await until(()=>js(`[...document.querySelectorAll('.appsx-access')].filter(node=>node.innerText===${JSON.stringify(label)}).length===3`),
+        'translated personal, market and recommended cards in ' + locale);
+      assert.equal(await js('appsBody.scrollWidth>appsBody.clientWidth'), false);
+    }
+    report.cases.push('Access labels stay localized on all three card surfaces at narrow widths.');
     await js('fixtureItems=[makeApp("local:locale-default","Default description",{personal:true,description:""}),makeApp("local:locale-user","中文名称",{personal:true,description:"打开即用工作界面"})];void SoduWorkApps.render(true)');
     await until(()=>js('document.querySelector(".appsx-description-text:not([data-user-content])")?.textContent==="Open the app workspace"'),'English default app description');
     assert.equal(await js('document.querySelector(".appsx-description-text[data-user-content]").textContent'),'打开即用工作界面','real user description is protected even if it equals UI copy');

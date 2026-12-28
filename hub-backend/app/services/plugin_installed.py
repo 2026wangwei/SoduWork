@@ -9,6 +9,22 @@ from . import (mcp_servers, plugin_audience, plugin_installations,
 from . import plugin_application_mcp
 
 
+def _label(version):
+    # The plugin row can contain the name of a different, restricted release.
+    name = (version.manifest or {}).get("name") if version else None
+    return f"《{name}》" if name else "该插件"
+
+
+def _visible_release(versions, plugin_id, allowed, installed=None):
+    from .plugin_catalog import _version_key
+
+    preferred = installed.version_id if installed and installed.enabled else None
+    candidates = (row for row in versions if row.plugin_id == plugin_id
+                  and row.enabled and row.trust_state == "approved"
+                  and plugin_audience.visible(row, allowed))
+    return max(candidates, key=lambda row: (row.id == preferred, _version_key(row)), default=None)
+
+
 async def resolve(session, org_id, user_id, plugin_ids, *, provision_defaults=True, client=None):
     selected, _ = await resolve_with_access(
         session, org_id, user_id, plugin_ids, provision_defaults=provision_defaults, client=client)
@@ -41,18 +57,15 @@ async def resolve_with_access(session, org_id, user_id, plugin_ids, *, provision
                 or (plugin.org_id is not None and plugin.org_id not in scope)):
             raise ValueError("插件不存在或不在当前企业的可用范围内")
         policy = plugin_marketplace.public_policy(policies.get(plugin_id))
-        if policy["installation"] == plugin_marketplace.NOT_AVAILABLE:
-            raise ValueError(f"《{plugin.name}》仅供受控需求和自动化使用，不能加入普通对话")
         installed = installations.get(plugin_id)
+        if policy["installation"] == plugin_marketplace.NOT_AVAILABLE:
+            label = _label(_visible_release(versions, plugin_id, allowed, installed))
+            raise ValueError(f"{label}仅供受控需求和自动化使用，不能加入普通对话")
         if (installed is None and provision_defaults
                 and policy["installation"] == plugin_marketplace.INSTALLED_BY_DEFAULT):
-            from .plugin_catalog import _version_key
-            candidates = [row for row in versions if row.plugin_id == plugin_id
-                          and row.enabled and row.trust_state == "approved"
-                          and plugin_audience.visible(row, allowed)]
-            if not candidates:
-                raise ValueError(f"《{plugin.name}》尚无获准使用的版本")
-            version = max(candidates, key=_version_key)
+            version = _visible_release(versions, plugin_id, allowed)
+            if version is None:
+                raise ValueError("该插件尚无获准使用的版本")
             setup = dict(version.manifest or {}).get("setup")
             plugin_setup_contracts.validate(setup, {}, require_required=True)
             names = plugin_application_mcp.company_names(
@@ -64,19 +77,20 @@ async def resolve_with_access(session, org_id, user_id, plugin_ids, *, provision
             installed = await plugin_installations.install_current(
                 session, user_id, plugin_id, version.id, setup=setup)
         if installed is None or not installed.enabled:
-            raise ValueError(f"《{plugin.name}》尚未安装或已停用，请在插件页确认")
+            label = _label(_visible_release(versions, plugin_id, allowed))
+            raise ValueError(f"{label}尚未安装或已停用，请在插件页确认")
         version = by_version.get(installed.version_id)
         if (version is None or version.plugin_id != plugin_id or not version.enabled
                 or version.trust_state != "approved"):
-            raise ValueError(f"《{plugin.name}》已安装版本已停用或撤销，请在插件页升级")
+            raise ValueError("已安装的插件版本已停用或撤销，请在插件页升级")
         if not plugin_audience.visible(version, allowed):
-            raise ValueError(f"《{plugin.name}》没有授权给当前用户")
+            raise ValueError("该插件没有授权给当前用户")
         entrypoints = dict(dict(version.manifest or {}).get("entrypoints")
                            or dict(version.capability_report or {}).get("entrypoints") or {})
         if entrypoints.get("conversation", True) is False:
-            raise ValueError(f"《{plugin.name}》只支持需求或自动化调用")
+            raise ValueError(f"{_label(version)}只支持需求或自动化调用")
         if str(installed.setup_state or "ready") != "ready":
-            raise ValueError(f"《{plugin.name}》需要先在插件页完成设置")
+            raise ValueError(f"{_label(version)}需要先在插件页完成设置")
         preferences = plugin_setup_contracts.context(
             dict(version.manifest or {}).get("setup"), dict(installed.config or {}))
         result.append((plugin, version, preferences))

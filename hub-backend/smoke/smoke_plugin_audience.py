@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Plugin audience HTTP smoke; isolated database and full cleanup."""
 import asyncio
+import base64
 from datetime import datetime, timedelta, timezone
 import os
 import shutil
@@ -24,7 +25,7 @@ os.environ["SODUWORK_DATA_ROOT"] = DATA
 from app import auth, automation_models as am, models  # noqa: E402
 from app.db import SessionLocal, engine, init_db  # noqa: E402
 from app.main import app  # noqa: E402
-from app.services import device_auth, plugin_audience, plugin_mcp_gateway  # noqa: E402
+from app.services import device_auth, plugin_access, plugin_audience, plugin_mcp_gateway  # noqa: E402
 
 ORG = "o-smoke-plugin-audience"
 ORG_CHILD, ORG_SIBLING = "o-smoke-plugin-child", "o-smoke-plugin-sibling"
@@ -55,16 +56,18 @@ async def purge():
         await session.execute(delete(models.AuditLog).where(
             models.AuditLog.action.in_([
                 "plugin.conversation_use", "plugin.personal_publish",
-                "plugin.approve", "plugin.reject", "plugin.revoke",
+                "plugin.approve", "plugin.reject", "plugin.revoke", "plugin.access_policy", "plugin.install",
             ])))
         await session.execute(delete(am.PluginInstallation).where(
             am.PluginInstallation.user_id.in_(
                 [USER_A, USER_B, USER_C, USER_D])))
-        await session.execute(delete(am.PluginAudience).where(am.PluginAudience.org_id == ORG))
+        await session.execute(delete(am.PluginAudience).where(am.PluginAudience.org_id.in_([ORG, ORG_CHILD])))
         await session.execute(delete(am.PluginBinding).where(am.PluginBinding.org_id == ORG))
         plugin_ids = list((await session.execute(select(am.Plugin.id).where(
-            am.Plugin.org_id == ORG))).scalars().all())
+            am.Plugin.org_id.in_([ORG, ORG_CHILD])))).scalars().all())
         if plugin_ids:
+            await session.execute(delete(models.AppSetting).where(
+                models.AppSetting.key.in_([plugin_access.PREFIX + pid for pid in plugin_ids])))
             await session.execute(delete(am.PluginVersion).where(
                 am.PluginVersion.plugin_id.in_(plugin_ids)))
             await session.execute(delete(am.Plugin).where(am.Plugin.id.in_(plugin_ids)))
@@ -135,6 +138,69 @@ async def seed():
         TOKENS["b"] = device_auth.issue_session(await session.get(models.Client, CLIENT_B))[0]
         TOKENS["c"] = device_auth.issue_session(await session.get(models.Client, CLIENT_C))[0]
         TOKENS["d"] = device_auth.issue_session(await session.get(models.Client, CLIENT_D))[0]
+
+
+async def check_use_only(client, template):
+    # C publishes privately. D belongs to a sibling department and receives only a live use grant.
+    draft = {"template": template, "key": "access-" + template, "name": "Shared " + template,
+             "version": "1.0.0", "description": "Use-only grant", "instructions": "Summarize the request."}
+    if template == "app":
+        draft["ui"] = {"contributions": [{
+            "id": "main", "title": "App", "slot": "workspace.navigation",
+            "source": {"type": "package", "entry": "ui/index.html", "openMode": "workspace"},
+        }]}
+        draft["resources"] = [{"path": "ui/index.html", "kind": "ui", "encoding": "base64",
+                               "content": base64.b64encode(b"<!doctype html><title>App</title>").decode()}]
+    admin = {"Authorization": "Bearer " + auth.sign_token(USER_A, ttl_hours=1)}
+    published = await client.post("/api/v1/plugins/personal-publish", headers=headers("c"),
+                                  json={"draft": draft, "visibility": "users", "userIds": [USER_C]})
+    published.raise_for_status()
+    plugin = published.json()["plugin"]
+    pid, vid = plugin["id"], plugin["latestVersion"]["id"]
+    approved = await client.post(f"/api/v1/admin/plugins/versions/{vid}/trust", headers=admin, json={"trusted": True})
+    approved.raise_for_status()
+    policy_url = f"/api/v1/admin/plugins/{pid}/access-policy"
+    policy = await client.patch(policy_url, headers=admin, json={
+        "use": {"mode": "users", "userIds": [USER_C, USER_D]},
+        "edit": {"mode": "users", "userIds": [USER_C]},
+    })
+    policy.raise_for_status()
+
+    async def catalog(member):
+        response = await client.get("/api/v1/plugins/catalog", headers=headers(member))
+        response.raise_for_status()
+        return next((row for row in response.json()["items"] if row["pluginId"] == pid), {})
+
+    async def use_installed():
+        if template == "app":
+            return await client.get(f"/api/v1/plugins/{pid}/ui-package", headers=headers("d"))
+        return await client.post("/api/v1/plugins/conversation-context", headers=headers("d"),
+                                 json={"pluginIds": [pid]})
+
+    item = await catalog("d")
+    check(f"use-only member discovers uninstalled {template} across departments",
+          item.get("permissions") == {"canUse": True, "canEdit": False}
+          and item["audienceLimited"] and item["listed"] and not item["installed"]
+          and (template != "app" or item.get("template") == "app" and item.get("ui")), item)
+    check(f"unselected member cannot discover {template}", not await catalog("b"))
+    source = await client.get(f"/api/v1/plugins/{pid}/draft", headers=headers("d"))
+    check(f"use-only member cannot edit {template}", source.status_code == 403, source.text)
+    installed = await client.put(f"/api/v1/plugins/{pid}/installation", headers=headers("d"),
+                                 json={"enabled": True, "expectedVersionId": vid})
+    check(f"use-only member can install {template}",
+          installed.status_code == 200 and (await catalog("d")).get("installed"), installed.text)
+    resolved = await use_installed()
+    check(f"use-only member can resolve installed {template}", resolved.status_code == 200, resolved.text)
+    revoked = await client.patch(policy_url, headers=admin, json={"use": {"mode": "users", "userIds": [USER_C]}})
+    revoked.raise_for_status()
+    check(f"revoking use hides and blocks an existing {template} installation",
+          not await catalog("d") and (await use_installed()).status_code == 409)
+    editor = await client.patch(policy_url, headers=admin, json={"edit": {"mode": "users", "userIds": [USER_D]}})
+    editor.raise_for_status()
+    item = await catalog("d")
+    check(f"granting edit restores effective use of {template} without a second installation",
+          item.get("permissions") == {"canUse": True, "canEdit": True}
+          and item["installed"] and item["listed"] and (await use_installed()).status_code == 200, item)
 
 
 async def main():
@@ -371,6 +437,8 @@ async def main():
             author = await session.get(models.User, USER_A)
             author.org_id = ORG
             await session.commit()
+        for template in ("method", "app"):
+            await check_use_only(client, template)
 
 
 async def guarded():
