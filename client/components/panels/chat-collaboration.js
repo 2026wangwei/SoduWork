@@ -460,6 +460,27 @@
       task: activeTask,
       activeTaskId: activeId,
     });
+    // Only the dossier uses this read model. Event handlers below keep the
+    // original binding and recheck execution authority independently.
+    if (activeRow.passive && pin === 'dossier') {
+      const detail = global.ChatSendQueue?.receiptTask?.(activeRow);
+      if (activeRow.receipt?.unavailable || detail?.canViewExecution === false) {
+        activeValue.task = detail || { id: activeId, title: activeTask.title };
+        activeValue.execution = {};
+        activeValue.executionContext = {};
+        activeValue.outputs = [];
+        activeValue.evidence = [];
+        activeValue.trace = null;
+      } else if (detail) {
+        activeValue.task = detail;
+        activeValue.execution = { ...activeRow.receipt?.execution, ...activeRow.execution };
+        if (detail.reviewedAt && isTerminal(detail.status) && !activeValue.execution.running &&
+            value.execution?.turnQueue?.activeTaskId !== activeId) {
+          activeValue.status = 'completed';
+          activeValue.phase = 'complete';
+        }
+      }
+    }
     const execution = activeValue.execution || {};
     const status = normalizeStatus(activeValue.status || execution.status || activeTask.status);
     const phase = phaseOf(activeValue);

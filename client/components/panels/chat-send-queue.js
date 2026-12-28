@@ -28,6 +28,28 @@
     if (task.reviewSubmission?.ok === false) return '请先确定验收人';
     return delivery?.text || (task.canSubmitReview ? '待提交验收' : '交付待处理');
   }
+  // A restored index records when it was saved on this device. Only Hub
+  // projections have comparable business revisions. Never promote an execution
+  // receipt to a review decision, or let a previous review hide later rework.
+  function receiptTask(entry, confirmed = typeof Store !== 'undefined' && Store.confirmedTask?.(entry.taskId)) {
+    const saved = entry.task || {};
+    const receipt = entry.passive && entry.receipt;
+    if (receipt?.unavailable) return null;
+    const detail = receipt?.task || saved;
+    if (entry.passive && !receipt && !Object.hasOwn(saved, 'workRouting') &&
+        !Object.hasOwn(saved, 'executionContext') && !saved.requirementStage && !saved.reviewedAt)
+      return confirmed || null;
+    if (!confirmed || detail.canViewExecution === false) return detail;
+    if (confirmed.canViewExecution === false) return confirmed;
+    const delta = Number(confirmed.updatedAt || 0) - Number(detail.updatedAt || 0);
+    // Assignment repair can change the review stage without touching Task.updated_at.
+    if (delta === 0 && receipt && Boolean(confirmed.reviewedAt) !== Boolean(detail.reviewedAt))
+      return confirmed.reviewedAt ? confirmed : detail;
+    // The board includes per-user permissions that the trace can omit.
+    if (delta === 0 && receipt?.fromTrace) return confirmed;
+    return delta > 0 || delta === 0 && confirmed.requirementStage &&
+      confirmed.requirementStage !== detail.requirementStage ? confirmed : detail;
+  }
   function create(ctx) {
   let sendingNow = null, verifying = null;
   const currentSend = () => sendingNow && sendingNow.ref === ctx._ref && sendingNow.epoch === ctx._viewEpoch;
@@ -38,7 +60,9 @@
     const snapshot = ctx._snap || {}, execution = snapshot.execution || {}, state = execution.turnQueue || {};
     const id = String(entry && entry.taskId || pending && pending.taskId || '');
     const confirmed = typeof Store !== 'undefined' && Store.confirmedTask?.(id);
-    const task = entry?.task || {}, businessTask = confirmed || task;
+    const task = entry?.task || {};
+    const businessTask = entry?.passive && !confirmed?.readOnly && confirmed?.canViewExecution !== false
+      ? receiptTask(entry, confirmed) || task : confirmed || task;
     const normalize = value => {
       const raw = String(value || '').trim().toLowerCase();
       return ({ complete: 'completed', done: 'completed', delivered: 'completed', cancel: 'cancelled',
@@ -237,14 +261,9 @@
         '</span>' + (recoveryRequired ? action('resume', checking ? '核实中…' : '核实执行状态') :
           recovery ? action('retry-model', recoveryLabel, { id: recovery.id }) : action('resume', '继续队列')) + '</div>' : '') +
       (ctx._queueHistoryOpen && completed.length ? '<div class="nqueue-history">' + completed.map(entry => {
-        const detail = entry.task || {};
-        const confirmed = typeof Store !== 'undefined' && Store.confirmedTask?.(entry.taskId);
-        // Assignment repair can change the review stage without touching Task.updated_at.
-        const delta = Number(confirmed?.updatedAt) - Number(detail.updatedAt || 0);
-        const rt = confirmed && (delta > 0 || delta === 0 && confirmed.requirementStage &&
-          confirmed.requirementStage !== detail.requirementStage) ? confirmed : detail;
-        const receipt = receiptLabel(rt);
-        const reworkAction = rt.reviewRejected && rt.canContinueExecution === true
+        const rt = receiptTask(entry);
+        const receipt = rt ? receiptLabel(rt) : '执行完成';
+        const reworkAction = rt?.reviewRejected && rt.canContinueExecution === true
           ? '<button type="button" class="nqueue-rework-action" data-task-rework="' + ctx.esc(entry.taskId) + '">继续修正</button>'
           : '';
         return '<div class="nqueue-receipt"><span aria-hidden="true">✓</span><span>' + ctx.esc(entry.task.title || '需求') +
@@ -427,5 +446,5 @@
   }
     return { _queueRows, _renderQueue, _queueAction, _updateQueueOrder, _cancelQueued };
   }
-  global.ChatSendQueue = { create, addDock };
+  global.ChatSendQueue = { create, addDock, receiptTask };
 })(window);
