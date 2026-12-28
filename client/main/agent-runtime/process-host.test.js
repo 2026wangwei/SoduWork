@@ -347,6 +347,27 @@ test('trusted identities use the flat capability codec and never send long-lived
   assert.equal(f.spawns, 1); assert.equal(f.treeStarts, 1);
 });
 
+test('model listing RPC projects approved names only for the current owner', async t => {
+  const f = fixture(t);
+  f.identity = require('../../tests/helpers/platform-session-fixture.cjs').identity();
+  const admission = require('../device-auth-request');
+  const login = new AbortController();
+  admission.setRequestAdmission(() => ({ signal: login.signal }));
+  t.after(() => admission.setRequestAdmission(null));
+  const request = t.mock.method(global, 'fetch', async () => Response.json({
+    usable: [{ own: false, name: 'Chat-1', providerName: 'not-for-worker' }],
+  }));
+  await f.host.call('inspectIdentity', [f.identity]);
+  const { id } = f.receivedIdentities[0];
+  await assert.rejects(f.remote.call('availableChatModels', ['unknown']));
+  const projected = await f.remote.call('availableChatModels', [id]);
+  assert.deepEqual(projected, { names: ['Chat-1'], localCount: 0, partial: false });
+  assert.equal(JSON.stringify(f.wire).includes('not-for-worker'), false);
+  login.abort();
+  assert.deepEqual(await f.remote.call('availableChatModels', [id]), { names: [], partial: true });
+  assert.equal(request.mock.callCount(), 1);
+});
+
 test('renewed identity objects for the same Hub and device reuse their trusted auth capability', async t => {
   const f = fixture(t);
   const device = require('../../tests/helpers/platform-session-fixture.cjs').identity();

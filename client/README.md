@@ -6,6 +6,14 @@ Command examples use `sh start.sh` on macOS/Linux. On Windows, use `.\start.cmd`
 
 The desktop uses Electron and native HTML/CSS/JavaScript. The React management UI is a separate application.
 
+## Current facts in Pi chat
+
+Desktop Pi supplies the device date, time and time zone for each prompt. The clock stays out of the transcript. Stable questions and date arithmetic need no web lookup. Asking which chat models your account can use refreshes the authorized catalog. The answer can include shared display names and a local count. Private model names stay out of the transcript.
+
+In ordinary full-access chats, a narrow set of public questions, including “What are the latest AI models?”, triggers a source check. The host first tries an explicitly [enabled provider search](../hub-backend/README.md#optional-native-web-search-for-pi). If that yields insufficient sources, the host can use the enabled, bundled Browser Use skill with Chrome or Edge and Node.js 22+. It reads known public release pages directly. Other recognized topics use fixed public search terms on Bing. The browser parses the returned HTML in an isolated temporary session. Search services receive no free-form prompt, attachments or chat history. The configured model receives the question and bounded source passages for extraction without tools. Only matching excerpts and host-verified source links are displayed. Coverage can be partial.
+
+This check supports managed streaming text models without function calling. An offline instruction, a local-only model or restricted access prevents automatic public lookup. If verification fails, the reply states the limitation. Unrecognized topics, explicit plugin tasks and conversations with attachments retain their usual workflow. Run `node --test tests/pi-fresh-answers.test.cjs tests/freshness.test.cjs` from `client/` for the isolated checks.
+
 ## Create in chat
 
 Choose **Build a plugin**, **Create a skill** or **Add connection** in the capability center to open a regular new chat with the corresponding built-in plugin selected. The welcome message and recommendations stay the same. Creation drafts are saved separately. Use **+** in an existing chat to keep the current conversation and attachments. Use × to remove a chip before sending. Sending clears plugin and skill creation chips and pasted text attachments from the composer. Connection setup stays active until you finish or close it.
