@@ -79,7 +79,7 @@
 
 /* Department adoption and installed agent coverage. */
 .oi-dept-body { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--surface-3) transparent; }
-.oi-body > .oi-row + .oi-row { margin-top: 19px; }
+.oi-body > .oi-row + .oi-row, .oi-agent-list > .oi-row + .oi-row { margin-top: 19px; }
 .oi-row { display: grid; align-items: center; gap: 6px 12px; }
 .oi-row-name { overflow: hidden; color: var(--ink-2); font-size: max(var(--font-min-readable, 14.5px), 12px); font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
 .oi-track { display: flex; height: 7px; gap: 2px; border-radius: 4px; background: var(--surface-2); }
@@ -130,7 +130,7 @@
 .oi-tip > span.bad { color: var(--crit); }
 .oi-label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; color: var(--ink-2); font-size: max(var(--font-min-readable, 14.5px), 12px); font-weight: 600; }
 .oi-label em { color: var(--ink-3); font-size: max(var(--font-min-readable, 14.5px), 12px); font-style: normal; font-weight: 400; }
-.oi-fail-list { max-height: 250px; overflow-y: auto; scrollbar-width: thin; }
+.oi-fail-list, .oi-err-list { min-width: 0; max-height: 250px; overflow-y: auto; scrollbar-width: thin; }
 .oi-fail-card { padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--crit) 17%, var(--line-2)); border-radius: 8px; background: color-mix(in srgb, var(--crit) 2%, var(--surface)); }
 .oi-fail-card + .oi-fail-card { margin-top: 8px; }
 .oi-fail-head { display: flex; align-items: baseline; gap: 8px; }
@@ -151,9 +151,6 @@
 .oi-failure-code { display: flex; align-items: center; gap: 9px; color: var(--ink-3); font-size: max(var(--font-min-readable, 14.5px), 12px); }
 .oi-failure-code code { padding: 3px 6px; border-radius: 6px; background: var(--surface-2); color: var(--ink-2); font: 14.5px var(--mono); }
 .oi-failure-copy { max-height: 360px; overflow: auto; margin: 0; padding: 13px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-1); color: var(--ink-2); font: 14.5px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.oi-err-list { min-width: 0; }
-.oi-err-list summary { color: var(--ink-2); font-size: max(var(--font-min-readable, 14.5px), 12px); cursor: pointer; }
-.oi-err-list summary span { margin-left: 10px; color: var(--ink-3); font-size: max(var(--font-min-readable, 14.5px), 12px); }
 .oi-err-row { display: flex; align-items: baseline; gap: 9px; padding: 9px 0; border-bottom: 1px solid var(--line-2); }
 .oi-err-row > em { flex-shrink: 0; color: var(--crit); font-size: max(var(--font-min-readable, 14.5px), 12px); font-style: normal; font-weight: 650; }
 .oi-err-row > p { margin: 0; color: var(--ink-2); font-size: max(var(--font-min-readable, 14.5px), 12px); line-height: 1.6; overflow-wrap: anywhere; }
@@ -317,7 +314,11 @@
 }
 .oi-row-name { line-height: 1.35; }
 .oi-row-val { min-width: 52px; }
-.oi-agents .oi-body > .oi-row { flex: 0 0 auto; }
+.oi-agent-list {
+  min-height: 0;
+  overflow-y: auto;
+  max-height: var(--viewport-list-height, 324px);
+}
 
 /* The agents panel can be a narrow sibling at 1280px even though the
    viewport itself is still desktop-sized. Keep the three columns inside the
@@ -343,10 +344,14 @@
   .oi-row { grid-template-columns: minmax(90px, .8fr) minmax(100px, 1.2fr) minmax(45px, auto); column-gap: 10px; }
 }
 
-@media (min-width: 1101px) {
-  /* The execution environment list often determines the paired card height;
-     let the 2x2 tracks stretch into it instead of leaving a clipped chart. */
-  .oi-automation .oi-auto-grid { width: 100%; }
+@media (width > 1320px) {
+  /* Let the chart size the row. Reserve space for agents even in an empty period. */
+  .oi-agent-list {
+    contain: size;
+    contain-intrinsic-block-size: 112px;
+    flex: 1;
+    max-height: none;
+  }
 }
 
 /* Empty periods have no chart and need only the status row. */

@@ -266,7 +266,7 @@
   .app[data-screen] .nav.is-open {
     animation: hub-appear 300ms cubic-bezier(.22, .8, .2, 1);
   }
-  .app[data-screen] .content :is(.oi-err-list, .cr-notes, .cap-admin-templates, .om-auto-entry)[open] > :not(summary) {
+  .app[data-screen] .content :is(.cr-notes, .cap-admin-templates, .om-auto-entry)[open] > :not(summary) {
     animation: hub-appear 350ms cubic-bezier(.22, .8, .2, 1);
   }
 }
