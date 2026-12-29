@@ -14,7 +14,7 @@ from build import download, native
 from release import ROOT, SHARDS, VERSION, release_branch, api, expected, fingerprint, policy, read, require, validate_linux_signing, write
 
 
-ENVIRONMENTS = ("stage", "aws", "intranet")
+ENVIRONMENTS = ("stage", "intranet")
 
 
 def maintenance_ref(version, ref):
@@ -35,6 +35,7 @@ def package_context(env=None, root=ROOT):
     label = env.get("SODUWORK_ARTIFACT_LABEL", "custom")
     require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", label), "Artifact label must be a short lowercase slug")
     target = label.removesuffix("-patch")
+    require(target != "aws", "Use the signed AWS installers from Draft release")
     patch_build = label.endswith("-patch")
     known_target = target in ENVIRONMENTS
     require(not patch_build or known_target, "Unknown patch environment")
@@ -44,15 +45,21 @@ def package_context(env=None, root=ROOT):
         env["SODUWORK_DEFAULT_HUB_URL"] = env.get("SODUWORK_DEFAULT_HUB_URL") or origin
     # Share the exact URL parser with the packaged application. No shell
     # interpolation, and parser errors never echo credential-bearing inputs.
-    result = subprocess.run(["node", "-e", "process.stdout.write(require('./client/main/default-hub.cjs').buildDefaultHub())"],
+    script = r"""const {buildDefaultHub, DEFAULT_HUB_URL} = require('./client/main/default-hub.cjs');
+        const hub = new URL(buildDefaultHub());
+        const isPublic = hub.hostname.replace(/\.$/, '') === new URL(DEFAULT_HUB_URL).hostname;
+        process.stdout.write(JSON.stringify([hub.origin, isPublic]));"""
+    result = subprocess.run(["node", "-e", script],
                             cwd=root, env=env, capture_output=True, text=True, timeout=15)
     require(result.returncode == 0, "Invalid default Hub URL; use an http(s) origin without credentials or a path")
+    hub, public = json.loads(result.stdout)
+    require(not public, "Use Draft release for the public Hub or specify a different Hub for a custom build")
     version = read(root / "client/package.json")["version"]
     require(re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version), "Stable package version required")
     ctx = dict(schema=1, kind="soduwork-on-demand-client", component="client", version=version,
-                repository=repo, commit=sha, runId=run, artifactLabel=label, defaultHubUrl=result.stdout)
+                repository=repo, commit=sha, runId=run, artifactLabel=label, defaultHubUrl=hub)
     if known_target:
-        require(result.stdout == origin.removesuffix("/"), "Requested Hub differs from the selected environment")
+        require(hub == origin.removesuffix("/"), "Requested Hub differs from the selected environment")
     notes_base = env.get("SODUWORK_NOTES_BASELINE", "")
     if notes_base:
         require(known_target and not patch_build and maintenance_ref(version, env["GITHUB_REF"]),
@@ -78,7 +85,8 @@ def plan_builds(env=None, root=ROOT):
     require(not env.get("SODUWORK_DEFAULT_HUB_URL"), "All targets use their configured Hub origins")
     contexts = [package_context({**env, "SODUWORK_ARTIFACT_LABEL": name}, root)
                 for name in ENVIRONMENTS]
-    require(len({ctx["defaultHubUrl"] for ctx in contexts}) == 3, "Configure three distinct Hub origins")
+    require(len({ctx["defaultHubUrl"] for ctx in contexts}) == len(ENVIRONMENTS),
+            "Configure distinct stage and intranet Hub origins")
     version = contexts[0]["version"]
     previous = env.get("SODUWORK_UPGRADE_FROM")
     if previous:
@@ -246,21 +254,24 @@ def main():
         if os.environ.get("SODUWORK_UPGRADE_FROM"):
             for target in ENVIRONMENTS:
                 require(api("/environments/client-release-" + target)["name"] == "client-release-" + target,
-                        "Configure all three deployment environments before publishing")
+                        "Configure stage and intranet deployment environments before publishing")
         folder = ROOT / "release-evidence/published-notes"
         draft_id = os.environ.get("SODUWORK_DRAFT_RUN_ID")
-        source, accepted_origin = ctx["commit"], ""
+        source = ctx["commit"]
         if draft_id:
             import draft_packages
-            require(len(contexts) == 3 and "patchBaseVersion" not in ctx, "Select all targets and omit notes_baseline for a draft")
-            source, accepted_origin = draft_packages.prepare(ctx, folder, draft_id)
+            require(len(contexts) == len(ENVIRONMENTS) and "patchBaseVersion" not in ctx,
+                    "Select all targets and omit notes_baseline for a draft")
+            source, draft_origin = draft_packages.prepare(ctx, folder, draft_id)
+            require(all(c["defaultHubUrl"] != draft_origin for c in contexts),
+                    "Use Draft release directly for its original Hub")
         else:
             ctx = resolve_notes_context(ctx, os.environ["GITHUB_REF"])
             prepare_notes(ctx, folder)
         export_package_notes(ctx, folder, folder.parent / "release-notes.json")
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-                print(f"package_commit={source}\naccepted_origin={accepted_origin}", file=stream)
+                print(f"package_commit={source}", file=stream)
                 if ctx["artifactLabel"] in ENVIRONMENTS:
                     print("notes_baseline=" + ctx.get("patchBaseVersion", ""), file=stream)
                 targets = [{"label": c["artifactLabel"], "origin": c["defaultHubUrl"]} for c in contexts]

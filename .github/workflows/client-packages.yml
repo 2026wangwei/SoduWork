@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       draft_run_id:
-        description: Optional successful Draft release workflow run ID for all environment packages
+        description: Optional successful Draft release run ID to pin the source and notes for stage and intranet
         type: string
       notes_baseline:
         description: Optional previous stable version to verify for untagged builds (auto-detected by default)
@@ -22,14 +22,14 @@ on:
         type: string
         default: ''
       default_hub_url:
-        description: Optional Hub origin (leave empty to use the selected environment)
+        description: Hub origin for a custom label (leave empty for stage, intranet or all)
         type: string
         default: ''
       promote_run_id:
-        description: After stage approval, promote the selected production targets from this package run ID
+        description: After stage approval, promote intranet from this package run ID
         type: string
       artifact_label:
-        description: Environment label, or all to build stage, AWS and intranet together
+        description: Select all for stage and intranet, either label alone, or a custom label with an explicit Hub
         type: string
         default: custom
         required: true
@@ -44,7 +44,6 @@ concurrency:
 env:
   PUBLIC_RELEASE_REPOSITORY: ${{ vars.PUBLIC_RELEASE_REPOSITORY }}
   SODUWORK_STAGE_HUB_URL: ${{ vars.SODUWORK_STAGE_HUB_URL }}
-  SODUWORK_AWS_HUB_URL: ${{ vars.SODUWORK_AWS_HUB_URL }}
   SODUWORK_INTRANET_HUB_URL: ${{ vars.SODUWORK_INTRANET_HUB_URL }}
   GITHUB_REF_PROTECTED: ${{ github.ref_protected }}
   SODUWORK_ARTIFACT_LABEL: ${{ inputs.artifact_label }}
@@ -62,7 +61,6 @@ jobs:
     timeout-minutes: 20
     outputs:
       source_commit: ${{ steps.check.outputs.package_commit || steps.source.outputs.commit }}
-      accepted_origin: ${{ steps.check.outputs.accepted_origin }}
       version: ${{ steps.check.outputs.version }}
       notes_baseline: ${{ steps.check.outputs.notes_baseline }}
       stage: ${{ steps.targets.outputs.stage }}
@@ -97,7 +95,7 @@ jobs:
           if [[ -n "$PATCH_SOURCE" ]]; then
             test "$GITHUB_REF_PROTECTED" = true
             test "$GITHUB_REF" = refs/heads/build-default-hub-1.13.22
-            case "$SODUWORK_ARTIFACT_LABEL" in stage-patch|aws-patch|intranet-patch) ;; *) exit 1 ;; esac
+            case "$SODUWORK_ARTIFACT_LABEL" in stage-patch|intranet-patch) ;; *) exit 1 ;; esac
             # Only this reviewed client and notes tree is approved for the 1.13.23 patch.
             test "$PATCH_SOURCE" = 4699db085f664130fbefc2c5ae18d1a262aa0408
             git merge-base --is-ancestor "$PATCH_SOURCE" "$commit"
@@ -111,7 +109,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SODUWORK_DRAFT_RUN_ID: ${{ inputs.draft_run_id }}
-          RELEASE_NOTES_API_KEY: ${{ github.ref_protected && startsWith(github.ref_name, 'release') && !inputs.patch_source && !inputs.draft_run_id && contains(fromJSON('["stage","aws","intranet","all"]'), inputs.artifact_label) && secrets[vars.RELEASE_NOTES_API_KEY_SECRET || 'RELEASE_NOTES_API_KEY'] || '' }}
+          RELEASE_NOTES_API_KEY: ${{ github.ref_protected && startsWith(github.ref_name, 'release') && !inputs.patch_source && !inputs.draft_run_id && contains(fromJSON('["stage","intranet","all"]'), inputs.artifact_label) && secrets[vars.RELEASE_NOTES_API_KEY_SECRET || 'RELEASE_NOTES_API_KEY'] || '' }}
           RELEASE_NOTES_API_KEY_SECRET: ${{ vars.RELEASE_NOTES_API_KEY_SECRET }}
           RELEASE_NOTES_API_URL: ${{ vars.RELEASE_NOTES_API_URL }}
           RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL }}
@@ -178,7 +176,6 @@ jobs:
     uses: ./.github/workflows/client-native.yml
     secrets: inherit
     with:
-      reuse_installer: ${{ needs.preflight.outputs.accepted_origin == needs.preflight.outputs.stage }}
       label: stage
       origin: ${{ needs.preflight.outputs.stage }}
       source_commit: ${{ needs.preflight.outputs.source_commit }}
@@ -197,7 +194,6 @@ jobs:
     uses: ./.github/workflows/client-native.yml
     secrets: inherit
     with:
-      reuse_installer: ${{ needs.preflight.outputs.accepted_origin == matrix.target.origin }}
       label: ${{ matrix.target.label }}
       origin: ${{ matrix.target.origin }}
       source_commit: ${{ needs.preflight.outputs.source_commit }}

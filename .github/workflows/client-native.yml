@@ -6,7 +6,6 @@ on:
       label: {type: string, required: true}
       origin: {type: string, required: true}
       source_commit: {type: string, required: true}
-      reuse_installer: {type: boolean, default: false}
       version: {type: string, required: true}
       notes_baseline: {type: string}
       upgrade_from: {type: string}
@@ -17,7 +16,6 @@ permissions:
 env:
   PUBLIC_RELEASE_REPOSITORY: ${{ vars.PUBLIC_RELEASE_REPOSITORY }}
   SODUWORK_STAGE_HUB_URL: ${{ vars.SODUWORK_STAGE_HUB_URL }}
-  SODUWORK_AWS_HUB_URL: ${{ vars.SODUWORK_AWS_HUB_URL }}
   SODUWORK_INTRANET_HUB_URL: ${{ vars.SODUWORK_INTRANET_HUB_URL }}
   GITHUB_REF_PROTECTED: ${{ github.ref_protected }}
   SODUWORK_ARTIFACT_LABEL: ${{ inputs.label }}
@@ -60,7 +58,7 @@ jobs:
           architecture: ${{ matrix.platform.arch }}
           package-manager-cache: false
       - name: Prepare Linux package tools
-        if: ${{ !inputs.reuse_installer && runner.os == 'Linux' }}
+        if: ${{ runner.os == 'Linux' }}
         run: |
           sudo apt-get update
           sudo apt-get install -y clang-15 rpm gnupg libarchive-tools
@@ -70,7 +68,7 @@ jobs:
           name: client-package-inputs-${{ github.run_id }}
           path: release-evidence/published-notes
       - name: Use TCP for Apple ticket downloads on Intel macOS
-        if: ${{ !inputs.reuse_installer && matrix.platform.shard == 'macos-x64' }}
+        if: ${{ matrix.platform.shard == 'macos-x64' }}
         shell: bash
         run: |
           # GitHub-hosted Intel runners can drop Apple's HTTP/3 connections.
@@ -79,7 +77,7 @@ jobs:
           printf '%s\n' 'block return out quick proto udp from any to any port 443' | sudo pfctl -f -
           sudo pfctl -E
       - name: Prepare macOS signing and notarization
-        if: ${{ !inputs.reuse_installer && startsWith(matrix.platform.shard, 'macos-') }}
+        if: ${{ startsWith(matrix.platform.shard, 'macos-') }}
         run: bash tools/ci/prepare-macos-signing.sh
         env:
           SODUWORK_MAC_CERTIFICATE_B64: ${{ secrets.SODUWORK_MAC_CERTIFICATE_B64 }}
@@ -90,20 +88,7 @@ jobs:
           SODUWORK_MAC_NOTARY_ISSUER: ${{ secrets.SODUWORK_MAC_NOTARY_ISSUER }}
           SODUWORK_MAC_NOTARY_PRIVATE_KEY_B64: ${{ secrets.SODUWORK_MAC_NOTARY_PRIVATE_KEY_B64 }}
           SODUWORK_MAC_NOTARY_PROFILE: ${{ secrets.SODUWORK_MAC_NOTARY_PROFILE }}
-      - name: Load the workflow tools for draft installer reuse
-        if: inputs.reuse_installer
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          path: workflow-tools
-          persist-credentials: false
-      - name: Restore previously signed installers with matching Hub and acceptance
-        if: inputs.reuse_installer
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python workflow-tools/tools/github/draft_packages.py ${{ matrix.platform.shard }}
       - name: Build once and run native installation acceptance
-        if: ${{ !inputs.reuse_installer }}
         shell: bash
         run: GITHUB_SHA="$(git rev-parse HEAD)" python tools/github/client_packages.py ${{ matrix.platform.shard }} --output release-out/${{ matrix.platform.shard }}
         env:
@@ -122,7 +107,7 @@ jobs:
           retention-days: 30
           compression-level: 0
       - name: Clean up macOS signing material
-        if: always() && !inputs.reuse_installer && startsWith(matrix.platform.shard, 'macos-')
+        if: always() && startsWith(matrix.platform.shard, 'macos-')
         run: bash tools/ci/cleanup-macos-signing.sh
       - name: Retain failed installation diagnostics
         if: failure()

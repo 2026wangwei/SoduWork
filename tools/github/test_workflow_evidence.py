@@ -161,11 +161,13 @@ class EvidenceTests(TestCase):
 
     def test_promotion_requires_stage_and_every_selected_platform(self):
         run = {**self.run, "path": ".github/workflows/client-packages.yml", "event": "workflow_dispatch"}
-        jobs = {"Stage upgrade verification"} | {"Build aws / Native " + p for p in
+        jobs = {"Stage upgrade verification"} | {"Build intranet / Native " + p for p in
                                                   ("linux", "windows", "macos-x64", "macos-arm64")}
         with patch.object(evidence, "api", return_value=run), patch.object(evidence, "green_jobs", return_value=jobs):
-            self.assertEqual(evidence.production_targets("123", "aws"), ["aws"])
-            for label, missing in [("all", ""), ("aws", "Stage upgrade verification"), ("aws", "Build aws / Native windows")]:
+            for label in ("intranet", "all"):
+                self.assertEqual(evidence.production_targets("123", label), ["intranet"])
+            for label, missing in [("aws", ""), ("all", "Stage upgrade verification"),
+                                   ("intranet", "Build intranet / Native windows")]:
                 with self.subTest(label=label, missing=missing), patch.object(evidence, "green_jobs", return_value=jobs-{missing}):
                     with self.assertRaises(ValueError):
                         evidence.production_targets("123", label)
