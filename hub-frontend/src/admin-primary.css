@@ -374,7 +374,7 @@
   background: color-mix(in srgb, var(--hub-failed) 5%, var(--surface));
   border-color: color-mix(in srgb, var(--hub-failed) 19%, var(--line));
 }
-.app[data-screen] .oi-fail-list { padding-inline-end: 8px; overscroll-behavior: contain; }
+.app[data-screen] :is(.oi-fail-list, .oi-err-list, .oi-agent-list) { padding-inline-end: 8px; overscroll-behavior: contain; }
 .app[data-screen] .oi-automation { scroll-margin-top: 108px; }
 .app[data-screen] .oi-bars .oi-tip { border-radius: 10px; box-shadow: var(--hub-lift); }
 .app[data-screen] .content :is(.oi-fail-detail, .oi-health-badge, .oi-fail-head em) { border-radius: 8px; }
