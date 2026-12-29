@@ -134,11 +134,19 @@
   }
   const contains = value => detect(value);
   const containsHtml = value => detect(value, { html: true });
-  // A password on its own line is private even if it looks like a placeholder
-  // or starts with punctuation. Apply this to drafts as well as to sends.
+  // Keep credential-bearing drafts in memory and protect private setup fields.
   const sensitiveSubmission = value => detect(value, { ordinary: true }) || typeof value === 'string' &&
     (hasCompactCredential(value) ||
       /^[^\S\r\n]*(?:password|passwd|pwd|密码)[^\S\r\n]*[:=：][^\S\r\n]*\S/im.test(value));
+  // A connector command or a compact database address must not fall back to
+  // a plain message when the local setup assistant is absent or dismissed.
+  function connectionCredential(value) {
+    if (typeof value !== 'string') return false;
+    if (/^\s*(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(?:连接|接入|连上)|connect\b)/i.test(value))
+      return sensitiveSubmission(value);
+    const address = value.trim();
+    return sensitiveAddress(value) || (!/\s/.test(address) && hasCompactCredential(address) && !address.match(assignment));
+  }
   // Package references may contain speaker labels and documented placeholders.
   // Restore JSON line boundaries for the scan only. Never suppress a second
   // endpoint or a credential elsewhere in the same reference.
@@ -152,7 +160,7 @@
   function sensitiveFile(name) {
     return /(?:^|[\\/])(?:\.env(?:\..*)?|\.npmrc|\.netrc|\.pgpass|id_(?:rsa|ed25519|ecdsa)|credentials\.json|[^\\/]+\.(?:pem|p12|pfx|key))$/i.test(String(name || ''));
   }
-  const api = Object.freeze({ contains, containsHtml, configuration, privateDocument, sensitiveFile, sensitiveAddress, sensitiveSubmission, sensitiveReference });
+  const api = Object.freeze({ contains, containsHtml, configuration, connectionCredential, privateDocument, sensitiveFile, sensitiveAddress, sensitiveSubmission, sensitiveReference });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CreationCredentials = api;
 })(typeof window === 'object' ? window : globalThis);
