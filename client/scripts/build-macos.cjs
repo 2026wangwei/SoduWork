@@ -79,9 +79,11 @@ function buildTargets({ root, platform, env, run, prepare, architectures, hostAr
     const architectures = run('lipo', ['-archs', runner], { env, encoding: 'utf8' }).trim().split(/\s+/);
     assert.ok(architectures.includes(arch === 'x64' ? 'x86_64' : 'arm64'), 'Bundled Runner architecture differs from ' + arch);
     run(python, [path.join(root, 'tools/ci/verify-runner-skills.py'), runner], { env, cwd: root, stdio: 'inherit' });
-    // Build before electron-builder signs the nested tools and notarizes the app.
+    // codesign can visit the main executable before this sibling. Intel's linker
+    // needs an explicit initial signature, which electron-builder replaces during signing.
     run('/usr/bin/clang', ['-arch', arch === 'x64' ? 'x86_64' : 'arm64', '-mmacosx-version-min=11.0',
-      '-O2', '-Wall', '-Wextra', '-Werror', 'scripts/macos-update-swap.c', '-o', 'runner/soduwork-update-swap'],
+      '-O2', '-Wall', '-Wextra', '-Werror', '-Wl,-adhoc_codesign',
+      'scripts/macos-update-swap.c', '-o', 'runner/soduwork-update-swap'],
     { env, cwd: client, stdio: 'inherit' });
     // Finish each package before replacing the shared Runner with the next architecture.
     beforePackages({ arch, env });
