@@ -99,23 +99,3 @@
 @container starter (height < 85px) or (width < 350px){
   #cpTask .cp-recs .appsx-card-txt :not(b),#cpTask .cp-recs-open{display:none}
 }
-
-/* Short lists keep their slots even when the draft leaves room for only one row. */
-#cpTask .cp-recs-module > .cp-recs-list {
-  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px;
-}
-#cpTask .cp-recs-module > .cp-recs-list .appsx-card {
-  min-width:0; grid-template-columns:30px minmax(0,1fr); grid-template-rows:auto auto;
-  gap:8px; padding:4px 12px;
-}
-#cpTask .cp-recs-module > .cp-recs-list .appsx-card-txt { max-width:100% }
-#cpTask .cp-recs-module > .cp-recs-list .cp-recs-open {
-  grid-column:1/-1; max-width:100%; box-sizing:border-box; padding:7px 10px;
-}
-@container starter (height < 132px) or (width < 560px) {
-  #cpTask .cp-recs-module > .cp-recs-list .cp-recs-open { display:none }
-}
-@container starter (width < 560px) {
-  #cpTask .cp-recs-module > .cp-recs-list .appsx-card { grid-template-columns:minmax(0,1fr); padding-inline:6px }
-  #cpTask .cp-recs-module > .cp-recs-list .appsx-app-ico { display:none }
-}

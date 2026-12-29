@@ -13,7 +13,7 @@
   function mount(track, options = {}) {
     const cards = Array.from(track.children), count = cards.length;
     const manual = !!options.manual;
-    if (count <= 3) return;
+    if (count <= (manual ? 1 : 3)) return;
     const root = document.createElement('div');
     root.className = 'sw-rec' + (manual ? ' sw-rec-manual' : '');
     track.before(root);
@@ -84,7 +84,7 @@
       }
       cards.forEach((card, i) => {
         let slot = (i - current + count) % count;
-        if (slot > count / 2) slot -= count;
+        if (slot > count / 2 || (count === 2 && current && slot)) slot -= count;
         const target = slot + shift;
         const old = slots.get(card) ?? target;
         slots.set(card, target);

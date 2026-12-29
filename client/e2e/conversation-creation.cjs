@@ -1935,33 +1935,6 @@ if (typeof electron === 'string') {
         window.dispatchEvent(new Event('soduwork-plugin-policy'));
       })()`);
       await until('document.querySelectorAll("#cpRecs .sw-rec-dot").length===12');
-      await js('window.allRecommendations = fixtureData.composeRecommendations.items;void 0');
-      for (const count of [1, 2, 3, 4]) {
-        await js(`fixtureData.composeRecommendations.items = window.allRecommendations.slice(0, ${count});
-          window.dispatchEvent(new Event('soduwork-plugin-policy'));void 0`);
-        if (count === 4) {
-          await until('document.querySelectorAll("#cpRecs .sw-rec-dot").length===4');
-          continue;
-        }
-        await until('document.querySelectorAll("#cpRecs .appsx-card").length===' + count);
-        await checkFit([[540,560],[900,560],[1180,700],[1550,960]]);
-        assert.ok(await js(`(() => {
-          const list = document.querySelector('#cpRecs .cp-recs-list');
-          const bounds = list.getBoundingClientRect();
-          const gap = parseFloat(getComputedStyle(list).columnGap);
-          const width = (bounds.width - 2 * gap) / 3;
-          return !list.closest('.sw-rec') && list.children.length === ${count} && [...list.children].every((card, index) => {
-            const box = card.getBoundingClientRect();
-            return card.tabIndex === 0 && !card.inert && Math.abs(box.width - width) < 1 &&
-              Math.abs(box.left - bounds.left - index * (width + gap)) < 1 && box.bottom <= bounds.bottom + 1;
-          });
-        })()`), 'static starter geometry at ' + count);
-        if (count === 3) await capture('starter-static');
-      }
-      await js(`fixtureData.composeRecommendations.items = window.allRecommendations;
-        delete window.allRecommendations;
-        window.dispatchEvent(new Event('soduwork-plugin-policy'));void 0`);
-      await until('document.querySelectorAll("#cpRecs .sw-rec-dot").length===12');
       const checkStarterWindow = async () => {
         assert.deepEqual(await js(`[...document.querySelectorAll('#cpRecs .sw-rec-track > .appsx-card')]
           .reduce((counts,card) => {
