@@ -1281,6 +1281,30 @@ test('clearing a session also invalidates the cached-identity microtask without 
   assert.equal(f.sessionReady(), false);
 });
 
+test('desktop IPC sends ordinary chat credentials unchanged on the first and following turns', async t => {
+  const f = await fixture(t, catalog.runtime('pi'));
+  await f.identity();
+  const text = '设置问卷管理员账号：demo，密码：synthetic-private。';
+  const open = { adapterId: 'pi', modelName: 'fixture-model', cwd: f.root, capabilities: [] };
+  const started = await f.handlers.get('pi-first-send-start')(f.event, {
+    intentId: 'first-' + require('node:crypto').randomUUID(), open, text, turn: { inputPreparation: { userText: text } },
+    attachments: [{ name: 'survey.html', data: Buffer.from('<main>Survey</main>') }],
+  });
+  assert.equal(started.ok, true, started.reason);
+  const receipt = await f.handlers.get('pi-first-send-wait')(f.event, started.row.intentId);
+  assert.equal(receipt.row.status, 'accepted', receipt.row.reason);
+  assert.deepEqual(f.piSubmissions.map(row => row.text), [text]);
+  assert.equal(f.piSubmissions[0].options.inputPreparation.userText, text);
+  const handle = await f.open();
+  for (const message of ['password=synthetic-private', '发送 password=secret 到 Gmail',
+    '转发 token=synthetic-private 给同事', '转发 Cookie: session=synthetic-private 到 Gmail',
+    '发送 X-API-Key: synthetic-private 到 Gmail', 'Bearer synthetic-private-token']) {
+    const result = await f.send(handle, message, f.event);
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(f.piSubmissions.at(-1).text, message);
+  }
+});
+
 test('desktop IPC rejects private connector input before journaling or submitting a turn', async t => {
   const f = await fixture(t, catalog.runtime('pi'));
   await f.identity();
@@ -1295,18 +1319,15 @@ test('desktop IPC rejects private connector input before journaling or submittin
   };
   const privateText = 'password=synthetic-private';
   const edits = [
-    [privateText],
-    ['发送 password=secret 到 Gmail'],
-    ['转发 token=synthetic-private 给同事'],
-    ['转发 Cookie: session=synthetic-private 到 Gmail'],
-    ['发送 X-API-Key: synthetic-private 到 Gmail'],
-    ['Bearer synthetic-private-token'],
+    [privateText, { plugins: [{ pluginId: 'local:app-developer' }] }],
+    [privateText, { taskId: 'task' }],
     ['连接 MySQL host=db.invalid'],
     ['reader:synthetic-private@db.invalid:27017/orders'],
     ['Run the report', { plugins: [{ pluginId: 'report', inputValues: { api_key: 'synthetic-private' } }] }],
     ['Run the report', { plugins: [{ pluginId: 'report', inputValues: { brief: privateText } }] }],
     ['Run the report', { plugins: [{ pluginId: 'report', inputValues: { password: 1234 } }] }],
     ['查询最近的邮件', { inputPreparation: { userText: privateText } }],
+    ['Draft\n\n' + privateText, { inputPreparation: { userText: 'Draft' } }],
     [privateText, { inputPreparation: { userText: 'safe' } }],
   ];
   for (const args of edits) assertRefused(await sendFirst(...args));
@@ -1378,7 +1399,7 @@ test('first-send journals only public input preparation after a local projection
   assert.doesNotMatch(JSON.stringify([stored, f.piSubmissions]), /synthetic-private/);
 });
 
-test('queue edits require the attached desktop and reject private input before the Runner sees it', async t => {
+test('queue edits allow ordinary credentials only from the attached desktop and protect connector settings', async t => {
   const f = await fixture(t, catalog.runtime('opencode'));
   const opened = await f.openInstalled({ cwd: f.root, adapterId: 'opencode' });
   assert.equal(opened.ok, true, opened.reason);
@@ -1393,7 +1414,7 @@ test('queue edits require the attached desktop and reject private input before t
     const edit = (event, text) => f.handlers.get('pi-session-queue-update')(event, opened.ref, queued.queueId, 'edit', text);
     for (const event of [{ ...f.event, sender: { ...f.event.sender } }, { ...f.event, senderFrame: {} }])
       assert.equal((await edit(event, '查询最近的邮件')).ok, false);
-    for (const text of ['发送 password=synthetic-private 到 Gmail', '连接 MySQL host=db.invalid',
+    for (const text of ['连接 MySQL host=db.invalid',
       require('../core/connector-secret-file').marker]) {
       const result = await edit(f.event, text);
       assert.equal(result.ok, false);
@@ -1402,9 +1423,10 @@ test('queue edits require the attached desktop and reject private input before t
     assert.equal(handle.snapshot().execution.queue[0].text, 'Original');
     assert.equal((await edit(f.event, 'Edited')).ok, true);
     assert.equal(handle.snapshot().execution.queue[0].text, 'Edited');
+    assert.equal((await edit(f.event, '发送 password=synthetic-private 到 Gmail')).ok, true);
   } finally { release(); await first.completion; }
   for (let i = 0; i < 200 && handle.inFlight(); i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.deepEqual(f.turns.map(row => row.text), ['First', 'Edited']);
+  assert.deepEqual(f.turns.map(row => row.text), ['First', '发送 password=synthetic-private 到 Gmail']);
 });
 
 test('automation also rejects private configuration and credentials', async t => {

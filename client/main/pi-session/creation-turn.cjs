@@ -29,11 +29,23 @@ function containsTemplate(text, turn, open) {
     (Array.isArray(turn?.plugins) && turn.plugins.some(row => Object.values(row?.inputValues || {}).some(secretFile.marked)));
 }
 
-// Match the ordinary composer policy before the first-send journal or runtime
-// receives text. The local creator has already projected any private fields.
-function rejectPrivateInput(text, turn, open) {
+// User-authored chat text can include credentials. Creator material, automation
+// and structured fields still require their private configuration channels.
+function rejectPrivateInput(text, turn, open, { effectiveIds, restricted } = {}) {
   const plugins = Array.isArray(turn?.plugins) ? turn.plugins : [];
-  const values = new Set([text, turn?.inputPreparation?.userText, open?.sessionTitle]);
+  const ids = effectiveIds || plugins.map(row => String(row?.pluginId || row).trim());
+  const values = new Set([open?.sessionTitle]);
+  const userText = turn?.inputPreparation?.userText;
+  // Only unmodified composer text qualifies. Annotations, task payloads and
+  // other generated material still use the full credential checks.
+  const mismatched = typeof userText === 'string' && userText !== text;
+  const protectedTurn = restricted || mismatched || turn?.source === 'automation' || turn?.taskId || turn?.taskExecution ||
+    turn?.controlled || turn?.nativeRelayGuard || selected(ids) || ids.includes(APP_DEVELOPER_ID);
+  if (protectedTurn) {
+    values.add(text);
+    values.add(userText);
+  }
+  const privateInput = value => credentials.sensitiveSubmission(value) || credentials.configuration(value);
   // Public plugin inputs can contain either a pasted connection string or
   // a secret split across the field name and value.
   for (const plugin of plugins) {
@@ -44,10 +56,11 @@ function rejectPrivateInput(text, turn, open) {
       values.add(key + '=' + value);
     }
   }
-  const privateInput = value => credentials.sensitiveSubmission(value) || credentials.configuration(value);
   const id = plugins.length === 1 && (plugins[0]?.pluginId || plugins[0]);
   const privateContext = id === BUILDER_ID || id === SKILL_STUDIO_ID ? credentials.sensitiveReference : privateInput;
-  if ([...values].some(privateInput) || (Array.isArray(open?.contextPrompts) && open.contextPrompts.some(privateContext)))
+  if ((!protectedTurn && (credentials.configuration(text) || credentials.connectionCredential(text))) ||
+      [...values].some(privateInput) ||
+      (Array.isArray(open?.contextPrompts) && open.contextPrompts.some(privateContext)))
     return { ok: false, accepted: false, notSent: true, reason: '请先移除凭据或连接配置，授权时再安全填写。' };
 }
 
