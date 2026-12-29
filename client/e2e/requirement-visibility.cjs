@@ -82,6 +82,12 @@ app.whenReady().then(async()=>{
         serverTasks.set(id,next);return structuredClone(next)};SoduWorkI18n.setLocale('zh-CN');`);
     const shared='同公司成员可查看需求内容；执行会话和日志仍按原有权限访问。';
     const related='仅相关人可查看需求内容；执行会话和日志仍按原有权限访问。';
+    const audience=value=>value==='organization'?'同公司可见':'仅相关人可见';
+    const readAudience=async label=>{
+      await until("!!document.querySelector('[data-rq-visibility-label]')",'visible audience');
+      assert.equal(await js("document.querySelector('[data-rq-visibility-label]').textContent"),label);
+      assert.equal(await js("!!document.querySelector('#rqVisibilityReadHint,[data-rq-properties]')"),false);
+    };
     for(const value of ['organization','related']){
       await js('openSheet()');await until("!!document.querySelector('#cpVisibility')",'creation visibility field');
       assert.equal(await js("document.querySelector('#cpVisibility').value"),'related');
@@ -95,8 +101,7 @@ app.whenReady().then(async()=>{
       await until('calls.created.length===1','created receipt');
       assert.equal(await js('visibilityCreates.at(-1).visibility'),value);
       assert.equal(await js("Object.hasOwn(visibilityCreates.at(-1),'canViewExecution')"),false);
-      await click('.wes-result-secondary');await until("!!document.querySelector('#rqVisibilityReadHint')",'created detail');
-      assert.equal(await js("document.querySelector('#rqVisibilityReadHint').textContent"),value==='organization'?shared:related);
+      await click('.wes-result-secondary');await readAudience(audience(value));
       await click('[data-rq-edit]');await until("!!document.querySelector('select[name=visibility]')",'visibility editor');
       const changed=value==='organization'?'related':'organization';
       await select('select[name=visibility]',changed);
@@ -105,10 +110,8 @@ app.whenReady().then(async()=>{
       await until("!document.querySelector('#rqEditForm')",'saved detail');
       assert.equal(await js('visibilityWrites.at(-1).patch.visibility'),changed);
       await js('RequirementsDetail.close();RequirementsDetail.open(calls.created[0])');
-      await until("!!document.querySelector('#rqVisibilityReadHint')",'persisted detail');
-      assert.equal(await js("document.querySelector('#rqVisibilityReadHint').textContent"),changed==='organization'?shared:related);
-      await click('[data-rq-properties]');
-      await visibilityShot('detail-'+changed,'#rqVisibilityReadHint');
+      await readAudience(audience(changed));
+      await visibilityShot('detail-'+changed,'[data-rq-visibility-label]');
     }
     report.checks.push('Creation and editing switch company/related explanations immediately while preserving organization/related payloads and versioned save behavior');
     assert.equal(await js('visibilityCreates.length'),2);assert.equal(await js('visibilityWrites.length'),2);
@@ -130,9 +133,9 @@ app.whenReady().then(async()=>{
       await js(`RequirementsDetail.close();serverTasks.set('imported-${provider}',{...serverTasks.get(calls.created[0]),id:'imported-${provider}',
         origin:'${provider}_issue',visibility:'${value}',repositoryIssue:{provider:'${provider}',visibilityScope:'${visibilityScope}'}});
         RequirementsDetail.open('imported-${provider}')`);
-      await until("!!document.querySelector('#rqVisibilityReadHint')",'imported detail');
-      assert.equal(await js("document.querySelector('#rqVisibilityReadHint').textContent"),description);
+      await readAudience(label);
       await click('[data-rq-edit]');await until("!!document.querySelector('select[name=visibility]')",'imported editor');
+      assert.equal(await js("document.querySelector('#rqVisibilityHint').textContent"),description);
       assert.deepEqual(await js("(()=>{const n=document.querySelector('select[name=visibility]');return{disabled:n.disabled,value:n.value,label:n.selectedOptions[0].textContent}})()"),
         {disabled:true,value,label});
       await visibilityShot('imported-'+provider,'#rqVisibilityHint','select[name=visibility]');
@@ -143,7 +146,7 @@ app.whenReady().then(async()=>{
       await until("!document.querySelector('#rqEditForm')",'saved imported detail');
       assert.equal(await js('Object.hasOwn(visibilityWrites.at(-1).patch,"visibility")'),false);
       assert.equal(await js(`serverTasks.get('imported-${provider}').visibility`),value);
-      assert.equal(await js("document.querySelector('#rqVisibilityReadHint').textContent"),description);
+      await readAudience(label);
     }
     report.checks.push('Explicit GitHub company and GitLab repository scopes retain their original values while another field is saved through the production editor');
     assert.deepEqual(await js('visibilityErrors'),[]);

@@ -327,19 +327,34 @@
     const subject = subjectOf(item);
     const required = Math.max(1, Number(item.required || confirmation.required || 1));
     const blocking = opts.blocksExecution !== false;
-    const taskTitle = opts.taskTitle || (item.task || {}).title || '';
+    const taskTitle = opts.drawer ? '' : opts.taskTitle || (item.task || {}).title || '';
     // Creator-direct review uses a synthetic direct:{taskId} ID and the same presentation as Hub approvals.
     const direct = String(requestId(item)).startsWith('direct:');
     const taskId = String(opts.taskId || '');
     const review = String(item.action || '') === 'review';
+    const drawerReview = Boolean(opts.drawer && review && taskId);
     const manualOnly = manualConfirmationOnly(item);
     const mode = manualOnly ? 'manual' : acceptanceModes.get(acceptanceKey(requestId(item), item.artifactVersionId || artifact.id || subject)) || 'manual';
-    const noteField = '<label class="tfd-inline-note"><span>' + (review ? '验收补充说明' : '审批说明') +
-      ' <small>退回时必填</small></span><textarea rows="2" maxlength="2000" data-tfd-approval-note placeholder="补充核验要求、需要修改的内容或批准依据"></textarea></label>';
+    const noteLabel = drawerReview
+      ? '<span data-tfd-mode-manual>验收意见</span><span data-tfd-mode-auto>验收要求</span><small data-tfd-mode-manual>退回时必填</small>'
+      : (review ? '验收补充说明' : '审批说明') + ' <small>退回时必填</small>';
+    const noteField = '<label class="tfd-inline-note"><span>' + noteLabel +
+      '</span><textarea rows="2" maxlength="2000" data-tfd-approval-note placeholder="' +
+      (drawerReview ? '补充核验要求或修改意见' : '补充核验要求、需要修改的内容或批准依据') + '"></textarea></label>';
+    // The drawer already identifies the task and its review state. Keep custom
+    // approval titles and every non-review authorization explicit.
+    const header = drawerReview && opts.drawer === 'delivery' && item.status === 'pending' && (title === APPROVAL_TEXT.review || title === '交付验收') ? '' :
+      '<header><div class="tfd-inline-approval-title"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 4-4 7-8 9-4-2-8-5-8-9V6zM12 8v5m0 3h.01"/></svg><b>' +
+      esc(title) + '</b></div><em>' + esc(statusLabel(item.status)) + '</em></header>';
+    const reworkFiles = review ? '<div class="tfd-inline-rework-files" data-tfd-rework-files' + (drawerReview ? ' data-tfd-mode-manual' : '') + '>' +
+      '<label class="tfd-inline-file-picker"><input type="file" multiple data-tfd-rework-file' + (drawerReview ? '' : ' hidden') + '><span>添加返修资料</span></label>' +
+      (drawerReview ? '' : '<small>仅作为返修参考，不会计入交付产物</small>') + '<div data-tfd-rework-file-list></div></div>' : '';
+    const supplemental = drawerReview ? reworkFiles :
+      '<details class="tfd-inline-approval-form"' + (review && taskId ? ' data-tfd-mode-manual' : '') + (review && taskId && mode === 'manual' ? ' open' : '') + ' data-tfd-open="inline-approval-form"><summary>说明与审批依据<svg viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></svg></summary>' +
+      (review ? reworkFiles : noteField) + '</details>';
     return '<section class="tfd-inline-approval is-' + tone(item.status) +
       '" data-tfd-acceptance-choice="' + mode + '" data-tfd-approval-id="' + esc(requestId(item)) + '" data-tfd-consent="' + esc(item.artifactVersionId || artifact.id || subject) + '" data-tfd-blocking="' + blocking + '"' + (direct ? ' data-tfd-direct="1"' : '') + '>' +
-      '<header><div class="tfd-inline-approval-title"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 4-4 7-8 9-4-2-8-5-8-9V6zM12 8v5m0 3h.01"/></svg><b>' +
-      esc(title) + '</b></div><em>' + esc(statusLabel(item.status)) + '</em></header>' +
+      header +
       '<div class="tfd-inline-approval-body">' +
       (taskTitle ? '<p class="tfd-inline-task-name">' + esc(taskTitle) + '</p>' : '') +
       (review ? '' : '<p class="tfd-inline-rule">' + (blocking
@@ -349,19 +364,16 @@
       (review && taskId ? '<fieldset class="tfd-acceptance-method"><legend>验收方式</legend><div class="tfd-acceptance-options">' +
         ['manual', 'auto'].map(value => '<label><input type="radio" name="tfd-acceptance-' + esc(requestId(item)) + '" data-tfd-acceptance-mode value="' + value + '"' +
           (mode === value ? ' checked' : '') + (manualOnly && value === 'auto' ? ' disabled' : '') + '><span>' + (value === 'manual' ? '手动验收' : '自动验收') + '</span></label>').join('') +
-        '</div><p data-tfd-mode-manual>在新会话中核对本次固定版本与证据，不重新执行原需求；分析完成后回到此卡提交确认或退回。</p>' +
-        '<p data-tfd-mode-auto>打开验收会话并填入草稿。核对验收要求后，点击「发送」开始验收。固定版本的每项标准均可证实且报告完整时才会自动提交。失败或未通过时保留待验收状态与逐项证据。原交付物不重新执行或修改。</p></fieldset>' : '') +
+        '</div>' + (drawerReview
+          ? '<p data-tfd-mode-auto>发送草稿后开始核验。所有标准通过且报告完整时才会自动提交，否则保留待验收状态。</p>'
+          : '<p data-tfd-mode-manual>在新会话中核对本次固定版本与证据，不重新执行原需求；分析完成后回到此卡提交确认或退回。</p>' +
+            '<p data-tfd-mode-auto>打开验收会话并填入草稿。核对验收要求后，点击「发送」开始验收。固定版本的每项标准均可证实且报告完整时才会自动提交。失败或未通过时保留待验收状态与逐项证据。原交付物不重新执行或修改。</p>') + '</fieldset>' : '') +
       (verify ? '<label class="tfd-inline-verify"' + (review && taskId ? ' data-tfd-mode-manual' : '') + '><input type="checkbox" data-tfd-approval-verify><span>我已核对本次版本、证据与环境范围</span></label>' : '') +
-      (review ? noteField : '') +
-      '<details class="tfd-inline-approval-form"' + (review && taskId ? ' data-tfd-mode-manual' : '') + (review && taskId && mode === 'manual' ? ' open' : '') + ' data-tfd-open="inline-approval-form"><summary>说明与审批依据<svg viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></svg></summary>' +
-      (review ? '' : noteField) +
-      (review ? '<div class="tfd-inline-rework-files" data-tfd-rework-files>' +
-        '<label class="tfd-inline-file-picker"><input type="file" multiple data-tfd-rework-file hidden><span>添加返修资料</span></label>' +
-        '<small>仅作为返修参考，不会计入交付产物</small><div data-tfd-rework-file-list></div></div>' : '') +
-      '</details>' + (direct ? '' : '<details class="tfd-inline-approval-form tfd-inline-proof" data-tfd-open="inline-approval-evidence"><summary>查看验收标准与证据<svg viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></svg></summary>' +
+      (review ? noteField : '') + supplemental +
+      (direct ? '' : '<details class="tfd-inline-approval-form tfd-inline-proof" data-tfd-open="inline-approval-evidence"><summary>查看验收标准与证据<svg viewBox="0 0 24 24"><path d="m8 10 4 4 4-4"/></svg></summary>' +
       '<div data-tfd-proof-body><p>展开后加载本次固定版本的证据</p></div></details>') +
       '<p class="tfd-inline-error" data-tfd-approval-error role="alert" hidden></p>' +
-      '<div class="tfd-inline-actions"><small class="tfd-inline-hint">' + (direct ? '由需求创建人确认' : '仅指定审批人可处理') + '</small>' +
+      '<div class="tfd-inline-actions">' + (drawerReview && direct ? '' : '<small class="tfd-inline-hint">' + (direct ? '由需求创建人确认' : '仅指定审批人可处理') + '</small>') +
       (review && taskId ? '<button type="button" class="tfd-inline-secondary" data-tfd-mode-manual data-tfd-acceptance-session="1">在会话中分析</button>' +
         '<button type="button" class="primary" data-tfd-mode-auto data-tfd-acceptance-session="auto">打开自动验收草稿</button>' : '') +
       '<button type="button" class="danger"' + (review && taskId ? ' data-tfd-mode-manual' : '') + ' data-tfd-approval-action="reject">退回修改</button>' +
@@ -526,7 +538,7 @@
     const text = note ? String(note.value || '').trim() : '';
     if (decision === 'reject' && !text) {
       const details = block.querySelector('.tfd-inline-approval-form');
-      if (details) details.open = true;
+      if (details && !details.classList?.contains('tfd-inline-proof')) details.open = true;
       if (note) note.focus();
       if (note && typeof note.scrollIntoView === 'function') note.scrollIntoView({block: 'center'});
       showError(block, '请写明需要修改的内容，再退回。');
