@@ -33,6 +33,28 @@ function dependencies(data) {
     './operations-center.css': {}, './operations-insights.css': {},
   }
 }
+test('the error summary always exposes its rows in a named keyboard scroll region', async t => {
+  const page = await mount(t, screenFile, { dependencies: dependencies({ automation: { topErrors: [{}] } }) })
+  const summary = byClass(page, 'oi-err-list')
+  assert.equal(summary.props.role, 'region')
+  assert.equal(summary.props.tabIndex, 0)
+  assert.equal(summary.props['aria-label'], tx('按错误汇总'))
+  assert.equal(descendants(summary, el => el.type === 'details' || el.type === 'summary').length, 0)
+  assert.equal(descendants(summary, el => el.props.className === 'oi-err-row').length, 1)
+})
+
+test('the execution environment has a named keyboard scroll target only when populated', async t => {
+  setLocale('zh-CN')
+  const empty = await mount(t, screenFile, { dependencies: dependencies({}) })
+  assert.equal(byClass(empty, 'oi-agent-list'), undefined)
+  assert.equal(byClass(empty, 'oi-err-list'), undefined)
+  const page = await mount(t, screenFile, { dependencies: dependencies({ adoption: { agents: { agent: {} } } }) })
+  const list = byClass(page, 'oi-agent-list')
+  assert.equal(list?.props.tabIndex, 0)
+  assert.equal(list.props.role, 'region')
+  assert.equal(list.props['aria-label'], '执行环境')
+})
+
 test('failure and plugin labels use local calendar days across midnight and New Year', async t => {
   setLocale('zh-CN')
   t.mock.timers.enable({ apis: ['Date'], now: new Date(2027, 0, 1, 0, 10) })
