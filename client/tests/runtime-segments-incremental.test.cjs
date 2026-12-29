@@ -187,6 +187,64 @@ test('metadata-only reads verify v2 manifest bytes once per lookup and full read
   assert.throws(() => segments.read(f.app, first.id), /切换记录/);
 });
 
+test('a corrupt EXDEV segment copy leaves the old chat intact and a retry appends exactly once', async t => {
+  const f = fixture(t), first = append(f.row, {role: 'user', text: 'original'});
+  await segments.save(f.app, first, f.row.prefix);
+  const previous = fs.readFileSync(f.file), files = fs.readdirSync(f.parts);
+  const next = append(first, {role: 'assistant', text: '新增消息'});
+  const rename = fsp.rename, copy = fsp.copyFile;
+  t.mock.method(fsp, 'rename', async (source, target) => {
+    if (path.dirname(target) === f.parts || target === f.file)
+      throw Object.assign(Error('cross-device link not permitted'), {code: 'EXDEV'});
+    return rename(source, target);
+  });
+  const damage = t.mock.method(fsp, 'copyFile', async (source, target, flags) => {
+    await copy(source, target, flags);
+    if (path.dirname(target) === f.parts)
+      fs.writeFileSync(target, fs.readFileSync(target, 'utf8').replace('新增', '损坏'));
+  });
+  await assert.rejects(segments.save(f.app, next, first.prefix), /完整性/);
+  assert.deepEqual(fs.readFileSync(f.file), previous);
+  assert.deepEqual(fs.readdirSync(f.parts), files);
+  assert.deepEqual(segments.read(f.app, first.id).prefix, first.prefix);
+  damage.mock.restore();
+  await segments.save(f.app, next, first.prefix);
+  assert.deepEqual(segments.read(f.app, next.id).prefix, next.prefix);
+  assert.equal(f.stored().prefixParts.length, 2);
+  assert.deepEqual(fs.readdirSync(f.parts).sort(), f.stored().prefixParts.map(hash => hash + '.part').sort());
+});
+
+test('EXDEV never replaces a different part that appeared during rename', async t => {
+  const f = fixture(t), next = append(f.row, {role: 'user', text: 'original'});
+  const rename = fsp.rename;
+  t.mock.method(fsp, 'rename', async (source, target) => {
+    if (path.dirname(target) !== f.parts) return rename(source, target);
+    fs.writeFileSync(target, 'unexpected content', {flag: 'wx'});
+    throw Object.assign(Error('cross-device link not permitted'), {code: 'EXDEV'});
+  });
+  await assert.rejects(segments.save(f.app, next, f.row.prefix), /完整性/);
+  assert.equal(fs.existsSync(f.file), false);
+  const files = fs.readdirSync(f.parts);
+  assert.equal(files.length, 1);
+  assert.equal(fs.readFileSync(path.join(f.parts, files[0]), 'utf8'), 'unexpected content');
+});
+
+test('failed EXDEV copy flush leaves no part or manifest for a later open to trust', async t => {
+  const f = fixture(t), next = append(f.row, {role: 'user', text: 'original'});
+  const open = fsp.open;
+  t.mock.method(fsp, 'rename', async () => {
+    throw Object.assign(Error('cross-device link not permitted'), {code: 'EXDEV'});
+  });
+  t.mock.method(fsp, 'open', async (file, ...args) => {
+    const handle = await open(file, ...args);
+    if (file.endsWith('.part')) t.mock.method(handle, 'sync', async () => { throw Error('flush failed'); });
+    return handle;
+  });
+  await assert.rejects(segments.save(f.app, next, f.row.prefix), /flush failed/);
+  assert.equal(fs.existsSync(f.file), false);
+  assert.deepEqual(fs.readdirSync(f.parts), []);
+});
+
 test('a failed manifest publication leaves the old chat readable and a retry never duplicates the new rows', async t => {
   const f = fixture(t), first = append(f.row, {role: 'user', text: 'original'});
   await segments.save(f.app, first, f.row.prefix);

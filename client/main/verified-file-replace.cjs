@@ -28,7 +28,9 @@ function fingerprintSync(file) {
   return { size, sha256: hash.digest('hex') };
 }
 
-async function replaceFile(source, target, { expected, check = async () => {}, checkPath = async () => {} } = {}) {
+async function replaceFile(source, target, {
+  expected, check = async () => {}, checkPath = async () => {}, immutableCopy = false,
+} = {}) {
   await check(); await checkPath();
   try { await asyncFs.rename(source, target); return; }
   catch (error) { if (error.code !== 'EXDEV') throw error; }
@@ -36,6 +38,13 @@ async function replaceFile(source, target, { expected, check = async () => {}, c
   const wanted = await fingerprint(source);
   if (expected) verified(wanted, expected);
   const old = regular(await asyncFs.lstat(target).catch(missing));
+  // A concurrent publisher of a content-addressed file may have won the race.
+  // Never remove that file to make room for a non-atomic copy.
+  if (old && immutableCopy) {
+    verified(await fingerprint(target), wanted);
+    await check(); await checkPath();
+    return asyncFs.unlink(source);
+  }
   const backup = target + '.replace-' + crypto.randomUUID() + '.bak';
   let backupReady = false, backupOccupied = false, changed = false, restored = false, occupied = false, oldDigest;
   try {
@@ -55,6 +64,12 @@ async function replaceFile(source, target, { expected, check = async () => {}, c
     // EXCL avoids following a target link created during the fallback.
     try { await asyncFs.copyFile(source, target, fs.constants.COPYFILE_EXCL); }
     catch (error) { occupied = error.code === 'EEXIST'; throw error; }
+    if (immutableCopy) {
+      // A copy does not inherit the source's sync. Windows needs write access to flush it.
+      await checkPath();
+      const handle = await asyncFs.open(target, 'r+');
+      try { await handle.sync(); } finally { await handle.close(); }
+    }
     verified(await fingerprint(target), wanted);
     await check(); await checkPath();
     await asyncFs.unlink(source);
