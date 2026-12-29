@@ -379,7 +379,7 @@ test('market keeps featured updates and policy statuses in the grid with their o
   catalog.items.push({ pluginId: 'offer', name: 'Available', marketPolicy: { installation: 'available' } });
   api.renderMarket(content, '', { catalog });
   const [hero, grid] = content.innerHTML.split('<div class="cap-market-list">');
-  assert.match(hero, /cap-market-hero/);
+  assert.match(hero, /cap-market-static.*cap-market-hero/);
   assert.match(hero, /data-cap-market-open="offer"/);
   assert.doesNotMatch(grid, /data-cap-market-open="offer"/);
   assert.match(grid, /data-cap-market-open="upgrade"[^>]*>查看升级</);

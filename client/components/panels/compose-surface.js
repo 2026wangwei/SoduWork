@@ -388,7 +388,7 @@ function _renderMorePlugins() {
     list.innerHTML = WorkComposer.pluginRows(ctx._plugins, ctx._pluginMention?.selected() || []);
   }
 
-  /* ── Composer-page starter recommendations: manual carousel below the editor ──
+  /* ── Composer-page starter recommendations below the editor ──
      The server only provides placement rows (targetId+sort); display material
      (icon/name/description) derives live from the existing catalog with no copy stored;
      empty state renders nothing at all. Failures stay silent: recommendations are an
@@ -485,9 +485,7 @@ function _renderMorePlugins() {
     if (Date.now() - _composeRecsLoadedAt < 30000) return;
     void _loadComposeRecommendations(p);
   }
-  /* Composer-page recommendation rows: the same row cards as the apps page "Mine"
-     (appsx-card), one row per line; click = the apps-page behavior (sync first when not
-     installed, then open in a standalone window). */
+  /* Static and scrolling recommendations share the Apps open flow. */
   function _renderComposeRecs(host, picks, p) {
     host.disposeRail?.();
     host.textContent = '';
