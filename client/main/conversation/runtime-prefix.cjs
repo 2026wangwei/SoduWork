@@ -4,6 +4,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { assertNoLinks } = require('../plugin-resources');
+const { replaceFile } = require('../verified-file-replace.cjs');
 const snapshot = require('./metadata-snapshot.cjs');
 const known = new WeakMap();
 const active = new Map();
@@ -58,21 +59,25 @@ async function store(manifest, part, exact = false) {
   const clean = require('../local-model-privacy.cjs').cleanSegmentPrefix(part, { rememberMissing: !exact });
   const bytes = JSON.stringify(clean), hash = crypto.createHash('sha256').update(bytes).digest('hex');
   if (exact && bytes !== JSON.stringify(part)) throw Error('Prefix requires privacy migration');
-  const dir = folder(manifest), file = partPath(manifest, hash);
-  assertNoLinks(path.dirname(manifest), file);
+  const root = path.dirname(manifest), dir = folder(manifest), file = partPath(manifest, hash);
+  assertNoLinks(root, file);
   await fsp.mkdir(dir, { mode: 0o700, recursive: true });
-  assertNoLinks(path.dirname(manifest), file);
+  assertNoLinks(root, file);
   try {
-    if (snapshot.digest(path.dirname(manifest), file).revision !== hash) throw Error('Conversation segment changed');
+    if (snapshot.digest(root, file).revision !== hash) throw Error('Conversation segment changed');
     return hash;
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const temp = file + '.' + crypto.randomUUID() + '.tmp';
+  // Keep the temporary path shorter than the final path on Windows.
+  const temp = path.join(dir, crypto.randomUUID() + '.tmp');
+  const stream = await fsp.open(temp, 'wx', 0o600);
   try {
-    const stream = await fsp.open(temp, 'wx', 0o600);
     try { await stream.writeFile(bytes); await stream.sync(); } finally { await stream.close(); }
-    // Identical writers publish identical immutable bytes. Rename also works
-    // on volumes that do not implement hard links.
-    await fsp.rename(temp, file);
+    // Some Windows volumes report EXDEV even within the same directory.
+    await replaceFile(temp, file, {
+      immutableCopy: true,
+      expected: { size: Buffer.byteLength(bytes), sha256: hash },
+      checkPath: () => { assertNoLinks(root, temp); assertNoLinks(root, file); },
+    });
   } finally { await fsp.unlink(temp).catch(() => {}); }
   return hash;
 }
