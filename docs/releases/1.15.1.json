@@ -606,6 +606,18 @@
     {
       "commit": "f4f3fd8314b24f0a16c2a5654ba81ef03febcd9c",
       "reason": "duplicate"
+    },
+    {
+      "commit": "4259bc597a1e0384528c6b0d9a5e482de3f95067",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "9ab2651330d52ee9a69db1a03f4860ff1242de0c",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "64773a9110f1493458b84d312e1b419e6e83cca2",
+      "reason": "duplicate"
     }
   ]
 }
