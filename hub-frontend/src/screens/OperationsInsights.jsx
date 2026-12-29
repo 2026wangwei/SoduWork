@@ -204,6 +204,7 @@ export default function OperationsInsights() {
 
   const adoption = data.adoption || {}
   const agents = adoption.agents || {}
+  const agentEntries = Object.entries(agents)
   const plugins = data.plugins || []
   const automation = data.automation || {}
   const output = data.output || {}
@@ -289,13 +290,13 @@ export default function OperationsInsights() {
             </article>
             })}
           </div>}
-          {topErrors.length > 0 && <details className="oi-err-list">
-            <summary>{tx("按错误汇总")}<span>{topErrors.length}{tx(" 类问题")}</span></summary>
+          {topErrors.length > 0 && <div className="oi-err-list" tabIndex={0} role="region" aria-label={tx("按错误汇总")}>
+            <span className="oi-label">{tx("按错误汇总")}<em>{topErrors.length}{tx(" 类问题")}</em></span>
             {topErrors.map((item, i) => <div key={i} className="oi-err-row">
               <em>{item.n}{tx(" 次")}</em>
               <p>{item.error}{item.code && <code>{item.code}</code>}</p>
             </div>)}
-          </details>}
+          </div>}
         {failing.length === 0 && topErrors.length === 0 &&
           <div className={'oi-healthy' + (automation.runs7d ? '' : ' is-empty')}><Icon name={automation.runs7d ? 'check' : 'activity'} /><span><b>{automation.runs7d ? tx("近 7 天运行平稳") : tx("暂无自动化运行记录")}</b>{automation.runs7d > 0 && <small>{tx("已触发 {0} 次，未记录失败。", [automation.runs7d])}</small>}</span></div>}
       </div>
@@ -313,19 +314,22 @@ export default function OperationsInsights() {
       <header className="oi-panel-header"><div className="oi-panel-title"><span className="oi-panel-icon"><Icon name="monitor" /></span><div><h3>{tx("执行环境")}</h3><p>{tx("Agent 安装与登录状态")}</p></div></div>
         <span className="oi-total-badge">{adoption.runnersOnline || 0} / {adoption.runnersTotal || 0}{tx(" 台在线")}</span></header>
       <div className="oi-body">
-        {Object.keys(agents).length === 0 && <div className="oi-chart-empty"><Icon name="monitor" /><b>{tx("暂无执行环境")}</b></div>}
-        {Object.entries(agents).map(([key, item]) => {
-          const hasAuth = item.authed + item.unauthed > 0
-          const unknown = Math.max(0, item.installed - item.authed - item.unauthed)
-          return <BarRow key={key} name={AGENT_NAME[key] || key}
-            segments={hasAuth
-              ? [{ w: item.authed * 100 / runnersTotal, cls: 'seg-ok' },
-                 { w: item.unauthed * 100 / runnersTotal, cls: 'seg-warn' },
-                 { w: unknown * 100 / runnersTotal, cls: 'seg-dim' }]
-              : [{ w: item.installed * 100 / runnersTotal }]}
-            value={item.installed} unit={tx("台")}
-            sub={hasAuth ? <>{tx("已登录 ")}<em className="ok">{item.authed}</em>{item.unauthed > 0 && <>{tx(" · 待登录 ")}<em className="warn">{item.unauthed}</em></>}{unknown > 0 && tx(" · 待上报 {0}", [unknown])}</> : tx("已安装")} />
-        })}
+        {agentEntries.length === 0
+          ? <div className="oi-chart-empty"><Icon name="monitor" /><b>{tx("暂无执行环境")}</b></div>
+          : <div className="oi-agent-list" tabIndex={0} role="region" aria-label={tx("执行环境")}>
+            {agentEntries.map(([key, item]) => {
+              const hasAuth = item.authed + item.unauthed > 0
+              const unknown = Math.max(0, item.installed - item.authed - item.unauthed)
+              return <BarRow key={key} name={AGENT_NAME[key] || key}
+                segments={hasAuth
+                  ? [{ w: item.authed * 100 / runnersTotal, cls: 'seg-ok' },
+                     { w: item.unauthed * 100 / runnersTotal, cls: 'seg-warn' },
+                     { w: unknown * 100 / runnersTotal, cls: 'seg-dim' }]
+                  : [{ w: item.installed * 100 / runnersTotal }]}
+                value={item.installed} unit={tx("台")}
+                sub={hasAuth ? <>{tx("已登录 ")}<em className="ok">{item.authed}</em>{item.unauthed > 0 && <>{tx(" · 待登录 ")}<em className="warn">{item.unauthed}</em></>}{unknown > 0 && tx(" · 待上报 {0}", [unknown])}</> : tx("已安装")} />
+            })}
+          </div>}
         {agents.codex?.unauthed > 0 && <p className="oi-note"><Icon name="shield" />{tx("Codex 需在对应电脑上完成账号登录。")}</p>}
       </div>
     </section>
