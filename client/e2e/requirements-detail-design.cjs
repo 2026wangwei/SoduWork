@@ -35,18 +35,19 @@ app.whenReady().then(async () => {
     win.webContents.session.webRequest.onBeforeRequest({urls: ['http://*/*', 'https://*/*']}, (_r, done) => done({cancel: true}));
     win.webContents.on('console-message', event => {if (event.level === 'error') report.errors.push(event.message);});
     const js = source => win.webContents.executeJavaScript(source, true);
-    const click = async selector => {
+    const pointAt = async (selector, click = false) => {
       const point = await js(`(async()=>{const n=[...document.querySelectorAll(${JSON.stringify(selector)})].find(n=>n.getClientRects().length&&!n.disabled);
         if(!n)throw Error('Unavailable '+${JSON.stringify(selector)});n.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
         await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
         const b=n.getBoundingClientRect(),x=Math.round(b.x+b.width/2),y=Math.round(b.y+b.height/2);
         if(!n.contains(document.elementFromPoint(x,y)))throw Error('Occluded '+${JSON.stringify(selector)});return{x,y}})()`);
       const zoom = win.webContents.getZoomFactor();
-      for (const type of ['mouseMove', 'mouseDown', 'mouseUp']) win.webContents.sendInputEvent({type,
+      for (const type of click ? ['mouseMove', 'mouseDown', 'mouseUp'] : ['mouseMove']) win.webContents.sendInputEvent({type,
         x: Math.round(point.x * zoom), y: Math.round(point.y * zoom),
         ...(type === 'mouseMove' ? {} : {button: 'left', clickCount: 1})});
-      await wait(65);
+      await wait(click ? 65 : 300);
     };
+    const click = selector => pointAt(selector, true);
     const shot = async name => {
       await wait(60); fs.writeFileSync(path.join(output, name + '.png'), (await win.webContents.capturePage()).toPNG());
     };
@@ -77,6 +78,7 @@ app.whenReady().then(async () => {
     await js(`document.documentElement.dataset.theme='vivid';
       const sample={...tasks.find(t=>t.id==='delivering-0'), id:'document', title:'在交付手册补上自动接单路径',
         ai:{name:'测试电脑 · Pi',state:'running'}, createdByName:'项目成员',note:${JSON.stringify(note)},
+        tags:['网页','前端','需求待澄清'], createdAt:'2026-12-01T11:02:00',updatedAt:'2026-12-25T20:45:00',
         acceptanceCriteria:['运行 \`node scripts/verify.mjs\`，所有检查通过。']};
       tasks.push(sample);
       SoduWorkAPI.listAttachments=async()=>[
@@ -99,24 +101,84 @@ app.whenReady().then(async () => {
     await click('[data-rq-source]');
     assert.equal(await js(`document.querySelector('.rq-raw').innerText.trim()`), note.split('<!--')[0].trim());
     await click('[data-rq-source]');
-    await click('[data-rq-properties]');
-    assert.ok(await js(`document.querySelector('#rqProperties').checkVisibility()`));
-    await click('[data-rq-properties]');
+    const properties = await js(`(()=>{
+      const info=document.querySelector('#rqProperties'), cells=[...info.querySelectorAll('dl>div')];
+      const rect=i=>cells[i].getBoundingClientRect();
+      return {visible:info.checkVisibility(),width:document.querySelector('.rq-detail').clientWidth,
+        toggle:!!document.querySelector('[data-rq-properties]'), hint:!!document.querySelector('#rqVisibilityReadHint'),
+        tags:[...cells[7].querySelectorAll('[data-rq-detail-tags]>:is(span,button)')].filter(n=>n.checkVisibility()).map(n=>n.textContent),
+        lastColumn:rect(7).left===rect(3).left&&rect(7).top===rect(6).top};
+    })()`);
+    assert.deepEqual(properties,{visible:true,width:597,toggle:false,hint:false,tags:['网页','前端','+1'],lastColumn:true});
+    await pointAt('.rq-detail-tags-more');
+    await shot('tags-hover');
+    assert.deepEqual(await js(`[...document.querySelectorAll('#rqAllTags:popover-open>span')].map(n=>n.textContent)`),
+      ['网页','前端','需求待澄清']);
+    await pointAt('[data-rq-expand]');
+    assert.equal(await js(`document.querySelector('#rqAllTags').checkVisibility()`), false);
     await click('[data-rq-expand]');
     assert.equal(await js(`document.querySelector('.rq-detail').clientWidth===innerWidth`), true);
+    assert.equal(await js(`document.querySelector('.rq-detail-tags-more').hidden && document.querySelectorAll('.rq-detail-tags>span:not([hidden])').length===3`), true);
     await click('[data-rq-expand]');
+    assert.equal(await js(`document.querySelector('.rq-detail-tags-more').checkVisibility()`), true);
+    await js(`document.querySelector('#rqPanel-content').focus()`);
+    for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type,keyCode:'Tab'});
+    await wait(300);
+    assert.ok(await js(`document.activeElement.matches('.rq-detail-tags-more') && document.querySelector('#rqAllTags').matches(':popover-open')`));
+    for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type,keyCode:'Escape'});
+    await wait(60);
+    assert.equal(await js(`document.querySelector('#rqAllTags').checkVisibility()`), false);
     await click('[data-rq-tab=content]');
     await js(`document.querySelector('[data-rq-tab=content]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));void 0`);
     assert.equal(await selectedTab(), 'delivery');
+    assert.equal(await js(`document.querySelector('#rqProperties').checkVisibility()`),false);
     assert.equal(await js(`document.querySelector('[data-rq-file=o]').checkVisibility() && !document.querySelector('[data-rq-file=m]').checkVisibility()`), true);
     await js(`Object.assign(sample,{status:'done',canReview:true,ai:{name:'测试电脑 · Pi',state:'done'}});
       RequirementsDetail.open('document')`);
     assert.equal(await selectedTab(), 'delivery');
     await shot('markdown-delivery');
+    assert.equal(await js(`!!document.querySelector('[data-rq-approval-card] header, [data-tfd-open="inline-approval-form"]')`),false);
+    assert.ok(await js(`document.querySelector('[data-tfd-rework-files]').checkVisibility()`));
+    await click('[data-tfd-acceptance-mode][value=auto]');
+    assert.equal(await js(`document.querySelector('[data-tfd-rework-files]').checkVisibility()`),false);
+    assert.equal(await js(`document.querySelector('.tfd-inline-note>span').innerText.trim()`), '验收要求');
+    await shot('markdown-auto');
+    for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type,keyCode:'Left'});
+    await wait(60);
+    assert.ok(await js(`document.querySelector('[data-tfd-acceptance-mode][value=manual]').checked &&
+      document.querySelector('.tfd-inline-note small').checkVisibility()`));
     await js(`document.querySelector('[data-tfd-approval-note]').value='review draft';void 0`);
     await click('[data-rq-tab=content]'); await click('[data-rq-tab=delivery]');
     assert.equal(await js(`document.querySelector('[data-tfd-approval-note]').value`), 'review draft');
+    await js(`document.querySelector('[data-tfd-approval-note]').value='';void 0`);
+    win.setContentSize(390, 800);
+    for (const id of ['soduwork-logo','bear-vivid','diamond-ice','bear-ruby','jade-orb','soduwork-signature','box-biz','soduwork-logo']) {
+      const layout = await js(`(async()=>{
+        const skin=SkinRegistry.getSkin(${JSON.stringify(id)});
+        Object.assign(document.documentElement.dataset,{theme:skin.palette,skin:skin.material,character:skin.character,tube:skin.tube});
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        const pane=document.querySelector('.rq-detail-content'),action=pane.querySelector('[data-tfd-approval-action=approve]');
+        return {fits:pane.scrollWidth<=pane.clientWidth+1, visible:action.checkVisibility(),
+          closeInset:innerWidth-document.querySelector('[data-rq-dismiss]').getBoundingClientRect().right,
+          gradient:getComputedStyle(action).backgroundImage.includes('gradient')};
+      })()`);
+      assert.ok(layout.fits && layout.visible && layout.closeInset<30, id + ' compact review');
+      if(id==='box-biz'){
+        assert.ok(layout.gradient);
+        await shot('narrow-delivery');
+      }
+    }
+    await js(`for (const key of ['skin','character','tube']) delete document.documentElement.dataset[key]`);
     await click('[data-rq-dismiss]');
+    await js(`sample.tags=Array.from({length:20},(_,i)=>'LongUnbrokenRequirementTagName'+i);
+      RequirementsDetail.open('document')`);
+    await click('[data-rq-tab=content]');
+    await pointAt('.rq-detail-tags-more');
+    assert.ok(await js(`document.querySelector('.rq-detail-tags-more').textContent==='+20' &&
+      document.querySelectorAll('#rqAllTags:popover-open>span').length===20 &&
+      document.querySelector('#rqAllTags').scrollWidth<=document.querySelector('#rqAllTags').clientWidth`));
+    await click('[data-rq-dismiss]');
+    report.checks.push('Always visible properties and tag position, keyboard mode changes and compact review across seven skins');
     report.checks.push('Flush edges, readable Markdown, clean source, separate files, keyboard navigation and retained review draft');
     await js(`tasks=[{id:'detail-design',title:'完善客户服务流程与多底座协作插件的需求管理、验收和资料归档体验',
       note:'保留客户原始背景和验收依据。\\n'+Array.from({length:12},(_,i)=>'第 '+(i+1)+' 项背景：梳理业务参与者、处理流程和最终交付文件。').join('\\n'),
@@ -137,12 +199,13 @@ app.whenReady().then(async () => {
         footer=drawer.querySelector('.rq-detail-footer'),content=drawer.querySelector('.rq-detail-content'),
         d=drawer.getBoundingClientRect(),b=backdrop.getBoundingClientRect(),f=footer.getBoundingClientRect(),
         c=content.getBoundingClientRect(),style=getComputedStyle(backdrop);
-        return{gap:Math.abs(d.bottom-(b.bottom-parseFloat(style.paddingBottom))),
+        return{width:d.width,gap:Math.abs(d.bottom-(b.bottom-parseFloat(style.paddingBottom))),
           topGap:Math.abs(d.top-(b.top+parseFloat(style.paddingTop))),
           footerGap:Math.abs(f.bottom-d.bottom),contentGap:Math.abs(c.bottom-f.top),
           visible:f.top>=0&&f.bottom<=innerHeight&&d.right<=innerWidth};})()`);
       assert.ok(layout.gap<=2 && layout.topGap<=2 && layout.footerGap<=2 && layout.contentGap<=2 && layout.visible,
         'Short content must fill the drawer and keep its footer at the available window edge: '+JSON.stringify(layout));
+      assert.equal(layout.width, width===2560 ? 690 : 597);
       report.layouts.push({label:'short/'+width+'/'+zoom,...layout});
       await shot('short-full-height-'+width);
       await click('[data-rq-dismiss]');
@@ -163,7 +226,11 @@ app.whenReady().then(async () => {
               footerVisible:f.top>=h.bottom&&f.bottom<=innerHeight+1&&f.left>=0&&f.right<=innerWidth+1,
               contentBetween:c.top>=h.bottom-1&&c.bottom<=f.top+1,
               formOnly:!document.querySelector('#rqEditForm')||!content.querySelector('.rq-delivery,.rq-detail-materials'),
-              tagCount:content.querySelectorAll('[data-rq-detail-tags]>span').length,
+              tagsFit:[...content.querySelectorAll('[data-rq-detail-tags]')].some(row=>{
+                const chips=row.querySelectorAll(':scope>span:not([hidden])'),more=row.querySelector('button');
+                return more.checkVisibility()&&more.textContent==='+'+(4-chips.length)&&r(more).right<=r(row).right&&
+                  [...chips].every(n=>Math.abs(r(n).top-r(more).top)<1);
+              }),
               fields:[...content.querySelectorAll('input:not([type=hidden]),textarea,select,.rq-tag-editor')].filter(n=>n.getClientRects().length).filter(n=>{
                 const b=r(n);return b.left<d.left||b.right>d.right+1}).map(n=>n.name||n.className)}})()`);
           const label = [theme, width, zoom, editing ? 'edit' : 'detail'].join('/');
@@ -171,7 +238,7 @@ app.whenReady().then(async () => {
           assert.equal(value.footerVisible && value.contentBetween, true, label + ': header/footer layout');
           assert.equal(value.formOnly, true, label + ': edit-only content');
           assert.deepEqual(value.fields, [], label + ': escaped form fields');
-          if (!editing) assert.equal(value.tagCount, 4, label + ': all tags');
+          if (!editing) assert.ok(value.tagsFit, label + ': single row with correct overflow count');
           report.layouts.push({label, ...value});
         };
         await inspect(false);
@@ -200,7 +267,7 @@ app.whenReady().then(async () => {
         await click('[data-rq-dismiss]');
       }
     }
-    report.checks.push('All tags visible, no horizontal overflow, fixed header/footer, native edit/cancel and menu actions in 30 layouts',
+    report.checks.push('Single-line tags, all labels on hover, no horizontal overflow, fixed header/footer, native edit/cancel and menu actions in 30 layouts',
       'Full desktop CSS across five themes, narrow window and 125% zoom; long titles, tags, notes and materials');
     assert.deepEqual(await js('fixtureErrors'), []); assert.deepEqual(report.errors, []);
     report.ok = true;

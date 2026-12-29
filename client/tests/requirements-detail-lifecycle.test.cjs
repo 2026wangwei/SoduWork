@@ -855,7 +855,7 @@ test('material groups preserve filenames and supporting files do not trigger aut
   assert.doesNotMatch(html, /data-rq-bundle-download/);
   assert.doesNotMatch(html, /自动压缩包\.zip/);
   for (const id of ['a', 'b', 'c']) assert.ok(html.includes('data-rq-file-id="output-' + id + '"'));
-  assert.match(html, /交付物 · 3 份/);
+  assert.match(html, /本轮交付物<\/span><span class="rq-file-count">3<\/span>/);
 });
 
 test('a late preview screenshot stays with evidence and cannot displace the delivered files', async () => {
@@ -1271,7 +1271,11 @@ test('completed requirement tags remain visible and escaped but cannot be edited
   const f = fixture({getTask: async id => ({...task(id), readOnly: true, canEditRequirement: true,
     status: 'done', reviewedAt: 1, tags: ['需求标签', '<img src=x>'], ownerClientId: 'other-device'})});
   await f.api.open('tagged');
-  assert.match(f.content().innerHTML, /data-rq-detail-tags/);
+  assert.doesNotMatch(f.active().innerHTML, /data-rq-properties/);
+  assert.match(f.content().innerHTML, /id="rqPanel-content"[^>]*><section class="rq-properties" id="rqProperties">/);
+  const properties = f.content().innerHTML.match(/<dl class="rq-detail-properties">(.*?)<\/dl>/)[1];
+  assert.equal((properties.match(/<dt>/g) || []).length, 8);
+  assert.match(properties, /<dt>最近更新<\/dt>.*<dt>标签<\/dt><dd class="rq-detail-tags" data-rq-detail-tags>/);
   assert.match(f.content().innerHTML, /需求标签/);
   assert.match(f.content().innerHTML, /&lt;img src=x&gt;/);
   f.click('[data-rq-edit]');
@@ -1510,17 +1514,20 @@ test('imported visibility follows the explicit repository scope without rewritin
       writes.push(patch);return {...base,...patch,requirementVersion:3};
     }});
     await f.api.open('imported');
-    assert.ok(f.content().innerHTML.includes('<dd>'+label+'</dd>'));
-    assert.ok(f.content().innerHTML.includes(description));
+    assert.ok(f.content().innerHTML.includes('<dd data-rq-visibility-label>'+label+'</dd>'));
+    assert.ok(!f.content().innerHTML.includes(description));
     const form = editForm(f,'imported',assigneeSelect(''));
     form.elements.visibility = {value:visibility,disabled:true};
     f.click('[data-rq-edit]');
     assert.match(f.content().innerHTML,/name="visibility"[^>]*disabled data-rq-locked/);
+    assert.ok(f.content().innerHTML.includes(description));
+    assert.doesNotMatch(f.content().innerHTML,/id="rqProperties"/);
     assert.match(f.content().innerHTML,new RegExp('<option value="'+visibility+'" selected>'+label+'</option>'));
     form.elements.note.value = 'Updated background';
     f.active().listeners.submit({preventDefault(){},target:form});await new Promise(setImmediate);
     assert.equal(writes.length,1);assert.equal(Object.hasOwn(writes[0],'visibility'),false);
-    assert.ok(f.content().innerHTML.includes(description));
+    assert.ok(f.content().innerHTML.includes('<dd data-rq-visibility-label>'+label+'</dd>'));
+    assert.ok(!f.content().innerHTML.includes(description));
   }
 });
 
@@ -1544,9 +1551,9 @@ test('visibility edits retain organization and related values while explaining t
     f.active().listeners.submit({preventDefault(){},target:form});await new Promise(setImmediate);
     assert.equal(writes.length,1);assert.equal(writes[0].patch.visibility,after);
     assert.equal(writes[0].patch.requirementVersion,3);
-    const description = after === 'organization' ? '同公司成员可查看需求内容' : '仅相关人可查看需求内容';
-    assert.ok(f.content().innerHTML.includes(description));
-    assert.doesNotMatch(f.content().innerHTML,/团队可见/);
+    const label = after === 'organization' ? '同公司可见' : '仅相关人可见';
+    assert.ok(f.content().innerHTML.includes('<dd data-rq-visibility-label>'+label+'</dd>'));
+    assert.doesNotMatch(f.content().innerHTML,/团队可见|可查看需求内容/);
   }
 });
 
@@ -1898,7 +1905,7 @@ test('the automatic ZIP download is available without inflating the file count',
   }))});
   await f.api.open('file-count');
   const html = f.active().querySelector('#rqDeliveryFiles').innerHTML;
-  assert.match(html, /交付物 · 3 份/);
+  assert.match(html, /本轮交付物<\/span><span class="rq-file-count">3<\/span>/);
   assert.match(html, /data-rq-bundle-download/);
   assert.match(html, /data-rq-download="check\.py"/);
 });
