@@ -1,0 +1,611 @@
+{
+  "version": "1.15.1",
+  "previousTag": "v1.15.0",
+  "previousCommit": "866315b380c34a71586eddb236b7598643b2f625",
+  "locales": {
+    "zh-CN": {
+      "summary": "本次更新改进了插件使用和跨设备维护，修复了会话交付物和 macOS 自动更新的问题。",
+      "sections": [
+        {
+          "id": "features",
+          "title": "新功能",
+          "items": [
+            {
+              "id": "plugin-inputs",
+              "text": "选择插件或技能后，可以直接在消息里填写所需信息，点击发送后才会询问缺少的内容。"
+            },
+            {
+              "id": "publisher-account",
+              "text": "重装客户端或更换电脑后，登录原 Hub 账号即可继续提交自己发布的插件和即用的新版本供审核。"
+            }
+          ]
+        },
+        {
+          "id": "fixes",
+          "title": "问题修复",
+          "items": [
+            {
+              "id": "assigned-access",
+              "text": "仅获使用权限的成员现在可以在客户端看到并使用分配给自己的插件和即用，编辑权限也包含使用权限。"
+            },
+            {
+              "id": "conversation-deliverables",
+              "text": "修复了会话偶尔把工作区中与本次任务无关的文件列为交付物的问题。"
+            },
+            {
+              "id": "macos-update",
+              "text": "修复了 macOS 自动更新可能停在打开磁盘映像这一步的问题，客户端现在会退出并在安装后重新启动。"
+            }
+          ]
+        }
+      ]
+    },
+    "en-US": {
+      "summary": "This update improves how you use and maintain plugins across devices and fixes issues with chat deliverables and macOS updates.",
+      "sections": [
+        {
+          "id": "features",
+          "title": "New features",
+          "items": [
+            {
+              "id": "plugin-inputs",
+              "text": "After selecting a plugin or skill, enter the details in your message. You’ll only be asked for missing information when you send it."
+            },
+            {
+              "id": "publisher-account",
+              "text": "After reinstalling the client or switching computers, sign in to the same Hub account to submit new versions of your plugins and apps for review."
+            }
+          ]
+        },
+        {
+          "id": "fixes",
+          "title": "Fixes",
+          "items": [
+            {
+              "id": "assigned-access",
+              "text": "Members with use-only access can now find and use assigned plugins and apps in the client. Edit access includes permission to use them."
+            },
+            {
+              "id": "conversation-deliverables",
+              "text": "Fixed an issue that sometimes listed unrelated workspace files as deliverables for the current task."
+            },
+            {
+              "id": "macos-update",
+              "text": "On macOS, the client now quits to install the update and reopens automatically instead of stopping after the disk image opens."
+            }
+          ]
+        }
+      ]
+    },
+    "ja-JP": {
+      "summary": "プラグインの利用と別の端末での更新を改善し、チャットの成果物と macOS の自動更新に関する問題を修正しました。",
+      "sections": [
+        {
+          "id": "features",
+          "title": "新機能",
+          "items": [
+            {
+              "id": "plugin-inputs",
+              "text": "プラグインやスキルを選んだ後、必要な情報をメッセージに直接入力できます。送信時に不足している情報だけを確認します。"
+            },
+            {
+              "id": "publisher-account",
+              "text": "クライアントを再インストールしたりパソコンを変更したりしても、同じ Hub アカウントにログインすれば、自分が公開したプラグインやアプリの新バージョンを審査に提出できます。"
+            }
+          ]
+        },
+        {
+          "id": "fixes",
+          "title": "不具合修正",
+          "items": [
+            {
+              "id": "assigned-access",
+              "text": "利用権限のみを持つメンバーも、割り当てられたプラグインやアプリをクライアントで見つけて使えるようになりました。編集権限には利用権限も含まれます。"
+            },
+            {
+              "id": "conversation-deliverables",
+              "text": "今回のタスクと関係のないワークスペースのファイルがチャットの成果物に含まれることがある問題を修正しました。"
+            },
+            {
+              "id": "macos-update",
+              "text": "macOS の自動更新がディスクイメージを開いたところで止まることがある問題を修正しました。クライアントは自動で終了し、インストール後に再起動します。"
+            }
+          ]
+        }
+      ]
+    },
+    "ko-KR": {
+      "summary": "플러그인 사용과 기기 간 관리를 개선하고 대화 결과물과 macOS 자동 업데이트 관련 문제를 해결했습니다.",
+      "sections": [
+        {
+          "id": "features",
+          "title": "새 기능",
+          "items": [
+            {
+              "id": "plugin-inputs",
+              "text": "플러그인이나 스킬을 선택한 뒤 메시지에 필요한 정보를 직접 입력하세요. 메시지를 보낼 때 누락된 정보만 묻습니다."
+            },
+            {
+              "id": "publisher-account",
+              "text": "클라이언트를 다시 설치하거나 컴퓨터를 바꿔도 같은 Hub 계정으로 로그인하면 직접 게시한 플러그인과 앱의 새 버전을 심사에 제출할 수 있습니다."
+            }
+          ]
+        },
+        {
+          "id": "fixes",
+          "title": "버그 수정",
+          "items": [
+            {
+              "id": "assigned-access",
+              "text": "사용 권한만 있는 구성원도 클라이언트에서 자신에게 할당된 플러그인과 앱을 찾아 사용할 수 있습니다. 편집 권한에는 사용 권한이 포함됩니다."
+            },
+            {
+              "id": "conversation-deliverables",
+              "text": "현재 작업과 관련 없는 작업 공간 파일이 대화 결과물에 포함되던 문제를 해결했습니다."
+            },
+            {
+              "id": "macos-update",
+              "text": "macOS 자동 업데이트가 디스크 이미지를 연 뒤 멈추던 문제를 해결했습니다. 이제 클라이언트가 자동으로 종료되고 설치 후 다시 시작됩니다."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "sources": [
+    {
+      "sectionId": "features",
+      "itemId": "plugin-inputs",
+      "commits": [
+        "71299be0ee2f098fb592431fc8086ec5d26a7d37"
+      ]
+    },
+    {
+      "sectionId": "features",
+      "itemId": "publisher-account",
+      "commits": [
+        "498fd816899b3458e05b2ef86507ee676e2b66e2"
+      ]
+    },
+    {
+      "sectionId": "fixes",
+      "itemId": "assigned-access",
+      "commits": [
+        "39f2b90f581ea2470cbcb8b08bcb17c9e5167c84",
+        "489502a3578bffbd435ed7bd4a9b2013fdb1bea4",
+        "8f797453758080d6a7c94a54143ab7da985a9021",
+        "523268d6ef25533651057521421bcdb113ebffc6",
+        "43d2f03e6410f2fe25765ae044fd6f66a014aa1c",
+        "fa9757cd83cba1792202aa0b988113dbac63a553"
+      ]
+    },
+    {
+      "sectionId": "fixes",
+      "itemId": "conversation-deliverables",
+      "commits": [
+        "4434ec6b663e6b7a1de6d9132ac127bc21986fd5"
+      ]
+    },
+    {
+      "sectionId": "fixes",
+      "itemId": "macos-update",
+      "commits": [
+        "fb9d3445a5c65b57eb4777e45deece557f0f26a0"
+      ]
+    }
+  ],
+  "omitted": [
+    {
+      "commit": "0334ba17bd5558c110f2d547145fd49d8b88724e",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "f23bc6b5bd180a60a562b9c0b218925d756764d1",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "0394434d6280fee288c8d43ab48f3dfb7caeb2e7",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "5bbbb21b24e6b26d49418e6ec884ffccc1f3eef0",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "d3f06610c7c546e926443bdd11c2778f7607bf4a",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "6406422663ced286b2de1f9a8998600ca8691610",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "a6213386fff1f82e1c1f45a705ee40b121577ff9",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "2312168cae7ef82487ca1e49f6470383b07d6f1c",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "4a9f9db74f2050214cb92242809cb26ac7c27699",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "ed7291acdf8c7ac6961369914e526d41f6a238d4",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "fa5caef38c3e14006a05762d02cff8a44bb848db",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "263e8b9e73c092980e749c001152b462e25628c5",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "1da801801c9c8f34536d56027ae87e96b24ecedf",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "edd44098380841a473ed27a0e7ed987fb35fd2ca",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "7630cd3777bad419c1965f91da8cda4f1ec99fa0",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "e574482d774a091ea0921f1b7d7f59df33ca0edb",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "be94181241466fa8c7fbb1b9bdedfbaf3dc4077f",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "388962fef6771f070f1c28e4a7ad4d88c8dd2759",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "979a5392afa5e5e69ced04b50594e22694c41c29",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "646bc9f2f24b6f3b02c0aaa09d198b4f95dd2e5c",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "1ad2ced0b7812728cd61f2bca9687b52996aa7ed",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "2962b1dc4d183367dbd5c501170d0405f86538b5",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "565be4b91aec2861a51ecedfd23a162bf7ca8433",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "0667fbd7447a7aff7254a73f807e4e274dc5cfbd",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "f7385d8a86495690cc6e19721b0e4677f9f6ba82",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "eaa02e448630e54acb6e89536e1cf489ffdce435",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "f3544ea8f99b82c57327c9d21bee4026d3e3dbb0",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "b6551a6545d1f05960fd083e7ad15d8a56a07d2c",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "35fa859bff590ee0ca70d83f6db911a91d85f61d",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "54f3f8ef3f423a7d0133186a240851badc60107e",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "28a29ecfdfd65d1be341d341bfd3855a46219dc7",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "955772f1b2033e57ed8f14f5519a616d3827e2ea",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "ad86b65eed0a92136b09a90aa7095cfe2d3987a5",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "9cad27193c274feb5770d2d4bc6e0480723756b2",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "e7b7efa5a7f5d715a4b2d7a05780f1f43fbde006",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "979497150b8b7dbfc1d8799e87cd705e94ce4002",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "488e2daa095aa36e50d98782b0385ebf0ec664c0",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "feb2f19e91cf80b16f55c27217b8e5fb1726ebbd",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "7e9fe4f16aa1c4270c49c8eea5aa5199dfbf5a4c",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "f4709453f7a309a4c1974e5a536ac9e112c2ba60",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "e59a774e40788a73ad11d3ef4a1968d65d9cdc70",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "25a103ff0fa796865845899369897455e9a0c767",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "b14b2524ce18dc3594e180d54f1161996577ef73",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "9719017b6a68d05f03a88d51407698c3af0e466b",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "f0af103d50ec474e85d05b9e6ab40257214b125e",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "66bb52adc7445dbc9811a379c85e3499b4440552",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "a9ff29fa7f4d59e595a2c95ca36638b9689e09a1",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "80481267c8e4598c3027411643fd296578132224",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "5e344cf4c891cc9b08babe3e1a91c69cdcee3392",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "2bfc78568e8726f66a0f394a03e6e643b0e753d2",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "be0c56e3a3991ac306a2d2d48d874d1a2e65b2d3",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "1810e5e4ab1b4a18c4ebadf923d58eae8a17ffc1",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "75092467fda879039284885bdd518d42b685b767",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "d39a2532c6bd778e708dce430f81cecc0dbbda63",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "ac02e4b4344c1c96b881a395df3bdee7fce17ba5",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "3942e433a57e0654227daa1a070036df8b3e7692",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "b60142cd012807b21c30b591d25c8b5d0cbc0f28",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "f54239f86e4c77620dbbe236926ab4b635b1a5d3",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "90c45a0806292b6d5ff6d1517974957bf84eea41",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "586573375cb03f453d3f2c8116f7fa1197cbef99",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "278b99492e0eaeea1da1e105b6c3bb522620b06c",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "e8058fadb0dfcf58f2f8d93d2a1fae430449d547",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "c9fc4de06c664a897f589b95dfff38f24814a751",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "b1df976e65429fb7b6a0dc1fb73fd9eebbc6b498",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "cf9c9f12b03aa15d8931069bc5bd1f7b9e26007c",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "a5409afaa0ec44f3aec35b1b5338bbacbad90c6e",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "5f5734cc99daa1c91852c205c8a0fec733fe88d0",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "176600bdb3dddb33ab53415a44e0e8d3d694b9b0",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "560522ace7235a5196732d5fc5b144a3d6e246b2",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "a205b79bc9701154da3cda4ecc5c452471f65f81",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "b1dd5d648868f350db51cf2a5c72448f44afcc5a",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "edd3424d46a8043945c6b67f1e36bb7e3c7e7fde",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "dd3c3af9800a26da15077909b5b2056438b4bb54",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "fe05a47bea8145fa77d382721df82101e0bf0f28",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "10c53ef946fdff09d6d71cc60518eece2cb02466",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "476bcc72be0e4e7f4333870a46e48459550b557f",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "aa521cdc660eedd8608f2af8ae26672aaf75f5a2",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "026428c04223e92a450ddbd1cf5dde7c7672ea87",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "7947d61fb53de8bb5225b276e4395378366d6e53",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "eafdf31f4239e56eff2fad0fdb6f218de4514da2",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "1667ada5c7f6b78465da11d3a884461efa066c3c",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "82be11d0eb1c470ae339728e2e38c5920a536a41",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "af1df3d6daf3532afd4aed6b8c902ea974a9e069",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "2a55a1f98c1e72fa9fb43eef1663774af0041524",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "7db204961223cbcf9e41ae3faaa7852cc33af345",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "32bccfd4efe4733de536bc9de1970b2d29f5257f",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "b96cdf688f8373ebcdc52d6c55abf3e8293aa4a6",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "fcce6296b532cbcb48142f34dddb16e92fcd4f07",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "fa7adc471aed4e7e0416d223b56d5644ba5afbf4",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "2d827bbcc65ff2ffa54c0c6f68d2525395a7b2a6",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "cf5f2557f1cc6b9e1cb3f253f1892051540ee11f",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "395b03362a3b1a068e13575d45553c2edf928152",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "2bb6f5b6ccb65c92479c5c5a7e94645342dc9468",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "cb2b974efdd7847f6a9a74c1004faa87f5af1a28",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "504733c751a795d9ddbb9d0af50d11fab20d8856",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "00741f6495f1aee30b978997362596cde694608e",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "003d622d24a36cc5ead4f57559f1f84b3fe5cf0c",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "feb5fbe7eec899ce3f98ee0bda5d07a6756185e2",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "e5e6d157fa12c8569238e790785524db4fb06ea0",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "843c122303c953fc74ead10272ed35a7e7e85b5f",
+      "reason": "maintenance"
+    },
+    {
+      "commit": "a4aedcdde190223934634c46644c929ab78ba8b4",
+      "reason": "not-highlighted"
+    },
+    {
+      "commit": "2dbce19c8ac58278fd07e5fb98dfd77ececb9e7c",
+      "reason": "duplicate"
+    },
+    {
+      "commit": "7eedd89da3419bd1be64eea6cb3a63623685a243",
+      "reason": "duplicate"
+    }
+  ]
+}

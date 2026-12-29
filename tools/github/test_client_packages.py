@@ -89,12 +89,67 @@ class ClientPackagesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown patch environment"):
             packages.package_context({**env, "SODUWORK_ARTIFACT_LABEL": "staging-patch"}, self.root)
 
+    def test_environment_builds_detect_the_draft_baseline_and_pass_it_to_native_jobs(self):
+        env = {**self.env, "SODUWORK_DEFAULT_HUB_URL": "", "SODUWORK_NOTES_BASELINE": "",
+               "GITHUB_REF": "refs/heads/release/1.13.x"}
+        for target in packages.ENVIRONMENTS:
+            env["SODUWORK_" + target.upper() + "_HUB_URL"] = f"https://{target}.example.test"
+        for label in (*packages.ENVIRONMENTS, "all"):
+            with self.subTest(label=label), patch.object(packages, "api", return_value=None), \
+                    patch("release_notes.previous", return_value=("v1.13.18", "b" * 40)) as previous:
+                plans = packages.plan_builds({**env, "SODUWORK_ARTIFACT_LABEL": label}, self.root)
+                ctx = packages.resolve_notes_context(plans[0], env["GITHUB_REF"], self.root)
+                previous.assert_called_once_with(plans[0], self.root)
+                self.assertEqual(ctx["patchBaseVersion"], "1.13.18")
+                for plan in plans:
+                    native = packages.package_context({**env, "SODUWORK_ARTIFACT_LABEL": plan["artifactLabel"],
+                                                       "SODUWORK_NOTES_BASELINE": ctx["patchBaseVersion"]}, self.root)
+                    self.assertEqual(native, {**plan, "patchBaseVersion": "1.13.18"})
+
+    def test_auto_notes_do_not_replace_tagged_custom_or_explicit_inputs(self):
+        ref = "refs/heads/release1.13.x"
+        ctx = {**self.ctx, "artifactLabel": "stage"}
+        with patch("release_notes.previous") as previous, patch.object(packages, "api", return_value={"ref": "tag"}) as api:
+            for plan, branch in [(self.ctx, ref), (ctx, "refs/heads/main"),
+                                 ({**ctx, "patchBaseVersion": "1.13.18"}, ref)]:
+                self.assertEqual(packages.resolve_notes_context(plan, branch), plan)
+            api.assert_not_called()
+            self.assertEqual(packages.resolve_notes_context(ctx, ref), ctx)
+            api.assert_called_once_with("/git/ref/tags/v1.13.19", optional=True)
+            previous.assert_not_called()
+
+    def test_new_environment_version_generates_once_and_restores_the_same_record_on_retry(self):
+        folder, record, manifest = self.published_inputs()
+        ctx = {**self.ctx, "artifactLabel": "aws", "version": "1.13.20"}
+        changes = [{"commit": sha, "message": "Fix conversation recovery"} for sha in record["commits"]]
+        result = {key: record[key] for key in ("locales", "sources", "omitted")}
+        with patch.object(packages, "api", return_value=None), patch.object(packages, "fetch_published_notes"), \
+                patch("release_notes.git", return_value=ctx["commit"]), \
+                patch("release_notes.previous", return_value=(manifest["tag"], manifest["commit"])), \
+                patch("release_notes.evidence", return_value=changes), \
+                patch("release_notes.model_notes", return_value=result) as model, \
+                patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "1"}):
+            ctx = packages.resolve_notes_context(ctx, "refs/heads/release/1.13.x", self.root)
+            packages.prepare_notes(ctx, folder, self.root)
+            model.assert_called_once_with(ctx, manifest["tag"], changes)
+            file = folder / "patch-notes.json"
+            data = file.read_bytes()
+            self.assertEqual(json.loads(data)["locales"], record["locales"])
+            file.unlink()
+            os.environ["GITHUB_RUN_ATTEMPT"] = "2"
+            with patch("release_notes.restore", side_effect=lambda ctx, path: path.write_bytes(data)) as restore:
+                packages.prepare_notes(ctx, folder, self.root)
+                restore.assert_called_once_with(ctx, file)
+                self.assertEqual(file.read_bytes(), data)
+                model.assert_called_once()
+
     def test_preflight_rejects_reserved_versions_and_notes_from_another_baseline(self):
         folder, _, manifest = self.published_inputs()
         ctx = {**self.ctx, "version": "1.13.20", "patchBaseVersion": self.ctx["version"]}
         with patch.object(packages, "api", side_effect=[None, {"ref": "refs/tags/client-v1.13.20"}]), self.assertRaisesRegex(ValueError, "already tagged"):
             packages.prepare_notes(ctx, folder, self.root)
-        with patch.object(packages, "api", return_value=None), patch.object(packages, "fetch_published_notes"):
+        with patch.object(packages, "api", return_value=None), patch.object(packages, "fetch_published_notes"), \
+                patch.dict(os.environ, {"GITHUB_RUN_ATTEMPT": "1"}):
             generated = {"previousTag": manifest["tag"], "previousCommit": manifest["commit"]}
             with patch("release_notes.generate", return_value=generated) as generate:
                 packages.prepare_notes(ctx, folder, self.root)
@@ -115,12 +170,18 @@ class ClientPackagesTests(unittest.TestCase):
         write(self.root / "client/main/release-history.json", {"releases": []})
         write(folder / "patch-notes.json", patch_notes)
         receipts = packages.bundle_notes(ctx, folder, self.root)
+        output = self.root / "release-notes.json"
+        packages.export_package_notes(ctx, folder, output)
+        self.assertEqual(fingerprint(output)["sha256"], receipts["patchReleaseNotes"]["sha256"])
+        self.assertNotEqual(output.read_bytes(), (folder / "release-notes.json").read_bytes())
         self.assertEqual(receipts["publishedReleaseNotes"]["version"], "1.13.19")
         self.assertEqual(receipts["patchReleaseNotes"]["sourceCommit"], ctx["commit"])
         history = json.loads((self.root / "client/main/release-history.json").read_text())
         self.assertEqual([entry["version"] for entry in history["releases"]], ["1.13.20", "1.13.19"])
         for key, value in [("previousCommit", "e" * 40), ("runId", "999")]:
             write(folder / "patch-notes.json", {**patch_notes, key: value})
+            with self.assertRaises(ValueError):
+                packages.export_package_notes(ctx, folder, output)
             with self.assertRaises(ValueError):
                 packages.bundle_notes(ctx, folder, self.root)
 
@@ -216,6 +277,27 @@ class ClientPackagesTests(unittest.TestCase):
         write(folder / "release-manifest.json", manifest)
         return folder, record, manifest
 
+    def test_package_summary_and_download_use_the_verified_release_record(self):
+        folder, record, manifest = self.published_inputs()
+        output = self.root / "release-notes.json"
+        summary = self.root / "summary.md"
+        with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+            packages.export_package_notes(self.ctx, folder, output)
+            self.assertEqual(fingerprint(output), manifest["assets"][0])
+            self.assertIn(record["locales"]["en-US"]["summary"], summary.read_text())
+            self.assertIn("### Bug fixes", summary.read_text())
+            summary.unlink()
+            record.update(status="unavailable", locales={}, sources=[], omitted=[])
+            write(folder / "release-notes.json", record)
+            with self.assertRaisesRegex(ValueError, "differ"):
+                packages.export_package_notes(self.ctx, folder, output)
+            self.assertFalse(summary.exists())
+            manifest["assets"] = [fingerprint(folder / "release-notes.json")]
+            write(folder / "release-manifest.json", manifest)
+            packages.export_package_notes(self.ctx, folder, output)
+            self.assertIn("unavailable", summary.read_text())
+            self.assertEqual(fingerprint(output), manifest["assets"][0])
+
     def test_published_notes_reuse_original_prose_and_provenance_without_claiming_original_build(self):
         folder, record, manifest = self.published_inputs()
         history = self.root / "client/main/release-history.json"
@@ -310,7 +392,10 @@ class ClientPackagesTests(unittest.TestCase):
     def test_workflow_only_uploads_actions_artifacts_and_reuses_native_quality_gates(self):
         workflow = (packages.ROOT / ".github/workflows/client-packages.yml").read_text()
         native = (packages.ROOT / ".github/workflows/client-native.yml").read_text()
+        self.assertEqual(workflow.count("notes_baseline: ${{ needs.preflight.outputs.notes_baseline }}"), 2)
+        self.assertNotIn("inputs.notes_baseline != ''", workflow)
         for text in ["workflow_dispatch:", "needs: [preflight, quality, security]",
+                     "name: release-notes", "path: release-evidence/release-notes.json",
                      "./.github/workflows/ci.yml", "./.github/workflows/security.yml", "inputs.default_hub_url",
                      "actions/upload-artifact@", "needs: [preflight, stage-build]", "needs: promotion-inputs"]:
             self.assertIn(text, workflow)

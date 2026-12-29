@@ -3,6 +3,7 @@ const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { build } = require('../scripts/build-macos.cjs');
 const { notarizeArtifact, notarizeApp } = require('../scripts/notarize-macos.cjs');
 const isEntry = (args, suffix) => String(args[0] || '').replaceAll('\\', '/').endsWith(suffix);
@@ -26,12 +27,28 @@ test('macOS packages compile, verify and package each matching Runner in order',
     const [, verify, compile, builder] = calls.slice(index * 4);
     assert.match(verify[1], /verify-runner-skills\.py$/);
     assert.deepEqual(compile.slice(0, 3), ['/usr/bin/clang', '-arch', arch === 'x64' ? 'x86_64' : arch]);
+    assert.ok(compile.includes('-Wl,-adhoc_codesign'));
     assert.deepEqual(compile.slice(-3), ['scripts/macos-update-swap.c', '-o', helper.from]);
     assert.ok(builder.includes('--' + arch));
     assert.ok(builder.includes('--config.mac.identity=-'));
     assert.deepEqual(builder.slice(-3, -1), ['--publish', 'never']);
   }
 });
+test('the update helper is signed before the enclosing app on both Mac architectures',
+  { skip: process.platform !== 'darwin' }, t => {
+    const { calls, config } = fixture();
+    build(config);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-helper-signing-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const compiles = calls.filter(([file]) => file === '/usr/bin/clang');
+    assert.deepEqual(compiles.map(row => row[2]), ['arm64', 'x86_64']);
+    for (const [clang, ...args] of compiles) {
+      const helper = path.join(root, args[1], 'soduwork-update-swap');
+      fs.mkdirSync(path.dirname(helper));
+      execFileSync(clang, [...args.slice(0, -1), helper], { cwd: path.resolve(__dirname, '..') });
+      execFileSync('/usr/bin/codesign', ['--verify', '--strict', helper]);
+    }
+  });
 test('Intel Mac builds only x64 and never probes or prepares ARM Python', () => {
   const f = fixture();
   f.config.hostArch = 'x64'; f.config.env.SODUWORK_MACOS_ARCH = 'x64';

@@ -8,7 +8,7 @@ on:
         description: Optional successful Draft release workflow run ID for all environment packages
         type: string
       notes_baseline:
-        description: For all targets before tagging, the previous published stable notes version
+        description: Optional previous stable version to verify for untagged builds (auto-detected by default)
         type: string
       upgrade_from:
         description: Currently installed client version to verify when publishing
@@ -55,12 +55,16 @@ env:
 jobs:
   preflight:
     if: inputs.promote_run_id == ''
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     outputs:
       source_commit: ${{ steps.check.outputs.package_commit || steps.source.outputs.commit }}
       accepted_origin: ${{ steps.check.outputs.accepted_origin }}
       version: ${{ steps.check.outputs.version }}
+      notes_baseline: ${{ steps.check.outputs.notes_baseline }}
       stage: ${{ steps.targets.outputs.stage }}
       other: ${{ steps.targets.outputs.other }}
 
@@ -100,14 +104,14 @@ jobs:
             git checkout --detach "$PATCH_SOURCE"
           fi
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Validate the requested build and existing publication gates
+      - name: Validate the build and prepare release notes once for all selected environments
         id: check
         shell: bash
         run: GITHUB_SHA="$(git rev-parse HEAD)" python tools/github/client_packages.py preflight
         env:
           GH_TOKEN: ${{ github.token }}
           SODUWORK_DRAFT_RUN_ID: ${{ inputs.draft_run_id }}
-          RELEASE_NOTES_API_KEY: ${{ github.ref_protected && !inputs.patch_source && inputs.notes_baseline != '' && secrets[vars.RELEASE_NOTES_API_KEY_SECRET || 'RELEASE_NOTES_API_KEY'] || '' }}
+          RELEASE_NOTES_API_KEY: ${{ github.ref_protected && startsWith(github.ref_name, 'release') && !inputs.patch_source && !inputs.draft_run_id && contains(fromJSON('["stage","aws","intranet","all"]'), inputs.artifact_label) && secrets[vars.RELEASE_NOTES_API_KEY_SECRET || 'RELEASE_NOTES_API_KEY'] || '' }}
           RELEASE_NOTES_API_KEY_SECRET: ${{ vars.RELEASE_NOTES_API_KEY_SECRET }}
           RELEASE_NOTES_API_URL: ${{ vars.RELEASE_NOTES_API_URL }}
           RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL }}
@@ -131,11 +135,21 @@ jobs:
               print("stage=" + next((r["origin"] for r in rows if r["label"] == "stage"), ""), file=output)
               print("other=" + json.dumps([r for r in rows if r["label"] != "stage"]), file=output)
           PYTHON
-      - name: Retain the published version's verified notes
+      - name: Export the target version's release notes
+        if: inputs.patch_source == '' && steps.check.outputs.artifact-id == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: release-evidence/release-notes.json
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+      - name: Retain verified inputs for native builds
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: client-package-inputs-${{ github.run_id }}
           path: release-evidence/published-notes/*
+          overwrite: true
           if-no-files-found: error
           retention-days: 30
 
@@ -169,7 +183,7 @@ jobs:
       origin: ${{ needs.preflight.outputs.stage }}
       source_commit: ${{ needs.preflight.outputs.source_commit }}
       version: ${{ needs.preflight.outputs.version }}
-      notes_baseline: ${{ inputs.notes_baseline }}
+      notes_baseline: ${{ needs.preflight.outputs.notes_baseline }}
       upgrade_from: ${{ inputs.publish && inputs.upgrade_from || '' }}
 
   other-build:
@@ -188,7 +202,7 @@ jobs:
       origin: ${{ matrix.target.origin }}
       source_commit: ${{ needs.preflight.outputs.source_commit }}
       version: ${{ needs.preflight.outputs.version }}
-      notes_baseline: ${{ inputs.notes_baseline }}
+      notes_baseline: ${{ needs.preflight.outputs.notes_baseline }}
       upgrade_from: ${{ inputs.publish && inputs.upgrade_from || '' }}
 
   stage:
