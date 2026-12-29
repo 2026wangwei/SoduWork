@@ -230,6 +230,10 @@ function createTurnQueue(now, onCompleted) {
     if (!item || !edited) return false;
     // A textarea normalizes line endings even when the user saves without typing.
     if (edited.replace(/\r\n?/g, '\n') !== item.text.trim().replace(/\r\n?/g, '\n')) {
+      // The queued turn owns the selection and source, which can differ
+      // from the current composer. Its previous input is being replaced.
+      const { inputPreparation, ...turn } = item.options;
+      if (require('./creation-turn.cjs').rejectPrivateInput(edited, turn, undefined, { effectiveIds: turn.pluginIds })) return false;
       item.text = edited;
       // Pi and Runner use the current message when no separate composer wording applies.
       delete item.options.inputPreparation;

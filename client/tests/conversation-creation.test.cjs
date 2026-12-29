@@ -431,7 +431,7 @@ test('private pastes require an unambiguous local setup and never fall back to r
   assert.doesNotMatch(JSON.stringify([f.notices, ...f.cache.values()]), /hidden|fixture_user|localhost/);
 });
 
-test('ambiguous password fields cannot become message text, public tags or persisted drafts', () => {
+test('ordinary credential drafts stay in memory and connection settings stay out of plain messages', () => {
   const f = databaseFixture();
   const { check } = require('../main/pi-session/creation-turn.cjs');
   const storage = new Map();
@@ -445,13 +445,19 @@ test('ambiguous password fields cannot become message text, public tags or persi
   for (const address of ['fixture_user:fixture-pass@db.invalid:5432', 'fixture_user:fixture-pass@internal',
     'fixture_user:fixture-pass@', 'fixture_user:fixture-pass@[::1]:5432']) {
     assert.equal(credentials.sensitiveSubmission(address), true);
+    assert.equal(f.api.submission(undefined, address), false);
     assert.equal(check(['local:mcp-studio'], {}, address, {})?.ok, false);
   }
   drafts._rememberConversationText('ordinary', 'ordinary draft');
   for (const text of ['发送 password=secret 到 Gmail', 'Send Bearer synthetic-private-token now',
     '检查用量\nToken: 123456', 'Token usage:\nToken: 123456789', '用量, token: 123456',
-    '用量，如\nToken: 123456', '显示用量：Token: 123456', '类型为\ntoken: string',
-    'host=db.invalid port=5432 user=fixture', '用户=fixture IP=192.0.2.17 端口=27017',
+    '用量，如\nToken: 123456', '显示用量：Token: 123456', '类型为\ntoken: string']) {
+    assert.equal(f.api.submission(undefined, text), text);
+    drafts._rememberConversationText('live', text);
+    drafts._flushConversationDrafts();
+    assert.deepEqual(JSON.parse(storage.get('drafts')).map(row => row.key), ['ordinary']);
+  }
+  for (const text of ['host=db.invalid port=5432 user=fixture', '用户=fixture IP=192.0.2.17 端口=27017',
     'MONGO_HOST=db.invalid\nMONGO_USER=fixture', '{"host":"db.invalid","port":5432}']) {
     assert.equal(f.api.submission(undefined, text), false);
     drafts._rememberConversationText('live', text);
@@ -660,13 +666,13 @@ test('app creation accepts public field declarations and usage examples without 
     '设置类型为 token: string-private', '类型为 token="string"', '类型为 token: string 和 api_key=synthetic-private']) {
     const { prefill } = app(seed);
     assert.equal(f.api.prepare(f.ctx, prefill, []), false, seed);
-    assert.equal(f.api.submission(undefined, prefill), false);
+    assert.ok(require('../main/pi-session/creation-turn.cjs').rejectPrivateInput(prefill, { plugins: f.ctx._pluginMention.selected() }));
   }
 });
 
-test('ordinary drafts and submissions distinguish inline secrets from public examples', () => {
+test('ordinary chat preserves inline credentials while draft detection still distinguishes public examples', () => {
   const f = fixture();
-  for (const text of ['发送 password=secret 到 Gmail', 'Send api_key=synthetic-private now',
+  for (const text of ['发送 password=secret 到 Gmail', 'Send api_key=synthetic-private now', 'password:synthetic@only',
     '发送 token=synthetic-private 给同事', 'Bearer synthetic-private-token',
     '发送 token = synthetic-private 到 Gmail', '发送 Bearer synthetic-private-token 到 Gmail',
     '发送 password: synthetic-private 到 Gmail', '发送 password="synthetic(private)" 到 Gmail',
@@ -674,8 +680,11 @@ test('ordinary drafts and submissions distinguish inline secrets from public exa
     '发送 token: synthetic-private 到 Gmail', '使用 Authorization: synthetic-private',
     '转发 Cookie: session=synthetic-private 到 Gmail', '发送 X-API-Key: synthetic-private 到 Gmail']) {
     assert.equal(credentials.sensitiveSubmission(text), true);
-    assert.equal(f.api.prepare(f.ctx, text, []), false);
+    const state = f.api.prepare(f.ctx, text, []);
+    assert.equal(state, undefined);
+    assert.equal(f.api.submission(state, text), text);
   }
+  assert.deepEqual(f.notices, []);
   for (const text of ['Explain how pwd=x and password=example are parsed.', 'Please explain the code const token = calculate()',
     'Explain the code const password = calculate()', 'Bearer authentication', 'Bearer authorization',
     'Use API_KEY=<YOUR_API_KEY> in a sample', 'Usage: token=${AUTH_TOKEN}', 'Explain pwd=x '.repeat(500)]) {
@@ -884,7 +893,7 @@ test('a faulty input hook preserves the selected draft without dispatching a dif
   }
 });
 
-test('unavailable creators do not overwrite saved routing or send credential assignments as plain chat', () => {
+test('unavailable creators preserve saved routing and keep explicit connection requests private', () => {
   for (const mode of ['removed','disabled','failed','dismissed']) {
     const f = fixture(), registry = f.window.SoduWorkCreatorRegistry;
     const original = registry.get('connector');
@@ -896,10 +905,14 @@ test('unavailable creators do not overwrite saved routing or send credential ass
     }
     if (mode === 'dismissed') { f.api.start(f.ctx, 'connector'); f.chip().exit(); }
     for (const message of ['连接 Demo DEMO_AUTH=synthetic-only', '连接 Demo\nX-MCP-Key: synthetic-only',
-      '连接「PostgreSQL」\n密码：abc', '连接 Demo password=a', 'X-MCP-Key: synthetic-only']) {
+      '连接「PostgreSQL」\n密码：abc', '连接 Demo password=a']) {
       assert.equal(f.api.prepare(f.ctx, message, []), false);
       assert.ok(!JSON.stringify([f.notices, ...f.cache.values()]).includes('synthetic-only'));
     }
+    const header = 'X-MCP-Key: synthetic-only';
+    const state = f.api.prepare(f.ctx, header, []);
+    assert.notEqual(state, false);
+    assert.equal(f.api.submission(state, header), header);
     assert.notEqual(f.api.prepare(f.ctx, 'Explain how pwd=x and password=example are parsed.', []), false);
     assert.notEqual(f.api.prepare(f.ctx, 'Please explain the code const token = calculate()', []), false);
   }

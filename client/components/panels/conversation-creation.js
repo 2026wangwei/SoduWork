@@ -210,21 +210,21 @@
     const picked = !state?.kind && picks.length === 1 && picks[0].builtIn &&
       registry.all().find(entry => entry.project && entry.pluginId === picks[0].pluginId);
     if (picked) state = { ...info(picked.kind), key: state?.key };
-    // Never infer a credential recipient from the paste itself. Only an
-    // already selected local creator may replace it with a public message.
-    const sensitive = global.CreationCredentials.sensitiveSubmission(text);
     if (state) pending.delete(state);
-    if (sensitive && (!state?.kind || state.exit)) {
-      notify('请先移除凭据或敏感文件，授权时再安全填写');
-      return false;
-    }
     // Completing a setup allows the next explicit request immediately. A manual
     // dismissal still suppresses re-selection on the next send.
-    if ((!state || state.sent || state.completed) && allowIntent && !restricted(ctx) && !picker?.action?.() && !picks.length &&
-        !ctx._skillPicker?.selected?.()?.length) {
-      const kind = intent(text);
-      if (enabled(kind) && start(ctx, kind)) state = views.get(ctx);
+    const kind = (!state || state.sent || state.completed) && allowIntent && !restricted(ctx) && !picker?.action?.() &&
+      !picks.length && !ctx._skillPicker?.selected?.()?.length && intent(text);
+    // Ordinary chat sends the user's wording. Only a previously selected
+    // local creator may take private fields from a setup request.
+    if (!state?.kind || state.exit) {
+      const creating = kind || selected(picks) || picks.some(row => row.pluginId === 'local:app-developer');
+      if (creating ? global.CreationCredentials.sensitiveSubmission(text) : global.CreationCredentials.connectionCredential(text)) {
+        notify('请先移除凭据或敏感文件，授权时再安全填写');
+        return false;
+      }
     }
+    if (kind && start(ctx, kind)) state = views.get(ctx);
     if (!state?.kind || state.exit) return state;
     if (!enabled(state.kind)) {
       notify('创建助手不可用，内容已保留，请重试');
@@ -244,7 +244,7 @@
       notify(privateWarning);
       return false;
     }
-    const privateText = sensitive || global.CreationCredentials.contains(text);
+    const privateText = global.CreationCredentials.sensitiveSubmission(text) || global.CreationCredentials.contains(text);
     const local = privateText && allowIntent && !files?.length && entry.projectPrivate &&
       registry.read(() => entry.projectPrivate(text, state));
     if ((privateText && !local) || files?.some(file => global.CreationCredentials.sensitiveFile(file.name))) {
@@ -272,7 +272,7 @@
     if (state) delete state[projection];
     if (prepared && (prepared.entry !== entry || prepared.text !== text)) return false;
     const local = prepared?.local;
-    if (!local && global.CreationCredentials.sensitiveSubmission(text)) return false;
+    if (!local && (entry ? global.CreationCredentials.sensitiveSubmission(text) : global.CreationCredentials.connectionCredential(text))) return false;
     if (!local && !global.CreationCredentials.configuration(text, !!entry?.project)) return text;
     const result = local || entry?.project && registry.read(() => entry.project(text, state));
     if (!result?.text || global.CreationCredentials.configuration(result.text, true) ||
