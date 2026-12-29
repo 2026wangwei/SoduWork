@@ -35,18 +35,19 @@ app.whenReady().then(async () => {
     win.webContents.session.webRequest.onBeforeRequest({urls: ['http://*/*', 'https://*/*']}, (_r, done) => done({cancel: true}));
     win.webContents.on('console-message', event => {if (event.level === 'error') report.errors.push(event.message);});
     const js = source => win.webContents.executeJavaScript(source, true);
-    const click = async selector => {
+    const pointAt = async (selector, click = false) => {
       const point = await js(`(async()=>{const n=[...document.querySelectorAll(${JSON.stringify(selector)})].find(n=>n.getClientRects().length&&!n.disabled);
         if(!n)throw Error('Unavailable '+${JSON.stringify(selector)});n.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
         await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
         const b=n.getBoundingClientRect(),x=Math.round(b.x+b.width/2),y=Math.round(b.y+b.height/2);
         if(!n.contains(document.elementFromPoint(x,y)))throw Error('Occluded '+${JSON.stringify(selector)});return{x,y}})()`);
       const zoom = win.webContents.getZoomFactor();
-      for (const type of ['mouseMove', 'mouseDown', 'mouseUp']) win.webContents.sendInputEvent({type,
+      for (const type of click ? ['mouseMove', 'mouseDown', 'mouseUp'] : ['mouseMove']) win.webContents.sendInputEvent({type,
         x: Math.round(point.x * zoom), y: Math.round(point.y * zoom),
         ...(type === 'mouseMove' ? {} : {button: 'left', clickCount: 1})});
-      await wait(65);
+      await wait(click ? 65 : 300);
     };
+    const click = selector => pointAt(selector, true);
     const shot = async name => {
       await wait(60); fs.writeFileSync(path.join(output, name + '.png'), (await win.webContents.capturePage()).toPNG());
     };
@@ -105,13 +106,28 @@ app.whenReady().then(async () => {
       const rect=i=>cells[i].getBoundingClientRect();
       return {visible:info.checkVisibility(),width:document.querySelector('.rq-detail').clientWidth,
         toggle:!!document.querySelector('[data-rq-properties]'), hint:!!document.querySelector('#rqVisibilityReadHint'),
-        tags:[...cells[7].querySelectorAll('[data-rq-detail-tags]>span')].map(n=>n.textContent),
+        tags:[...cells[7].querySelectorAll('[data-rq-detail-tags]>:is(span,button)')].filter(n=>n.checkVisibility()).map(n=>n.textContent),
         lastColumn:rect(7).left===rect(3).left&&rect(7).top===rect(6).top};
     })()`);
-    assert.deepEqual(properties,{visible:true,width:597,toggle:false,hint:false,tags:['网页','前端','需求待澄清'],lastColumn:true});
+    assert.deepEqual(properties,{visible:true,width:597,toggle:false,hint:false,tags:['网页','前端','+1'],lastColumn:true});
+    await pointAt('.rq-detail-tags-more');
+    await shot('tags-hover');
+    assert.deepEqual(await js(`[...document.querySelectorAll('#rqAllTags:popover-open>span')].map(n=>n.textContent)`),
+      ['网页','前端','需求待澄清']);
+    await pointAt('[data-rq-expand]');
+    assert.equal(await js(`document.querySelector('#rqAllTags').checkVisibility()`), false);
     await click('[data-rq-expand]');
     assert.equal(await js(`document.querySelector('.rq-detail').clientWidth===innerWidth`), true);
+    assert.equal(await js(`document.querySelector('.rq-detail-tags-more').hidden && document.querySelectorAll('.rq-detail-tags>span:not([hidden])').length===3`), true);
     await click('[data-rq-expand]');
+    assert.equal(await js(`document.querySelector('.rq-detail-tags-more').checkVisibility()`), true);
+    await js(`document.querySelector('#rqPanel-content').focus()`);
+    for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type,keyCode:'Tab'});
+    await wait(300);
+    assert.ok(await js(`document.activeElement.matches('.rq-detail-tags-more') && document.querySelector('#rqAllTags').matches(':popover-open')`));
+    for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type,keyCode:'Escape'});
+    await wait(60);
+    assert.equal(await js(`document.querySelector('#rqAllTags').checkVisibility()`), false);
     await click('[data-rq-tab=content]');
     await js(`document.querySelector('[data-rq-tab=content]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));void 0`);
     assert.equal(await selectedTab(), 'delivery');
@@ -153,6 +169,14 @@ app.whenReady().then(async () => {
       }
     }
     await js(`for (const key of ['skin','character','tube']) delete document.documentElement.dataset[key]`);
+    await click('[data-rq-dismiss]');
+    await js(`sample.tags=Array.from({length:20},(_,i)=>'LongUnbrokenRequirementTagName'+i);
+      RequirementsDetail.open('document')`);
+    await click('[data-rq-tab=content]');
+    await pointAt('.rq-detail-tags-more');
+    assert.ok(await js(`document.querySelector('.rq-detail-tags-more').textContent==='+20' &&
+      document.querySelectorAll('#rqAllTags:popover-open>span').length===20 &&
+      document.querySelector('#rqAllTags').scrollWidth<=document.querySelector('#rqAllTags').clientWidth`));
     await click('[data-rq-dismiss]');
     report.checks.push('Always visible properties and tag position, keyboard mode changes and compact review across seven skins');
     report.checks.push('Flush edges, readable Markdown, clean source, separate files, keyboard navigation and retained review draft');
@@ -202,7 +226,11 @@ app.whenReady().then(async () => {
               footerVisible:f.top>=h.bottom&&f.bottom<=innerHeight+1&&f.left>=0&&f.right<=innerWidth+1,
               contentBetween:c.top>=h.bottom-1&&c.bottom<=f.top+1,
               formOnly:!document.querySelector('#rqEditForm')||!content.querySelector('.rq-delivery,.rq-detail-materials'),
-              tagCount:content.querySelectorAll('[data-rq-detail-tags]>span').length,
+              tagsFit:[...content.querySelectorAll('[data-rq-detail-tags]')].some(row=>{
+                const chips=row.querySelectorAll(':scope>span:not([hidden])'),more=row.querySelector('button');
+                return more.checkVisibility()&&more.textContent==='+'+(4-chips.length)&&r(more).right<=r(row).right&&
+                  [...chips].every(n=>Math.abs(r(n).top-r(more).top)<1);
+              }),
               fields:[...content.querySelectorAll('input:not([type=hidden]),textarea,select,.rq-tag-editor')].filter(n=>n.getClientRects().length).filter(n=>{
                 const b=r(n);return b.left<d.left||b.right>d.right+1}).map(n=>n.name||n.className)}})()`);
           const label = [theme, width, zoom, editing ? 'edit' : 'detail'].join('/');
@@ -210,7 +238,7 @@ app.whenReady().then(async () => {
           assert.equal(value.footerVisible && value.contentBetween, true, label + ': header/footer layout');
           assert.equal(value.formOnly, true, label + ': edit-only content');
           assert.deepEqual(value.fields, [], label + ': escaped form fields');
-          if (!editing) assert.equal(value.tagCount, 4, label + ': all tags');
+          if (!editing) assert.ok(value.tagsFit, label + ': single row with correct overflow count');
           report.layouts.push({label, ...value});
         };
         await inspect(false);
@@ -239,7 +267,7 @@ app.whenReady().then(async () => {
         await click('[data-rq-dismiss]');
       }
     }
-    report.checks.push('All tags visible, no horizontal overflow, fixed header/footer, native edit/cancel and menu actions in 30 layouts',
+    report.checks.push('Single-line tags, all labels on hover, no horizontal overflow, fixed header/footer, native edit/cancel and menu actions in 30 layouts',
       'Full desktop CSS across five themes, narrow window and 125% zoom; long titles, tags, notes and materials');
     assert.deepEqual(await js('fixtureErrors'), []); assert.deepEqual(report.errors, []);
     report.ok = true;

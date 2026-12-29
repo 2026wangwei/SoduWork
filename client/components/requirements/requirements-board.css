@@ -350,8 +350,13 @@ html[data-desk-panel="workspace"] .rq-detail :is(input,textarea,select):not([dat
 .rq-detail form .rq-edit-section>h3{margin:0;color:var(--ink);font-size:var(--ui-font-16, 16px);font-weight:600}
 .rq-detail form .rq-field-pair:empty{display:none}
 .rq-edit-section .rq-field-hint{margin:0;font-weight:400;line-height:1.5}
-.rq-detail-tags{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
-.rq-detail-tags>span{box-sizing:border-box;max-width:100%;padding:1px 6px;border:1px solid var(--line);border-radius:5px;background:var(--bg-0);color:var(--ink-2);font-size:var(--rq-label);font-weight:400;line-height:1.4;overflow-wrap:anywhere}
+.rq-detail-tags{display:flex;align-items:center;gap:4px;white-space:nowrap;anchor-name:--rq-tags}
+.rq-detail-tags>span,.rq-detail-tags>.rq-detail-tags-more,.rq-all-tags>span{box-sizing:border-box;flex:none;padding:1px 6px;border:1px solid var(--line);border-radius:5px;background:var(--bg-0);color:var(--ink-2);font-size:var(--rq-label);font-weight:400;line-height:1.4}
+.rq-detail-tags>.rq-detail-tags-more{color:var(--accent);font-variant-numeric:tabular-nums;interest-delay:120ms 180ms}
+.rq-detail-tags-more:is(:hover,:focus-visible){background:var(--action-subtle,var(--accent-soft));border-color:var(--accent)}
+.rq-all-tags{position:fixed;position-anchor:--rq-tags;inset:auto;top:anchor(bottom);right:anchor(right);position-try-fallbacks:flip-block;position-visibility:anchors-visible;box-sizing:border-box;width:max-content;max-width:min(320px,100vw - 64px);max-height:40dvh;overflow:auto;margin:5px 0;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--bg-0);box-shadow:0 8px 24px color-mix(in srgb,var(--ink) 12%,transparent);white-space:normal}
+.rq-all-tags:popover-open{display:flex;flex-wrap:wrap;gap:6px}
+.rq-all-tags>span{max-width:100%;overflow-wrap:anywhere;background:var(--bg-1)}
 .rq-description{white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .rq-detail h3{font-size:var(--ui-font-18, 18px);line-height:1.6;overflow-wrap:anywhere}
 .rq-detail h4{font-size:max(var(--font-min-readable, 14.5px), var(--ui-font-14, 14px));margin:20px 0 10px;font-weight:600}

@@ -15,6 +15,7 @@
   let summaryExport = null;
   let projectPicker = null;
   let conflictReload = null;
+  const tagObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(fitDetailTags) : null;
   let taskRequest = 0, taskAcceptedRequest = 0;
   function canApplyTaskReply(value, request) {
     const incoming = Number(value?.requirementVersion || 0), current = Number(task?.requirementVersion || 0);
@@ -152,6 +153,32 @@
     return '<section role="tabpanel" tabindex="0" data-rq-panel="' + key + '" id="rqPanel-' + key +
       '" aria-labelledby="rqTab-' + key + '">' + body + '</section>';
   }
+  function detailTags(tags) {
+    if (!tags.length) return '';
+    const chips = tags.map(tag => '<span data-user-content>' + esc(tag) + '</span>').join(' ');
+    return '<div><dt>标签</dt><dd class="rq-detail-tags" data-rq-detail-tags>' + chips +
+      '<button type="button" class="sw-btn rq-detail-tags-more" interestfor="rqAllTags" aria-describedby="rqAllTags" hidden></button>' +
+      '<div id="rqAllTags" class="rq-all-tags" popover="hint" role="tooltip">' + chips + '</div></dd></div>';
+  }
+  function fitDetailTags([{target: row}]) {
+    const more = row.querySelector('.rq-detail-tags-more');
+    const {right, width} = row.getBoundingClientRect();
+    if (!width) return row.querySelector(':popover-open')?.hidePopover();
+    // Measure complete chips in order, reserving space for the actual +N label.
+    const chips = [...row.querySelectorAll(':scope > span')];
+    chips.forEach(chip => { chip.hidden = false; });
+    const ends = chips.map(chip => chip.getBoundingClientRect().right);
+    let shown = ends.findIndex(end => end > right);
+    more.hidden = shown === -1;
+    if (more.hidden) return row.querySelector(':popover-open')?.hidePopover();
+    const gap = parseFloat(getComputedStyle(row).columnGap);
+    while (true) {
+      more.textContent = '+' + (chips.length - shown);
+      if (!shown || ends[shown - 1] + gap + more.getBoundingClientRect().width <= right) break;
+      shown--;
+    }
+    chips.slice(shown).forEach(chip => { chip.hidden = true; });
+  }
   function descriptionHtml(item, criteria) {
     const note = R.displayNote(item), md = global.RequirementMarkdown;
     const source = md?.source(note) ?? note;
@@ -224,6 +251,7 @@
     void loadExtensions();
   }
   function finalizeClose() {
+    tagObserver?.disconnect();
     projectPicker?.dispose(); projectPicker = null;
     conflictReload = null;
     loadController?.abort(); loadController = null;
@@ -489,6 +517,8 @@
       }
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation();
+        const tags = node.querySelector('#rqAllTags:popover-open');
+        if (tags) { tags.hidePopover(); return; }
         if (!busy) {
           const confirmDialog = node.querySelector('[data-rq-confirm]');
           if (confirmDialog && !confirmDialog.hidden) { settleConfirmation(false); return; }
@@ -787,8 +817,7 @@
       '<div><dt>可见范围</dt><dd data-rq-visibility-label>' + visibilityLabel + '</dd></div>' +
       '<div><dt>创建时间</dt><dd>' + timeProperty(created) + '</dd></div>' +
       '<div><dt>最近更新</dt><dd>' + timeProperty(changed) + '</dd></div>' +
-      (tags.length ? '<div><dt>标签</dt><dd class="rq-detail-tags" data-rq-detail-tags>' +
-        tags.map(tag => '<span data-user-content>' + esc(tag) + '</span>').join('') + '</dd></div>' : '') + '</dl>' +
+      detailTags(tags) + '</dl>' +
       (links.length ? '<div class="rq-issue-links">' + links.map((link, i) =>
         '<button type="button" data-rq-issue-link="' + i + '">' + esc(link.label) +
         ' <span aria-hidden="true">↗</span></button>').join('') + '</div>' : '') + '</section>';
@@ -871,6 +900,9 @@
       reworkPending || R.canSubmitReview(task) || (approvalItem && !approvalItem.myDecision && step.attention) ||
       (phase === 'reviewing' && canReviewDirect(task));
     renderTabs(execution, pendingReveal || (initial && needsDelivery));
+    tagObserver?.disconnect();
+    const tagRow = root.querySelector('[data-rq-detail-tags]');
+    if (tagRow) tagObserver?.observe(tagRow);
     bindApprovalCard(approvalItem, ctx);
     const instructionsRequest = seq, instructionsTaskId = task.id;
     global.RequirementDispatchInstructions?.mount(root, task,
