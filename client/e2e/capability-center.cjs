@@ -468,7 +468,7 @@ if (typeof electron === 'string') {
         await click('.sw-rec-play');
         await until('document.querySelector(".sw-rec-play")?.title === "Resume slideshow"');
         await js("SoduWorkI18n.setLocale('zh-CN'); void 0");
-        for (const count of [1, 2, 3, 4]) {
+        for (const count of [0, 1, 2, 3, 4]) {
           await js(`window.fixtureData.pluginCatalog.items.filter(item => item.pluginId.startsWith('example-'))
             .forEach((item, index) => { item.marketPolicy.featured = index < ${count}; });
             window.dispatchEvent(new Event('soduwork-plugin-policy'));void 0`);
@@ -476,20 +476,54 @@ if (typeof electron === 'string') {
             await until('document.querySelectorAll(".sw-rec-dot").length === 4');
             continue;
           }
-          await until('document.querySelectorAll(".cap-market-static .cap-market-hero").length === ' + count);
+          if (!count) {
+            const fallback = '.cap-market-results .cap-market-static [data-cap-market-open="example-0"]';
+            await until('document.querySelector(' + JSON.stringify(fallback) + ')');
+            assert.ok(!(await js(grid)).includes('example-0'));
+            const name = await js('document.querySelector(".cap-market-static b").textContent');
+            await click(fallback);
+            await until('document.querySelector("#capModalTitle")?.textContent.includes(' + JSON.stringify(name) + ')');
+            await click('#capModalClose');
+            await click('[data-market-available]');
+            assert.ok(await js('!document.querySelector(".cap-market-hero")'));
+            assert.ok((await js(grid)).includes('example-0'));
+            await click('[data-market-available]');
+            await until('document.querySelector(' + JSON.stringify(fallback) + ')');
+          } else {
+            await until('document.querySelectorAll(".cap-market-static .cap-market-hero.is-featured").length === ' + count);
+          }
           assert.ok(await js(`(() => {
             const grid = document.querySelector('.cap-market-static');
             const cards = [...grid.children];
             const bounds = grid.getBoundingClientRect();
-            return !document.querySelector('.cap-market-carousel') && cards.every(card => {
+            const gap = parseFloat(getComputedStyle(grid).columnGap);
+            const width = (bounds.width - gap * 2) / 3;
+            return cards.length === ${count || 1} && !document.querySelector('.cap-market-carousel,.sw-rec') && cards.every((card, index) => {
               const box = card.getBoundingClientRect();
               const art = card.querySelector('.cap-market-art').getBoundingClientRect();
+              const title = card.querySelector('b').getBoundingClientRect();
+              const description = card.querySelector('.cap-directory-copy > span').getBoundingClientRect();
               const action = card.querySelector('button').getBoundingClientRect();
-              return Math.abs(box.width-cards[0].offsetWidth)<1 && box.left>=bounds.left-1 && box.right<=bounds.right+1 &&
-                action.width>0 && action.bottom<=box.bottom && (art.bottom<=action.top || art.left>=action.right);
-            }) && Math.abs(cards.at(-1).getBoundingClientRect().right-bounds.right)<1;
+              return Math.abs(box.width-width)<1 && Math.abs(box.left-bounds.left-index*(width+gap))<1 &&
+                Math.abs(box.top-bounds.top)<1 && box.right<=bounds.right+1 &&
+                art.height>0 && art.width>=box.width-3 && art.bottom<=title.top && title.height>0 &&
+                description.height>0 && description.right<=action.left && description.bottom<=box.bottom &&
+                action.width>0 && action.bottom<=box.bottom && action.right<=box.right && art.bottom<=action.top;
+            });
           })()`), 'static marketplace geometry at ' + count);
           await capture('market-static-' + count);
+          if (count === 3) {
+            for (const [width, columns] of [[880, 2], [480, 1], [1360, 3]]) {
+              win.setContentSize(width, 940);
+              await until('innerWidth === ' + width);
+              await until('getComputedStyle(document.querySelector(".cap-market-static")).gridTemplateColumns.split(" ").length === ' + columns);
+              assert.ok(await js(`[...document.querySelectorAll('.cap-market-static > div')].every(card => {
+                const art = card.querySelector('.cap-market-art').getBoundingClientRect();
+                return art.height > 0 && card.scrollWidth <= card.clientWidth + 1 &&
+                  card.querySelector('button').getBoundingClientRect().bottom <= card.getBoundingClientRect().bottom;
+              })`), 'static card overflow at ' + width);
+            }
+          }
         }
         await click('[data-cap-tab="plugins"]');
         await until('document.querySelector(".cap-tab.on").dataset.capTab === "plugins"');
