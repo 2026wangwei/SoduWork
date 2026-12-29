@@ -75,6 +75,31 @@ function fixture(t, { modelReady = Promise.resolve(true), openReady, send, first
 const oldPlugin = { pluginId: 'local:app-developer', name: '即用开发' };
 const newPlugin = { pluginId: 'local:new-plugin', name: 'New draft plugin' };
 
+test('ordinary starter sends a password in the user brief together with an HTML attachment', async t => {
+  const requests = [];
+  const f = fixture(t, { firstSendApi: {
+    async startFirstSend(req) { requests.push(req); return { ok: true, row: { title: 'Survey' } }; },
+    async waitFirstSend() { return { ok: true, row: { status: 'accepted', sessionId: 'survey' } }; },
+    async attachFirstSend() { return { ok: true, ref: 'survey-ref', sessionId: 'survey', snapshot: { messages: [] } }; },
+  } });
+  f.g.CreationCredentials = require('../core/creation-credentials');
+  f.g.ConnectorSecretFile = require('../core/connector-secret-file');
+  for (const file of ['core/creator-registry', 'components/panels/conversation-creation',
+    'components/panels/package-creators', 'components/panels/mcp-studio-creator'])
+    new Function('window', fs.readFileSync(path.join(ROOT, file + '.js'), 'utf8'))(f.g);
+  const file = { name: 'survey.html' }, reference = { ...file, path: '/fixture/survey.html' };
+  f.compose._attachments = { files: () => [file], has: () => true, clear() {}, analysis: async () => [],
+    refs: async () => [reference], names: () => [file.name], libraryItems: () => [], submissionText: text => text };
+  const text = '把它做成问卷小程序，管理员账号：demo，密码：synthetic-only，支持匿名填写。';
+  f.type(text);
+  await f.submit();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].text, text);
+  assert.equal(requests[0].turn.inputPreparation.userText, text);
+  assert.deepEqual(requests[0].attachments, [reference]);
+  assert.equal(f.input.value, '');
+});
+
 test('the history send uses the ordinary starter and foreign prefills cannot submit', async t => {
   const f = fixture(t);
   const payload = { newSession: true, tab: 'chat', historyAdapterId: 'codex', contextPrompts: ['Prior dialogue'],

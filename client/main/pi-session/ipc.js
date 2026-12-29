@@ -1847,10 +1847,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
     if (creation.containsTemplate(text, rawOptions) ||
         rawAttachments?.length && await require('./attachments').hasCredentialFile(rawAttachments))
       return { ok: false, accepted: false, notSent: true, reason: creation.templateWarning };
-    const refused = creation.rejectPrivateInput(text, rawOptions);
-    if (refused) return refused;
     const effectiveIds = clearing ? [] : selectedPluginIds.length
       ? [...new Set(selectedPluginIds)] : s.snapshot?.().activePlugins || [];
+    const refused = creation.rejectPrivateInput(text, rawOptions, undefined, {
+      effectiveIds, restricted: Boolean(appRequest || s.taskRef || s.taskIds?.length || s.usageSourceType === 'automation'),
+    });
+    if (refused) return refused;
     const creating = creation.selected(effectiveIds);
     if (creating) {
       const invalid = creation.check(effectiveIds, { ...rawOptions, skills: selectedSkills, pluginInputs }, text);
@@ -2159,7 +2161,9 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         return { ok: false, reason: '请在当前会话所属的工作台窗口编辑排队消息。' };
       const creation = require('./creation-turn.cjs');
       if (creation.containsTemplate(input)) return { ok: false, reason: creation.templateWarning };
-      const refused = creation.rejectPrivateInput(input);
+      const refused = creation.rejectPrivateInput(input, undefined, undefined, {
+        restricted: Boolean(s.taskRef || s.taskIds?.length || s.usageSourceType === 'automation'),
+      });
       if (refused) return refused;
     }
     return s.updateQueue(String(id || ''), action, input);

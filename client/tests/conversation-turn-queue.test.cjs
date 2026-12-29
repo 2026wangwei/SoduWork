@@ -44,6 +44,21 @@ test('editing a queued attachment request preserves an unchanged fallback and re
   assert.deepEqual(item.attachments, [file]);
 });
 
+test('queue edits use the original automation or creator selection when checking credentials', () => {
+  const queue = createTurnQueue();
+  const text = 'password=synthetic-only';
+  for (const options of [{ source: 'automation' }, { taskId: 'task' }, { pluginIds: ['local:app-developer'] },
+    { pluginIds: ['local:skill-studio'] }, { pluginIds: ['local:mcp-studio'] }]) {
+    const item = queue.add({ text: 'Original', options });
+    assert.equal(queue.edit(item.id, text), false);
+    assert.equal(item.text, 'Original');
+  }
+  const ordinary = queue.add({ text: 'Original', options: { inputPreparation: { userText: 'Original' } } });
+  assert.equal(queue.edit(ordinary.id, text), true);
+  assert.equal(ordinary.text, text);
+  assert.equal(ordinary.options.inputPreparation, undefined);
+});
+
 test('conversation follow-ups remain FIFO and expose stable queue positions', async () => {
   let tick = 1000;
   const queue = createTurnQueue(() => ++tick);
