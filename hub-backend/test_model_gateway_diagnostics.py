@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import socket
 import unittest
+from unittest.mock import patch
 
 import httpx
 import uvicorn
@@ -18,6 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.api import ai_proxy, personal_models
+from app.config import get_settings
 from app.db import get_session
 from app.models import Client, ModelDef, ModelProvider, User
 from app.services import device_auth
@@ -87,6 +89,8 @@ class GatewayDiagnosticsTests(IsolatedDatabase):
                           "message": f"余额不足 {self.secret} {request.headers.get('authorization', '')} https://private.invalid"}})
 
         self.provider_url = await self.start_server(upstream)
+        self.enterContext(patch.object(get_settings(), "personal_model_trusted_bases",
+                                       self.provider_url + "/personal/v1," + self.provider_url + "/anthropic"))
         async with self.engine.begin() as connection:
             await connection.run_sync(User.__table__.create)
         async with self.sessions() as session, session.begin():
@@ -125,6 +129,68 @@ class GatewayDiagnosticsTests(IsolatedDatabase):
             with socket.socket() as check:
                 self.assertNotEqual(check.connect_ex(("127.0.0.1", port)), 0)
         await super().asyncTearDown()
+
+    async def test_rejected_personal_base_does_not_save_partial_changes(self):
+        before = (await self.http.get("/api/v1/my-models", headers=self.headers)).json()
+        # The fixture permits only specific bases, not the entire loopback service.
+        rejected = await self.http.put("/api/v1/my-models", headers=self.headers, json={
+            "expectedRevision": before["revision"],
+            "providers": [{"id": "custom-first", "name": "Allowed", "baseUrl": self.provider_url + "/personal/v1"},
+                          {"id": "custom-other", "name": "Other", "baseUrl": self.provider_url + "/other"}],
+            "keys": {"custom-first": self.secret},
+            "models": [{"providerId": "custom-first", "name": "first"}]})
+        self.assertEqual(rejected.status_code, 400, rejected.text)
+        self.assertNotIn(self.secret, rejected.text)
+        async with self.sessions() as session:
+            client = await session.get(Client, "fixture")
+            self.assertFalse((client.config or {}).get("modelProviders"))
+            self.assertFalse(client.models)
+            self.assertFalse(client.model_keys)
+        self.assertEqual(self.calls, [])
+
+    async def test_revoked_personal_base_blocks_saved_probe_chat_and_media(self):
+        before = (await self.http.get("/api/v1/my-models", headers=self.headers)).json()
+        base = self.provider_url + "/personal/v1"
+        saved = await self.http.put("/api/v1/my-models", headers=self.headers, json={
+            "expectedRevision": before["revision"],
+            "providers": [{"id": "custom-owned", "name": "Personal", "baseUrl": base}],
+            "keys": {"custom-owned": self.secret},
+            "models": [{"providerId": "custom-owned", "name": "owned-chat"},
+                       {"providerId": "custom-owned", "name": "owned-image", "modality": "image"},
+                       {"providerId": "custom-owned", "name": "owned-video", "modality": "video",
+                        "config": {"statusPath": "/jobs/{id}"}}]})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        chat = await self.http.get("/api/v1/ai-proxy/config", headers=self.headers, params={"model": "owned-chat"})
+        media = await self.http.get("/api/v1/ai-proxy/media/config", headers=self.headers)
+        self.assertTrue(chat.json()["ok"])
+        self.assertTrue(media.json()["ok"])
+        chat_auth = {"Authorization": "Bearer " + chat.json()["key"]}
+        media_auth = {"Authorization": "Bearer " + media.json()["key"]}
+        with patch.object(get_settings(), "personal_model_trusted_bases", ""):
+            probe = await self.http.post("/api/v1/my-models/test", headers=self.headers,
+                                         json={"providerId": "custom-owned"})
+            self.assertFalse(probe.json()["ok"])
+            self.assertNotIn(self.secret, probe.text)
+            proxy = "/api/v1/ai-proxy/v1/"
+            for response in (
+                await self.http.post(proxy + "chat/completions", headers=chat_auth,
+                                     json={"model": "owned-chat", "messages": [{"role": "user", "content": "hi"}]}),
+                await self.http.post(proxy + "images/generations", headers=media_auth,
+                                     json={"model": "owned-image", "prompt": "a kite"}),
+                await self.http.get(proxy + "videos/generations/fixture", headers=media_auth,
+                                    params={"model": "owned-video"}),
+            ):
+                self.assertEqual(response.status_code, 403, response.text)
+                self.assertEqual(response.json()["error"]["code"], "model.destination.denied")
+                self.assertIn("允许的访问范围", response.json()["error"]["message"])
+                self.assertNotIn(self.secret, response.text)
+            streamed = await self.http.post(proxy + "chat/completions", headers=chat_auth,
+                json={"model": "owned-chat", "messages": [{"role": "user", "content": "hi"}], "stream": True})
+            self.assertIn("model.destination.denied", streamed.text)
+            self.assertNotIn(self.secret, streamed.text)
+            self.assertEqual(self.calls, [])
+            current = (await self.http.get("/api/v1/my-models", headers=self.headers)).json()
+            self.assertIn(base, [row["baseUrl"] for row in current["providers"] if row["personal"]])
 
     async def test_discovery_success_does_not_certify_generation_and_billing_is_safe(self):
         managed_probe = await self.http.post("/api/v1/my-models/test", headers=self.headers,

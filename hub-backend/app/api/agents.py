@@ -330,6 +330,8 @@ async def post_agent_install(
 
 
 async def _setup_model(session, client, key, name):
+    from ..services import task_execution_model
+
     llm = await model_catalog.resolve_for_agent(session, client, key, name)
     if not llm:
         selected, provider = model_catalog.agent_choice(client, key, name)
@@ -337,7 +339,10 @@ async def _setup_model(session, client, key, name):
             raise HTTPException(422, "所选服务商的模型已不可用，请重新选择")
         if managed_provider(key):
             raise HTTPException(422, "请先选择可用的 OpenAI Chat Completions 兼容模型。")
-    return llm
+    try:
+        return task_execution_model.runner_model(client, key, llm)
+    except task_execution_model.ManagedModelUnavailable as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.post("/agent-setup/probe")

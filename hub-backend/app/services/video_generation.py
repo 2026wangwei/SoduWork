@@ -10,9 +10,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import math
 import ipaddress
 import json
+import math
 import os
 import re
 import socket
@@ -20,13 +20,14 @@ import time
 from urllib.parse import quote, urlparse
 
 import httpx
-from httpcore._backends.auto import AutoBackend
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
 from ..config import get_settings
 from . import model_catalog, model_transport, storage, video_files, video_jobs
 from .model_errors import UpstreamError
+from .pinned_http import _PinnedHTTPTransport, _unsafe_address
+from .pinned_http import _PinnedNetworkBackend as _PinnedNetworkBackend
 
 MAX_PROMPT_CHARS = 12_000
 MAX_ARGUMENT_CHARS = 200_000
@@ -75,26 +76,6 @@ def _video_max_bytes() -> int:
     # Attachment.size is a PostgreSQL signed INTEGER. Keep even a 2048 MB
     # deployment configuration representable without a schema change.
     return min(configured * 1024 * 1024, (1 << 31) - 1)
-
-
-def _unsafe_address(value: str) -> bool:
-    try:
-        address = ipaddress.ip_address(str(value).split("%", 1)[0])
-    except ValueError:
-        return True
-    # ``is_private`` covers RFC1918 and the current Python definitions for
-    # unique-local IPv6.  ``not is_global`` additionally rejects shared,
-    # documentation and other non-routable ranges which are equally unsafe for
-    # a provider result fetch.
-    return bool(
-        address.is_private
-        or address.is_loopback
-        or address.is_link_local
-        or address.is_reserved
-        or address.is_unspecified
-        or address.is_multicast
-        or not address.is_global
-    )
 
 
 async def _resolve_public_addresses(url: str) -> tuple[str, ...]:
@@ -148,51 +129,6 @@ async def _resolve_public_addresses(url: str) -> tuple[str, ...]:
     if unsafe or not addresses:
         raise ValueError("视频服务返回了不可访问的内部地址")
     return tuple(addresses)
-
-
-class _PinnedNetworkBackend:
-    """httpcore backend that connects only to the already validated IPs."""
-
-    def __init__(self, addresses: tuple[str, ...]):
-        self._addresses = addresses
-        self._backend = AutoBackend()
-
-    async def connect_tcp(self, host, port, timeout=None, local_address=None,
-                          socket_options=None):
-        last_error = None
-        for address in self._addresses:
-            try:
-                return await self._backend.connect_tcp(
-                    address, port, timeout=timeout, local_address=local_address,
-                    socket_options=socket_options)
-            except Exception as exc:  # pragma: no cover - backend-specific errors
-                last_error = exc
-        if last_error is not None:
-            raise last_error
-        raise OSError("no validated network address")
-
-    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
-        return await self._backend.connect_unix_socket(
-            path, timeout=timeout, socket_options=socket_options)
-
-    async def sleep(self, seconds):
-        return await self._backend.sleep(seconds)
-
-
-class _PinnedHTTPTransport(httpx.AsyncHTTPTransport):
-    """HTTPX transport retaining the hostname for TLS while pinning TCP IPs."""
-
-    def __init__(self, addresses: tuple[str, ...]):
-        super().__init__(
-            trust_env=False,
-            retries=0,
-            limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
-        )
-        # AsyncHTTPTransport intentionally keeps this as a private httpcore
-        # pool.  Replacing only the network backend preserves the original URL
-        # (and therefore Host/SNI/certificate validation) while preventing a
-        # second resolver call that could be rebound to an internal address.
-        self._pool._network_backend = _PinnedNetworkBackend(addresses)
 
 
 def _clean(value, limit: int) -> str:

@@ -110,6 +110,8 @@ class Settings(BaseSettings):
     # Logical node label; each worker also receives a unique process incarnation.
     hub_node_id: str = "hub-primary"
     hub_public_url: str = ""
+    # Exact IP-literal bases approved by the operator for self-hosted personal models.
+    personal_model_trusted_bases: str = ""
     # Administrators register connector applications so employees do not need to copy access tokens.
     connector_oauth_key: str = Field(default="", repr=False)
     connector_config_key: str = Field(default="", repr=False)

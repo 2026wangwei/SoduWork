@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 from test_model_runtime import IsolatedDatabase
 from app import auth
+from app.config import get_settings
 from app.db import get_session
 from app.models import AppSetting, AuditLog, Client, ModelDef, ModelProvider, User
 from app.api import model_capabilities as api, tasks, ai_proxy
@@ -185,6 +186,7 @@ class CapabilityTests(IsolatedDatabase):
         self.challenge = ""
         self.server = await asyncio.start_server(self.serve, "127.0.0.1", 0)
         self.base = "http://127.0.0.1:" + str(self.server.sockets[0].getsockname()[1]) + "/v1"
+        self.enterContext(patch.object(get_settings(), "personal_model_trusted_bases", self.base))
         async with self.engine.begin() as connection:
             await connection.run_sync(User.__table__.create)
             await connection.run_sync(AuditLog.__table__.create)
@@ -397,6 +399,20 @@ class CapabilityTests(IsolatedDatabase):
                        for _, body in self.requests if "tool_choice" in body]
             self.assertEqual(choices, expected_choices)
             self.assertEqual(len(self.requests), len(expected_choices) + 1)
+
+    async def test_personal_destination_policy_does_not_change_managed_checks(self):
+        # The same isolated fixture address is both a saved personal and a managed base.
+        with patch.object(get_settings(), "personal_model_trusted_bases", ""):
+            personal = await self.check("a", ["connection"])
+            self.assertEqual(personal.status_code, 200, personal.text)
+            self.assertFalse(personal.json()["ok"])
+            self.assertNotIn("alice-private", personal.text)
+            self.assertEqual(self.requests, [])
+            managed = await self.check("admin", ["connection"])
+            self.assertEqual(managed.status_code, 200, managed.text)
+            self.assertTrue(managed.json()["ok"])
+            self.assertEqual(len(self.requests), 1)
+            self.assertIn("Bearer company-private", self.requests[0][0])
 
     async def test_auth_saved_scope_and_no_arbitrary_endpoint(self):
         self.assertEqual((await self.check("missing")).status_code, 401)

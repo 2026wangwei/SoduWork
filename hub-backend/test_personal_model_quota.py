@@ -89,7 +89,7 @@ class PersonalModelQuotaTests(unittest.IsolatedAsyncioTestCase):
         saved = await self.http.put("/api/v1/my-models", headers=self.headers, json={
             "expectedRevision": before.json()["revision"],
             "providers": [{"id": "custom-local", "name": "Local", "kind": "openai-compat",
-                "baseUrl": "http://127.0.0.1:1/v1", "authMode": "none"}],
+                "baseUrl": "https://personal.invalid/v1", "authMode": "none"}],
             "models": [{"providerId": "custom-local", "name": "local-model"}]})
         self.assertEqual(saved.status_code, 200, saved.text)
         await self.policy(100)
@@ -183,12 +183,12 @@ class PersonalModelQuotaTests(unittest.IsolatedAsyncioTestCase):
         for query in ("", "?agent=codex&model=local-model"):
             self.assertEqual((await self.http.get("/api/v1/client-auth/authorize-ai" + query,
                                                 headers=self.headers)).status_code, 403)
-        with patch.object(model_catalog, "probe_sync", return_value={"ok": True, "probe": "models"}) as probe:
+        with patch.object(model_catalog, "probe_personal", return_value={"ok": True, "probe": "models"}) as probe:
             result = await self.http.post("/api/v1/my-models/test", headers=self.headers,
                                           json={"providerId": "custom-local"})
             self.assertEqual(result.status_code, 200, result.text)
             self.assertTrue(result.json()["ok"])
-            probe.assert_called_once()
+            probe.assert_awaited_once()
         # A caller's personal usage receipt cannot authorize a shared provider.
         with patch.object(model_transport, "open_response", new=AsyncMock()) as upstream:
             result = await self.http.post("/api/v1/ai-proxy/v1/chat/completions",
@@ -360,7 +360,7 @@ class PersonalModelQuotaTests(unittest.IsolatedAsyncioTestCase):
         before = await self.http.get("/api/v1/my-models", headers=self.headers)
         saved = await self.http.put("/api/v1/my-models", headers=self.headers, json={
             "expectedRevision": before.json()["revision"],
-            "providers": [{"id": "custom-keyed", "name": "Personal", "baseUrl": "http://127.0.0.1:1/v1"}],
+            "providers": [{"id": "custom-keyed", "name": "Personal", "baseUrl": "https://personal.invalid/v1"}],
             "models": [{"providerId": "custom-keyed", "name": "keyed-model"}],
             "keys": {"custom-keyed": secrets.token_urlsafe(24)}})
         self.assertEqual(saved.status_code, 200, saved.text)

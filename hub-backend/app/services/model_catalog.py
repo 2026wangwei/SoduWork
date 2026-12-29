@@ -421,7 +421,7 @@ async def effective_provider_map(session: AsyncSession, client=None) -> dict[str
         out[pid] = {
             "id": pid, "name": str(row.get("name") or "自定义服务")[:64],
             "kind": str(row.get("kind") or "openai-compat")[:24],
-            "baseUrl": str(row.get("baseUrl") or "").strip()[:400],
+            "baseUrl": str(row.get("baseUrl") or "").strip(),
             "defaultBaseUrl": "", "builtin": False, "enabled": True,
             "note": str(row.get("note") or "我的自定义模型服务")[:300],
             "personal": True, "addressOverridden": True,
@@ -586,72 +586,53 @@ async def choices(session: AsyncSession, client=None, preferred: str = "",
     }
 
 
-def probe_sync(base: str, key: str, model: str, kind: str = "openai-compat") -> dict:
-    """Test the configured key and return {ok, detail}, with a human-readable detail message.
-    
-    A model service can reject /v1/models while still accepting chat requests. Try /models first,
-    then fall back to a minimal chat request (max_tokens=1). Report safe diagnostics without raw
-    provider bodies or credentials. Connect directly to the configured
-    model service without inheriting system proxies.
-    """
-    import json as _json
-    import ssl
-    import urllib.error
-    import urllib.request
+async def probe_personal(base: str, key: str, model: str, kind: str = "openai-compat") -> dict:
+    """Probe saved personal services through the same destination policy as chat."""
+    import asyncio
 
-    from . import model_errors
+    import httpx
 
-    def failure(error):
-        status = error.code
-        body = error.read(16000).decode("utf-8", "replace")
-        billing = model_errors.billing_diagnostic(body)
-        detail = (model_errors.billing_message(billing) + f"（HTTP {status}）"
-                  if billing else model_errors.public_failure(f"HTTP {status} {body}"))
-        return {"ok": False, "detail": detail,
-                **(billing or {})}
-
-    def _open(path: str, body: dict | None):
-        url = base.rstrip("/") + path
-        data = _json.dumps(body).encode("utf-8") if body is not None else None
-        req = urllib.request.Request(url, data=data, method="POST" if body else "GET")
-        if kind == "anthropic":
-            req.add_header("x-api-key", key)
-            req.add_header("anthropic-version", "2023-06-01")
-        else:
-            req.add_header("Authorization", "Bearer " + key)
-        if body is not None:
-            req.add_header("Content-Type", "application/json")
-        opener = urllib.request.build_opener(
-            urllib.request.HTTPSHandler(context=ssl.create_default_context()),
-            urllib.request.ProxyHandler({}),           # Disable proxies with an empty mapping.
-        )
-        with opener.open(req, timeout=20) as r:
-            return r.status, r.read(600).decode("utf-8", "replace")
+    from . import model_egress, model_errors, model_transport
 
     if not (base and key):
         return {"ok": False, "detail": "地址或密钥还没配全"}
+    headers = ({"x-api-key": key, "anthropic-version": "2023-06-01"}
+               if kind == "anthropic" else {"Authorization": "Bearer " + key})
+
+    async def exchange(path, payload=None):
+        client, url = model_transport.personal_request(base, path)
+        async with asyncio.timeout(20), client.stream(
+                "GET" if payload is None else "POST", url, headers=headers,
+                json=payload, timeout=20) as response:
+            status = response.status_code
+            body = bytearray()
+            if status >= 400:
+                async for part in response.aiter_bytes(chunk_size=4096):
+                    body.extend(part[:16000 - len(body)])
+                    if len(body) >= 16000:
+                        break
+            return status, body.decode("utf-8", "replace")
+
     try:
-        st, _ = _open("/v1/models" if kind == "anthropic" else "/models", None)
-        if st == 200:
+        status, body = await exchange("/v1/models" if kind == "anthropic" else "/models")
+        if status == 200:
             return {"ok": True, "probe": "models",
                     "detail": "模型列表可访问；尚未验证聊天生成、余额或当前 Agent 的协议兼容性"}
-    except urllib.error.HTTPError as e:
-        if e.code not in (401, 403, 404, 405):
-            return failure(e)
-    except Exception as e:  # noqa: BLE001 - Explain connectivity, timeout, and certificate failures.
-        return {"ok": False, "detail": "连接失败，请检查 API 地址、网络和证书"}
-    # Fall back to a minimal chat request when model discovery is denied.
-    if not model:
-        return {"ok": False, "detail": "这家的模型列表接口不给用，又没有可试的模型——先加一个模型再测"}
-    try:
-        path = "/v1/messages" if kind == "anthropic" else "/chat/completions"
-        st, _ = _open(path, {"model": model, "max_tokens": 1,
-                            "messages": [{"role": "user", "content": "hi"}]})
-        return {"ok": st == 200, "probe": "chat", "detail": "最小聊天请求成功；当前 Agent 的协议兼容性仍需单独确认" if st == 200
-                                          else f"HTTP {st}"}
-    except urllib.error.HTTPError as e:
-        return failure(e)
-    except Exception as e:  # noqa: BLE001
+        if status in (401, 403, 404, 405):
+            if not model:
+                return {"ok": False, "detail": "模型列表不可用，请先添加模型再测试"}
+            status, body = await exchange("/v1/messages" if kind == "anthropic" else "/chat/completions",
+                                          {"model": model, "max_tokens": 1,
+                                           "messages": [{"role": "user", "content": "hi"}]})
+            if status == 200:
+                return {"ok": True, "probe": "chat", "detail": "最小聊天请求成功；当前 Agent 的协议兼容性仍需单独确认"}
+        billing = model_errors.billing_diagnostic(body)
+        detail = (model_errors.billing_message(billing) + f"（HTTP {status}）"
+                  if billing else model_errors.public_failure(f"HTTP {status} {body}"))
+        return {"ok": False, "detail": detail, **(billing or {})}
+    except model_egress.DestinationDenied as exc:
+        return {"ok": False, "detail": str(exc)}
+    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, OSError):
         return {"ok": False, "detail": "连接失败，请检查 API 地址、网络和证书"}
 
 
@@ -696,6 +677,7 @@ async def resolve(session: AsyncSession, client, model_name: str = "",
     })
     from . import model_quota
     return {"base": p["baseUrl"], "key": key, "model": m["name"],
+            **({"personalProvider": True} if p.get("personal") else {}),
             **({"selectionName": requested} if requested and m.get("selectionName") == requested else {}),
             "user": str(getattr(client, "user_ref", None) or getattr(client, "id", "") or "internal"),
             "quotaUserId": str(getattr(client, "user_ref", None) or ""),

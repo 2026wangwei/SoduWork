@@ -3,8 +3,9 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import get_session
-from ..deps import current_model_client, current_client, enforce_client_quota
+from ..deps import current_client, current_model_client, enforce_client_quota
 from ..models import Client
+from ..services import model_egress
 
 router = APIRouter()
 
@@ -174,14 +175,15 @@ async def put_my_models(
             if not isinstance(raw, dict):
                 continue
             pid = str(raw.get("id") or "").strip().lower()[:48]
-            base = str(raw.get("baseUrl") or "").strip()[:400]
             if not pid or pid in seen:
                 continue
             if raw.get("localOnly") is True:
                 raise HTTPException(status_code=403,
                                     detail="本地模型配置由客户端管理，不能保存到 Hub")
-            if base and not base.startswith(("http://", "https://")):
-                raise HTTPException(status_code=400, detail="接口地址要以 http(s):// 开头")
+            try:
+                base = model_egress.validate_base(raw.get("baseUrl"))
+            except model_egress.DestinationDenied as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
             if not pid.startswith("custom-") or not _re.fullmatch(r"[a-z0-9_-]+", pid):
                 raise HTTPException(status_code=400, detail="自定义模型服务标识不合法")
             name = str(raw.get("name") or "").strip()[:64]
@@ -291,8 +293,6 @@ async def test_my_model(
     session: AsyncSession = Depends(get_session),
 ):
     """Probe only a saved personal service using the client's own credential."""
-    import asyncio as _aio
-
     from ..services import model_catalog
     pid = str(body.get("providerId") or "").strip()
     p = (await model_catalog.effective_provider_map(session, client)).get(pid)
@@ -313,6 +313,6 @@ async def test_my_model(
     # admission, with the exact probe model for restricted plans.
     await enforce_client_quota(session, client, conf={"provider": pid, "model": probe,
         "quotaScope": model_quota.scope(p, key_from) if probe else "platform"})
-    r = await _aio.to_thread(model_catalog.probe_sync, p["baseUrl"], key, probe, p["kind"])
+    r = await model_catalog.probe_personal(p["baseUrl"], key, probe, p["kind"])
     return {**r, "keyFrom": key_from, "protocol": p["kind"],
             "gatewayCompatible": p["kind"] == "openai-compat"}

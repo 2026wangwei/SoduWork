@@ -1,15 +1,18 @@
 """Actual HTTP config/catalog/dispatch parity on isolated SQLite; no provider calls."""
 import os
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 os.environ['DATABASE_URL'] = 'sqlite+aiosqlite:///:memory:'
 
 import httpx
-from fastapi import FastAPI
-from app.api import ai_proxy
+from fastapi import FastAPI, HTTPException
+from app.api import agents, ai_proxy
+from app.config import get_settings
 from app.db import get_session
 from app.models import Client, ModelDef, ModelProvider, User
-from app.services import device_auth, model_catalog, task_execution_model
+from app.services import cloud_turn_selection, device_auth, model_catalog, task_execution_model
 from test_model_runtime import IsolatedDatabase
 
 
@@ -66,6 +69,83 @@ class AgentDefaultsTests(IsolatedDatabase):
             with self.assertRaises(task_execution_model.ManagedModelUnavailable):
                 await task_execution_model.prepare(session, client, {'cfg': {}}, {'id': 'local:pi'},
                                                    'explicit-model', provider_id='removed')
+
+    async def test_personal_runner_dispatch_and_setup_use_bound_hub_tickets(self):
+        provider = 'custom-fixture'
+        upstream = 'https://personal.invalid/v1'
+        async with self.sessions.begin() as session:
+            client = await session.get(Client, 'fixture')
+            client.config = {'modelProviders': [
+                {'id': provider, 'personal': True, 'baseUrl': upstream}]}
+            client.models = [{'providerId': provider, 'name': 'explicit-model'},
+                             {'providerId': provider, 'name': 'probe-model'}]
+            client.model_keys = {provider: 'fixture-private-key'}
+
+        async def verify(route, model, *, stream=False, stale=False):
+            self.assertEqual(route['base'], 'https://hub.invalid/service' + ai_proxy.PROXY_PATH)
+            self.assertNotIn(upstream, str(route))
+            self.assertNotIn('fixture-private-key', str(route))
+            self.assertNotIn('fixture-new-key', str(route))
+            body = b'data: {"choices":[]}\n\ndata: [DONE]\n\n' if stream else b'{"choices":[]}'
+            output = httpx.Response(200, content=body)
+            response = SimpleNamespace(read=output.aread, chunks=output.aiter_bytes, aclose=output.aclose)
+            with patch.object(ai_proxy.model_transport, 'open_response', return_value=response) as send:
+                result = await self.http.post(
+                    ai_proxy.PROXY_PATH + '/chat/completions',
+                    headers={'Authorization': 'Bearer ' + route['key']},
+                    json={'model': model, 'messages': [{'role': 'user', 'content': 'hello'}], 'stream': stream})
+            if stale:
+                self.assertEqual(result.status_code, 409, result.text)
+                send.assert_not_awaited()
+                return
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertIn(body, result.content)
+            send.assert_awaited_once()
+            resolved = send.await_args.args[0]
+            self.assertEqual(resolved['base'], upstream)
+            self.assertEqual(resolved['provider'], provider)
+            self.assertEqual(resolved['quotaScope'], 'personal')
+            self.assertTrue(resolved['personalProvider'])
+
+        with patch.object(get_settings(), 'hub_public_url', 'https://hub.invalid/service/'):
+            async with self.sessions() as session:
+                owner = await session.get(Client, 'fixture')
+                ctx, _ = await task_execution_model.prepare(
+                    session, None, {'cfg': {}, 'localCfg': {}}, {'id': 'runner:device:pi'},
+                    'explicit-model', credential_client=owner, provider_id=provider)
+                setup = await agents._setup_model(session, owner, 'pi', 'probe-model')
+            await verify(ctx['cfg']['llm'], 'explicit-model')
+            self.assertEqual(ctx['cfg']['llm'], ctx['localCfg']['llm'])
+            await verify(setup, 'probe-model')
+
+            async with self.sessions.begin() as session:
+                owner = await session.get(Client, 'fixture')
+                owner.model_keys = {provider: 'fixture-new-key'}
+            await verify(ctx['cfg']['llm'], 'explicit-model', stale=True)
+            # A follow-up from another device keeps the original credential owner.
+            handoff = SimpleNamespace(
+                task_id='task', phase='committed', owner_user_id='fixture-user',
+                owner_client_id='fixture', source={}, receipt={},
+                options={'agentId': 'pi', 'model': 'explicit-model', 'providerId': provider,
+                         'targetSnapshot': {'runnerId': 'device'}})
+            other = SimpleNamespace(id='other-device', user_ref='fixture-user')
+            with (patch('app.services.cloud_execution_sync.require_account_cloud_task'),
+                  patch('app.services.conversation_handoffs.committed_destination',
+                        return_value={'id': 'runner:device:pi'})):
+                async with self.sessions() as session:
+                    updated = await cloud_turn_selection.prepare(session, other, ctx, handoff)
+            await verify(updated['cfg']['llm'], 'explicit-model', stream=True)
+            self.assertEqual(updated['cfg']['llm'], updated['localCfg']['llm'])
+
+    async def test_personal_runner_never_falls_back_to_direct_when_proxy_unavailable(self):
+        model = {'personalProvider': True, 'kind': 'openai-compat', 'model': 'test'}
+        with (patch.object(get_settings(), 'hub_public_url', ''),
+              patch.object(model_catalog, 'resolve_for_agent', return_value=model)):
+            with self.assertRaises(HTTPException) as blocked:
+                await agents._setup_model(None, None, 'pi', 'test')
+            self.assertEqual(blocked.exception.status_code, 422)
+        with self.assertRaises(task_execution_model.ManagedModelUnavailable):
+            task_execution_model.runner_model(None, 'pi', {**model, 'kind': 'anthropic'})
 
     async def test_every_gateway_matches_controlled_dispatch_and_preserves_capabilities(self):
         for cli in self.agents:

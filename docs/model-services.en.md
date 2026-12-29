@@ -4,6 +4,14 @@
 
 Configure the provider’s API address, protocol, model ID and matching credential in **My models**. The desktop performs connection and capability checks for services whose credentials are saved on this device. The Hub performs these checks for Hub-managed services. `127.0.0.1` therefore refers to the desktop for device-local services, and to the Hub computer for Hub-managed services. Use an address reachable from the computer making the request.
 
+## Network access for personal models on the Hub
+
+By default the Hub connects only to public personal model services. Enter an HTTP or HTTPS base URL of up to 400 characters without credentials, a query or a fragment. When opening a connection, the Hub checks every resolved address and does not follow redirects. It rejects the Hub itself and public addresses sharing an IP with `HUB_PUBLIC_URL`. If resolution fails, check DNS on the Hub and retry. Saved entries remain visible and subsequent requests follow the current policy.
+
+Administrators can configure internal services as organization providers. If all users should be able to reach a dedicated self-hosted model service through the Hub, operators can add its exact base URL to `PERSONAL_MODEL_TRUSTED_BASES` and restart the Hub. Separate entries with commas and specify the scheme, fixed loopback or private IP, port and base path. A trailing slash is optional. Authorize only dedicated model endpoints and avoid services that also expose management functions. Device-local models still connect directly from the desktop.
+
+Runners using Hub-managed personal models need access to `HUB_PUBLIC_URL` and an OpenAI-compatible service. The Hub issues a new proxy credential at dispatch time. If the URL is missing or the protocol is incompatible, contact your administrator or select an organization service.
+
 ## Platform allowance and personal models
 
 The continuation and personal-usage exemption below apply to the default Pi managed conversation path. Other execution runtimes, image/video generation and separate vision transcription services retain their existing allowance rules. Images sent directly to the current Pi chat model follow that chat model's rules. The platform token allowance applies to models using shared organization credentials. When you use an API key saved in **My models**, or a personal self-hosted provider configured without authentication, new usage verified by the Hub remains in the usage ledger but does not reduce the platform token allowance. An organization-configured provider without authentication does not automatically qualify as personal. You remain responsible for charges from the provider associated with your personal API key.

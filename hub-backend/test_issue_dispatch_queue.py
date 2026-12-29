@@ -10,10 +10,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import automation_models as am, models
 from app import memory_record_models, project_context_models  # noqa: F401 - register workflow context tables
+from app.config import get_settings
 from app.db import Base
 from app.repository_issue_models import RepositoryIssueLink, RepositoryIssueSync
 from app.services import (
-    access_policy, issue_auto_dispatch, plugin_packages, project_issue_delivery, runner_hub,
+    access_policy, device_auth, issue_auto_dispatch, model_catalog, model_quota,
+    plugin_packages, project_issue_delivery, runner_hub,
     workflow_contracts, workflow_engine, workflow_runs,
 )
 
@@ -148,20 +150,28 @@ class IssueDispatchQueueTests(unittest.IsolatedAsyncioTestCase):
     async def test_claimed_pi_resolves_owners_account_model_only_for_the_bound_runner(self):
         _, run, nr, node, version = await self._claimed_pi()
         self.assertEqual(await self.session.scalar(select(func.count()).select_from(models.ModelDef)), 0)
-        with patch.object(runner_hub, "call_sync", return_value={"ok": True, "data": {"ref": "fixture"}}) as rpc:
+        with (patch.object(get_settings(), "hub_public_url", "https://hub.invalid"),
+              patch.object(runner_hub, "call_sync", return_value={"ok": True, "data": {"ref": "fixture"}}) as rpc):
             await workflow_engine._execute_ai(self.session, run, nr, node, self.task, version, instruction="")
         runner, operation, data = rpc.call_args.args
         self.assertIs(runner, self.runners["recent"])
         self.assertEqual((operation, data["cli"]), ("job.dispatch", "pi"))
         llm = data["cfg"].get("llm") or {}
         self.assertEqual(llm.get("model"), "account-model")
-        self.assertEqual(llm.get("base"), "https://fixture.invalid/v1")
-        self.assertEqual(llm.get("key"), "fixture-credential")
+        self.assertEqual(llm.get("base"), "https://hub.invalid/api/v1/ai-proxy/v1")
+        self.assertNotIn("fixture.invalid", str(data))
+        self.assertNotIn("fixture-credential", str(data))
+        owner = await device_auth.client_from_proxy_ticket(self.session, llm["key"])
+        self.assertEqual((owner.id, owner.user_ref, owner._proxy_provider_id, owner._proxy_quota_runtime),
+                         ("recent", "owner", "own", "pi"))
+        model = await model_catalog.resolve(self.session, owner, "account-model", provider_id="own")
+        self.assertEqual(owner._proxy_quota_binding, model_quota.binding({**model, "quotaScope": "personal"}))
         self.assertEqual(nr.executor["resolved"]["model"], "account-model")
         events = (await self.session.scalars(select(models.TaskEvent))).all()
         audit = str([run.context, nr.input, nr.executor, data["ctx"], *(vars(event) for event in events)])
         self.assertNotIn("fixture-credential", audit)
         self.assertNotIn("fixture.invalid", audit)
+        self.assertNotIn(llm["key"], audit)
 
     async def test_removed_claimant_model_cannot_silently_use_another_account_model(self):
         device, run, nr, node, version = await self._claimed_pi()

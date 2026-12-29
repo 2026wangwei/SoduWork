@@ -101,7 +101,7 @@ class ModelConfigTests(IsolatedDatabase):
             first, stale = await left.get(Client, "device"), await right.get(Client, "device")
             initial = await config.get_config(stale, withRevision=True)
             await tasks.put_my_models({"expectedRevision": guard.revision(first), "providers": [
-                {"id": "custom-provider", "name": "Personal", "baseUrl": "http://localhost:9999/v1"}]}, first, left)
+                {"id": "custom-provider", "name": "Personal", "baseUrl": "https://personal.invalid/v1"}]}, first, left)
             saved = await config.put_config({"theme": "dark", "_configRevision": initial["_configRevision"]}, stale, right)
             self.assertEqual(saved["theme"], "dark")
             self.assertNotIn("modelProviders", saved)

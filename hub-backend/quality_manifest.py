@@ -426,6 +426,7 @@ RELEASE_SMOKES = tuple(sorted((
     "test_ai_proxy_open_keepalive.py",
     "test_proxy_usage_shadow.py",
     "test_model_gateway_diagnostics.py",
+    "test_model_egress.py",
     "test_task_parse_json.py",
     "test_task_parse_keepalive.py",
     "test_mcp_import_preview.py",

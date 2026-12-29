@@ -30,7 +30,7 @@ os.environ.update(
     LIBRARY_STORAGE_BACKEND="local", LIBRARY_STORAGE_DIR=str(root / "library"),
     MINIO_ENDPOINT="", LIBRARY_MINIO_ENDPOINT="", LIBRARY_NFS_HOST="",
 )
-from app.config import Settings
+from app.config import Settings, get_settings
 Settings.model_config["env_file"] = None
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -230,6 +230,7 @@ async def serve(application):
 
 async def main():
     provider_url = await serve(provider)
+    get_settings().personal_model_trusted_bases = provider_url + "/v1"
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     async with SessionLocal() as session:

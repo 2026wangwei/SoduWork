@@ -15,12 +15,23 @@ import anyio
 import httpx
 from fastapi import HTTPException
 
-from . import model_runtime
+from . import model_egress, model_runtime
 from .model_errors import UpstreamError, forbidden_category, refusal_category
 from .model_runtime_transaction import finish_cleanup
+from .pinned_http import _PinnedHTTPTransport
 
 log = logging.getLogger("uvicorn.error")
-_clients = weakref.WeakKeyDictionary()
+_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+_public_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+
+
+class ModelDestinationError(UpstreamError):
+    """Safe, Hub-authored diagnostics, distinct from provider denials."""
+
+    def __init__(self, error: model_egress.DestinationDenied):
+        retryable = isinstance(error, model_egress.ResolutionFailed)
+        super().__init__(503 if retryable else 403, "", str(error))
+        self.code = "model.destination.unresolved" if retryable else "model.destination.denied"
 
 
 def _retry_after(value: str) -> int | None:
@@ -74,20 +85,31 @@ def _endpoint(url) -> str:
         return "<unknown>"
 
 
-def _client():
+def _client(*, public_only=False):
     loop = asyncio.get_running_loop()
-    client = _clients.get(loop)
+    # A personal request must never reuse a managed service's unchecked socket.
+    clients = _public_clients if public_only else _clients
+    client = clients.get(loop)
     if client is None or client.is_closed:
+        limits = httpx.Limits(max_connections=256, max_keepalive_connections=32)
+        transport = (_PinnedHTTPTransport(model_egress.resolve_addresses, limits=limits)
+                     if public_only else None)
         client = httpx.AsyncClient(trust_env=False, follow_redirects=False,
-                                   limits=httpx.Limits(max_connections=256, max_keepalive_connections=32))
-        _clients[loop] = client
+                                   limits=limits, transport=transport)
+        clients[loop] = client
     return client
 
 
+def personal_request(base, path):
+    url, public_only = model_egress.destination(base, path)
+    return _client(public_only=public_only), url
+
+
 async def shutdown():
-    client = _clients.pop(asyncio.get_running_loop(), None)
-    if client:
-        await client.aclose()
+    for clients in (_clients, _public_clients):
+        client = clients.pop(asyncio.get_running_loop(), None)
+        if client:
+            await client.aclose()
 
 
 class Response:
@@ -233,9 +255,12 @@ async def open_response(conf, path, body, *, stream=False, timeout=None):
                    "Accept": "text/event-stream" if stream else "application/json"}
         if body is not None:
             headers["Content-Type"] = "application/json"
-        http = _client()
+        if conf.get("personalProvider"):
+            http, url = personal_request(conf["base"], path)
+        else:
+            http, url = _client(), conf["base"].rstrip("/") + path
         request = http.build_request("POST" if body is not None else "GET",
-                                     conf["base"].rstrip("/") + path, content=body, headers=headers,
+                                     url, content=body, headers=headers,
                                      timeout=httpx.Timeout(settings["readTimeout"],
                                                            connect=settings["connectTimeout"],
                                                            pool=settings["connectTimeout"]))
@@ -276,6 +301,8 @@ async def open_response(conf, path, body, *, stream=False, timeout=None):
     except asyncio.CancelledError:
         outcome = "cancelled"
         raise
+    except model_egress.DestinationDenied as exc:
+        raise ModelDestinationError(exc) from None
     except (httpx.TimeoutException, TimeoutError) as exc:
         outcome = "timeout"
         # Distinguish a locally exhausted connection pool from a slow model.

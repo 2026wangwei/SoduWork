@@ -468,6 +468,11 @@ def _observed_response(response, observation, outcome):
 
 
 def _proxy_error(exc, *, responses=False):
+    if isinstance(exc, model_transport.ModelDestinationError):
+        return JSONResponse(status_code=exc.status, content={"error": {
+            "type": "soduwork_proxy_error", "code": exc.code,
+            "status": exc.status, "message": exc.detail,
+        }})
     quota = getattr(exc, "quota_detail", None)
     if quota:
         return JSONResponse(status_code=exc.status, content={

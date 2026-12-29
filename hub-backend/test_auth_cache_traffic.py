@@ -24,7 +24,7 @@ class AuthenticationTrafficTests(AuthenticationHttpFixture):
         self.patches.enter_context(patch.object(account_conversations.hub, "publish", new=AsyncMock()))
         # Catalog reads and accounting must never perform a credential/model probe.
         self.probe = self.patches.enter_context(patch.object(
-            model_catalog, "probe_sync", side_effect=AssertionError("Unexpected live model probe")))
+            model_catalog, "probe_personal", side_effect=AssertionError("Unexpected live model probe")))
         async with self.sessions() as session:
             bob = models.Client(id="bob-device", user_ref="bob", auth_state="active", auth_version=1,
                 secret_hash=device_auth.hash_secret(self.device_key), config={"automationConversationV1": 1})

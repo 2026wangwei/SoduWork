@@ -108,11 +108,12 @@ class ManagedModelReadOnlyTests(unittest.IsolatedAsyncioTestCase):
         changed = await self.save({"providers": [{**provider, "baseUrl": "https://updated.invalid/v1"}],
                                   "keys": {"custom-mine": "updated-fixture"}})
         self.assertEqual(changed.status_code, 200, changed.text)
-        with patch.object(model_catalog, "probe_sync", return_value={"ok": True}) as probe:
+        with patch.object(model_catalog, "probe_personal", return_value={"ok": True}) as probe:
             checked = await self.http.post("/api/v1/my-models/test", headers=self.headers,
                                            json={"providerId": "custom-mine"})
             self.assertEqual(checked.status_code, 200)
-            self.assertEqual(probe.call_args.args[:2], ("https://updated.invalid/v1", "updated-fixture"))
+            probe.assert_awaited_once()
+            self.assertEqual(probe.await_args.args[:2], ("https://updated.invalid/v1", "updated-fixture"))
         removed = await self.save({"providers": [], "models": []})
         self.assertEqual(removed.status_code, 200, removed.text)
         config, models_, keys = await self.state()
@@ -144,7 +145,7 @@ class ManagedModelReadOnlyTests(unittest.IsolatedAsyncioTestCase):
             notify.assert_not_awaited()
 
     async def test_managed_probes_never_contact_upstream_or_write_global_evidence(self):
-        with patch.object(model_catalog, "probe_sync") as probe, \
+        with patch.object(model_catalog, "probe_personal") as probe, \
                 patch.object(model_capabilities.probe, "run", new_callable=AsyncMock) as capability_probe:
             for pid in ("managed", "custom-managed"):
                 response = await self.http.post("/api/v1/my-models/test", headers=self.headers,
