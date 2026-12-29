@@ -77,20 +77,18 @@ def reusable_source():
 
 
 def production_targets(run_id, label):
-    if not re.fullmatch(r"[1-9][0-9]*", run_id) or label not in {"all", "aws", "intranet"}:
-        raise ValueError("Select an accepted build run ID and aws, intranet or all")
+    if not re.fullmatch(r"[1-9][0-9]*", run_id) or label not in {"all", "intranet"}:
+        raise ValueError("Select an accepted build run ID and intranet or all")
     run = api("/actions/runs/" + run_id)
     if not trusted(run, "client-packages.yml", "workflow_dispatch"):
         raise ValueError("Expected a package build from this protected branch at this commit")
     jobs = green_jobs(run)
-    targets = ["aws", "intranet"] if label == "all" else [label]
     required = {"Stage upgrade verification"}
-    for target in targets:
-        required.update(f"Build {target} / Native {platform}" for platform in
-                        ("windows", "linux", "macos-arm64", "macos-x64"))
+    required.update(f"Build intranet / Native {platform}" for platform in
+                    ("windows", "linux", "macos-arm64", "macos-x64"))
     if required - jobs:
         raise ValueError("Missing successful jobs: " + ", ".join(sorted(required - jobs)))
-    return targets
+    return ["intranet"]
 
 
 if __name__ == "__main__":

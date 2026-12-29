@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import client_packages as packages
@@ -30,31 +31,38 @@ class ClientPackagesTests(unittest.TestCase):
                     "SODUWORK_ARTIFACT_LABEL": "cn", "SODUWORK_DEFAULT_HUB_URL": "https://hub.example.test/"}
         self.ctx = packages.package_context(self.env, self.root)
 
-    def test_default_and_custom_builds_keep_product_version_and_source_identity(self):
+    def test_custom_builds_keep_product_version_and_source_identity(self):
         self.assertEqual(self.ctx["defaultHubUrl"], "https://hub.example.test")
         self.assertEqual(self.ctx["artifactLabel"], "cn")
         self.assertEqual(self.ctx["version"], "1.13.19")
         self.assertEqual(self.ctx["commit"], "a" * 40)
-        for value in [None, ""]:
-            env = {**self.env, "SODUWORK_DEFAULT_HUB_URL": value}
-            if value is None:
-                del env["SODUWORK_DEFAULT_HUB_URL"]
-            self.assertEqual(packages.package_context(env, self.root)["defaultHubUrl"], "https://service.soduwork.ai")
         self.assertNotIn("tag", self.ctx)
+
+    def test_aws_and_implicit_public_builds_must_use_draft_release(self):
+        for label in ("aws", "aws-patch"):
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "Draft release"):
+                packages.plan_builds({**self.env, "SODUWORK_ARTIFACT_LABEL": label}, self.root)
+        for url in (None, "", "https://service.soduwork.ai", "https://SERVICE.soduwork.ai.:443/"):
+            env = {**self.env, "SODUWORK_DEFAULT_HUB_URL": url}
+            if url is None:
+                del env["SODUWORK_DEFAULT_HUB_URL"]
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, "Draft release"):
+                packages.package_context(env, self.root)
 
     def test_all_targets_share_one_reviewed_source_with_distinct_origins(self):
         env = {**self.env, "SODUWORK_ARTIFACT_LABEL": "all", "SODUWORK_DEFAULT_HUB_URL": "",
                "GITHUB_REF": "refs/heads/release1.13.x", "SODUWORK_UPGRADE_FROM": "1.13.18",
                "SODUWORK_NOTES_BASELINE": "1.12.9"}
-        for target in ("stage", "aws", "intranet"):
+        for target in ("stage", "intranet"):
             env["SODUWORK_" + target.upper() + "_HUB_URL"] = f"https://{target}.example.test"
         plans = packages.plan_builds(env, self.root)
-        self.assertEqual([p["artifactLabel"] for p in plans], ["stage", "aws", "intranet"])
+        self.assertEqual([p["artifactLabel"] for p in plans], ["stage", "intranet"])
         self.assertEqual({p["commit"] for p in plans}, {self.env["GITHUB_SHA"]})
         self.assertEqual({p["patchBaseVersion"] for p in plans}, {"1.12.9"})
         for change in [{"GITHUB_REF": "refs/heads/release1.12.x"}, {"SODUWORK_NOTES_BASELINE": "1.13.20"},
-                       {"SODUWORK_UPGRADE_FROM": "1.13.19"}, {"SODUWORK_DEFAULT_HUB_URL": env["SODUWORK_AWS_HUB_URL"]},
-                       {"SODUWORK_STAGE_HUB_URL": env["SODUWORK_AWS_HUB_URL"]}]:
+                       {"SODUWORK_UPGRADE_FROM": "1.13.19"}, {"SODUWORK_DEFAULT_HUB_URL": env["SODUWORK_INTRANET_HUB_URL"]},
+                       {"SODUWORK_STAGE_HUB_URL": env["SODUWORK_INTRANET_HUB_URL"]},
+                       {"SODUWORK_INTRANET_HUB_URL": "https://service.soduwork.ai"}]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 packages.plan_builds({**env, **change}, self.root)
 
@@ -74,7 +82,7 @@ class ClientPackagesTests(unittest.TestCase):
                 packages.package_context({**env, key: value}, self.root)
 
     def test_environment_labels_select_their_own_hub_for_releases_and_patches(self):
-        origins = {name: f"https://{name}.example.test" for name in ("stage", "aws", "intranet")}
+        origins = {name: f"https://{name}.example.test" for name in ("stage", "intranet")}
         env = {**self.env, **{f"SODUWORK_{name.upper()}_HUB_URL": url for name, url in origins.items()},
                "GITHUB_REF": "refs/heads/build-default-hub-1.13.18", "SODUWORK_DEFAULT_HUB_URL": ""}
         for target, url in origins.items():
@@ -120,7 +128,7 @@ class ClientPackagesTests(unittest.TestCase):
 
     def test_new_environment_version_generates_once_and_restores_the_same_record_on_retry(self):
         folder, record, manifest = self.published_inputs()
-        ctx = {**self.ctx, "artifactLabel": "aws", "version": "1.13.20"}
+        ctx = {**self.ctx, "artifactLabel": "intranet", "version": "1.13.20"}
         changes = [{"commit": sha, "message": "Fix conversation recovery"} for sha in record["commits"]]
         result = {key: record[key] for key in ("locales", "sources", "omitted")}
         with patch.object(packages, "api", return_value=None), patch.object(packages, "fetch_published_notes"), \
@@ -358,41 +366,67 @@ class ClientPackagesTests(unittest.TestCase):
                     patch.object(packages, "download", side_effect=download), self.assertRaisesRegex(ValueError, "digest"):
                 packages.fetch_published_notes(self.ctx, self.root / ("invalid-" + str(index)))
 
-    def test_draft_installer_keeps_original_acceptance_and_rejects_other_hubs(self):
+    def test_draft_archive_extracts_only_verified_metadata(self):
         import draft_packages
+        archive = self.root / "candidate.zip"
+        files = ["release-manifest.json", "release-notes.json"]
+        with zipfile.ZipFile(archive, "w") as z:
+            for name in files + ["installer.exe"]:
+                z.writestr(name, b"contents")
+        item = {"id": 1, "expired": False, "digest": "sha256:" + fingerprint(archive)["sha256"]}
+        out = self.root / "inputs"
+        out.mkdir()
+
+        def fetch(cmd, stdout, check):
+            stdout.write(archive.read_bytes())
+
+        with patch.object(draft_packages.subprocess, "run", side_effect=fetch):
+            draft_packages.extract_artifact("example/project", item, files, out)
+            self.assertEqual(sorted(p.name for p in out.iterdir()), files)
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                draft_packages.extract_artifact("example/project", {**item, "digest": "sha256:" + "0" * 64}, files, out)
+
+    def test_draft_pins_source_and_notes_without_restoring_installers(self):
+        import draft_packages
+        original, _, manifest = self.published_inputs()
+        repo, sha, run_id = manifest["repository"], manifest["commit"], manifest["runId"]
+        origin = "https://service.soduwork.ai"
+        branch = "release/1.13.x"
+        run = {"repository": {"full_name": repo}, "head_repository": {"full_name": repo},
+               "path": ".github/workflows/release.yml", "event": "workflow_dispatch",
+               "head_sha": sha, "head_branch": branch, "conclusion": "success"}
+        candidate = {"name": "release-candidate"}
+        batch = {"total_count": 1, "artifacts": [candidate]}
+        manifest["receipts"] = [
+            {"shard": shard, "commit": sha, "runId": run_id, "version": manifest["version"], "repository": repo,
+             "acceptance": {"ok": True, "sourceCommit": sha, "pipelineId": run_id, "defaultHubUrl": origin,
+                            "releaseNotesSha256": manifest["assets"][0]["sha256"]}}
+            for shard in packages.SHARDS["client"]]
+
+        def extract(repository, asset, names, dest):
+            self.assertEqual((repository, asset, names), (repo, candidate, ["release-manifest.json", "release-notes.json"]))
+            shutil.copyfile(original / "release-notes.json", dest / "release-notes.json")
+            write(dest / "release-manifest.json", manifest)
+
         inputs = self.root / "draft-inputs"
-        inputs.mkdir()
-        asset = self.root / "SoduWork-1.14.2-Setup.exe"
-        asset.write_bytes(b"accepted installer")
-        item = packages.fingerprint(asset)
-        (inputs / "release-notes.json").write_bytes(b"draft notes")
-        sha, url = "c" * 40, "https://aws.example.test"
-        acceptance = {"ok": True, "sourceCommit": sha, "pipelineId": "111", "defaultHubUrl": url,
-                      "releaseNotesSha256": packages.fingerprint(inputs / "release-notes.json")["sha256"]}
-        receipt = {"shard": "windows", "commit": sha, "runId": "111", "acceptance": acceptance, "artifacts": [item]}
-        packages.write(inputs / "draft-assets.json", {"windows": {"id": 123}})
-        manifest = {"version": "1.14.2", "repository": "org/repo", "commit": sha, "runId": "111",
-                    "assets": [item], "receipts": [receipt]}
-        packages.write(inputs / "release-manifest.json", manifest)
-        out = self.root / "restored"
-        with self.assertRaisesRegex(ValueError, "acceptance"):
-            draft_packages.reuse(inputs, out, "windows", "stage", "https://stage.example.test")
-        def restore(repo, artifact, names, folder):
-            shutil.copyfile(asset, folder / asset.name)
-        with patch.dict(os.environ, {"GITHUB_RUN_ID": "222"}), patch.object(draft_packages, "extract_artifact", side_effect=restore):
-            draft_packages.reuse(inputs, out, "windows", "aws", url)
-        record = packages.read(out / "client-packages.json")
-        self.assertEqual((record["runId"], record["draftRunId"]), ("222", "111"))
-        self.assertEqual(record["acceptance"], acceptance)
-        asset.write_bytes(b"changed")
-        with patch.object(draft_packages, "extract_artifact", side_effect=restore):
-            with self.assertRaisesRegex(ValueError, "differs"):
-                draft_packages.reuse(inputs, self.root / "changed", "windows", "aws", url)
+        with patch.dict(os.environ, {"GITHUB_REF_NAME": branch}), \
+                patch.object(draft_packages, "api", side_effect=[run, batch] * 2), \
+                patch.object(draft_packages, "extract_artifact", side_effect=extract), \
+                patch.object(draft_packages.subprocess, "run") as ancestry:
+            self.assertEqual(draft_packages.prepare(self.ctx, inputs, run_id), (sha, origin))
+            ancestry.assert_called_once_with(["git", "merge-base", "--is-ancestor", sha, self.ctx["commit"]], check=True)
+            self.assertEqual(sorted(p.name for p in inputs.iterdir()), ["release-manifest.json", "release-notes.json"])
+            manifest["receipts"][0]["acceptance"]["releaseNotesSha256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "acceptance"):
+                draft_packages.prepare(self.ctx, self.root / "changed", run_id)
 
     def test_workflow_only_uploads_actions_artifacts_and_reuses_native_quality_gates(self):
         workflow = (packages.ROOT / ".github/workflows/client-packages.yml").read_text()
         native = (packages.ROOT / ".github/workflows/client-native.yml").read_text()
         self.assertEqual(workflow.count("notes_baseline: ${{ needs.preflight.outputs.notes_baseline }}"), 2)
+        self.assertIn("default: custom", workflow)
+        for removed in ("SODUWORK_AWS_HUB_URL", "aws-patch", "reuse_installer", "accepted_origin"):
+            self.assertNotIn(removed, workflow + native)
         self.assertNotIn("inputs.notes_baseline != ''", workflow)
         for text in ["workflow_dispatch:", "needs: [preflight, quality, security]",
                      "name: release-notes", "path: release-evidence/release-notes.json",
