@@ -111,6 +111,32 @@ test('independent device history opens a new native segment under the original p
   assert.equal(record.deviceHistoryContext.taskBindings[0].taskId, 'task-one');
 });
 
+test('large Windows device history opens when an adjacent segment rename reports EXDEV', async t => {
+  const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'history-exdev-'));
+  const app = { getPath: () => root }, identity = require('../../tests/helpers/platform-session-fixture.cjs').identity();
+  const bridge = createPiSessionBridge({ app, sessionModule: fakeSessionModule(), runnerAdapters: [] });
+  t.after(async () => { await bridge.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
+  const rename = fs.promises.rename;
+  let attempts = 0;
+  t.mock.method(fs.promises, 'rename', async (source, target) => {
+    if (!target.endsWith('.part')) return rename(source, target);
+    assert.equal(path.dirname(source), path.dirname(target));
+    attempts++;
+    throw Object.assign(Error('EXDEV: cross-device link not permitted, rename'), { code: 'EXDEV' });
+  });
+  const id = 'restored-device-chat', text = '历史记录'.repeat(24 * 1024);
+  const recovery = { row: { id, title: 'Saved task', adapterId: 'pi' },
+    prefix: { messages: [{ role: 'user', text }], tools: [] },
+    historyRecovery: { mode: 'device-history', nativeArchiveMissing: true } };
+  const result = await bridge.open({ app, identity, cwd: root, ref: 'restored-window', deviceHistoryRecovery: recovery });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(attempts, 1);
+  assert.equal(result.session.sessionId, id);
+  assert.equal(result.session.snapshot().messages[0].text, text);
+  assert.equal(require('../conversation/runtime-segments').read(app, id).prefix.messages[0].text, text);
+});
+
 test('a passive desktop history view can coexist with execution and closes independently', async t => {
   const raw = fakeSessionModule(), bridge = createPiSessionBridge({ sessionModule: raw, runnerAdapters: [] });
   t.after(() => bridge.dispose());
