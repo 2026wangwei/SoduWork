@@ -72,6 +72,25 @@ test('交付验收明确选择手动或自动，自动验收交给独立会话�
   assert.doesNotMatch(deploy, /data-tfd-rework-file/);
 });
 
+test('drawer reviews share the existing evidence and decision controls without duplicate headings', () => {
+  const f = fixture({action: 'review', gate: {readiness: {canApprove: false}}});
+  const opts = {variant: 'task', drawer: 'delivery', taskId: 'task-1', taskTitle: 'Already visible'};
+  const html = f.api.html([f.item], opts);
+  assert.doesNotMatch(html, /<header>|Already visible|说明与审批依据/);
+  assert.match(html, /data-tfd-rework-files data-tfd-mode-manual/);
+  assert.match(html, /data-tfd-mode-manual>退回时必填/);
+  assert.match(html, /data-tfd-mode-auto>验收要求/);
+  assert.equal(html.match(/data-tfd-approval-note/g).length, 1);
+  assert.match(html, /data-tfd-open="inline-approval-evidence"/);
+  assert.match(html, /data-tfd-approval-action="approve" disabled/);
+  assert.match(f.api.html([f.item], {...opts,drawer:'review-only'}), /<header>.*验收交付结果/);
+  assert.match(f.api.html([{...f.item,confirmation:{title:'Legal review'}}], opts), /<header>.*Legal review/);
+  const merge = f.api.html([{...f.item,action:'merge'}], opts);
+  assert.match(merge, /<header>.*合并授权/);
+  assert.match(merge, /data-tfd-approval-verify/);
+  assert.doesNotMatch(merge, /data-tfd-acceptance-mode/);
+});
+
 test('approval card disappears after this user submits a decision', () => {
   const f = fixture({action: 'review', myDecision: {decision: 'approve'}});
   assert.equal(f.api.html([f.item], {variant: 'task', taskId: 'task-1'}), '');

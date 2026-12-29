@@ -48,8 +48,7 @@
     }).join('');
   }
   function shell() {
-    return '<details class="rq-evidence" data-rq-dispatch-instructions><summary><span><b>派发说明</b>' +
-      '<small>按每次安排执行保留补充内容与交付提交方式</small></span><i aria-hidden="true"></i></summary>' +
+    return '<details class="rq-evidence" data-rq-dispatch-instructions><summary><span><b>派发说明</b></span><i aria-hidden="true"></i></summary>' +
       '<div class="rq-dispatch-records" data-rq-dispatch-records role="status"></div></details>';
   }
   function mount(root, task, valid, open = false) {

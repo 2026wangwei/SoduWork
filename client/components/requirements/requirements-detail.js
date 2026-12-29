@@ -113,7 +113,6 @@
         (creatorName ? '<span class="rq-by"><span>创建人</span> <span data-user-content>' + esc(creatorName) + '</span></span>' : '');
       meta.hidden = false;
     }
-    root.querySelector('[data-rq-properties]').hidden = editing;
   }
   // Keep all authorized panels mounted. Switching tabs must not replace a review
   // draft, restart the execution trace, or invalidate an in-flight download.
@@ -274,8 +273,7 @@
       '<button type="button" data-rq-expand aria-pressed="false" aria-label="切换全宽">' + sectionIcon('expand') + '</button>' +
       '<button type="button" data-rq-dismiss aria-label="关闭需求详情">×</button></div>' +
       '<div class="rq-title-line"><h2 id="rqDetailTitle" data-user-content>需求详情</h2><span data-rq-header-meta hidden></span></div>' +
-      '<div class="rq-meta-line"><div class="rq-detail-header-meta"></div>' +
-      '<button type="button" data-rq-properties aria-expanded="false" aria-controls="rqProperties" hidden>更多属性</button></div></header>' +
+      '<div class="rq-detail-header-meta"></div></header>' +
       '<div class="rq-detail-tabs" role="tablist" aria-label="需求详情" hidden></div>' +
       '<div class="rq-detail-content"></div><footer class="rq-detail-footer" hidden></footer></aside>' +
       '<div class="rq-detail-modal-layer rq-evidence-modal" data-rq-evidence-modal hidden role="dialog" aria-modal="true" aria-labelledby="rqEvidenceTitle" aria-describedby="rqEvidenceSubtitle">' +
@@ -302,14 +300,6 @@
       const expand = event.target.closest('[data-rq-expand]');
       if (expand) {
         expand.setAttribute('aria-pressed', String(node.querySelector('.rq-detail').classList.toggle('is-wide')));
-        return;
-      }
-      const props = event.target.closest('[data-rq-properties]');
-      if (props) {
-        const info = node.querySelector('#rqProperties');
-        info.hidden = !info.hidden;
-        props.setAttribute('aria-expanded', String(!info.hidden));
-        if (!info.hidden) node.querySelector('.rq-detail-content').scrollTop = 0;
         return;
       }
       const toggle = event.target.closest('[data-rq-source]');
@@ -506,9 +496,8 @@
           if (evidenceDialog && !evidenceDialog.hidden) { closeEvidencePanel(); return; }
           const more = node.querySelector('.rq-detail-more');
           if (more?.open) { more.open = false; more.querySelector('summary')?.focus(); }
-          else if (node.querySelector('[data-rq-properties][aria-expanded="true"]')?.getClientRects?.().length) {
-            const button = node.querySelector('[data-rq-properties]'); button.click(); button.focus();
-          } else if (editing) void setEditing(false); else void close();
+          else if (editing) void setEditing(false);
+          else void close();
         }
         return;
       }
@@ -790,22 +779,19 @@
     const tags = global.RequirementFields?.normalizeTags(task.tags) || [];
     const heading = '<h3 class="rq-detail-title" data-user-content>' + esc(content.title) + '</h3>';
     const links = global.RequirementsView?.issueLinks?.(task) || [];
-    const propertiesOpen = !editing && root.querySelector('#rqProperties')?.hidden === false;
-    root.querySelector('[data-rq-properties]').setAttribute('aria-expanded', String(propertiesOpen));
-    const properties = '<section class="rq-detail-overview rq-properties" id="rqProperties"' + (propertiesOpen ? '' : ' hidden') + '>' +
+    const properties = '<section class="rq-properties" id="rqProperties">' +
       '<dl class="rq-detail-properties"><div><dt>类型</dt><dd>' + esc(R.kinds[task.kind] || R.kinds.requirement) + '</dd></div>' +
       (projectPicker ? '<div><dt>关联项目</dt><dd><span data-rq-project-name>' + esc(projectPicker.label()) + '</span>' + projectPicker.statusHtml() + '</dd></div>' : '') +
       '<div><dt>优先级</dt><dd>' + esc(priorities[task.priority] || priorities.normal) + '</dd></div>' +
       '<div><dt>截止日期</dt><dd>' + esc(R.day(task.due) || '未设置') + '</dd></div>' +
-      '<div><dt>可见范围</dt><dd>' + visibilityLabel + '</dd></div>' +
+      '<div><dt>可见范围</dt><dd data-rq-visibility-label>' + visibilityLabel + '</dd></div>' +
       '<div><dt>创建时间</dt><dd>' + timeProperty(created) + '</dd></div>' +
-      '<div><dt>最近更新</dt><dd>' + timeProperty(changed) + '</dd></div></dl>' +
+      '<div><dt>最近更新</dt><dd>' + timeProperty(changed) + '</dd></div>' +
+      (tags.length ? '<div><dt>标签</dt><dd class="rq-detail-tags" data-rq-detail-tags>' +
+        tags.map(tag => '<span data-user-content>' + esc(tag) + '</span>').join('') + '</dd></div>' : '') + '</dl>' +
       (links.length ? '<div class="rq-issue-links">' + links.map((link, i) =>
         '<button type="button" data-rq-issue-link="' + i + '">' + esc(link.label) +
-        ' <span aria-hidden="true">↗</span></button>').join('') + '</div>' : '') +
-      (global.RequirementFields?.visibilityHint?.(task.visibility, 'rqVisibilityReadHint', fixedVisibility) || '') +
-      (tags.length ? '<section class="rq-detail-block rq-detail-tag-block"><h4>标签</h4><div class="rq-detail-tags" data-rq-detail-tags>' +
-        tags.map(tag => '<span data-user-content>' + esc(tag) + '</span>').join('') + '</div></section>' : '') + '</section>';
+        ' <span aria-hidden="true">↗</span></button>').join('') + '</div>' : '') + '</section>';
     const overview = editing ? '' : '<section class="rq-detail-overview">' + descriptionHtml(task, criteria) + '</section>';
     const form = canEdit && editing ? '<form id="rqEditForm" class="rq-detail-editing"><section class="rq-edit-section"><h3>' + sectionIcon('content') + '需求内容</h3>' +
       (metadataLocked ? '<p class="rq-field-hint">需求内容已锁定，标签仍可修改。</p>' : '') +
@@ -877,8 +863,8 @@
     const history = migrated ? '<section class="rq-sources"><h4>原需求记录</h4>' + migrated + '</section>' : '';
     root.querySelector('.rq-detail-content').innerHTML = '<div class="rq-detail-title-sr">' + heading + '</div>' +
       '<p class="rq-detail-error" data-rq-error role="alert" hidden></p>' +
-      (editing ? form : properties +
-        tabPanel('content', next + form + attachments + history) +
+      (editing ? form :
+        tabPanel('content', properties + next + form + attachments + history) +
         (execution ? tabPanel('delivery', reviewRecipientHtml(task.reviewSubmission) + execution) : '') + activity);
     if (timeline) root.querySelector('[data-rq-comment-list]')?.replaceWith?.(timeline);
     const needsDelivery = reviewSubmission || reviewOnly() || delivery?.issueBlocked || delivery?.interrupted ||
@@ -1004,7 +990,7 @@
       const item = R.approval(task, ctx);
       if (item?.action !== 'review' || item.myDecision || !global.TaskTraceApproval) return '';
       return '<div data-rq-approval-card>' + global.TaskTraceApproval.html([{...item, status:item.status || 'pending'}],
-        {variant:'task', blocksExecution:false, taskId:task.id, taskTitle:R.content(task).title}, item.id) + '</div>';
+        {variant:'task', drawer:'review-only', blocksExecution:false, taskId:task.id}, item.id) + '</div>';
     }
     if (task.canViewExecution === false) return '';
     const progress = (task.progress || []).slice().reverse();
@@ -1060,8 +1046,7 @@
       confirmation: { title: '交付验收' },
     } : null;
     const cardOpts = {
-      variant: 'task', blocksExecution: false, taskId: task.id,
-      taskTitle: R.content(task).title || task.title || '',
+      variant: 'task', drawer: 'delivery', blocksExecution: false, taskId: task.id,
     };
     /*
      * Use server-confirmed mineWaiting ownership to suppress unauthorized cards before
@@ -1084,8 +1069,8 @@
     const status = directItem && approvalCard ? '待我验收' : deliveryState;
     const compare = (task.acceptanceCriteria?.length || /^(?:[-+*]|\d+[.)])\s+\[[ xX]\]/m.test(R.displayNote(task)))
       ? '<button type="button" data-rq-compare>对照完成标准</button>' : '';
-    return '<section class="rq-delivery"><div class="rq-delivery-head"><div class="rq-delivery-title">' +
-      sectionIcon('delivery') + '<span class="rq-delivery-state ' + deliveryStateClass + '">' + status + '</span></div>' +
+    return '<section class="rq-delivery"><div class="rq-delivery-head">' +
+      '<span class="rq-delivery-state ' + deliveryStateClass + '">' + status + '</span>' +
       '<div class="rq-delivery-head-actions">' + compare +
       '<button type="button" data-rq-export-summary' + (summaryExport?.request === seq ? ' disabled aria-busy="true"' : '') + '>导出验收摘要</button>' +
       '</div></div><span data-rq-export-status role="status" aria-live="polite">' + (summaryExport?.request === seq ? '正在导出验收摘要…' : '') + '</span>' +
@@ -1097,7 +1082,8 @@
       '</div>' +
       '<div id="rqDeliveryFiles" aria-live="polite"></div>' +
       (approvalCard ? '<div data-rq-approval-card>' + approvalCard + '</div>' : '') +
-      '<div class="rq-delivery-sections">' + (global.RequirementDispatchInstructions?.shell() || '') + '<details class="rq-evidence" data-rq-execution><summary><span><b>执行记录与交付证据</b><small>查看执行过程和可验证成果</small></span><i aria-hidden="true"></i></summary><div data-rq-trace></div></details>' +
+      '<div class="rq-delivery-sections"><details class="rq-evidence" data-rq-execution><summary><span><b>执行记录与交付证据</b></span><i aria-hidden="true"></i></summary><div data-rq-trace></div></details>' +
+      (global.RequirementDispatchInstructions?.shell() || '') +
       (progress.length ? '<details class="rq-evidence rq-history-panel"><summary><span><b>历史进展</b><small>' + progress.length + ' 条记录</small></span><i aria-hidden="true"></i></summary><ol class="rq-history">' +
         progress.map(row => '<li><div data-user-content>' + esc(row.text || row.content || '') + '</div><time>' +
           esc(row.at ? new Date(row.at).toLocaleString() : '') + '</time></li>').join('') + '</ol></details>' : '') + '</div></section>';
@@ -1175,9 +1161,12 @@
             .replace('data-rq-bundle-library=', bundleIds + ' data-rq-bundle-library=')
           : LibraryTransfer.button(libraryFile(file), '', 'data-rq-library')) : '') + '</div></div>';
     };
-    const section = (className, key, title, items, hint, count = items.length) => items.length
-      ? '<details class="rq-material-group ' + className + '" data-rq-material-group="' + esc(key) + '"' +
-        (key === 'output' && count <= 2 ? ' open' : '') + '><summary>' + esc(title) + ' · ' + count + ' 份<small>' + esc(hint) + '</small></summary>' + items.map(materialRow).join('') + '</details>'
+    const section = (key, title, items, hint = '', count = items.length) => items.length
+      ? '<details class="rq-material-group rq-material-' + key + '" data-rq-material-group="' + key + '"' +
+        (key === 'output' && count <= 2 ? ' open' : '') + '><summary><span>' + esc(title) + '</span>' +
+        '<span class="rq-file-count">' + count + '</span></summary>' +
+        (hint ? '<small>' + esc(hint) + '</small>' : '') +
+        '<div role="list">' + items.map(materialRow).join('') + '</div></details>'
       : '';
     const input = current.filter(file => String(file.role || '') === 'input');
     const evidence = current.filter(file => String(file.role || '') !== 'input' && isEvidence(file));
@@ -1191,7 +1180,6 @@
     const autoBundle = !storedBundles.length && finalCount > 2
       ? [{autoBundle: true, id: '', name: bundleName(R.content(task).title || task.title || '交付物'), size: 0, attachmentIds: outputs.map(file => file.id)}]
       : [];
-    const archive = archived.length ? '<details class="rq-material-group rq-material-archive"><summary>历史轮次 · ' + archived.length + ' 份<small>历史交付与未通过校验的文件，仅供追溯</small></summary>' + archived.map(materialRow).join('') + '</details>' : '';
     const deliveryNode = root.querySelector('#rqDeliveryFiles');
     const originals = [...input, ...other];
     const count = root.querySelector('[data-rq-file-count]');
@@ -1200,11 +1188,11 @@
       ? '<div class="rq-material-input" role="list" data-rq-material-group="input">' + originals.map(materialRow).join('') + '</div>'
       : '<p>暂无材料</p>';
     if (deliveryNode) deliveryNode.innerHTML =
-      section('rq-material-output', 'output', '交付物', [...autoBundle, ...storedBundles, ...deliverables], '仅包含本轮交付文件', outputs.length) +
-      section('rq-material-evidence', 'evidence', '过程证据', evidence, '截图、验证记录和执行过程材料') +
-      (autoBundle.length ? '<p data-rq-bundle-status role="status" aria-live="polite" hidden></p>' : '') + archive +
-      (rework.length ? '<details class="rq-material-group rq-material-rework" data-rq-material-group="rework"><summary>返修参考资料 · ' + rework.length + ' 个<small>仅供返修使用，不计入交付产物</small></summary>' +
-        rework.map(materialRow).join('') + '</details>' : '');
+      section('output', '本轮交付物', [...autoBundle, ...storedBundles, ...deliverables], '', outputs.length) +
+      (autoBundle.length ? '<p data-rq-bundle-status role="status" aria-live="polite" hidden></p>' : '') +
+      section('evidence', '过程证据', evidence) +
+      section('archive', '历史轮次', archived, '历史交付与未通过校验的文件，仅供追溯') +
+      section('rework', '返修参考资料', rework, '仅供返修使用，不计入交付产物');
     if (R.canManageMaterials(task)) root.querySelectorAll('.rq-material').forEach(row => {
       const file = files.find(candidate => String(candidate.id) === row.dataset.rqFileId); if (!file) return;
       const button = document.createElement('button'); button.type = 'button';

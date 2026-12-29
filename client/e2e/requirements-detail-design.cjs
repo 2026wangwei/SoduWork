@@ -77,6 +77,7 @@ app.whenReady().then(async () => {
     await js(`document.documentElement.dataset.theme='vivid';
       const sample={...tasks.find(t=>t.id==='delivering-0'), id:'document', title:'在交付手册补上自动接单路径',
         ai:{name:'测试电脑 · Pi',state:'running'}, createdByName:'项目成员',note:${JSON.stringify(note)},
+        tags:['网页','前端','需求待澄清'], createdAt:'2026-12-01T11:02:00',updatedAt:'2026-12-25T20:45:00',
         acceptanceCriteria:['运行 \`node scripts/verify.mjs\`，所有检查通过。']};
       tasks.push(sample);
       SoduWorkAPI.listAttachments=async()=>[
@@ -99,24 +100,61 @@ app.whenReady().then(async () => {
     await click('[data-rq-source]');
     assert.equal(await js(`document.querySelector('.rq-raw').innerText.trim()`), note.split('<!--')[0].trim());
     await click('[data-rq-source]');
-    await click('[data-rq-properties]');
-    assert.ok(await js(`document.querySelector('#rqProperties').checkVisibility()`));
-    await click('[data-rq-properties]');
+    const properties = await js(`(()=>{
+      const info=document.querySelector('#rqProperties'), cells=[...info.querySelectorAll('dl>div')];
+      const rect=i=>cells[i].getBoundingClientRect();
+      return {visible:info.checkVisibility(),width:document.querySelector('.rq-detail').clientWidth,
+        toggle:!!document.querySelector('[data-rq-properties]'), hint:!!document.querySelector('#rqVisibilityReadHint'),
+        tags:[...cells[7].querySelectorAll('[data-rq-detail-tags]>span')].map(n=>n.textContent),
+        lastColumn:rect(7).left===rect(3).left&&rect(7).top===rect(6).top};
+    })()`);
+    assert.deepEqual(properties,{visible:true,width:597,toggle:false,hint:false,tags:['网页','前端','需求待澄清'],lastColumn:true});
     await click('[data-rq-expand]');
     assert.equal(await js(`document.querySelector('.rq-detail').clientWidth===innerWidth`), true);
     await click('[data-rq-expand]');
     await click('[data-rq-tab=content]');
     await js(`document.querySelector('[data-rq-tab=content]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));void 0`);
     assert.equal(await selectedTab(), 'delivery');
+    assert.equal(await js(`document.querySelector('#rqProperties').checkVisibility()`),false);
     assert.equal(await js(`document.querySelector('[data-rq-file=o]').checkVisibility() && !document.querySelector('[data-rq-file=m]').checkVisibility()`), true);
     await js(`Object.assign(sample,{status:'done',canReview:true,ai:{name:'测试电脑 · Pi',state:'done'}});
       RequirementsDetail.open('document')`);
     assert.equal(await selectedTab(), 'delivery');
     await shot('markdown-delivery');
+    assert.equal(await js(`!!document.querySelector('[data-rq-approval-card] header, [data-tfd-open="inline-approval-form"]')`),false);
+    assert.ok(await js(`document.querySelector('[data-tfd-rework-files]').checkVisibility()`));
+    await click('[data-tfd-acceptance-mode][value=auto]');
+    assert.equal(await js(`document.querySelector('[data-tfd-rework-files]').checkVisibility()`),false);
+    assert.equal(await js(`document.querySelector('.tfd-inline-note>span').innerText.trim()`), '验收要求');
+    await shot('markdown-auto');
+    for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type,keyCode:'Left'});
+    await wait(60);
+    assert.ok(await js(`document.querySelector('[data-tfd-acceptance-mode][value=manual]').checked &&
+      document.querySelector('.tfd-inline-note small').checkVisibility()`));
     await js(`document.querySelector('[data-tfd-approval-note]').value='review draft';void 0`);
     await click('[data-rq-tab=content]'); await click('[data-rq-tab=delivery]');
     assert.equal(await js(`document.querySelector('[data-tfd-approval-note]').value`), 'review draft');
+    await js(`document.querySelector('[data-tfd-approval-note]').value='';void 0`);
+    win.setContentSize(390, 800);
+    for (const id of ['soduwork-logo','bear-vivid','diamond-ice','bear-ruby','jade-orb','soduwork-signature','box-biz','soduwork-logo']) {
+      const layout = await js(`(async()=>{
+        const skin=SkinRegistry.getSkin(${JSON.stringify(id)});
+        Object.assign(document.documentElement.dataset,{theme:skin.palette,skin:skin.material,character:skin.character,tube:skin.tube});
+        await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+        const pane=document.querySelector('.rq-detail-content'),action=pane.querySelector('[data-tfd-approval-action=approve]');
+        return {fits:pane.scrollWidth<=pane.clientWidth+1, visible:action.checkVisibility(),
+          closeInset:innerWidth-document.querySelector('[data-rq-dismiss]').getBoundingClientRect().right,
+          gradient:getComputedStyle(action).backgroundImage.includes('gradient')};
+      })()`);
+      assert.ok(layout.fits && layout.visible && layout.closeInset<30, id + ' compact review');
+      if(id==='box-biz'){
+        assert.ok(layout.gradient);
+        await shot('narrow-delivery');
+      }
+    }
+    await js(`for (const key of ['skin','character','tube']) delete document.documentElement.dataset[key]`);
     await click('[data-rq-dismiss]');
+    report.checks.push('Always visible properties and tag position, keyboard mode changes and compact review across seven skins');
     report.checks.push('Flush edges, readable Markdown, clean source, separate files, keyboard navigation and retained review draft');
     await js(`tasks=[{id:'detail-design',title:'完善客户服务流程与多底座协作插件的需求管理、验收和资料归档体验',
       note:'保留客户原始背景和验收依据。\\n'+Array.from({length:12},(_,i)=>'第 '+(i+1)+' 项背景：梳理业务参与者、处理流程和最终交付文件。').join('\\n'),
@@ -137,12 +175,13 @@ app.whenReady().then(async () => {
         footer=drawer.querySelector('.rq-detail-footer'),content=drawer.querySelector('.rq-detail-content'),
         d=drawer.getBoundingClientRect(),b=backdrop.getBoundingClientRect(),f=footer.getBoundingClientRect(),
         c=content.getBoundingClientRect(),style=getComputedStyle(backdrop);
-        return{gap:Math.abs(d.bottom-(b.bottom-parseFloat(style.paddingBottom))),
+        return{width:d.width,gap:Math.abs(d.bottom-(b.bottom-parseFloat(style.paddingBottom))),
           topGap:Math.abs(d.top-(b.top+parseFloat(style.paddingTop))),
           footerGap:Math.abs(f.bottom-d.bottom),contentGap:Math.abs(c.bottom-f.top),
           visible:f.top>=0&&f.bottom<=innerHeight&&d.right<=innerWidth};})()`);
       assert.ok(layout.gap<=2 && layout.topGap<=2 && layout.footerGap<=2 && layout.contentGap<=2 && layout.visible,
         'Short content must fill the drawer and keep its footer at the available window edge: '+JSON.stringify(layout));
+      assert.equal(layout.width, width===2560 ? 690 : 597);
       report.layouts.push({label:'short/'+width+'/'+zoom,...layout});
       await shot('short-full-height-'+width);
       await click('[data-rq-dismiss]');
