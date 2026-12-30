@@ -342,7 +342,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
   function start() {
     if (_started || _disposed) return;
     _started = true;
-    if (waylandPanel) {
+    if (waylandPanel || x11) {
       const beforeQuit = () => { quitting = true; };
       app.once('before-quit', beforeQuit);
       _lifecycleDisposers.push(() => app.removeListener('before-quit', beforeQuit));
@@ -377,6 +377,10 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
       for (const event of ['suspend', 'resume']) {
         powerMonitor.on(event, resetRendererHealth);
         _lifecycleDisposers.push(() => powerMonitor.removeListener(event, resetRendererHealth));
+      }
+      if (x11) {
+        powerMonitor.on('resume', recoverX11);
+        _lifecycleDisposers.push(() => powerMonitor.removeListener('resume', recoverX11));
       }
     }
     registerEmergencyShortcut();
@@ -962,7 +966,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     setOverlayIdleInput();
   }
 
-  function syncOverlayVisibility() {
+  function syncOverlayVisibility(restoreX11 = false) {
     if (!isCurrent(mainWindow)) return;
     // A mapped transparent window is still a window to GNOME, even with a 1px shape.
     // Keep it unmapped until actual content is ready; transient non-interactive
@@ -976,7 +980,10 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
       publishCompanionVisibility(mainWindow);
       return;
     }
-    if (waylandPanel && mainWindow.isMinimized()) mainWindow.restore();
+    if ((x11 || waylandPanel) && mainWindow.isMinimized?.()) {
+      if (x11 && !restoreX11) return;
+      mainWindow.restore();
+    }
     if (!mainWindow.isVisible()) {
       if (waylandPanel) mainWindow.show(); // Wayland does not support showInactive.
       else mainWindow.showInactive();
@@ -992,7 +999,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     panelDismissed = false;
     if (_emergencyMode) { recoverFromEmergency(); return; }
     syncCompanionLayer();
-    syncOverlayVisibility();
+    syncOverlayVisibility(true);
   }
 
   function hide(fromPanel = false) {
@@ -1002,7 +1009,14 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     syncOverlayVisibility();
   }
 
+  function recoverX11() {
+    later(() => {
+      if (!quitting) syncOverlayVisibility(true);
+    }, 0);
+  }
+
   function restorePanel() {
+    if (x11) return recoverX11();
     if (!waylandPanel || quitting || _disposed || _emergencyMode) return;
     if (!isCurrent(mainWindow)) createWindow();
     if (panelDismissed) show();
@@ -1243,7 +1257,13 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
       e.preventDefault();
       if (!_overlayHiddenByUser) hide(waylandPanel);
     };
-    mainWindow.on('minimize', dismiss);
+    // KWin can temporarily iconify the X11 host during a display transition.
+    // Withdrawing it here would turn a transient state into a permanent user hide.
+    if (x11) {
+      mainWindow.on('restore', () => {
+        if (isCurrent(owner)) recoverX11();
+      });
+    } else mainWindow.on('minimize', dismiss);
     if (waylandPanel) mainWindow.on('close', dismiss);
 
     mainWindow.on('closed', () => {
