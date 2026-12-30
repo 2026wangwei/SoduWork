@@ -117,6 +117,18 @@ The [four-tool declaration](ppm.extended.connector.json) keeps both defects and 
 
 Test key rotation alone, a different business client on the same mount, changed business mapping for the same OIDC subject, policy-only changes, staggered users and interrupted switches. Allow transparent rotation only when the same business identity, resource and existing scope can be confirmed.
 
+## Reproduce publication and withdrawal offline
+
+Install the desktop and Hub development dependencies first. From the repository root, run the following command with Node.js 22 or 24. The test uses `hub-backend/.venv` by default. Set `SODUWORK_TEST_PYTHON` to the absolute path of another interpreter with the Hub dependencies if needed.
+
+```sh
+node --test --test-name-pattern="published PPM" client/tests/pi-connector-reader.test.cjs
+```
+
+The [author fixture](../../../../client/tests/fixtures/connector-published-ppm.cjs) extracts a fresh author ZIP in an empty directory and uses only its CLI and examples to generate, diagnose and verify the four-tool declaration. A synthetic author submits just the declaration. A different Hub identity approves and publishes it. The operator supplies the managed mapping separately. The desktop imports the pinned revision in a disabled state, binds it and restarts its connector service.
+
+The Pi worker follows a scripted model through products, issues, detail and to-dos. Looking up the last result again keeps the upstream count at four. After the reviewer takes the publication offline, it disappears from the catalog. The next turn on the same installation receives `AUTH_POLICY_REQUIRED` before another upstream read. The test checks model inputs and session history for synthetic secrets and internal identifiers. It uses an in-process Hub API and a simulated PPM endpoint. Real tenant access and independent developer acceptance remain open.
+
 ## Independent acceptance
 
 Freeze builds. Give an author outside the host team the published specification, examples and validator. Have them start in an empty directory and deliver the three-tool package. An administrator separately configures test policy. Use two synthetic accounts with different permissions, each with one connection bearing the same display name. Use distinct names for two connections within one account. Simulate cross-source collisions separately and reject ambiguous selection. Preserve name checks in [`mcp_personal_write.py:78–84`](../../../../hub-backend/app/services/mcp_personal_write.py#L78-L84) and [`personal-connectors/directory.cjs:238–240,253–254`](../../../../client/main/personal-connectors/directory.cjs#L238-L240).

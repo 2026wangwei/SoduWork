@@ -7,13 +7,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-if __name__ == "__main__" and sys.argv[1:] == ["--browser"]:
+if __name__ == "__main__" and sys.argv[1:] in (["--browser"], ["--peer-release"]):
     import secrets
     os.environ.update(AUTH_SECRET=secrets.token_hex(32), DATABASE_URL="sqlite+aiosqlite:///:memory:")
 
 from sqlalchemy import select
 
-from test_connector_read_channel import FIXTURES, GraphFixture
+from test_connector_read_channel import FIXTURES, GraphFixture, peer
 from app import models
 from app.api import connector_reviews
 from app.auth import sign_token
@@ -565,5 +565,28 @@ if __name__ == "__main__" and sys.argv[1:] == ["--browser"]:
 
     outcome = unittest.TextTestRunner().run(Browser())
     raise SystemExit(not outcome.wasSuccessful())
+elif __name__ == "__main__" and sys.argv[1:] == ["--peer-release"]:
+    class PublishedPeer(Reviews):
+        # The operator mapping comes from the fixture. Only declaration bytes
+        # arrive from the independent author process.
+        manifest = "ppm.extended.connector.json"
+
+        async def publish_catalog(self):
+            self.body = json.loads(await asyncio.to_thread(sys.stdin.readline))
+            self.assertEqual(set(self.body), {"source"})
+            checked = await self.api("/preflight", self.body, who="author")
+            self.assertEqual(checked["report"]["definition"], self.base["definition"])
+            pending = await self.submit(who="author")
+            self.assertEqual((await self.post("catalog", {}))["items"], [])
+            self.published = await self.release(pending)
+            self.assertEqual(self.published["status"], "published")
+            self.assertEqual(self.stats()["calls"], 0)
+
+        async def withdraw_release(self):
+            item = await self.decide(self.published, "offline", note="Synthetic withdrawal")
+            return {"status": item["status"]}
+
+    fixture = PublishedPeer()
+    asyncio.run(peer(fixture, withdraw=fixture.withdraw_release))
 elif __name__ == "__main__":
     unittest.main()

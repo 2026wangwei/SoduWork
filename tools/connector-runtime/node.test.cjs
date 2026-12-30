@@ -158,6 +158,23 @@ test('application owns save and cancellation and exposes only a business functio
   assert.equal(await tracking.label(), 'Order 42 • shipped');
 });
 
+test('SQL input errors stay distinct from failures after dispatch', integration, async t => {
+  const db = connect(fixture(t), options);
+  t.after(() => db.close());
+  for (const [sql, params, code] of [
+    ['SELECT status FROM orders WHERE id = :private_marker', [42], 'INVALID_REQUEST'],
+    ['SELECT status FROM orders WHERE id = ?', [42, 'private_marker'], 'INVALID_REQUEST'],
+    ['SELECT status FROM missing_private_marker WHERE id = ?', [42], 'FAILED'],
+  ]) {
+    await assert.rejects(db.call('query_sql', { sql, params }), error => {
+      assert.equal(error.code, code);
+      assert.doesNotMatch(error.stack, /private_marker/);
+      return true;
+    });
+  }
+  assert.deepEqual((await read(db)).rows, [['pending']]);
+});
+
 test('explicit single-change commits support insert, update and delete', integration, async t => {
   const config = fixture(t);
   const db = connect(config, options);

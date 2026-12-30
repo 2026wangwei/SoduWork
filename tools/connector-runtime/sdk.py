@@ -73,14 +73,28 @@ def _denied(error):
     return False
 
 
+def _prepare_query(kind, args):
+    # InputError also covers server and result failures. Only classify it before dispatch.
+    try:
+        if kind == "sqlite":
+            from .connector_sqlite_query import prepare_query
+            return prepare_query(args)
+        from .connector_query_compiler import compile_direct_query
+        return compile_direct_query(kind, args)
+    except validation.InputError:
+        raise ConnectorError("INVALID_REQUEST") from None
+    except Exception:
+        raise ConnectorError("FAILED") from None
+
+
 def _read(driver, kind, values, tool, args):
     if tool != "query_sql":
         return driver.call(values, tool, args, 30)
     if kind == "sqlite":
-        from .connector_sqlite_query import execute_direct
-        return execute_direct(values, args, 30)
-    from .connector_network_query import run_direct
-    return run_direct(kind, values, args, 30, database.connect, database._verify_target)
+        from .connector_sqlite_query import execute_plan
+        return execute_plan(values, args, 30)
+    from .connector_network_query import execute_plan
+    return execute_plan(kind, values, args, args.columns, 30, database.connect, database._verify_target)
 
 
 def _execution(kind, tool):
@@ -318,7 +332,10 @@ class _Connection:
 
     def call(self, tool, arguments):
         """Plain SQL calls cannot commit. Choose begin() or autocommit() explicitly."""
-        return self._invoke(tool, self._prepare(tool, arguments), autocommit=False)
+        args = self._prepare(tool, arguments)
+        if tool == "query_sql":
+            args = _prepare_query(self._kind, args)
+        return self._invoke(tool, args, autocommit=False)
 
     def _prepare(self, tool, arguments):
         self._check()

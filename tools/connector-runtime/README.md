@@ -128,6 +128,7 @@ result = orders.call("query_sql", {
 - Use `query_sql` for standalone read-only queries on SQLite, MySQL and PostgreSQL. Updates and deletes on these three databases require the complete primary key. A ClickHouse sorting key can match several rows. Check constraints and triggers when assessing indirect effects.
 - The `database_change` tool schema defines the change arguments. The caller can read back the record explicitly if needed. Node preserves integers outside its safe range as decimal strings.
 - `ConnectorError.code` distinguishes invalid settings or parameters (`INVALID_REQUEST`), explicit denial by the database or filesystem (`NOT_ALLOWED`) and read or runtime failures (`FAILED`). If the result of a submitted change is uncertain (`OUTCOME_UNKNOWN`), inspect the target before considering another attempt. Do not replay automatically. The caller manages auditing and idempotency.
+- A `query_sql` request with a different number of `?` placeholders and parameters returns `INVALID_REQUEST` before opening a database connection. The MySQL and PostgreSQL compilers also report unsupported queries at this stage. SQLite parses the statement during execution. A missing table or an unexpected compiler failure returns `FAILED`. Diagnostics omit SQL text and parameter values.
 
 ## Discovering execution modes
 

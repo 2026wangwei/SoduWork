@@ -128,6 +128,7 @@ result = orders.call("query_sql", {
 - SQLite、MySQL 和 PostgreSQL 的独立只读 SQL 查询使用 `query_sql`。修改与删除要求完整主键。ClickHouse 的排序键可能命中多行。评估间接影响时应核对目标库的约束和触发器。
 - 工具清单中的 `database_change` 定义变更参数。写入后需要核对时，由调用方另行读取。Node 将超出安全整数范围的结果保留为十进制字符串。
 - `ConnectorError.code` 的 `INVALID_REQUEST` 表示配置或参数不符，`NOT_ALLOWED` 表示数据库账号或文件系统明确拒绝访问，`FAILED` 表示读取或运行失败。已提交的变更在结果不明时返回 `OUTCOME_UNKNOWN`。先核对目标记录，切勿自动重试。调用方负责审计和幂等处理。
+- `query_sql` 的 `?` 占位符与参数数量不符时，在建立数据库连接前返回 `INVALID_REQUEST`。MySQL 和 PostgreSQL 编译器也在此阶段报告不支持的查询。SQLite 在执行时解析语句。表不存在或编译器意外出错时返回 `FAILED`。诊断信息不回显 SQL 和参数值。
 
 ## 供调用方发现的执行方式
 

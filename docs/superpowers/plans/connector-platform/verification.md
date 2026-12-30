@@ -18,6 +18,12 @@ The unified 0.1.0 release bundles database 0.4.0 and network 0.1.0. Standalone s
 | 网页 / Browser | PPM 与 ERP 合成页面在 Chrome for Testing 中各正常回放 50 次、按预期停止 35 次。未访问真实站点。Synthetic pages only, with 50 successful reads and 35 expected stops per site. |
 | 内置 / Bundled | 59 个连接器、221 个工具。合成和驱动验证不改变人工业务验收状态。The 59 providers and 221 tools retain their individual review status. |
 
+### 发布、撤销与查询复测 · Publication, withdrawal and query checks
+
+- [PPM 离线复测](ppm.zh-CN.md#离线复测发布与下架)从作者包生成声明，经 Hub 审核、桌面安装与重新加载后，用 Pi 工作进程完成四次模拟读取。缓存回查及下架后的下一轮请求均未新增上游读取。[Offline PPM verification](ppm.md#reproduce-publication-and-withdrawal-offline) covers the extracted author kit, Hub review, desktop import, service restart and Pi worker. Both cache retrieval and a new turn after withdrawal left the synthetic upstream count at four.
+- 在临时 PostgreSQL 16.2 实例上复跑 18 项 Hub 审核测试，另用 7 项本机专项检查验证并发发布与撤销、等待锁期间的证据变更、备份恢复和双进程一致性。两个迁移分支都可升级至 0108，含浏览器撤销历史时拒绝有损回退。A disposable PostgreSQL instance passed 18 review tests and seven additional local checks for decision races, policy changes during lock waits, snapshot restoration and two local Hub processes. Both migration paths reached 0108. The downgrade guard preserved browser revocation history. Production cluster consistency still requires deployment checks.
+- [实测脚本](../../../../tools/connector-runtime/test_live.py)在 MySQL 8.4.13 和 PostgreSQL 16.2 上通过。验证了 CTE、`ROW_NUMBER`、别名大小写、`UNION` 去重、跨分支参数顺序及两种结果上限。The extracted SDK ran the same queries on both engines. Separate tests cover caller and SQL limits, rejected writes, explicit transactions and permission changes. Malformed parameter counts now fail before connection with `INVALID_REQUEST`.
+
 在仓库根目录使用 Node.js 24、Python 3.11+、OpenSSL 和客户端锁定的依赖。每次打包使用新目录。Use Node.js 24, Python 3.11+, OpenSSL and the locked client dependencies. Build into a fresh directory.
 
 ```sh

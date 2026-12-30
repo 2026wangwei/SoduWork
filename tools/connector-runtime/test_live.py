@@ -174,6 +174,34 @@ def postgres(sdk, binary, root):
         print("PostgreSQL: INSERT-only account wrote one event and could not read it")
 
 
+def query_checks(reader, engine):
+    # Use the committed rows from both tables so a swapped binding or an
+    # incorrectly scoped limit cannot pass using an empty result.
+    def query(sql, params, limit=10):
+        return reader.call("query_sql", {"sql": sql, "params": params, "limit": limit})
+
+    alias, reference = ('"RankNo"', '"RankNo"') if engine == "PostgreSQL" else ("RankNo", "rankno")
+    ranked = query(
+        f"WITH ranked AS (SELECT id, ROW_NUMBER() OVER (PARTITION BY status ORDER BY id DESC) AS {alias} "
+        f"FROM orders WHERE status = ?) SELECT id, {reference} AS pos FROM ranked WHERE {reference} <= ? ORDER BY pos",
+        ["shipped", 1],
+    )
+    check.assertEqual(ranked["columns"], ["id", "pos"])
+    check.assertEqual(ranked["rows"], [[42, 1]])
+    union = "SELECT id AS item FROM orders WHERE id = ? UNION ALL SELECT id FROM events WHERE id = ? ORDER BY item"
+    both = query(union, [42, 7])
+    check.assertEqual(both["columns"], ["item"])
+    check.assertEqual(both["rows"], [[7], [42]])
+    check.assertFalse(both["truncated"])
+    for capped in (query(union, [42, 7], limit=1), query(union + " LIMIT 1", [42, 7])):
+        check.assertEqual(capped["rows"], [[7]])
+        check.assertTrue(capped["truncated"])
+    unique = query("SELECT status AS state FROM orders WHERE id = ? UNION SELECT label FROM events WHERE id = ?",
+                   [42, 7])
+    check.assertEqual(unique["rows"], [["shipped"]])
+    print(f"{engine}: CTE, ordered window, alias, UNION, binding order and result caps OK")
+
+
 def sql_checks(sdk, engine, connection, revoke):
     reader, writer = connection("reader"), connection("editor")
     check.assertTrue(reader.health()["ok"] and writer.health()["ok"])
@@ -219,6 +247,7 @@ def sql_checks(sdk, engine, connection, revoke):
                     tx.commit()
         observe(outcome == "commit")
         print(f"{engine}: cross-table isolation and", outcome, "OK", flush=True)
+    query_checks(reader, engine)
     deleted = {"operation": "delete", "table": "events", "where": {"id": 7}}
     check.assertTrue(writer.autocommit(deleted)["completed"])
     check.assertEqual(reader.call("read_rows", {"table": "events"})["rows"], [])

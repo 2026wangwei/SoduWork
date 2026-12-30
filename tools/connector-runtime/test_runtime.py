@@ -328,7 +328,8 @@ class SQLite(unittest.TestCase):
             settings = {prefix + key: value for key, value in {
                 "HOST": "localhost", "USER": "reader", "DATABASE": "shop", "PASSWORD": "fixture"}.items()}
             db = sdk.connect(provider, env=settings)
-            for tool, args in (("database_change", self.change), ("read_rows", {"table": "orders"})):
+            for tool, args in (("database_change", self.change), ("read_rows", {"table": "orders"}),
+                               ("query_sql", {"sql": "SELECT id FROM orders"})):
                 with patch.object(sdk.database, "connect", side_effect=RuntimeError(code)) as dial:
                     with self.assertRaises(sdk.ConnectorError) as denial:
                         if tool == "database_change":
@@ -492,9 +493,66 @@ class SQLite(unittest.TestCase):
         results = query.call("query_sql", {"sql": "SELECT title FROM orders WHERE id=?", "params": [1]})
         self.assertEqual(results["rows"], [["open"]])
         self.assertEqual(query.call("query_sql", {"sql": "SELECT * FROM private_orders"})["rows"], [[2, "internal"]])
-        with self.assertRaises(sdk.ConnectorError):
+        with self.assertRaises(sdk.ConnectorError) as invalid:
             query.call("query_sql", {"sql": "DELETE FROM orders", "params": []})
+        self.assertEqual(invalid.exception.code, "INVALID_REQUEST")
         self.assertEqual(self.data.execute("SELECT COUNT(*) FROM orders").fetchone(), (1,))
+
+    def test_sqlite_only_local_query_validation_is_invalid_request(self):
+        with sdk.connect("sqlite", env=self.env) as db:
+            with patch.object(sqlite3, "connect", wraps=sqlite3.connect) as dial:
+                for token, params in [(":private_marker", ["private_marker"]), ("?", []),
+                                      ("?", ["private_marker", 1])]:
+                    with self.assertRaises(sdk.ConnectorError) as invalid:
+                        db.call("query_sql", {"sql": "SELECT title FROM orders WHERE id=" + token,
+                                              "params": params})
+                    self.assertEqual(invalid.exception.code, "INVALID_REQUEST")
+                    self.assertNotIn("private_marker", repr(invalid.exception))
+                dial.assert_not_called()
+                with self.assertRaises(sdk.ConnectorError) as failed:
+                    db.call("query_sql", {"sql": "SELECT title FROM missing_private_marker"})
+                self.assertEqual(failed.exception.code, "FAILED")
+                self.assertNotIn("private_marker", repr(failed.exception))
+                dial.assert_called_once()
+            result = db.call("query_sql", {"sql": """SELECT title AS "?", 'it''s ?' FROM orders WHERE id = ?""",
+                                           "params": [1]})
+            self.assertEqual(result["rows"], [["open", "it's ?"]])
+
+    def test_network_query_validation_stops_before_connect_and_preserves_driver_errors(self):
+        for provider, prefix in [("postgres", "PG_"), ("mysql", "MYSQL_")]:
+            settings = {prefix + key: value for key, value in {
+                "HOST": "localhost", "USER": "reader", "DATABASE": "shop", "PASSWORD": "fixture"}.items()}
+            with self.subTest(provider=provider), sdk.connect(provider, env=settings) as db:
+                queries = [{"sql": "SELECT id FROM orders WHERE id = ?"},
+                           {"sql": "SELECT id FROM orders", "params": ["private_marker"]}]
+                if provider == "postgres":
+                    queries.extend([
+                        {"sql": 'WITH r AS (SELECT id AS "RecordID" FROM orders) SELECT recordid FROM r'},
+                        {"sql": 'SELECT id AS "OrderID" FROM orders UNION SELECT id FROM customers ORDER BY orderid'},
+                    ])
+                server_error = sdk.validation.InputError("private_marker")
+                with patch.object(sdk.database, "connect", side_effect=server_error) as dial:
+                    for query in queries:
+                        with self.assertRaises(sdk.ConnectorError) as invalid:
+                            db.call("query_sql", query)
+                        self.assertEqual(invalid.exception.code, "INVALID_REQUEST")
+                        self.assertNotIn("private_marker", repr(invalid.exception))
+                    dial.assert_not_called()
+                    with self.assertRaises(sdk.ConnectorError) as failed:
+                        db.call("query_sql", {"sql": "SELECT id FROM orders WHERE id = ?", "params": [1]})
+                    self.assertEqual(failed.exception.code, "FAILED")
+                    self.assertNotIn("private_marker", repr(failed.exception))
+                    dial.assert_called_once()
+
+    def test_unexpected_compiler_error_is_not_a_request_error(self):
+        with sdk.connect("sqlite", env=self.env) as db, patch.object(sqlite3, "connect") as dial:
+            with patch("soduwork_connector.connector_sqlite_query.prepare_query",
+                       side_effect=RuntimeError("private_marker")):
+                with self.assertRaises(sdk.ConnectorError) as failed:
+                    db.call("query_sql", {"sql": "SELECT title FROM orders"})
+            self.assertEqual(failed.exception.code, "FAILED")
+            self.assertNotIn("private_marker", repr(failed.exception))
+            dial.assert_not_called()
 
     def test_legacy_config_must_be_migrated_never_silently_ignored(self):
         with self.assertRaises(TypeError):
