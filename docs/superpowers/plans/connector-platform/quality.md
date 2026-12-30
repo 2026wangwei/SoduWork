@@ -15,6 +15,17 @@
 
 Default visibility is a separate setting. Kling, Runway, Volcengine Ark and ElevenLabs are four of the 53 pending entries. Search by name on the desktop. In the Hub connector catalog, use search, the status filters or “Hidden by default”. The default 61 entries consist of 55 bundled providers and six separate system templates. Native platforms and company services are outside these 59 ratings.
 
+## Selecting tools to retest
+
+Run these commands from the repository root. The first lists active pilot tools, including the database pilots. The second compares local changes to drivers, providers, adapters and SDK code against a local Git commit. Replace `origin/main` with the last reviewed commit when comparing releases.
+
+```sh
+python3 -I -B -S tools/contracts/connector-read/builtin_governance.py --pilots
+python3 -I -B -S tools/contracts/connector-read/builtin_governance.py --since origin/main
+```
+
+The output lists public tool metadata, reasons and checks. Changes to shared implementations include the whole affected group. The comparison covers staged and unstaged changes and new files outside ignore rules. It cannot detect changes in upstream behavior, account privileges or deployment settings. Even an empty result needs human review. Neither command reads accounts, executes tools or changes acceptance status.
+
 ## Collecting evidence
 
 Use dedicated test accounts and controlled data within the system owner's authorization. Confirm the service, operations, scope and recipients first. Stay offline without permission. Exclude passwords, one-time codes, tokens, URLs, identities, raw responses and screenshots from forms and the repository.

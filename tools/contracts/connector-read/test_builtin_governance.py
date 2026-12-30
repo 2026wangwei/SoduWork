@@ -104,6 +104,52 @@ class Governance(unittest.TestCase):
         changed["providers"][0]["revision"] = "0" * 64
         self.assertNotEqual(plan.markdown(changed), saved)
 
+    def test_pilot_queue_includes_only_exposed_tools_without_promoting_them(self):
+        data = plan.retest.select(self.matrix)
+        self.assertEqual(data["mode"], "pilot-review")
+        self.assertFalse(data["published"])
+        self.assertEqual({row["provider"] for row in data["providers"]},
+                         {"gmail", "google-drive", "jira", "hubspot", "mysql", "mongodb"})
+        tools = [tool for row in data["providers"] for tool in row["tools"]]
+        self.assertEqual(len(tools), 10)
+        self.assertTrue(all(tool["bridged"] and tool["track"] == "business" for tool in tools))
+        self.assertEqual(plan.markdown(self.matrix), plan.REPORT.read_text(encoding="utf-8"))
+
+    def test_impact_includes_shared_execution_paths_and_never_echoes_filenames(self):
+        def affected(*paths):
+            report = plan.retest.select(self.matrix, paths)
+            self.assertFalse(report["published"])
+            self.assertNotIn("private-marker", json.dumps(report))
+            return {item["provider"] for item in report["providers"]}
+        self.assertEqual(affected("private-marker"), set())
+        self.assertEqual(affected(plan.retest.BRIDGES + "jira.connector.json"), {"jira"})
+        self.assertEqual(affected(plan.retest.SERVICE + "network_query.py",
+                                  plan.retest.PROVIDERS + "providers/gmail.json"), {"mysql", "postgres", "gmail"})
+        self.assertEqual(affected("tools/connector-runtime/sdk.py"),
+                         {"postgres", "mysql", "sqlite", "redis", "mongodb", "clickhouse", "elasticsearch"})
+        self.assertEqual(affected(plan.retest.PROVIDERS + "providers/private-marker.json"), set(self.rows))
+        self.assertEqual(affected(plan.retest.PROVIDERS + "validation.cjs"), set(self.rows))
+
+    def test_git_impact_includes_staged_unstaged_deleted_and_new_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+            git("init", "-q")
+            for name in ["staged", "unstaged", "removed"]:
+                (root / name).write_text("original")
+            git("add", ".")
+            git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", "commit", "-m", "Fixture")
+            for name in ["staged", "unstaged", "new file"]:
+                (root / name).write_text("new")
+            git("add", "staged")
+            (root / "removed").unlink()
+            _, changed = plan.retest.changes(root, "HEAD")
+            self.assertEqual(set(changed), {"staged", "unstaged", "removed", "new file"})
+            with self.assertRaisesRegex(ValueError, "^Could not compare"):
+                plan.retest.changes(root, "--private-marker")
+
     def test_export_from_outside_the_repository_contains_no_request_or_account_data(self):
         cli = [sys.executable, "-I", "-S", "-B", plan.__file__, "--provider"]
         with tempfile.TemporaryDirectory() as tmp:

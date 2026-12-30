@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import builtin_inventory as inventory  # noqa: E402
 import builtin_quality as qa  # noqa: E402
+import builtin_retest as retest  # noqa: E402
 from app.services import connector_database_change as changes, connector_database_extra as db  # noqa: E402
 
 REPORT = inventory.REPORT.with_name("builtin-governance.md")
@@ -369,6 +370,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--provider", metavar="ID", help="Export tasks for one provider after checking all contracts")
+    mode.add_argument("--pilots", action="store_true", help="List only the active pilot tools for human review")
+    mode.add_argument("--since", metavar="COMMIT", help="List candidates for retesting after local driver changes")
     mode.add_argument("--markdown", action="store_true", help="Print the proposed review order")
     mode.add_argument("--check", action="store_true", help="Fail on drift from the reviewed checklist")
     args = parser.parse_args()
@@ -385,6 +388,11 @@ def main():
         else:
             if args.provider:
                 data["providers"] = [p for p in data["providers"] if p["provider"] == args.provider]
+            elif args.pilots:
+                data = retest.select(data)
+            elif args.since is not None:
+                base, paths = retest.changes(inventory.ROOT, args.since)
+                data = {**retest.select(data, paths), "base": base}
             sys.stdout.buffer.write((json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode())
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"Review failed: {exc}\n")
