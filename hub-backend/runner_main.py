@@ -1988,9 +1988,18 @@ class Runner:
             # Return the same incremental session shape as backend-local execution.
             # Status alone would leave the remote console without activity.
             ref = str(m.get("ref") or "")
+            history_read = m.get("_localParent") is True and m.get("historyRead") is True
             item = self._admission.latest_for_ref(ref, include_terminal=True)
             with ai_local._LOCK:
                 local_exists = ref in ai_local._RUNS
+            if history_read and not local_exists and item and item.launched and item.state not in {"queued", "starting"}:
+                # The admission journal loads before startup reclaim. A stop
+                # acknowledgement can otherwise hide the entire native transcript.
+                await runner_local_rpc.to_thread(ai_local.rehydrate, ref)
+                # A new admission may now own this ref.
+                item = self._admission.latest_for_ref(ref, include_terminal=True)
+                with ai_local._LOCK:
+                    local_exists = ref in ai_local._RUNS
             if runner_admission.owns_status(item, local_exists):
                 queued = runner_admission.queued_session(
                     item, self._admission.position(item.key), max(0, int(m.get("since") or 0)))
@@ -2000,7 +2009,7 @@ class Runner:
                     queued = runner_admission.with_native_history(queued, native)
                 return {"ok": True, "data": remote_snapshot(queued, ref)}
             data = await runner_local_rpc.to_thread(
-                ai_local.session_sync, {"historyRead": m.get("_localParent") is True and m.get("historyRead") is True}, ref,
+                ai_local.session_sync, {"historyRead": history_read}, ref,
                 max(0, int(m.get("since") or 0)),
                 min(1000, max(1, int(m.get("limit") or 400))))
             from app.services import local_stream

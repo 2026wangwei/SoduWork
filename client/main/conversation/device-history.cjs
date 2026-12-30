@@ -577,6 +577,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const checkTail = checkLocalTail && manifest && !manifest.deviceShared && !manifest.deviceTransferId &&
       (manifest.active?.started === false || manifest.historyRecovery?.transcriptTail);
     const recorded = preferRecorded && dialogue.length && (checkTail || continuationPreview) ? withTranscript(data, dialogue) : null;
+    const displaySnapshot = recorded !== data && recorded?.coverage?.complete ? recorded.snapshot : null;
     const verifyTail = checkTail && (recorded?.unconfirmedUserTail || !data?.snapshot && dialogue.at(-1)?.role === 'user' ||
       manifest?.historyRecovery?.transcriptTail && recorded && recorded !== data);
     // Displayed messages and tool receipts can reach the native journal after
@@ -700,11 +701,12 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     }
     if (data && transcriptError) return { ...data, coverage: { ...data.coverage, complete: false },
       nativeReadError: { code: transcriptError.code, reason: '设备对话记录校验失败，已显示可读取的执行记录' } };
-    if (!dialogue.length || !usesDeviceDialogue(check.evidence()) || localDisplay && recorded?.coverage?.complete) return data;
+    if (!dialogue.length || !usesDeviceDialogue(check.evidence())) return data;
+    if (localDisplay && recorded?.coverage?.complete) return displaySnapshot ? { ...data, snapshot: displaySnapshot } : data;
     const combined = withTranscript(data, dialogue, recoveredInputs, piDisplayRanges);
     // A native journal can advance independently of SQLite. Let a new preview
     // show the extra turn, but do not send from the older preview in that case.
-    if (retry && waitForTranscript && combined === data) {
+    if (retry && waitForTranscript && (combined === data || combined?.coverage?.complete)) {
       const users = entries => entries.filter(entry => entry.role === 'user').length;
       if (users(conversationTranscriptEntries(data.snapshot.messages)) > users(dialogue)) throw historyChanged();
     }
@@ -985,7 +987,7 @@ function create({ app, session, store, resolve, guard, authorize, authorizeConti
     const retired = require('./retired-tool-continuation.cjs');
     const sources = retired.sourcesFor(record, data);
     if (!sources) throw changed();
-    if (sources.some(source => source.backgroundCommands && !source.backgroundCommands.binding)) {
+    if (sources.some(source => source.stoppedTurn || source.backgroundCommands && !source.backgroundCommands.binding)) {
       const verified = await retired.idle(app, runtime, checkpointIdle, record, sources, guard(await resolve(id)));
       if (!verified) throw changed();
       return verified;

@@ -1217,6 +1217,208 @@ test('a retired unknown Runner result can start a new local turn only after all 
   const other = await f.history.open(f.row.id, { historyPreview: true, allowContinuation: true });
   assert.notEqual(other?.snapshot().execution.canContinueOnDevice, true);
 });
+test('a sealed Harness transcript matches only the original displayed reply, including chunk limits', async () => {
+  const { withTranscript } = require('../main/conversation/conversation-body.cjs');
+  const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
+  const native = require('../main/conversation/device-history-native.cjs');
+  const warning = 'Warning: Model metadata for `test-model` not found. Defaulting to fallback metadata; ' +
+    'this can degrade performance and cause issues.';
+  const large = 'a'.repeat(30000) + 'b'.repeat(25000);
+  const id = 'runner-fixture', row = { id, adapterId: 'codex-harness' };
+  for (const [chunks, expected] of [
+    [[warning + '\n', 'partial'], 'partial'], [[warning], ''],
+    [[large], large.slice(0, 50000)], [[large.slice(0, 30000), large.slice(30000)], large.slice(-50000)],
+    [['earlier', large, 'more'], large.slice(4, 50000) + 'more'],
+    [[large, 'c'.repeat(50000)], 'c'.repeat(50000)],
+  ]) {
+    const events = [{ kind: 'user', text: 'First request' },
+      ...chunks.map(text => ({ kind: 'say', delta: true, streamId: 'reply', text, done: false })),
+      { kind: 'user', text: 'Next request' }, { kind: 'turn-end', turnState: 'stopped' }]
+      .map((item, index) => ({ seq: index + 1, ...item }));
+    const runtime = { rpc: async () => ({ ok: true, data: { ref: id, status: 'stopped', seq: events.length, items: events } }) };
+    const data = await native.read({ row, app: {}, guard() {}, runtime });
+    const dialogue = [{ role: 'user', text: events[0].text },
+      ...(expected ? [{ role: 'assistant', text: expected }] : []), { role: 'user', text: 'Next request' }];
+    const result = withTranscript(data, dialogue);
+    assert.equal(result.coverage.complete, true);
+    assert.deepEqual(conversationTranscriptMessages(result.snapshot.messages), dialogue);
+    assert.equal(data.snapshot.messages[1].blocks[0].text, chunks.join(''));
+    if (expected === 'partial') {
+      const tail = [dialogue[0], { role: 'assistant', text: 'part', done: true }];
+      const late = withTranscript(data, tail);
+      assert.equal(late.coverage.complete, true);
+      assert.equal(late.snapshot.messages[1].blocks[0].text, 'partial');
+      assert.equal(withTranscript(data, [...tail, dialogue.at(-1)]).coverage.complete, false);
+    }
+    const different = [dialogue[0], { role: 'assistant', text: expected + '!' }, dialogue.at(-1)];
+    assert.equal(withTranscript(data, different).coverage.complete, false);
+    for (const change of [{ adapterId: 'codex' }, { id: 'another' }, { dormant: true }]) {
+      const sources = [{ ...data.coverage.sources[0], ...change }];
+      assert.equal(withTranscript({ ...data, coverage: { ...data.coverage, sources } }, dialogue).coverage.complete, false);
+    }
+    assert.equal(withTranscript({ ...data, imported: {} }, dialogue).coverage.complete, false);
+    if (chunks.join('').length > 50000) {
+      const prefix = native.publicSnapshot(result.snapshot);
+      assert.equal(prefix.messages[1].blocks[0].text, chunks.join(''));
+      assert.equal(prefix.messages[1].text, chunks.join(''));
+      assert.deepEqual(conversationTranscriptMessages(prefix.messages), dialogue);
+      const restored = { snapshot: prefix, coverage: { complete: true, sources: [{ id: 'next', adapterId: 'pi' }] } };
+      assert.equal(withTranscript(restored, dialogue).coverage.complete, true);
+      const other = expected === large.slice(0, 50000) ? large.slice(-50000) : large.slice(0, 50000);
+      assert.equal(withTranscript(data, [dialogue[0], { role: 'assistant', text: other }, dialogue.at(-1)]).coverage.complete, false);
+    }
+  }
+});
+test('a stopped Harness stream can seal just before the final delta, only at an observed boundary', async () => {
+  const { withTranscript } = require('../main/conversation/conversation-body.cjs');
+  const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
+  const native = require('../main/conversation/device-history-native.cjs');
+  const row = { id: 'stopped-stream', adapterId: 'codex-harness' };
+  const first = 'a'.repeat(30000), second = 'b'.repeat(25000);
+  const events = [{ kind: 'user', text: 'question' },
+    ...[first, second, 'cd'].map(text => ({ kind: 'say', delta: true, streamId: 'reply', text, done: false })),
+    { kind: 'turn-end', turnState: 'stopped' }].map((event, i) => ({ seq: i + 1, ...event }));
+  const runtime = { rpc: async () => ({ ok: true, data: { ref: row.id, status: 'stopped', seq: events.length, items: events } }) };
+  const data = await native.read({ row, app: {}, guard() {}, runtime });
+  const dialogue = text => [{ role: 'user', text: 'question' }, { role: 'assistant', text }];
+  const saved = dialogue((first + second).slice(-50000));
+  const restored = withTranscript(data, saved);
+  assert.equal(restored.coverage.complete, true);
+  assert.equal(restored.snapshot.messages[1].blocks[0].text, first + second + 'cd');
+  assert.deepEqual(conversationTranscriptMessages(restored.snapshot.messages), saved);
+  assert.equal(withTranscript(data, dialogue((first + second + 'c').slice(-50000))).coverage.complete, false);
+  const sources = [{ ...data.coverage.sources[0], stoppedHarness: false }];
+  assert.equal(withTranscript({ ...data, coverage: { ...data.coverage, sources } }, saved).coverage.complete, false);
+});
+async function stoppedHarnessTurn(t, { followup = false } = {}) {
+  const f = fixture(t);
+  const adapterId = 'codex-harness', taskId = 'chat-isolated';
+  const id = require('../main/agent-runtime/runner-adapter').runnerRefForDispatch('chat:' + taskId + ':' + adapterId);
+  const row = { ...f.row, id, adapterId, path: id, count: 4 };
+  const turn = { round: 1, admissionKey: 'dispatch:' + id, admissionStartSeq: 0 };
+  const events = [
+    { kind: 'user', text: 'Inspect the saved notes.' },
+    { kind: 'say', text: 'Reading the notes', done: false, streamId: 'answer' },
+    { kind: 'do', toolKind: 'read', tool: 'Read', callId: 'inspect', arguments: { path: 'notes.md' } },
+    { kind: 'turn-end', turnState: 'stopped', text: '' },
+  ].map((item, index) => ({ ...turn, seg: 1, seq: index + 1, ...item }));
+  if (followup) {
+    // A 1.15.0 Runner records the next input before advancing the admission.
+    events.unshift(...[
+      { kind: 'user', text: 'First turn' }, { kind: 'say', text: 'First reply', done: true },
+      { kind: 'turn-end', turnState: 'done', text: '' },
+    ].map(item => ({ ...turn, seg: 1, ...item })));
+    Object.assign(turn, { round: 2, admissionKey: 'comment:next', admissionStartSeq: 4 });
+    events.forEach((event, index) => Object.assign(event, { seq: index + 1 }, index >= 4 ? turn : {}));
+  }
+  const run = { ...turn, ok: true, ref: id, cli: adapterId, taskId, workDir: f.root, seq: events.length,
+    turnCorrelationVersion: 1, eventDestination: 'local', status: 'stopped', error: '你把它叫停了',
+    ended: 10, canStop: false, detached: false, deviceTransfer: { schemaVersion: 1, quiescent: true } };
+  const admission = { bootId: 'one-runner', inflight: false, localWorkPending: false,
+    localAdmissionsPending: false, admissionDurable: true };
+  f.session.archivedConversation = async (_app, request) => request === id ? row : null;
+  f.session.historyExecutionsIdle = ids => ids.includes(id);
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async (op, p) => {
+    assert.equal(p.ref, id);
+    if (op === 'job.has') return { ok: true, data: { ...admission } };
+    if (op !== 'job.session') return { ok: false };
+    assert.equal(p.historyRead, true);
+    const items = events.filter(event => event.seq > p.since).slice(0, p.limit);
+    return { ok: true, data: { ...run, items } };
+  });
+  await f.history.register([row]);
+  const prior = f.store.get(id);
+  // The desktop closes the text stream on cancel before the Runner settles.
+  const dialogue = events.filter(event => ['user', 'say'].includes(event.kind)).map(event =>
+    event.kind === 'user' ? { role: 'user', text: event.text } : { role: 'assistant', text: event.text, done: true });
+  assert.equal(f.store.saveConversationTranscript(id, dialogue, {
+    expectedRevision: prior.replicaRevision, expectedCatalogRevision: prior.revision, expectedTransferId: '',
+  }).ok, true);
+  await f.restart();
+  const preview = async () => {
+    const view = await f.history.open(id, { historyPreview: true, allowContinuation: true });
+    try { assert.equal(view.sessionId, id); return view.snapshot(); } finally { await view.close(); }
+  };
+  return { f, id, adapterId, run, admission, events, preview };
+}
+test('a cancelled Harness follow-up binds only to the input at the admission boundary', async t => {
+  const { run, events, preview } = await stoppedHarnessTurn(t, { followup: true });
+  const snapshot = await preview();
+  assert.equal(snapshot.execution.canContinueOnDevice, true, JSON.stringify(snapshot.historyRecovery));
+  assert.equal(snapshot.historyRecovery.reasonCode, 'HISTORY_RETIRED_TOOL_RECEIPT');
+  // An otherwise consistent key and round do not prove a different input.
+  run.admissionStartSeq++;
+  for (const event of events.slice(4)) event.admissionStartSeq = run.admissionStartSeq;
+  const changed = await preview();
+  assert.equal(changed.execution.canContinueOnDevice, false);
+  assert.notEqual(changed.execution.canForkOnDevice, true);
+});
+test('a stopped Codex Harness turn cannot retire a mismatched turn or pending work on first open', async t => {
+  for (const condition of ['different admission', 'different terminal state', 'still active', 'queued']) {
+    await t.test(condition, async t => {
+      const { events, run, admission, preview } = await stoppedHarnessTurn(t);
+      if (condition === 'different admission') events[2].admissionKey = 'dispatch:other';
+      if (condition === 'different terminal state') events[3].turnState = 'failed';
+      if (condition === 'still active') run.deviceTransfer.quiescent = false;
+      if (condition === 'queued') admission.localAdmissionsPending = true;
+      assert.equal((await preview()).execution.canContinueOnDevice, false);
+    });
+  }
+});
+test('a stopped Codex Harness turn with a missing tool result survives upgrade only in a fresh execution segment', async t => {
+  const { f, id, adapterId, run, admission, events, preview } = await stoppedHarnessTurn(t);
+  const segments = require('../main/conversation/runtime-segments');
+  const snapshot = await preview();
+  assert.equal(snapshot.execution.canContinueOnDevice, true, JSON.stringify(snapshot.historyRecovery));
+  assert.notEqual(snapshot.execution.canForkOnDevice, true);
+  assert.equal(snapshot.historyRecovery.reasonCode, 'HISTORY_RETIRED_TOOL_RECEIPT');
+  const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
+  assert.deepEqual(conversationTranscriptMessages(snapshot.messages), [
+    { role: 'user', text: events[0].text }, { role: 'assistant', text: events[1].text },
+  ]);
+  const recovery = await f.history.prepareContinuation(id, { refresh: true, allowRetiredTools: true });
+  const sources = recovery.historyRecovery.retiredRunnerSources;
+  assert.ok(sources[0].stoppedTurn);
+  assert.equal(sources[0].id, id);
+  const missing = recovery.prefix.tools.find(tool => tool.callId === 'inspect');
+  assert.equal(missing.state, 'running');
+  assert.equal(missing.result, '');
+  const refused = { code: 'HISTORY_UNRESOLVED_TOOLS' };
+  await assert.rejects(f.history.exportPortable(id), refused);
+  await assert.rejects(f.history.prepareContinuation(id), refused);
+  const original = { sessionId: id, adapterId, started: true };
+  const record = { version: 1, id, owner: f.row.workOwner, cwd: f.root, originAdapter: adapterId };
+  await segments.save(f.app, { ...record, segments: [], active: original });
+  await assert.rejects(f.history.verifyRetiredToolSend(id, id, sources), refused);
+  const active = { sessionId: 'fresh-runner', adapterId, started: false };
+  await segments.save(f.app, { ...record, segments: [original], active, prefix: recovery.prefix,
+    deviceHistoryComplete: true, historyRecovery: recovery.historyRecovery });
+  const frozen = { ...record, segments: [original], active, historyRecovery: recovery.historyRecovery };
+  const fromSwitch = (callId, alias = 'runner-3') => {
+    const snapshot = { ...recovery.prefix, tools: [{ ...missing, id: id + ':' + alias, callId }] };
+    const unresolvedTools = require('../main/conversation/tool-terminal-receipts.cjs').unresolvedTools(snapshot);
+    return require('../main/conversation/retired-tool-continuation.cjs').sourcesFor(frozen, { snapshot,
+      coverage: { unresolvedTools, sources: [{ id: active.sessionId, adapterId, revision: '1' }] } });
+  };
+  assert.deepEqual(fromSwitch('inspect')[0], sources[0]);
+  assert.deepEqual(fromSwitch('inspect', 'inspect')[0], sources[0]);
+  assert.equal(fromSwitch('inspect', 'runner-2'), null);
+  assert.equal(fromSwitch('other'), null);
+  const verify = () => f.history.verifyRetiredToolSend(id, active.sessionId, sources);
+  await verify();
+  for (const [object, key, changed] of [
+    [run, 'status', 'running'], [run.deviceTransfer, 'quiescent', false], [admission, 'localAdmissionsPending', true],
+    [run, 'ref', 'other'], [run, 'cli', 'codex'], [run, 'seq', 5], [run, 'workDir', path.dirname(f.root)],
+    [run, 'admissionKey', 'dispatch:other'], [events[3], 'turnState', 'failed'],
+    [run, 'taskId', 'chat-other'], [run, 'eventDestination', 'remote'], [run, 'detached', true],
+    [events[2], 'admissionKey', 'dispatch:other'], [events[1], 'text', 'Changed at the same cursor'],
+  ]) {
+    const prior = object[key];
+    object[key] = changed;
+    try { await assert.rejects(verify(), refused, key); } finally { object[key] = prior; }
+  }
+  await verify();
+});
 for (const adapter of ['codex-harness', 'codex']) test(adapter + ' can start a fresh local turn after a verified background command without inventing an exit', async t => {
   const f = fixture(t), id = 'legacy-background', segments = require('../main/conversation/runtime-segments');
   const row = { ...f.row, id, adapterId: adapter, workOwner: '', path: '', count: 5 };

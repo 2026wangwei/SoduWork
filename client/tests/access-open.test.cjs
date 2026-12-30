@@ -671,6 +671,13 @@ test('explicit continuation reuses the same idle runtime only after verifying it
   switched.verifyRecoverySend = null; // The first generic recovery turn was accepted.
   switched.bindSwitchedBackgroundProof({ retiredRunnerSources: [generic] });
   assert.equal(switched.verifyRecoverySend, null);
+  const stopped = [generic, { id: 'cancelled', adapterId: 'codex-harness', revision: '6',
+    stoppedTurn: { journalDigest: 'b'.repeat(64), callIds: ['inspection'] } }];
+  switched.bindSwitchedBackgroundProof({ retiredRunnerSources: stopped });
+  assert.equal(switched.verifyRecoverySend.keepBackgroundProof, false);
+  await switched.verifyRecoverySend();
+  assert.deepEqual(guarded, [row.id, switched.nativeSessionId, stopped]);
+  switched.verifyRecoverySend = null;
   switched.bindSwitchedBackgroundProof({ retiredRunnerSources: switchedSources });
   assert.equal(switched.verifyRecoverySend.keepBackgroundProof, true);
   await switched.verifyRecoverySend();
