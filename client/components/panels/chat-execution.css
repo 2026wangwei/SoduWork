@@ -37,9 +37,9 @@
 .ntool-batch-body{display:none;flex-direction:column;gap:2px;padding:2px 7px 3px 0}
 .ntool-batch.open>.ntool-batch-body{display:flex}
 .ntool-batch-body>.ntool{border-radius:7px}
-.ntool-batch.has-reasoning>.ntool-batch-head {padding-inline:7px;border-radius:7px}
+.ntool-batch.has-reasoning>.ntool-batch-head {padding-inline:0 7px;border-radius:7px}
 .ntool-batch.has-reasoning>.ntool-batch-head:hover {background:var(--bg-2)}
-.ntool-batch.has-reasoning>.ntool-batch-body {
+.ntool-batch>.ntool-batch-body {
   margin-inline-start:15px;
   padding-inline:10px 7px;
   border-inline-start:1px solid var(--line);

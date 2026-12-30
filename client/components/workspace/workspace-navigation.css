@@ -250,9 +250,16 @@ html[data-compose-stage="compose"] .ws-new-chat .ws-nav-item.active,
   50%{box-shadow:0 0 3px 4px color-mix(in srgb,var(--ws-chat-dot) 30%,transparent)}
 }
 /* theme-allow: failure must stay red across themes. */
-.st-chat-failed{--ws-chat-dot:#e22f39}
+.st-chat-failed{--ws-chat-dot:#df5252}
 /* theme-allow: unread results must stay green across themes. */
-.ws-chat.is-completion-notice .st-chat{--ws-chat-dot:#28a577}
+.ws-chat.is-completion-notice .st-chat{--ws-chat-dot:#16a47e}
+:is(.ws-chat,.app-chat-history-row) i.st-chat-failed,
+.ws-chat.is-completion-notice:not([data-history-content="first-send"]) i.st-chat{
+  background-image:linear-gradient(155deg,color-mix(in srgb,var(--ws-chat-dot),var(--bg-0) 32%),
+    var(--ws-chat-dot) 57%,color-mix(in srgb,var(--ws-chat-dot),var(--ink) 13%));
+  box-shadow:inset 0 1px 1px color-mix(in srgb,var(--bg-0) 22%,transparent),
+    0 0 0 2px color-mix(in srgb,var(--ws-chat-dot) 12%,transparent)
+}
 :is(.ws-chat,.app-chat-history-row) i.st-chat:is(.st-chat-waiting,.st-chat-failed),
 .ws-chat.is-completion-notice i.st-chat{display:block;margin-right:2.5px}
 /* A first-send receipt means accepted, not a completed conversation. */

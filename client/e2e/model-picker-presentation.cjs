@@ -76,7 +76,7 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector(".cp-effort-preview")'), null, 'hovering a stop never shows explanatory text');
     assert.equal(await js('getComputedStyle(document.querySelector(".cp-effort-sparks span")).animationPlayState'), 'running');
     assert.ok(await js('getComputedStyle(document.querySelector(".cp-effort-stops .is-preview")).transform.startsWith("matrix(1.8")'));
-    assert.equal(await js('getComputedStyle(document.querySelector(".cp-effort-endpoints")).opacity'), '1');
+    assert.equal(await js('document.querySelector("[data-effort-slider]").getAttribute("aria-description").split(" · ").length'), 6);
     await shot('codex-slider-hover');
     await mouse('mouseMoved', .2); await delay(200);
     assert.equal(await cursor(), 'grab');

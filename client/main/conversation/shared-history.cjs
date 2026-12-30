@@ -1111,6 +1111,7 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       const pageRevision = stablePage && (checkedPi || await store.deviceHistoryVersion?.(row.id) === indexed) &&
         !access.assertDeviceReadable(app, row.id, currentActor(captured), latest)?.sharedOnDevice ? indexed : undefined;
       return { items: previewCache.owns(messages) ? structuredClone(items) : items, pageRevision, start, end, total: messages.length, userIndex, userSubmissionId: messages[userIndex]?.submissionId,
+        ...(historyPreview && !shared && !before && messages[userIndex] ? { leadingPrompt: messages[userIndex] } : {}),
         userInstallOnly: require('../../core/named-deliverables').packageAuthoring(messages[userIndex]?.plugins), turnStartedAt: require('./message-time').epoch(messages[userIndex]?.sentAt),
         nextIsUser: messages[end]?.role === 'user' };
     } : undefined;

@@ -184,21 +184,19 @@
     _scheduleFollow(state);
   }
 
-  /*
-   * DOM patches and image/font layout can produce several ResizeObserver
-   * callbacks in one frame.  Writing scrollTop from each callback makes the
-   * browser alternate between its scroll-anchor correction and our own
-   * bottom correction, which is perceived as a vertical shake while a reply
-   * streams.  Coalesce all bottom corrections into the next paint and avoid
-   * writing when the viewport is already at the exact bottom.
-   */
+  function _alignLatest(state) {
+    const scroll = state.scroll;
+    if (!scroll?.isConnected || !state.follow) return;
+    const maxTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+    if (Math.abs(scroll.scrollTop - maxTop) > 1) scroll.scrollTop = maxTop;
+  }
+
+  // Coalesce renders, image loads and viewport changes into one follow frame.
   function _scheduleFollow(state) {
     if (!state || !state.scroll || !state.follow || state.followFrame) return;
     const paint = () => {
       state.followFrame = 0;
-      if (!state.scroll || !state.scroll.isConnected || !state.follow) return;
-      const maxTop = Math.max(0, state.scroll.scrollHeight - state.scroll.clientHeight);
-      if (Math.abs(state.scroll.scrollTop - maxTop) > 1) state.scroll.scrollTop = maxTop;
+      _alignLatest(state);
       _updateScrollButton(state);
     };
     if (typeof global.requestAnimationFrame === 'function') {
@@ -294,7 +292,13 @@
       if (typeof global.ResizeObserver === 'function') {
         state.observer = new global.ResizeObserver(() => {
           if (!state.scroll) return;
-          if (state.follow) _scheduleFollow(state);
+          // A stream patch can itself run in requestAnimationFrame. When it
+          // grows the list, finish that follow after layout and before paint
+          // so the new line never paints underneath the sticky status.
+          if (state.follow && state.observedList?.querySelector?.(':scope > .nstatus.show > .nstatus-spark')) {
+            _cancelFollow(state);
+            _alignLatest(state);
+          } else if (state.follow) _scheduleFollow(state);
           _updateScrollButton(state);
         });
         // Keyboard/composer resizing changes the viewport without changing

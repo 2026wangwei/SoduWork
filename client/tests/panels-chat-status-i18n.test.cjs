@@ -336,8 +336,8 @@ test('repair failure banners localize only catalog model diagnostics and retain 
 });
 
 const EXPECT = {
-  'ja-JP': { pending: 'ご要望を理解しています…', explain: '結果を分かりやすくまとめています…', busy: '処理中' },
-  'ko-KR': { pending: '요청을 이해하는 중…', explain: '결과를 명확히 정리하는 중…', busy: '처리 중' },
+  'ja-JP': { pending: '依頼内容を分析中', explain: '返信を作成中', busy: '処理中' },
+  'ko-KR': { pending: '요청 사항 분석 중', explain: '답변 작성 중', busy: '처리 중' },
 };
 
 test('completed turn labels translate before dynamic duration composition', () => {
@@ -366,13 +366,13 @@ test('chat status copy is fully translated for ja-JP and ko-KR', () => {
     const ChatStatus = require(path.join(__dirname, '../components/panels/panels-chat-status.js'));
     // Translate first-response waiting fragments before joining rotating status text.
     assert.equal(ChatStatus.work({ messages: [] }, false, 'ref-1'), expect.pending);
-    assert.equal(ChatStatus.work({ messages: [{ role: 'assistant', blocks: [] }] }, false), expect.explain);
+    assert.equal(ChatStatus.work({ messages: [{ role: 'assistant', blocks: [{ kind: 'text', text: 'Hello' }] }] }, false), expect.explain);
     // Read long-running and delayed-response messages from locale catalogs.
     const values = new Set(Object.values(mergedCatalog(locale)));
     assert.ok(values.has(ChatStatus.rotating('soduwork')), locale + ' rotating copy must come from the catalog');
     assert.ok(values.has(ChatStatus.longWork('ref-2', { elapsedMs: 150000 })), locale + ' long-work copy must come from the catalog');
     // Translate the tool title before applying the stalled-tool duration template.
-    global.ChatTools = { render: () => ({ title: '正在运行命令', sub: '' }), currentTurnTools: () => [] };
+    global.ChatTools = require('../components/panels/panels-chat-tools.js');
     const stalled = ChatStatus.work({ tools: [{ state: 'running', name: 'bash' }], execution: { stalled: true, idleMs: 5000 } }, false);
     assert.ok(!stalled.includes('已有'), locale + ' stalled copy should be translated: ' + stalled);
     assert.ok(/秒|초/.test(stalled), 'stalled copy keeps localized seconds: ' + stalled);
@@ -392,8 +392,22 @@ test('chat status copy is fully translated for ja-JP and ko-KR', () => {
 test('zh-CN keeps original copy so Chinese surfaces are untouched', () => {
   const i18n = loadI18n('zh-CN');
   const ChatStatus = require(path.join(__dirname, '../components/panels/panels-chat-status.js'));
-  assert.equal(ChatStatus.work({ messages: [] }, false), '正在理解你的要求…');
-  assert.equal(i18n.translateText('正在理解你的要求…'), '正在理解你的要求…');
+  assert.equal(ChatStatus.work({ messages: [] }, false), '正在分析任务需求');
+  assert.equal(i18n.translateText('正在分析任务需求'), '正在分析任务需求');
+});
+
+test('the localized phase leaves filenames in the tool row and distinguishes command execution from its result', () => {
+  const expected = {
+    'zh-CN': ['正在更新文档内容', '正在等待执行结果'], 'en-US': ['Updating the document', 'Waiting for results'],
+    'ja-JP': ['ドキュメントを更新中', '実行結果を待っています'], 'ko-KR': ['문서 수정 중', '실행 결과 대기 중'],
+  };
+  const snap = { tools: [{ name: 'edit', state: 'running', args: { path: 'docs/草稿 $&.md' } }] };
+  for (const [locale, [editing, waiting]] of Object.entries(expected)) {
+    loadI18n(locale);
+    const workspace = require('../components/panels/chat-workspace-info.js');
+    assert.equal(workspace.status(snap), editing);
+    assert.equal(workspace.status({ tools: [{ name: 'exec_command', state: 'running' }] }), waiting);
+  }
 });
 
 test('retry countdown and attempt numbers use each locale catalog', () => {
@@ -434,16 +448,33 @@ test('nav.agents keeps the Agent product name and localizes surrounding ja/ko co
   }
 });
 
-test('status catalogs still cover every static status phrase (ja/ko)', () => {
-  // Cover component status phrases, matching dynamic strings through their template prefixes.
+test('all activity labels translate in each desktop locale, including elapsed tool time', () => {
   const phrases = [
-    '正在理解你的要求…', '正在把结果讲清楚…', '计划已经形成，正在完成实现与运行验证…',
-    '复核发现交付缺口，正在自动补齐并重新验证…', '正在做交付复核，并补齐最后的缺口…',
-    '正在执行 {value1}…', '{value1}已有 {value2} 秒没有新进展；现场已保留，达到本类安全上限后会自动停止并换方案…',
-    '{value1}仍在运行（{value2} 秒），进度会持续同步…', '正在定向修复：', '正在独立复核，当前质量',
-    '正在把服务启动起来…', '正在让程序跑一遍，看看结果…', '正在工作区里找线索…',
-    '正在把内容稳稳写进', '正在细修', '正在翻阅', '正在处理 ', '先把事情想明白，再动手…',
-    '正在核对刚才的结果…', '收到，正在接上工作区…', '正在运行命令',
+    '正在准备本轮对话', '正在分析任务需求', '正在梳理解决思路', '正在组织回复内容',
+    '正在分析执行结果', '正在准备读取文件', '正在读取源代码', '正在读取文档内容',
+    '正在读取相关内容', '正在检索工作区文件', '正在检索相关信息', '正在生成文件内容',
+    '正在构建页面内容', '正在编写程序代码', '正在生成文档内容', '正在更新文档内容',
+    '正在准备文件变更', '正在应用文件变更', '正在处理图像生成任务', '正在生成视频内容',
+    '正在检索网络信息', '正在读取网页内容', '正在操作浏览器', '正在截取页面图像',
+    '正在启动本地服务', '正在安装项目依赖', '正在执行自动化测试', '正在等待外部服务响应',
+    '正在等待执行结果', '正在并行处理多项操作', '正在按计划执行任务', '正在修复问题并重新验证',
+    '正在核验执行结果', '当前操作已持续 {seconds} 秒', '任务仍在执行，请稍候', '暂未收到新的执行结果，可随时停止',
+    '当前步骤用时较长，可随时停止',
+  ];
+  const status = require('../components/panels/panels-chat-status.js');
+  for (const locale of ['en-US', 'ja-JP', 'ko-KR']) {
+    const i18n = loadI18n(locale);
+    for (const phrase of phrases) assert.notEqual(i18n.translateText(phrase), phrase, locale + ' missing ' + phrase);
+    const elapsed = status.work({ execution: { longRunning: true, tool: { elapsedMs: 45000 } } });
+    assert.match(elapsed, /45/);
+    assert.doesNotMatch(elapsed, /[{}]|当前操作/);
+  }
+});
+
+test('dynamic tool and quality diagnostics retain their locale templates', () => {
+  const phrases = [
+    '{value1}已有 {value2} 秒没有新进展；现场已保留，达到本类安全上限后会自动停止并换方案…',
+    '正在定向修复：', '正在独立复核，当前质量', '正在运行命令',
   ];
   for (const locale of ['ja-JP', 'ko-KR']) {
     const catalog = JSON.stringify(mergedCatalog(locale));

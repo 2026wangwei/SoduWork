@@ -5,9 +5,23 @@ const assert = require('node:assert/strict');
 const status = require('../components/panels/panels-chat-status.js');
 
 test('ordinary first send shows preparation until the native execution status takes over', () => {
-  assert.equal(status.work({}, '', '', 'checking'), '正在读取执行选项…');
-  assert.equal(status.work({}, 'first', '', 'saving'), '正在保存…');
-  assert.equal(status.work({}, 'first', '', 'opening'), '正在准备对话');
+  const current = { snap: { status: 'idle' }, pending: '', ref: '' };
+  current.workStatus = () => status.work(current.snap, current.pending, current.ref, current.firstStage);
+  const view = status.createThinking(() => current);
+  for (const stage of ['checking', 'saving', 'opening']) {
+    current.firstStage = stage;
+    current.pending = stage === 'checking' ? '' : 'first';
+    const html = view.statusHtml(true);
+    assert.match(html, /nstatus-spark.*正在准备本轮对话</);
+    assert.doesNotMatch(html, /ndot/);
+  }
+  current.ref = 'ref';
+  current.snap.messages = [{ role: 'assistant', blocks: [{ kind: 'text', text: 'previous turn' }] }];
+  assert.match(view.statusHtml(true), /nstatus-spark.*正在准备本轮对话</);
+  current.snap = { status: 'streaming', execution: { running: false, waitingForStart: true } };
+  assert.match(view.statusHtml(true), /nstatus-spark.*正在准备本轮对话</);
+  current.pending = '';
+  assert.match(view.statusHtml(true), /ndot.*等待启动</);
   assert.equal(status.work({ status: 'queued' }, 'first', 'ref', 'opening'), '排队中');
 });
 
@@ -265,13 +279,22 @@ test('long-running copy is stable for the same conversation and elapsed slot', (
 });
 
 test('goal phases use concise deterministic status copy', () => {
-  assert.match(status.work({ execution: { quality: { phase: 'implementing' } } }, '', 'chat'), /实现与运行验证/);
+  assert.match(status.work({ execution: { quality: { phase: 'implementing' } } }, '', 'chat'), /正在按计划执行任务/);
+  assert.equal(status.work({ execution: { quality: { phase: 'repairing' } } }), '正在修复问题并重新验证');
   assert.match(status.work({ execution: {
     quality: { phase: 'repairing' }, harness: { focus: { reason: '补齐登录页验收证据' } },
   } }, '', 'chat'), /补齐登录页验收证据/);
   assert.match(status.work({ execution: {
     quality: { phase: 'reviewing' }, harness: { score: { total: 91, threshold: 85 } },
   } }, '', 'chat'), /91\/85/);
+});
+
+test('long running feedback keeps measured duration without repeating command details or inventing progress', () => {
+  const execution = { longRunning: true };
+  const snap = { execution, tools: [{ name: 'bash', state: 'running', args: { command: 'npm test' } }] };
+  assert.equal(status.work(snap), '任务仍在执行，请稍候');
+  execution.tool = { elapsedMs: 91700 };
+  assert.equal(status.work(snap), '当前操作已持续 92 秒');
 });
 
 test('stalled tools retain real tool and idle information', () => {
@@ -380,16 +403,16 @@ test('a new turn starts at zero in rendered metrics and timer updates without re
   } finally { view?.stopThinkingClock(); Date.now = originalNow; }
 });
 
-test('status copy excludes institution promotion throughout normal and stalled rotations', () => {
+test('normal and stalled status updates keep promotional text out of the conversation', () => {
   const current = { snap: { execution: { running: true, elapsedMs: 0 } },
-    workStatus: () => '先把事情想明白，再动手…' };
+    workStatus: () => '正在思考' };
   const view = status.createThinking(() => current);
   for (let slot = 0; slot < 120; slot++) {
     current.snap.execution.elapsedMs = slot * 14000;
     const html = view.statusHtml(true);
-    assert.match(html, /先把事情想明白，再动手/);
+    assert.match(html, /class="nstatus-copy">正在思考<\/span>/);
     assert.doesNotMatch(html, /\u5b89\u5fbd|\u7814\u7a76\u9662/);
-    assert.doesNotMatch(status.rotating('fixture', (slot + 1) * 14000), /\u5b89\u5fbd|\u7814\u7a76\u9662/);
+    assert.doesNotMatch(status.rotating('fixture', (slot + 1) * 14000), /\u5b89\u5fbd|\u7814\u7a76\u9662|团队下一次工作|个人经验成为团队能力/);
   }
 });
 
@@ -434,11 +457,11 @@ test('focused chat input keeps the runtime status copy visible', () => {
   };
   const view = status.createThinking(() => current);
   const copy = html => html.match(/nstatus-copy">([^<]*)/)[1];
-  assert.notEqual(copy(view.statusHtml(true)), 'BASE_STATUS');
+  assert.equal(copy(view.statusHtml(true)), 'BASE_STATUS');
   view.setDialogFocused(true);
-  assert.notEqual(copy(view.statusHtml(true)), '');
+  assert.equal(copy(view.statusHtml(true)), 'BASE_STATUS');
   view.setDialogFocused(false);
-  assert.notEqual(copy(view.statusHtml(true)), 'BASE_STATUS');
+  assert.equal(copy(view.statusHtml(true)), 'BASE_STATUS');
 });
 
 test('thinking clock restores runtime elapsed time when a busy conversation is reopened', () => {

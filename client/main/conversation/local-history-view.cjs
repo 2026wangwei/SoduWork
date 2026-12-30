@@ -159,6 +159,18 @@ async function create({ row, read, readWindow, initialLimit, historyPreview = fa
     }
     positions.set(page.end, { isUser: page.nextIsUser });
     const result = output.snapshot(page.end, page.pageRevision);
+    // Keep the preview outside message coordinates and attachment authorization.
+    if (nativePreview && end === undefined && result.messages.length && !result.messages.some(m => m.role === 'user')) {
+      const index = result.history.leadingUserMessageIndex;
+      const prompt = positions.has(index) ? page.items[index - page.start] : page.leadingPrompt;
+      if (Number.isSafeInteger(index) && prompt?.role === 'user' && typeof prompt.text === 'string') {
+        const preview = display({ role: 'user', text: prompt.text, plugins: prompt.plugins,
+          sentAt: result.history.leadingUserSentAt }, 64 * 1024);
+        result.history.leadingPrompt = preview.row;
+        result.history.pageBytes += preview.size;
+      }
+    }
+    if (page.validatedTailRevision) result.history.validatedTailRevision = page.validatedTailRevision;
     if (page.toolPageBefore) result.history.toolPageBefore = page.toolPageBefore;
     if (page.turnMetrics) result.turnMetrics = page.turnMetrics;
     else delete result.turnMetrics;

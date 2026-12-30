@@ -172,10 +172,16 @@ async function projectFirstSend() {
   await click('#cpInput'); await win.webContents.insertText(title); await click('#cpGo');
   await until('projectJournal.allowFirstWrite && document.querySelector("#nchatScroll .nmsg.user")?.textContent.includes(' + JSON.stringify(title) + ')');
   assert.equal(await js('Boolean(projectJournal.row)'), false);
+  assert.equal(await js(`(() => {
+    projectJournal.spark = document.querySelector('#nchatList .nstatus.show .nstatus-spark');
+    return projectJournal.spark?.nextElementSibling.textContent;
+  })()`), '正在准备本轮对话');
   await js('projectJournal.allowFirstWrite();void 0;');
   await until('projectJournal.row');
   assert.equal(await js('projectJournal.row.sidebarProjectId'), project);
   await until(placement(project, '[data-first-send]:not([data-first-send=""])'));
+  assert.ok(await js(`projectJournal.spark === document.querySelector('#nchatList .nstatus.show .nstatus-spark')`),
+    'Saving and opening the first message retain the same visible indicator');
   await shoot('05-project-before-session-id');
   await journal('sending');
   await until(placement(project, '[data-first-send-session="' + native + '"]'));
