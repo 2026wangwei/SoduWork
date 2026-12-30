@@ -30,9 +30,10 @@
   const folderIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5V5.8c0-.7.6-1.3 1.3-1.3h5l2 2H19c.8 0 1.5.7 1.5 1.5v9.8c0 .9-.7 1.7-1.7 1.7H5.2c-.9 0-1.7-.8-1.7-1.7V7.5Z"/><path d="M3.5 9h17"/></svg>';
   const localIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>';
   const archiveIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M10 4v3h3v3h-3v3h3v4h-3v-4"/></svg>';
-  const saveIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 18.25h9a4.25 4.25 0 0 0 .56-8.46A5.75 5.75 0 0 0 6.2 8.5a4.9 4.9 0 0 0 1.3 9.75Z"/><path d="M12 16V9.5m-2.5 2.5L12 9.5l2.5 2.5"/></svg>';
+  const savePath = 'M7.5 18.25h9a4.25 4.25 0 0 0 .56-8.46A5.75 5.75 0 0 0 6.2 8.5a4.9 4.9 0 0 0 1.3 9.75ZM12 16V9.5m-2.5 2.5L12 9.5l2.5 2.5';
+  const saveIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + savePath + '"/></svg>';
   const exportIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m-4-4 4 4 4-4M4 15v5h16v-5"/></svg>';
-  const savedIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l4 4L19 6"/></svg>';
+  const savedPath = 'M5 12l4 4L19 6';
   const tx = source => global.SoduWorkI18n?.t(source, source) || source;
   const action = (attr, label, glyph, hidden = false) => '<button type="button" class="ndelivery-action" ' + attr +
     (hidden ? ' hidden' : '') + ' aria-label="' + esc(label) + '" title="' + esc(label) + '">' + glyph + '<span class="ndelivery-action-label">' + esc(label) + '</span></button>';
@@ -679,7 +680,10 @@
       retry.disabled = Boolean(job?.busy);
       retry.classList.toggle('is-saved', Boolean(result));
       const label = result ? '已保存到资料库' : job?.busy ? '正在保存到资料库…' : job?.error ? '重试保存' : text.save;
-      retry.innerHTML = (result ? savedIcon : saveIcon) + '<span class="ndelivery-action-label">' + esc(tx(label)) + '</span>';
+      const glyph = retry.querySelector('svg path'), path = result ? savedPath : savePath;
+      if (glyph && glyph.getAttribute?.('d') !== path) glyph.setAttribute('d', path);
+      const caption = retry.querySelector('.ndelivery-action-label'), translated = tx(label);
+      if (caption && caption.textContent !== translated) caption.textContent = translated;
       retry.title = tx(result ? '已保存到资料库，点击查看' : label); retry.setAttribute('aria-label', retry.title);
       retry.setAttribute('aria-busy', String(Boolean(job?.busy)));
     }
