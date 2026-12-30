@@ -28,6 +28,33 @@ function setup() {
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const catalog = id => ({ items: [{ pluginId: id, personal: true, name: id }] });
 
+test('focusing the editor or approaching + primes one shared catalog before opening', async () => {
+  const s = setup();
+  const node = () => ({ setAttribute() {}, hasAttribute: () => false,
+    addEventListener(type, fn) { this[type] = fn; } });
+  const input = node(), button = node(), popup = node();
+  popup.parentElement = node();
+  button.closest = () => ({ querySelector: () => input });
+  s.api.bindMoreKeyboard(button, popup, () => {});
+  input.focus();
+  await flush();
+  assert.equal(s.calls, 1);
+  button.pointerenter();
+  button.focus();
+  s.pending[0].resolve(catalog('primed'));
+  await flush();
+  assert.equal(s.api.peekMenuPlugins().items[0].pluginId, 'primed');
+  await s.api.loadMenuPlugins(false, 5000);
+  assert.equal(s.calls, 1);
+  s.emit('soduwork-plugin-policy');
+  button.pointerenter();
+  await flush();
+  assert.equal(s.calls, 2);
+  s.pending[1].reject(Error('offline'));
+  await flush();
+  assert.equal(s.api.peekMenuPlugins(), null);
+});
+
 test('menu warmup coalesces concurrent requests and exposes a synchronous snapshot for opening', async () => {
   const s = setup();
   const first = s.api.loadMenuPlugins(), second = s.api.loadMenuPlugins();

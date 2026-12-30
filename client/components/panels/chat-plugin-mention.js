@@ -459,12 +459,16 @@
       menu.hidden = false;
       positionMenu();
       stopPositioning ??= navigation.watch(menu, host, eventRoot, positionMenu);
-      if (loading && !catalog.length && !actions.length) {
+      // The first response brings both the creator action and the catalog.
+      // Avoid a short actions-only frame. Typed local commands still work offline.
+      if (loading && !loaded && !catalog.length &&
+          (!query.query || !actions.some(item => item.searchText.includes(query.query)))) {
         const state = document.createElement('div');
-        state.className = 'nplugin-state';
+        state.className = query.query ? 'nplugin-state' : 'nplugin-state loading';
+        state.setAttribute('role', 'status');
         state.textContent = '正在读取企业插件…';
         menu.appendChild(state);
-        if (!actions.length && !catalog.length) return;
+        return;
       }
       if (failed) {
         const retry = document.createElement('button');
@@ -692,14 +696,18 @@
       input.focus();
     }
 
-    function update() {
-      if (selected.length) renderStrip();
-      query = mentionQuery(input.value, input.selectionStart);
+    function showPicker() {
       active = 0;
       if (!query) return close();
       menu.scrollTop = 0;
+      void load(!loaded || Date.now() - loadedAt > 5000);
       renderMenu();
-      load(!loaded || Date.now() - loadedAt > 5000);
+    }
+
+    function update() {
+      if (selected.length) renderStrip();
+      query = mentionQuery(input.value, input.selectionStart);
+      showPicker();
     }
 
     // The acceptance start card has an explicit plugin entry. Open the same
@@ -708,10 +716,7 @@
       input.focus();
       const caret = input.value.length;
       query = { start: caret, end: caret, query: '' };
-      active = 0;
-      menu.scrollTop = 0;
-      renderMenu();
-      void load(!loaded || Date.now() - loadedAt > 5000);
+      showPicker();
       return true;
     }
 
@@ -724,7 +729,13 @@
         close();
         return;
       }
-      if (!items.length) return;
+      if (!items.length) {
+        if (loading && event.key === 'Enter') {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
+        return;
+      }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         event.stopImmediatePropagation();

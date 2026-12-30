@@ -227,6 +227,34 @@ function questionPicker(extra = {}) {
   return { api, select, editor, events, item, prompts, sent };
 }
 
+test('cold slash and explicit picker openings present actions and plugins together', async () => {
+  for (const explicit of [false, true]) {
+    const panel = makeElement();
+    const actions = ['task', 'goal', 'requirement'].map(id => ({ id, command: id, name: id }));
+    let finish;
+    const { api, editor } = questionPicker({ host: panel, actions,
+      catalog: () => new Promise(resolve => { finish = resolve; }) });
+    const menu = panel.children.at(-1);
+    const options = () => menu.children.filter(row => row.className.includes('nplugin-option'));
+    editor.value = explicit ? 'keep draft' : '/';
+    editor.selectionStart = editor.value.length;
+    if (explicit) api.open();
+    else editor.input();
+    assert.equal(options().length, 0, 'do not flash just the three initial actions');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(options().length, 0);
+    assert.match(menu.children[0].textContent, /正在读取/);
+    let prevented = false;
+    editor.keydown({ key: 'Enter', preventDefault() { prevented = true; }, stopImmediatePropagation() {} });
+    assert.equal(prevented, true, 'Enter during loading must not send the draft');
+    finish(catalogItems());
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(options().length, 6, 'three work actions, the plugin creator and two plugins');
+    assert.equal(editor.value, explicit ? 'keep draft' : '/');
+    api.destroy();
+  }
+});
+
 test('an open slash picker refreshes targeted use grants and drops revoked install entries', async () => {
   const plugin = { pluginId: 'shared', name: 'Shared helper', audienceLimited: true, listed: true,
     permissions: { canUse: true, canEdit: false }, installed: false };
