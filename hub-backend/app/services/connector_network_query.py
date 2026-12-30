@@ -1,7 +1,7 @@
-"""Execute compiled queries with fresh, read-only native database sessions."""
+"""Run compiled reads on a fresh read-only session or a caller-owned transaction."""
 from __future__ import annotations
 
-from contextlib import suppress
+from contextlib import closing, contextmanager, suppress
 from time import monotonic
 
 from .connector_database_extra import (
@@ -121,32 +121,83 @@ def run_direct(kind, values, args, timeout, connect, verify_target):
     return execute_plan(kind, values, plan, plan.columns, timeout, connect, verify_target)
 
 
+def _run(cursor, kind, plan, targets, deadline, check_postgres_table):
+
+    def time_check():
+        if monotonic() >= deadline:
+            raise InputError("自定义查询超时，请缩小范围")
+
+    for target in sorted(targets):
+        time_check()
+        if kind == "postgres":
+            _postgres_table(cursor, target, targets[target], check_postgres_table)
+        else:
+            _mysql_table(cursor, target, targets[target])
+    time_check()
+    response = _result(cursor, plan) if plan else (True, "table_read")
+    time_check()
+    return response
+
+
+def _plain_postgres_table(cursor, oid):
+    # Policy expressions can invoke functions with side effects when the
+    # surrounding transaction is writable. Never disable a table policy.
+    cursor.execute("SELECT NOT relrowsecurity FROM pg_catalog.pg_class WHERE oid = %s", (oid,))
+    if list(cursor.fetchone() or ()) != [True]:
+        raise InputError(_UNSUPPORTED)
+
+
+@contextmanager
+def _pending_limits(cursor, kind):
+    # On failure the SDK rolls back and closes the connection. Restoring a
+    # setting in an aborted PostgreSQL transaction would hide the root error.
+    if kind == "postgres":
+        cursor.execute("""
+            SELECT pg_catalog.current_setting('statement_timeout'), pg_catalog.current_setting('lock_timeout'),
+                   pg_catalog.current_setting('client_encoding'), pg_catalog.current_setting('search_path')""")
+        statement, lock, encoding, path = cursor.fetchone()
+        if encoding != "UTF8" or path != "pg_catalog":
+            raise SessionError(_UNSUPPORTED)
+        cursor.execute("SET LOCAL statement_timeout = '2000ms'")
+        cursor.execute("SET LOCAL lock_timeout = '1000ms'")
+        yield
+        cursor.execute("""
+            SELECT pg_catalog.set_config('statement_timeout', %s, true),
+                   pg_catalog.set_config('lock_timeout', %s, true)""", (statement, lock))
+    else:
+        cursor.execute("""
+            SELECT @@session.max_execution_time, @@session.lock_wait_timeout,
+                   @@session.innodb_lock_wait_timeout, @@character_set_client""")
+        statement, lock, innodb, encoding = cursor.fetchone()
+        if encoding != "utf8mb4":
+            raise SessionError(_UNSUPPORTED)
+        limits = ("SET SESSION max_execution_time = %s, SESSION lock_wait_timeout = %s, "
+                  "SESSION innodb_lock_wait_timeout = %s")
+        cursor.execute(limits, (2000, 1, 1))
+        yield
+        cursor.execute(limits, (statement, lock, innodb))
+
+
+def execute_pending(kind, connection, values, plan, verify_target):
+    """Read the caller's changes without starting or ending a transaction."""
+    deadline = monotonic() + 5
+    with closing(connection.cursor()) as cursor, _pending_limits(cursor, kind):
+        verify_target(cursor, kind, values, probe=False)
+        return _run(cursor, kind, plan, plan.columns, deadline, _plain_postgres_table)
+
+
 def execute_plan(kind, values, plan, targets, timeout, connect, verify_target, *, check_postgres_table=None):
     """Inspect a compiled plan or probe declared targets in a fresh read-only session."""
     session = _postgres_session if kind == "postgres" else _mysql_session
     budget = max(1, min(timeout, 5))
     deadline = monotonic() + budget
     connection = cursor = None
-
-    def time_check():
-        if monotonic() >= deadline:
-            raise InputError("自定义查询超时，请缩小范围")
-
     try:
         connection = connect(kind, values, budget)
         cursor = connection.cursor()
         session(cursor)
         verify_target(cursor, kind, values, probe=plan is None)
-        for target in sorted(targets):
-            time_check()
-            if kind == "postgres":
-                _postgres_table(cursor, target, targets[target], check_postgres_table)
-            else:
-                _mysql_table(cursor, target, targets[target])
-        time_check()
-        response = _result(cursor, plan) if plan else (True, "table_read")
-        time_check()
-        return response
+        return _run(cursor, kind, plan, targets, deadline, check_postgres_table)
     except (InputError, AuthenticationError, ImportError):
         raise
     except Exception as exc:

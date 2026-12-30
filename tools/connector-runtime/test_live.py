@@ -166,16 +166,33 @@ def postgres(sdk, binary, root):
                                                "PG_USER": name, "PG_PASSWORD": users[name]})
 
         sql_checks(sdk, "PostgreSQL", connection, lambda: sql("REVOKE UPDATE ON orders FROM editor;"))
+        sql("""CREATE TABLE policy_rows (id INT PRIMARY KEY);
+               ALTER TABLE policy_rows ENABLE ROW LEVEL SECURITY;
+               CREATE POLICY visible_rows ON policy_rows FOR SELECT USING (true);
+               GRANT SELECT ON policy_rows TO editor;""")
+        with connection("editor") as editor:
+            policy_query = {"sql": "SELECT id FROM policy_rows"}
+            check.assertEqual(editor.call("query_sql", policy_query)["rows"], [])
+            with editor.begin() as tx, check.assertRaises(sdk.ConnectorError) as failure:
+                tx.call("query_sql", policy_query)
+            check.assertEqual(failure.exception.code, "FAILED")
         appender = connection("appender")
         denied(sdk, lambda: appender.call("read_rows", {"table": "events"}))
-        appender.autocommit({"operation": "insert", "table": "events", "values": {"id": 8, "label": "sent"}})
+        append = {"operation": "insert", "table": "events", "values": {"id": 8, "label": "sent"}}
+        with appender.begin() as tx:
+            check.assertTrue(tx.call("database_change", append)["pending"])
+            denied(sdk, lambda: tx.call("query_sql", {"sql": "SELECT id FROM events"}))
+            with check.assertRaises(sdk.ConnectorError):
+                tx.commit()
+        check.assertEqual(sql("SELECT count(*) FROM events;"), "0")
+        appender.autocommit(append)
         check.assertEqual(sql("SELECT count(*) FROM events;"), "1")
         close_connections(sdk, appender)
         print("PostgreSQL: INSERT-only account wrote one event and could not read it")
 
 
 def query_checks(reader, engine):
-    # Use the committed rows from both tables so a swapped binding or an
+    # Use rows from both tables so a swapped binding or an
     # incorrectly scoped limit cannot pass using an empty result.
     def query(sql, params, limit=10):
         return reader.call("query_sql", {"sql": sql, "params": params, "limit": limit})
@@ -225,11 +242,19 @@ def sql_checks(sdk, engine, connection, revoke):
         tx.commit()
     observe()
     print(f"{engine}: closing an active session discards its unfinished write")
-    for outcome in ("rollback", "uncommitted", "constraint", "commit"):
+    for outcome in ("rollback", "uncommitted", "constraint", "invalid query", "missing table", "commit"):
         with writer.begin() as tx:
             check.assertTrue(tx.call("database_change", update)["pending"])
             check.assertEqual(tx.call("read_rows", {"table": "orders"})["rows"], [[42, "shipped"]])
-            if outcome == "constraint":
+            check.assertEqual(tx.call("query_sql", query)["rows"], [["shipped"]])
+            if outcome in ("invalid query", "missing table"):
+                invalid = {"sql": query["sql"]} if outcome == "invalid query" else {"sql": "SELECT id FROM absent"}
+                with check.assertRaises(sdk.ConnectorError) as failure:
+                    tx.call("query_sql", invalid)
+                check.assertEqual(failure.exception.code, "INVALID_REQUEST" if outcome == "invalid query" else "FAILED")
+                with check.assertRaises(sdk.ConnectorError):
+                    tx.commit()
+            elif outcome == "constraint":
                 # Fail the second change after the first succeeded. No partial commit is possible.
                 duplicate = {"operation": "insert", "table": "orders", "values": {"id": 42, "status": "duplicate"}}
                 with check.assertRaises(sdk.ConnectorError) as failure:
@@ -240,6 +265,7 @@ def sql_checks(sdk, engine, connection, revoke):
             else:
                 check.assertTrue(tx.call("database_change", event)["pending"])
                 check.assertEqual(tx.call("read_rows", {"table": "events"})["rows"], [[7, "shipped"]])
+                query_checks(tx, engine)
                 observe()
                 if outcome == "rollback":
                     tx.rollback()

@@ -1,4 +1,4 @@
-# SoduWork connector kit 0.1.0
+# SoduWork connector kit 0.2.0
 
 [简体中文](README.zh-CN.md) · **English**
 
@@ -11,7 +11,7 @@ Extract the complete archive into a new `connector-sdk` directory. From that dir
 Run the following code in a trusted server next to the extracted directory. Set `APP_DATABASE` to the absolute path of a local SQLite file containing an `orders` table. Check business identity and ownership before calling the function.
 
 ```js
-const { connect, drivers } = require('./connector-sdk');
+const { connect } = require('./connector-sdk');
 
 async function lookup(id) {
   if (!Number.isSafeInteger(id)) throw Error('Invalid id');
@@ -23,6 +23,25 @@ async function lookup(id) {
   }
 }
 ```
+
+## Ask for missing database settings
+
+Version 0.2.0 adds two synchronous helpers for all seven database drivers. Existing 0.1.0 calls to `drivers()` and `connect()` still work. When supporting older kits, check for the helpers before calling them.
+
+```js
+const { describeConnection, validateConfig } = require('./connector-sdk');
+const draft = { MYSQL_HOST: 'db.invalid', MYSQL_DATABASE: 'orders', MYSQL_USER: 'reader' };
+const { fields } = describeConnection('mysql');
+const { ok, missing, invalid } = validateConfig('mysql', draft);
+const questions = fields.filter(field => missing.includes(field.key));
+// Only MYSQL_PASSWORD is missing. MYSQL_PORT defaults to "3306".
+```
+
+Keep the draft in the trusted caller. Use `key`, `required`, `type`, `secret` and any `pattern` or `default` to interpret local answers. Accept string values, including `"true"` and `"false"` for boolean settings. Collect secrets through a private local input and keep the entire draft out of model messages and logs.
+
+Check again after each answer. `missing` includes conditional fields, such as a password when a Redis ACL user is supplied. `invalid` reports `INVALID_VALUE` or `CONFLICT` with a known field name. An unknown key produces `{ field: null, code: 'UNKNOWN_FIELD' }`. No submitted values or unknown keys are returned. Unsupported drivers, including the two HTTP drivers, and malformed input objects throw `INVALID_REQUEST`.
+
+An `ok` result covers local field checks only. The helpers do not start Python, open the database or verify credentials. Pass the completed draft as `env` to `connect` and use `health()` when ready to test the connection.
 
 ## Apps and Agent adapters
 
@@ -38,7 +57,7 @@ async function lookup(id) {
 
 For database tools, read `execution` from `listTools()`. Consult `execution.operations[operation]` for `required`, `optional` and `modes` before including a change in a caller-owned transaction. Avoid interpreting localized descriptions or automatically changing commit modes. The `query_sql` tool exposes the SQL dialect, grammar and limits in `execution.query`. See [execution modes and a query example](../connector-runtime/README.md#discovering-execution-modes).
 
-- `writes = explicit` covers SQLite, PostgreSQL and MySQL. Use `await db.begin()`, then `tx.call('database_change', change)`, followed by explicit commit or rollback. Use `db.autocommit(change)` for independent changes. Use `query_sql` for read-only SQL.
+- `writes = explicit` covers SQLite, PostgreSQL and MySQL. Use `await db.begin()`, then `tx.call('database_change', change)`, followed by explicit commit or rollback. Use `db.autocommit(change)` for independent changes. When `query_sql` lists `transaction` in `execution.modes`, use `tx.call('query_sql', args)` to query uncommitted changes on that connection. See the [transaction limits](../connector-runtime/README.md) for each driver.
 - `writes = native` covers Redis, MongoDB, ClickHouse and Elasticsearch. Use `db.call('database_change', change)` with each driver's native semantics. There is no shared multi-step rollback.
 - `writes = none` covers `rest.http/1` and `mcp.http/1`. The current scope is public HTTPS, personal bearer credentials and supported read declarations. Managed dual credentials and browser connectors are outside this package.
 

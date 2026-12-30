@@ -1,10 +1,16 @@
-# 数据库连接器直连 SDK 0.4.0
+# 数据库连接器直连 SDK 0.5.0
 
 **简体中文** · [English](README.md)
 
 独立部署的即用服务端和可信插件进程可以直接调用数据库驱动，无需启动 SoduWork、Hub、Runner、DSH 或 Cordis。调用方决定谁可以执行什么操作、是否需要确认。数据库按账号权限执行，SQLite 文件的访问权限由操作系统控制。
 
 SDK 负责连接数据库、校验操作参数和返回结果。它没有授权配置、默认授权、确认界面或公共 HTTP 接口，也不会借用桌面端的账号和凭据。
+
+## 从 0.4.x 迁移
+
+SQLite、PostgreSQL 和 MySQL 现在支持 `tx.call("query_sql", args)`。先确认该工具的 `execution.modes` 包含 `transaction`。查询在同一连接中执行，可以看到本事务中尚未提交的变更。由调用方决定提交或回滚。查询失败会结束整笔事务，之前的变更也无法单独提交。单独调用 `db.call` 会另开连接，无法替代这一步核对。
+
+两种方式使用相同的参数、语法和结果限制。PostgreSQL 事务内查询另要求目标表未启用行级安全策略。策略表达式在可写事务中可能产生副作用，SDK 保留原策略并拒绝这类查询。如需读取这类表，可在提交后另行执行独立只读查询。
 
 ## 从 0.3.x 迁移
 
@@ -22,7 +28,7 @@ SDK 负责连接数据库、校验操作参数和返回结果。它没有授权�
 
 - 独立的一次变更使用 `db.autocommit(change)`。它只提交这一次操作，不修改后续调用的默认行为。结构变更必须单独提交。
 - 多步增删改使用 `tx = db.begin()`，随后在同一事务中调用 `tx.call("database_change", change)`。结果中的 `pending: true` 表示等待提交。通过 `tx.call("read_rows", ...)` 可以检查当前事务中普通表的行。请始终使用同一个 `tx`，外部的 `db.call` 会另开连接。
-- 由调用方选择 `tx.commit()` 或 `tx.rollback()`。执行错误会结束事务并尝试回滚，之前成功的步骤不能单独提交。事务中不支持 `query_sql`、嵌套事务或跨库操作。先完成人工确认再开启事务，避免长期占用锁。
+- 由调用方选择 `tx.commit()` 或 `tx.rollback()`。执行错误会结束事务并尝试回滚，之前成功的步骤不能单独提交。不支持嵌套事务或跨库事务。如果调用方需要确认，请在开启事务前完成，避免长期占用锁。
 - Redis、MongoDB、ClickHouse 和 Elasticsearch 保留原生单次调用方式 `db.call("database_change", change)`。这些驱动没有上述事务接口，SDK 不模拟跨操作回滚。
 
 ## 从 0.1.x 迁移
@@ -52,6 +58,20 @@ python3 -I -B -S example.py
 
 示例创建临时 SQLite 数据库，结束后自动清理。[即用服务端](example-app.cjs)在取消时跳过更新，在保存时提交订单 42 的变更。[Python 插件](example.py)追加发货事件。遇到删除订单的请求时，插件按自己的业务规则拒绝，调用不会到达 SDK。
 
+## 离线检查部署环境
+
+在解压后的数据库包目录，用应用实际调用的 Python 解释器执行检查。Node.js 调用方可在连接时通过 `{ python }` 指定解释器绝对路径。参数只填写驱动名，切勿传配置或凭据。
+
+```sh
+python3 -I -B doctor.py sqlite
+python3 -I -B doctor.py postgres
+python3 -I -B doctor.py
+```
+
+省略驱动名时检查全部七种驱动。退出码 0 和 JSON 代码 `OK` 表示解释器满足 Python 3.11 的最低要求，并且能找到共享运行环境 `runtime` 和所选驱动的 `required` 模块。所有驱动共用的运行环境都会加载 SQLite 和 TLS。`optional` 模块缺失不影响检查结果。MongoDB 的 SRV 解析依赖 `dns`，自定义 CA 依赖 `cryptography`。MySQL 的 RSA 认证可能需要 `cryptography`。
+
+退出码 1 对应 `PYTHON_UNSUPPORTED`、`MODULE_MISSING`、`DISCOVERY_FAILED` 或 `INVALID_REQUEST`。检查脚本可在 Python 3.9 上提示解释器过旧。它不会导入、安装驱动，读取连接配置或访问服务器。检查只确认能否找到模块，版本、实际加载、连通性和账号权限需单独验证。
+
 ## 连接应用
 
 把解压目录作为服务端的私有依赖。从可信部署配置和密钥存储中加载连接参数和凭据。权限不同的应用或插件应分别使用独立数据库账号。对不受信任的代码，在独立进程中仅提供限定用途的业务接口。不要将 SDK、配置或数据库文件放入静态站点。
@@ -75,6 +95,10 @@ async function ship(orderId) {
     await tx.call('database_change', {
       operation: 'insert', table: 'events', values: { order_id: orderId, kind: 'shipped' },
     });
+    const result = await tx.call('query_sql', {
+      sql: 'SELECT status FROM orders WHERE id = ?', params: [orderId],
+    });
+    if (result.rows[0]?.[0] !== 'shipped') throw Error('Unexpected order status');
     await tx.commit();
   } finally {
     await tx.rollback();
@@ -101,6 +125,11 @@ def ship(order_id):
         tx.call("database_change", {
             "operation": "insert", "table": "events", "values": {"order_id": order_id, "kind": "shipped"}
         })
+        result = tx.call("query_sql", {
+            "sql": "SELECT status FROM orders WHERE id = ?", "params": [order_id]
+        })
+        if result["rows"] != [["shipped"]]:
+            raise ValueError("Unexpected order status")
         tx.commit()
 ```
 
@@ -122,13 +151,13 @@ result = orders.call("query_sql", {
 | `db.call(tool, args)` | 查询或调用其他四种驱动的原生操作。每次工具参数上限 32 KiB，无 `confirmed` 参数 |
 | `db.autocommit(change)` | 由调用方选择单独提交一次 SQL 变更。新增返回 `inserted` 和可能为空的 `insertId`，其他成功变更返回 `completed` |
 | `db.begin()` | 返回当前数据库连接专用的事务对象，Node.js 需要 `await` |
-| `tx.call(tool, args)` | 在事务中增删改或读取普通表行，写入回执带 `pending` |
+| `tx.call(tool, args)` | 在事务中增删改，或使用 `read_rows` 和 `query_sql` 读取普通表，写入回执带 `pending` |
 | `tx.commit()` / `tx.rollback()` | 提交或撤销该事务。结束后不可继续执行或再次提交 |
 
 - SQLite、MySQL 和 PostgreSQL 的独立只读 SQL 查询使用 `query_sql`。修改与删除要求完整主键。ClickHouse 的排序键可能命中多行。评估间接影响时应核对目标库的约束和触发器。
 - 工具清单中的 `database_change` 定义变更参数。写入后需要核对时，由调用方另行读取。Node 将超出安全整数范围的结果保留为十进制字符串。
 - `ConnectorError.code` 的 `INVALID_REQUEST` 表示配置或参数不符，`NOT_ALLOWED` 表示数据库账号或文件系统明确拒绝访问，`FAILED` 表示读取或运行失败。已提交的变更在结果不明时返回 `OUTCOME_UNKNOWN`。先核对目标记录，切勿自动重试。调用方负责审计和幂等处理。
-- `query_sql` 的 `?` 占位符与参数数量不符时，在建立数据库连接前返回 `INVALID_REQUEST`。MySQL 和 PostgreSQL 编译器也在此阶段报告不支持的查询。SQLite 在执行时解析语句。表不存在或编译器意外出错时返回 `FAILED`。诊断信息不回显 SQL 和参数值。
+- `query_sql` 的 `?` 占位符与参数数量不符时，在派发查询前返回 `INVALID_REQUEST`。MySQL 和 PostgreSQL 编译器也在此阶段报告不支持的查询。SQLite 在执行时解析语句。表不存在或编译器意外出错时返回 `FAILED`。诊断信息不回显 SQL 和参数值。
 
 ## 供调用方发现的执行方式
 

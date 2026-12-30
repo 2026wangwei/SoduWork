@@ -66,6 +66,57 @@ class Distribution(unittest.TestCase):
         self.assertIn("save -> order 42 shipped", run.stdout)
         self.assertIn("one event inserted, order deletion rejected", run.stdout)
 
+    def test_offline_doctor_cli_accepts_only_a_driver_and_reports_no_settings(self):
+        marker = "private_fixture_marker"
+        for args in [[], ["sqlite"], ["postgres"], [marker], ["mysql", marker]]:
+            result = subprocess.run([sys.executable, "-I", "-B", "-S", str(root / "doctor.py"), *args],
+                                    env={**os.environ, "PG_PASSWORD": marker}, cwd=root.parent,
+                                    input=marker, text=True, capture_output=True, timeout=10)
+            self.assertFalse(result.stderr)
+            self.assertNotIn(marker, result.stdout)
+            self.assertNotIn(str(root), result.stdout)
+            reply = json.loads(result.stdout)
+            self.assertEqual(result.returncode, 0 if reply["ok"] else 1)
+            if marker in args:
+                self.assertEqual(reply, {"ok": False, "code": "INVALID_REQUEST"})
+                continue
+            self.assertEqual(set(reply["drivers"]), set(args or builder.REGISTRY))
+            self.assertEqual(reply["minimumPython"], "3.11")
+            self.assertTrue(reply["pythonSupported"])
+            if args == ["sqlite"]:
+                self.assertEqual(reply["code"], "OK")
+
+    def test_doctor_distinguishes_optional_modules_and_hides_finder_errors(self):
+        spec = importlib.util.spec_from_file_location("sdk_doctor", root / "doctor.py")
+        doctor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(doctor)
+        with patch.object(doctor, "version_info", (3, 9)), patch.object(doctor, "find_spec") as lookup:
+            self.assertEqual(doctor.diagnose(["sqlite"])["code"], "PYTHON_UNSUPPORTED")
+            lookup.assert_not_called()
+        with patch.object(doctor, "find_spec", side_effect=RuntimeError("private_fixture_marker")):
+            failed = doctor.diagnose(["postgres"])
+            self.assertEqual(failed["code"], "DISCOVERY_FAILED")
+            self.assertNotIn("private_fixture_marker", repr(failed))
+        missing = {"dns", "cryptography"}
+
+        def find(name):
+            return None if name in missing else object()
+
+        with patch.object(doctor, "find_spec", side_effect=find) as lookup:
+            report = doctor.diagnose([])
+            self.assertTrue(report["ok"])
+            self.assertTrue(all("." not in call.args[0] for call in lookup.call_args_list))
+            self.assertEqual(report["drivers"]["mongodb"]["optional"], {"cryptography": False, "dns": False})
+            self.assertEqual(report["drivers"]["mysql"]["optional"], {"cryptography": False})
+            for driver, module in [("mongodb", "bson"), ("mongodb", "pymongo"), ("mysql", "pymysql"),
+                                   ("postgres", "pg8000"), ("redis", "redis")]:
+                missing.add(module)
+                self.assertEqual(doctor.diagnose([driver])["code"], "MODULE_MISSING")
+                self.assertEqual(doctor.diagnose(["sqlite"])["code"], "OK")
+                missing.remove(module)
+            missing.add("_ssl")
+            self.assertEqual(doctor.diagnose(["clickhouse"])["code"], "MODULE_MISSING")
+
     def test_private_worker_rejects_ambiguous_envelopes_and_credentials_in_diagnostics(self):
         raw = '{"connection":{"env":{"PG_PASSWORD":"local-fixture"},"provider":"postgres"}'
         for suffix in (',"action":"health"}', ',"action":"list","action":"call"}',
@@ -168,7 +219,8 @@ class Distribution(unittest.TestCase):
                     if tool["name"] == "database_change":
                         continue
                     execution = tool["execution"]
-                    expected = ["call", "transaction"] if explicit and tool["name"] == "read_rows" else ["call"]
+                    pending = explicit and tool["name"] in ("read_rows", "query_sql")
+                    expected = ["call", "transaction"] if pending else ["call"]
                     self.assertEqual(execution["modes"], expected)
                     if tool["name"] == "query_sql":
                         sql = execution["query"]
@@ -407,6 +459,53 @@ class SQLite(unittest.TestCase):
                          [(1, "sent"), (2, "confirmed")])
         self.assertEqual(self.data.execute("SELECT COUNT(*) FROM private_orders").fetchone(), (0,))
 
+    def test_pending_sql_uses_one_connection_and_restores_write_settings(self):
+        args = {"sql": "WITH r AS (SELECT id, title FROM orders WHERE id >= ?) SELECT title FROM r ORDER BY id",
+                "params": [1], "limit": 1}
+        with sdk.connect("sqlite", env=self.env) as db:
+            for end in ("rollback", "commit"):
+                with self.subTest(end=end), db.begin() as tx, patch.object(sqlite3, "connect") as dial:
+                    def settings():
+                        return (tx._conn.execute("PRAGMA query_only").fetchone(),
+                                tx._conn.getlimit(sqlite3.SQLITE_LIMIT_LENGTH),
+                                tx._conn.getlimit(sqlite3.SQLITE_LIMIT_COLUMN))
+
+                    initial = settings()
+                    tx.call("database_change", self.change)
+                    self.assertEqual(tx.call("query_sql", args), {
+                        "columns": ["title"], "rows": [["sent"]], "truncated": False})
+                    self.assertEqual(settings(), initial)
+                    tx.call("database_change", {"operation": "insert", "table": "orders",
+                                                "values": {"title": "second"}})
+                    self.assertTrue(tx.call("query_sql", args)["truncated"])
+                    self.assertEqual(settings(), initial)
+                    self.assertTrue(tx._conn.in_transaction)
+                    dial.assert_not_called()
+                    self.assertEqual(self.data.execute("SELECT title FROM orders").fetchall(), [("open",)])
+                    if end == "commit":
+                        tx.commit()
+                    else:
+                        tx.rollback()
+                expected = [("sent",), ("second",)] if end == "commit" else [("open",)]
+                self.assertEqual(self.data.execute("SELECT title FROM orders ORDER BY id").fetchall(), expected)
+
+    def test_pending_sql_errors_roll_back_pending_writes_and_do_not_echo_input(self):
+        with sdk.connect("sqlite", env=self.env) as db:
+            for sql, params, code in [
+                ("SELECT title FROM orders WHERE id=?", [1, "private_marker"], "INVALID_REQUEST"),
+                ("SELECT title FROM missing_private_marker", [], "FAILED"),
+                ("WITH r AS (SELECT id FROM orders) DELETE FROM orders WHERE id IN (SELECT id FROM r)", [], "FAILED"),
+            ]:
+                with self.subTest(code=code), db.begin() as tx:
+                    tx.call("database_change", self.change)
+                    with self.assertRaises(sdk.ConnectorError) as failed:
+                        tx.call("query_sql", {"sql": sql, "params": params})
+                    self.assertEqual(failed.exception.code, code)
+                    self.assertNotIn("private_marker", repr(failed.exception))
+                    with self.assertRaises(sdk.ConnectorError):
+                        tx.commit()
+                    self.assertEqual(self.data.execute("SELECT title FROM orders").fetchall(), [("open",)])
+
     def test_explicit_rollback_and_both_context_exits_discard_every_operation(self):
         db = sdk.connect("sqlite", env=self.env)
         for end in ("rollback", "return", "exception"):
@@ -433,7 +532,7 @@ class SQLite(unittest.TestCase):
                            ("database_change", {"operation": "insert", "table": "orders", "values": {"title": "sent"}}),
                            ("database_change", {**self.change, "where": {"id": 123}}),
                            ("database_change", {**self.change, "commit": True}),
-                           ("query_sql", {"sql": "SELECT title FROM orders"}),
+                           ("query_sql", {"sql": "SELECT title FROM existing_view"}),
                            ("read_rows", {"table": "existing_view"}),
                            ("commit", {})):
             with self.subTest(tool=tool, args=args), db.begin() as tx:
@@ -487,6 +586,33 @@ class SQLite(unittest.TestCase):
             conn.commit.assert_not_called()
             conn.rollback.assert_called_once()
             conn.close.assert_called_once()
+
+    def test_network_pending_query_restores_session_limits_without_restarting(self):
+        for provider, prefix, state, identity, checks, kind in [
+            ("mysql", "MYSQL_", (5000, 25, 30, "utf8mb4"), "reader@localhost", [(1,), None, (1,)], "int"),
+            ("postgres", "PG_", ("30s", "0", "UTF8", "pg_catalog"), "reader", [(12,), (True,)], "int4"),
+        ]:
+            settings = {prefix + key: value for key, value in {
+                "HOST": "localhost", "USER": "reader", "DATABASE": "shop", "PASSWORD": "fixture"}.items()}
+            with self.subTest(provider=provider), sdk.connect(provider, env=settings) as db, \
+                    patch.object(sdk.database, "connect") as dial:
+                conn = dial.return_value
+                cursor = conn.cursor.return_value
+                cursor.fetchone.side_effect = [state, (1, "shop", identity, identity), *checks]
+                cursor.fetchmany.side_effect = [[("id", kind)], [(42, 0)]]
+                with db.begin() as tx:
+                    cursor.execute.reset_mock()
+                    result = tx.call("query_sql", {"sql": "SELECT id FROM orders WHERE id = ?", "params": [42]})
+                    self.assertEqual(result["rows"], [[42]])
+                    dial.assert_called_once()
+                    conn.commit.assert_not_called()
+                    conn.rollback.assert_not_called()
+                    conn.close.assert_not_called()
+                    statements = [c.args[0].strip().upper() for c in cursor.execute.call_args_list]
+                    self.assertFalse(any("TRANSACTION" in sql or sql.startswith("BEGIN") for sql in statements))
+                    expected = state[:3] if provider == "mysql" else state[:2]
+                    self.assertEqual(cursor.execute.call_args.args[1], expected)
+                conn.rollback.assert_called_once()
 
     def test_read_only_sql_is_independent_of_scope(self):
         query = sdk.connect("sqlite", env=self.env)

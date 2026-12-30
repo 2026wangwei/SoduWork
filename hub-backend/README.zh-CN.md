@@ -276,7 +276,7 @@ Windows 实机验收时，在 Windows 的隔离工作目录中使用 `requiremen
 
 ## Runner 数据库适配器
 
-独立部署的即用服务端和可信插件可使用自己的数据库账号和[直连 SDK 0.4.0](../tools/connector-runtime/README.zh-CN.md)。SDK 列出驱动支持的全部操作。调用方决定允许哪些调用、何时需要确认。数据库或文件系统按实际权限执行。升级前须把 0.1.x 中的限制迁移到调用方或数据库账号。SDK 会拒绝工具清单、写入开关和所有权限范围字段。
+独立部署的即用服务端和可信插件可使用自己的数据库账号和[直连 SDK 0.5.0](../tools/connector-runtime/README.zh-CN.md)。SDK 列出驱动支持的全部操作。调用方决定允许哪些调用、何时需要确认。数据库或文件系统按实际权限执行。升级前须把 0.1.x 中的限制迁移到调用方或数据库账号。SDK 会拒绝工具清单、写入开关和所有权限范围字段。
 
 SQLite、PostgreSQL 和 MySQL 的事务由调用方决定。自 0.3.0 起，调用方须选择 `begin()` 后显式提交或回滚，或用 `autocommit(change)` 单独提交一次变更。旧版直接调用 `db.call("database_change", change)` 会被拒绝。SoduWork 对已批准的操作仍逐项提交。
 

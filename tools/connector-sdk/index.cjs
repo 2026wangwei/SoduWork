@@ -6,6 +6,7 @@ const { types } = require('node:util');
 const database = require('../connector-runtime/index.cjs');
 const network = require('../connector-network-runtime/index.cjs');
 const registry = require('../connector-runtime/drivers.json');
+const { describeConnection, validateConfig } = require('./configuration.cjs');
 
 function drivers() {
   const databases = Object.entries(registry).map(([driver, { transactions, querySql, fields }]) => ({
@@ -26,4 +27,4 @@ function connect(settings, options) {
   return db ? database.connect(settings, options) : network.connect(settings);
 }
 
-module.exports = Object.freeze({ drivers, connect });
+module.exports = Object.freeze({ drivers, describeConnection, validateConfig, connect });

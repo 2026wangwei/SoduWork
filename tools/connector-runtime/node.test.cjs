@@ -183,7 +183,7 @@ test('explicit single-change commits support insert, update and delete', integra
   const tools = await db.listTools();
   assert.ok(tools.some(tool => tool.name === 'read_rows'));
   const sqlTool = tools.find(tool => tool.name === 'query_sql').execution;
-  assert.deepEqual(sqlTool.modes, ['call']);
+  assert.deepEqual(sqlTool.modes, ['call', 'transaction']);
   assert.equal(sqlTool.query.grammar, 'sqlite-select');
   assert.equal(sqlTool.query.placeholder, '?');
   assert.deepEqual(tools.find(tool => tool.name === 'read_rows').execution.modes, ['call', 'transaction']);
@@ -243,10 +243,16 @@ test('a caller can read pending changes in order and choose commit or rollback',
     try {
       const request = { ...update, values: { status: 'packed' } };
       const insert = tx.call('database_change', { operation: 'insert', table: 'orders', values: { status: 'new' } });
+      const query = { sql: 'SELECT status FROM orders WHERE id >= ? ORDER BY id', params: [42] };
+      const before = tx.call('query_sql', query);
       const change = tx.call('database_change', request);
       const own = read(tx);
+      const after = tx.call('query_sql', query);
       request.values.status = 'changed after dispatch';
-      const [added, staged, rows] = await Promise.all([insert, change, own]);
+      query.params[0] = 43;
+      const [added, first, staged, rows, last] = await Promise.all([insert, before, change, own, after]);
+      assert.deepEqual(first.rows, [['pending'], ['new']]);
+      assert.deepEqual(last.rows, [['packed'], ['new']]);
       for (const result of [added, staged]) {
         assert.equal(result.pending, true);
         assert.equal(Object.hasOwn(result, 'completed'), false);
@@ -260,6 +266,27 @@ test('a caller can read pending changes in order and choose commit or rollback',
     } finally { await tx.rollback(); }
     const result = await db.call('read_rows', { table: 'orders', columns: ['status'], order_by: 'id' });
     assert.deepEqual(result.rows, end === 'commit' ? [['packed'], ['new']] : [['pending']]);
+  }
+});
+
+test('failed pending SQL aborts a queued commit without exposing query details', integration, async t => {
+  const db = connect(fixture(t), options);
+  t.after(() => db.close());
+  for (const [sql, params, code] of [
+    ['SELECT status FROM orders WHERE id = ?', [42, 'private_marker'], 'INVALID_REQUEST'],
+    ['SELECT status FROM missing_private_marker', [], 'FAILED'],
+  ]) {
+    const tx = await db.begin();
+    await tx.call('database_change', update);
+    await Promise.all([
+      assert.rejects(tx.call('query_sql', { sql, params }), error => {
+        assert.equal(error.code, code);
+        assert.doesNotMatch(error.stack, /private_marker/);
+        return true;
+      }),
+      assert.rejects(tx.commit(), { code: 'INVALID_REQUEST' }),
+    ]);
+    assert.deepEqual((await read(db)).rows, [['pending']]);
   }
 });
 

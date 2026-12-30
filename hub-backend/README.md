@@ -311,7 +311,7 @@ For Windows acceptance, build the executable on Windows with `build-runner.ps1` 
 
 ## Runner database adapters
 
-Independent app servers and trusted plugins use the [direct SDK 0.4.0](../tools/connector-runtime/README.md) with their own database accounts. The SDK lists all supported operations. The caller decides which calls to make and when to ask for confirmation. The database or filesystem enforces its own permissions. Before migrating from 0.1.x, transfer existing restrictions to the caller or database account. The SDK rejects tool lists, write switches and all permission scopes.
+Independent app servers and trusted plugins use the [direct SDK 0.5.0](../tools/connector-runtime/README.md) with their own database accounts. The SDK lists all supported operations. The caller decides which calls to make and when to ask for confirmation. The database or filesystem enforces its own permissions. Before migrating from 0.1.x, transfer existing restrictions to the caller or database account. The SDK rejects tool lists, write switches and all permission scopes.
 
 The caller controls transactions for SQLite, PostgreSQL and MySQL. Since 0.3.0, use `begin()` followed by explicit commit or rollback, or `autocommit(change)` for one independent change. Direct `db.call("database_change", change)` requests for these drivers are rejected. SoduWork continues to commit each approved operation separately.
 

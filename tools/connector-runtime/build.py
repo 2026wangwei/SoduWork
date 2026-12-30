@@ -20,7 +20,8 @@ FILES = {
     "LICENSE": "LICENSE",
     "third-party/licenses/soduwork-legacy-MIT.txt": "third-party/licenses/soduwork-legacy-MIT.txt",
     **{name: f"{TOOLS}/{name}" for name in (
-        "drivers.json", "index.cjs", "index.d.ts", "worker.py", "example-app.cjs", "example.py", "README.md", "README.zh-CN.md",
+        "drivers.json", "index.cjs", "index.d.ts", "worker.py", "doctor.py",
+        "example-app.cjs", "example.py", "README.md", "README.zh-CN.md",
     )},
     f"{PACKAGE}/__init__.py": f"{TOOLS}/sdk.py",
     f"{PACKAGE}/connector_assets.py": f"{TOOLS}/connector_assets.py",
@@ -74,7 +75,7 @@ def driver_manifest(kind):
 def contents():
     files = {dest: read(source) for dest, source in FILES.items()}
     files.update({f"{PACKAGE}/providers/{k}.json": driver_manifest(k) for k in PROVIDERS})
-    metadata = {"name": "soduwork-connector", "private": True, "version": "0.4.0",
+    metadata = {"name": "soduwork-connector", "private": True, "version": "0.5.0",
                 "main": "./index.cjs", "types": "./index.d.ts"}
     files["package.json"] = (json.dumps(metadata, indent=2) + "\n").encode()
     lines = read("hub-backend/requirements-runner.txt").decode("utf-8-sig").splitlines()

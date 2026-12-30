@@ -120,7 +120,7 @@ def _execution(kind, tool):
             features = {"grammar": "bounded-select", "maxSources": compiler.MAX_SOURCES,
                         "maxOutputs": compiler.MAX_OUTPUTS, "maxCtes": 1, "maxUnionBranches": 2,
                         "windowFunctions": ["ROW_NUMBER"]}
-        return {"modes": ["call"], "query": {
+        return {"modes": ["call", "transaction"], "query": {
             "dialect": kind, "placeholder": "?", "maxSqlChars": compiler.MAX_SQL,
             "maxParams": compiler.MAX_PARAMS, "maxRows": compiler.MAX_ROWS, **features}}
     return {"modes": ["call", "transaction"] if transactional and name == "read_rows" else ["call"]}
@@ -194,6 +194,15 @@ class _Transaction:
                 data = changes.execute_pending(self._db._kind, self._conn, args, 30)
             elif tool == "read_rows":
                 data = database.read_pending(self._db._kind, self._conn, args, 30)
+            elif tool == "query_sql":
+                kind = self._db._kind
+                plan = _prepare_query(kind, args)
+                if kind == "sqlite":
+                    from .connector_sqlite_query import execute_pending
+                    data = execute_pending(self._conn, plan, 30)
+                else:
+                    from .connector_network_query import execute_pending
+                    data = execute_pending(kind, self._conn, self._db._values, plan, database._verify_target)
             else:
                 # In particular, never let DDL implicitly commit the caller's work.
                 raise ConnectorError("INVALID_REQUEST")

@@ -14,7 +14,30 @@ export interface Driver {
   fields: string[];
 }
 
+/** Database settings are strings, including the choices 'true' and 'false'. */
+export interface ConnectionField {
+  key: string;
+  type: 'string' | 'boolean';
+  required: boolean;
+  secret: boolean;
+  pattern?: string;
+  default?: string;
+}
+
+export interface ConfigValidation {
+  ok: boolean;
+  missing: string[];
+  invalid: Array<
+    { field: string; code: 'INVALID_VALUE' | 'CONFLICT' } |
+    { field: null; code: 'UNKNOWN_FIELD' }
+  >;
+}
+
 export function drivers(): Driver[];
+/** Offline discovery for the database drivers only. */
+export function describeConnection(driver: string): { driver: string; fields: ConnectionField[] };
+/** Checks the local field format and combinations without contacting the target. */
+export function validateConfig(driver: string, env: database.ConnectionSettings['env']): ConfigValidation;
 export function connect(settings: database.ConnectionSettings, options?: database.RuntimeOptions): database.Connection;
 export function connect(settings: network.Settings): network.Connection;
 export function connect(settings: Settings): Connection;

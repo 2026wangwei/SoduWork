@@ -1,4 +1,4 @@
-# SoduWork 连接器开发包 0.1.0
+# SoduWork 连接器开发包 0.2.0
 
 **简体中文** · [English](README.md)
 
@@ -11,7 +11,7 @@
 下面的代码在解压目录旁的可信服务端运行。将 `APP_DATABASE` 设为含有 `orders` 表的本机 SQLite 文件绝对路径。由应用在调用前判断业务身份和订单归属。
 
 ```js
-const { connect, drivers } = require('./connector-sdk');
+const { connect } = require('./connector-sdk');
 
 async function lookup(id) {
   if (!Number.isSafeInteger(id)) throw Error('Invalid id');
@@ -23,6 +23,25 @@ async function lookup(id) {
   }
 }
 ```
+
+## 只补问缺少的数据库配置
+
+0.2.0 为七种数据库新增两个同步接口，0.1.0 的 `drivers()` 和 `connect()` 用法仍然有效。需要兼容旧包时，先检查新接口是否存在。
+
+```js
+const { describeConnection, validateConfig } = require('./connector-sdk');
+const draft = { MYSQL_HOST: 'db.invalid', MYSQL_DATABASE: 'orders', MYSQL_USER: 'reader' };
+const { fields } = describeConnection('mysql');
+const { ok, missing, invalid } = validateConfig('mysql', draft);
+const questions = fields.filter(field => missing.includes(field.key));
+// Only MYSQL_PASSWORD is missing. MYSQL_PORT defaults to "3306".
+```
+
+调用方在可信进程中保管草稿，读取字段的 `key`、`required`、`type`、`secret` 和可选的 `pattern`、`default`，用于解析本机答复。字段值均为字符串，布尔选项使用 `"true"` 或 `"false"`。密钥通过本机私密输入收集。整份草稿都应避开模型消息和日志。
+
+每次补填后重新检查。上例只缺密码，端口沿用默认值。`missing` 也包含有条件必填的字段，例如提供 Redis ACL 用户名后缺少的密码。`invalid` 用已知字段名和 `INVALID_VALUE` 或 `CONFLICT` 标明格式错误或选项冲突。未知字段统一返回 `{ field: null, code: 'UNKNOWN_FIELD' }`。结果不回显提交值或未知字段名。传入不支持的驱动（包括两种 HTTP 驱动）或配置对象结构无效时抛出 `INVALID_REQUEST`。
+
+`ok` 只表示本机字段校验通过。两个接口不会启动 Python、打开数据库或验证凭据。配置齐全后，将草稿作为 `env` 交给 `connect`，需要试连时调用 `health()`。
 
 ## 应用和 Agent 适配器
 
@@ -38,7 +57,7 @@ async function lookup(id) {
 
 数据库适配器从 `listTools()` 读取 `execution`，用 `execution.operations[operation]` 中的 `required`、`optional`、`modes` 判断变更需要哪些参数、能否加入调用方事务。不要从描述文案推断，也不要自动切换提交方式。`query_sql` 通过 `execution.query` 提供 SQL 方言、语法类型和上限。详见[执行方式与查询示例](../connector-runtime/README.zh-CN.md#供调用方发现的执行方式)。
 
-- `writes = explicit` 适用于 SQLite、PostgreSQL、MySQL。用 `await db.begin()` 开启事务，逐项调用 `tx.call('database_change', change)`，显式提交或回滚。单项独立变更使用 `db.autocommit(change)`。只读 SQL 使用 `query_sql`。
+- `writes = explicit` 适用于 SQLite、PostgreSQL、MySQL。用 `await db.begin()` 开启事务，逐项调用 `tx.call('database_change', change)`，显式提交或回滚。单项独立变更使用 `db.autocommit(change)`。`query_sql` 的 `execution.modes` 包含 `transaction` 时，使用 `tx.call('query_sql', args)` 在同一连接上查询未提交的变更。各驱动的事务限制见[数据库指南](../connector-runtime/README.zh-CN.md)。
 - `writes = native` 适用于 Redis、MongoDB、ClickHouse、Elasticsearch。按驱动使用 `db.call('database_change', change)`，不提供统一的多步回滚。
 - `writes = none` 适用于 `rest.http/1` 和 `mcp.http/1`。目前限公开 HTTPS、个人 Bearer 凭据和受支持的只读声明。受管双凭据和浏览器不在此包范围内。
 

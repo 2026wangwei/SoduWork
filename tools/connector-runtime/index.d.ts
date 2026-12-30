@@ -69,8 +69,8 @@ export class ConnectorError extends Error {
 }
 
 export interface Transaction {
-  /** Staged insert/update/delete receipts have pending=true until the caller commits. */
-  call(tool: 'database_change' | 'read_rows', args: Readonly<Record<string, Json>>): Promise<Json>;
+  /** Both reads use this transaction. Changes remain pending until the caller commits. */
+  call(tool: 'database_change' | 'read_rows' | 'query_sql', args: Readonly<Record<string, Json>>): Promise<Json>;
   /** Ends this transaction. Never retry an OUTCOME_UNKNOWN commit. */
   commit(): Promise<void>;
   /** Also safe to call in finally after the transaction has ended. */

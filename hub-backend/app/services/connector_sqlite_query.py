@@ -5,6 +5,7 @@ import math
 import re
 import sqlite3
 import time
+from contextlib import ExitStack, closing
 
 from .connector_database_extra import InputError, _json, _number, _sqlite_connection
 
@@ -64,7 +65,7 @@ def prepare_query(args):
     return sql, params, _number(args.get("limit", 20), 1, MAX_ROWS)
 
 
-def _budget(conn, deadline):
+def _budget(conn, deadline, *, restore=None):
     remaining = _MAX_STEPS
 
     def interrupt():
@@ -77,7 +78,8 @@ def _budget(conn, deadline):
             or conn.execute("PRAGMA trusted_schema").fetchone() != (0,)):
         raise InputError(_DENIED)
     # Keep limits local to this connection so concurrent queries are unaffected.
-    conn.execute("PRAGMA cache_size=-1024")
+    if restore is None:
+        conn.execute("PRAGMA cache_size=-1024")
     for category, limit in (
         (sqlite3.SQLITE_LIMIT_LENGTH, _MAX_BYTES),
         (sqlite3.SQLITE_LIMIT_SQL_LENGTH, 16384),
@@ -91,7 +93,9 @@ def _budget(conn, deadline):
         (sqlite3.SQLITE_LIMIT_ATTACHED, 0),
         (sqlite3.SQLITE_LIMIT_WORKER_THREADS, 0),
     ):
-        conn.setlimit(category, limit)
+        previous = conn.setlimit(category, limit)
+        if restore is not None:
+            restore.callback(conn.setlimit, category, previous)
         if conn.getlimit(category) != limit:
             raise InputError(_DENIED)
 
@@ -99,7 +103,6 @@ def _budget(conn, deadline):
 def _authorize(conn, inspect):
     # Keep inspection and the statement in a single read snapshot. Direct
     # PRAGMAs avoid looking up user objects named like metadata functions.
-    conn.execute("BEGIN")
     conn.execute("SELECT 1 FROM main.sqlite_schema LIMIT 1").fetchone()
     ordinary, views = set(), set()
     for index, (schema, table, kind, *_) in enumerate(conn.execute("PRAGMA main.table_list")):
@@ -165,19 +168,43 @@ def execute_read(values, args, timeout, *, inspect=None):
     return execute_plan(values, prepare_query(args), timeout, inspect=inspect)
 
 
+def _query(conn, plan, deadline, inspect=None):
+    sql, params, limit = plan
+    reads = _authorize(conn, inspect)
+    with closing(conn.execute(sql, params)) as cursor:
+        if not reads or not cursor.description:
+            raise InputError(_DENIED)
+        return _result(cursor, limit, deadline)
+
+
+def execute_pending(conn, plan, timeout):
+    """Read pending writes without taking ownership of the caller's transaction."""
+    if not conn.in_transaction or conn.execute("PRAGMA query_only").fetchone() != (0,):
+        raise InputError(_DENIED)
+    # Restore write access and connection limits before the next operation.
+    # Clear the statement authorizer first so even failed queries can roll back.
+    with ExitStack() as restore:
+        conn.execute("PRAGMA query_only=ON")
+        restore.callback(conn.execute, "PRAGMA query_only=OFF")
+        restore.callback(conn.set_progress_handler, None, 0)
+        deadline = time.monotonic() + min(timeout, _MAX_SECONDS)
+        _budget(conn, deadline, restore=restore)
+        restore.callback(conn.set_authorizer, None)
+        result = _query(conn, plan, deadline)
+    if not conn.in_transaction or conn.execute("PRAGMA query_only").fetchone() != (0,):
+        raise InputError(_DENIED)
+    return result
+
+
 def execute_plan(values, plan, timeout, *, inspect=None):
     """Execute the output of prepare_query within a bounded read snapshot."""
     try:
-        sql, params, limit = plan
         seconds = min(timeout, _MAX_SECONDS)
         deadline = time.monotonic() + seconds
         with _sqlite_connection(values, seconds) as conn:
             _budget(conn, deadline)
-            reads = _authorize(conn, inspect)
-            cursor = conn.execute(sql, params)
-            if not reads or not cursor.description:
-                raise InputError(_DENIED)
-            return _result(cursor, limit, deadline)
+            conn.execute("BEGIN")
+            return _query(conn, plan, deadline, inspect)
     except InputError:
         raise
     except (sqlite3.DataError, MemoryError):
