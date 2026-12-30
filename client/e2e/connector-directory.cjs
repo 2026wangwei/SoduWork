@@ -678,6 +678,37 @@ async function checkEmptyLayout(){
  win.webContents.disableDeviceEmulation();
  report.checks.push('大屏空态紧凑，连接器目录默认展开并填满剩余高度，搜索后回到顶部');
 }
+async function checkLargeDirectory(){
+ await win.loadFile(path.join(__dirname,'fixtures/connector-directory.html'));
+ await wait('document.querySelector("[data-cap-tab=connections]")');
+ await page(()=>{
+   for(let i=0;i<95;i++) connectionData.personal.push({id:'extra-'+i,name:'Fixture account '+i,
+     type:'http',storage:'local',enabled:true,canEdit:true,canDelete:true});
+ });
+ await click('[data-cap-tab=connections]');
+ await wait('document.querySelectorAll("[data-connection-key]").length===100');
+ const row='[data-connection-key="personal:extra-94"]';
+ const card='[data-template="fixture-47"]';
+ for(const [selector,control] of [[row,row+' .connector-manage'],[card,card]]){
+   assert.ok(await page((selector,control)=>{
+     const item=document.querySelector(selector);
+     const grid=item.closest('#myConnections,#commonConnectors');
+     const deferred=getComputedStyle(item).contentVisibility==='auto';
+     const target=document.querySelector(control);
+     target.focus();
+     return deferred && document.activeElement===target && grid.scrollTop>0;
+   },selector,control),'Offscreen entries must be keyboard accessible without paging');
+ }
+ await click(row+' summary');
+ await wait('document.querySelector("#myConnections .connector-menu-body:popover-open")');
+ await click(row+' summary');
+ await fill('#capSearch','Fixture account 94');
+ assert.equal(await count(),1);
+ assert.ok(await page(row=>document.querySelector(row+' summary').getClientRects().length>0,row));
+ assert.equal(await js('selectionWrites'),0);
+ assert.deepEqual(await js('errors'),[]);
+ report.checks.push('Offscreen accounts and templates remain focusable, searchable and actionable in a large directory');
+}
 async function checkFoldLimits(){
  const before = await js('selectionWrites');
  win.webContents.enableDeviceEmulation({screenPosition:'desktop',viewSize:{width:1180,height:1404},scale:1});
@@ -779,6 +810,7 @@ async function checkGeometry(width,columns){
 app.whenReady().then(async()=>{try{
  win=new BrowserWindow({show:false,width:1180,height:850,webPreferences:{contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
  await checkEmptyLayout();
+ await checkLargeDirectory();
  await win.loadFile(path.join(__dirname,'fixtures/connector-directory.html'));
  await wait('document.querySelector("[data-cap-tab=connections]")');await click('[data-cap-tab=connections]');
  await wait('document.querySelectorAll("[data-connection-key]").length===5&&document.querySelectorAll(".connector-library-card").length===55');

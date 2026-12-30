@@ -148,7 +148,9 @@
   --rows-height:round(down,40cqh,var(--connector-height));
   max-height:calc(clamp(var(--connector-height),var(--rows-height),4 * var(--connector-height)) + 1px);
 }
+/* The first four rows remain immediately interactive at the widest three-column layout. */
 .connector-connections:not(.compact) {grid-auto-rows:var(--connector-height)}
+.connector-connections:not(.compact) .connector-connection-row:nth-child(n + 13) {content-visibility:auto}
 .connector-connections,.connector-library-scroll {
   overflow:auto;overscroll-behavior:contain;scroll-padding-block:3px;
 }
@@ -252,6 +254,9 @@ button.connector-row-tags:hover .connector-tag {box-shadow:0 0 0 1px var(--accen
 .connector-library-card {
   display:flex;gap:14px;align-items:center;padding:10px 10px 10px 6px;min-width:0;max-width:100%;text-align:start;
   color:var(--ink);cursor:pointer;font:inherit;overflow-wrap:anywhere
+}
+.connector-library-grid:not(.compact) .connector-library-card:nth-child(n + 13 of :not([hidden])) {
+  content-visibility:auto;contain-intrinsic-block-size:auto 90px
 }
 .connector-library-card .cap-template-copy {display:grid;min-width:0;gap:5px}
 .connector-library-card[data-quality] b {display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px}
