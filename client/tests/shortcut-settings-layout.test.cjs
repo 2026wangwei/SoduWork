@@ -86,7 +86,8 @@ test('快捷键编辑器使用真实配置存储并注册当前窗口截图能�
   assert.match(source, /host\.addEventListener\('keydown',\s*onKeydown,\s*true\)/);
   const panel = shortcutPanel(read('desk.html'));
   assert.doesNotMatch(panel, /data-shortcut-preview|data-shortcut-copy|data-shortcut-close-preview/);
-  assert.match(source, /soduWorkAPI\.startScreenshot\(\{ hideOwner: options\?\.hideOwner === true \}\)/);
+  assert.match(source, /const request = \{ hideOwner: options\?\.hideOwner === true \}/);
+  assert.match(source, /soduWorkAPI\.startScreenshot\(request\)/);
   assert.match(preload, /startScreenshot:\s*\(options\)\s*=>\s*ipcRenderer\.invoke\('screenshot-start',\s*options\s*\|\|\s*\{\}\)/,
     'preload must forward the hideOwner option to the main-process capture service');
   assert.match(panel, /data-shortcut-status role="status" aria-live="polite"/);

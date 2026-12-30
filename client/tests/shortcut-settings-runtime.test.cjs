@@ -401,6 +401,15 @@ test('only an explicit hide option reaches screenshot IPC and ordinary shortcuts
   assert.ok(f.screenEdits.every(input => Object.keys(input).join() === 'hideOwner'));
 });
 
+test('composer capture requests the edited PNG without also prompting for a manual paste', async () => {
+  const png = new Uint8Array([1, 2, 3]);
+  const f = fixture({ editScreen: () => ({ ok: true, action: 'copy', png }) });
+  const result = await f.api.capture('edit', { hideOwner: true, attachToComposer: true, other: true });
+  assert.deepEqual({ ...f.screenEdits[0] }, { hideOwner: true, attachToComposer: true });
+  assert.equal(result.png, png);
+  assert.equal(f.notifications.length, 0);
+});
+
 test('rejected and thrown clipboard writes remain errors without claiming copy success', async () => {
   for (const copyImage of [async () => ({ ok: false, reason: '剪贴板被占用' }), async () => { throw Error('剪贴板被占用'); }]) {
     const f = fixture({ copyImage }); assert.equal(await f.api.capture('copy'), null);

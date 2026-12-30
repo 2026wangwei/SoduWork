@@ -443,6 +443,10 @@ function _mount({ sendingStarter = false } = {}) {
       '</div>';
     if (global.WorkComposer) {
       WorkComposer.upgradeChat(host.querySelector('.nbox'), {
+        screenshotTarget: () => blocksFilePaste() ? null : {
+          scope: JSON.stringify([ctx._viewEpoch, ctx._sessionId, ctx._draftKey, ctx._draftScopeEpoch, ctx._draftOwnerScope()]),
+          input: host.querySelector('#nchatInput'), attachments: ctx._messageAttachments,
+        },
         picker: () => ctx._pluginMention,
         onCreate: (kind, brief) => global.SoduWorkCreation.start(ctx, kind, { brief }),
         activeCreator: () => global.SoduWorkCreation.current(ctx)?.kind,
@@ -730,13 +734,18 @@ function _bindWorkbenchReference(el) {
     });
   }
 
+  function blocksFilePaste() {
+    return global.ChatStatus?.needsWorkspaceRelocation?.(ctx._snap) ||
+      global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) || ctx._snap?.cloudHandoff?.workflow === true;
+  }
+
 function _bind(el) {
     bindHistoryScroll(el);
     const input = el.querySelector('#nchatInput');
     const needsRelocation = () => global.ChatStatus?.needsWorkspaceRelocation?.(ctx._snap);
     // A recovered history only carries text to the fresh conversation.
     const preventHistoryFilePaste = event => {
-      if (!needsRelocation() && !global.ChatStatus?.canSendHistoryDraft?.(ctx._snap) && !(ctx._snap?.cloudHandoff?.workflow === true)) return;
+      if (!blocksFilePaste()) return;
       const transfer = event.clipboardData || event.dataTransfer;
       if (Array.from(transfer?.types || []).includes('Files')) {
         event.preventDefault();

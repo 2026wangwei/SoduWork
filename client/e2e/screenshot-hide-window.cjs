@@ -46,7 +46,9 @@ async function cancel(win) {
   await until(() => js("!document.querySelector('#menu button:disabled')"), 'composer capture settled');
 }
 async function menu(id) {
-  await js(`document.querySelector('#menu').hidden=false;document.querySelector('#menu').innerHTML=WorkComposer.screenshotRow(${JSON.stringify(id)});WorkComposer.bindScreenshot(document.getElementById(${JSON.stringify(id)}),()=>{document.querySelector('#menu').hidden=true});`);
+  await js(`document.querySelector('#menu').hidden=false;document.querySelector('#menu').innerHTML=WorkComposer.screenshotRow(${JSON.stringify(id)});
+    WorkComposer.bindScreenshot(document.getElementById(${JSON.stringify(id)}),()=>{document.querySelector('#menu').hidden=true},
+      () => ({ input: draftInput, attachments: picker, scope: ${JSON.stringify(id)} }));`);
 }
 
 app.whenReady().then(async () => {
@@ -54,7 +56,9 @@ app.whenReady().then(async () => {
     '<link rel="stylesheet" href="components/panels/work-composer.css"><style>body{margin:24px;background:var(--bg-0);font-family:var(--font-ui)}#menu{width:100%;border:1px solid var(--line);border-radius:14px;padding:8px;box-sizing:border-box}button{font:inherit}</style></head>' +
     '<body><section id="shortcutsPanel" hidden></section><div id="menu"></div><script>window.notices=[];window.petSay=message=>notices.push(message);</script>' +
     '<script src="core/shortcut-bindings.js"></script><script src="components/settings/shortcut-settings.js"></script>' +
-    '<script src="components/panels/work-composer.js"></script></body></html>';
+    '<script src="components/panels/work-composer.js"></script><script src="components/panels/conversation-attachments.js"></script>' +
+    '<section id="draft"><textarea id="draftInput">保留草稿</textarea><div id="tray"></div></section>' +
+    '<script>window.picker=ConversationAttachments.create({input:draftInput,tray:document.getElementById("tray")});</script></body></html>';
   protocol.handle('file', request => request.url.split('?')[0] === ownerURL
     ? new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
     : net.fetch(request.url, { bypassCustomProtocolHandlers: true }));
@@ -63,11 +67,20 @@ app.whenReady().then(async () => {
   const display = { id: 101, label: 'Isolated display', bounds: { x: 50, y: 50, width: 600, height: 400 }, scaleFactor: 1 };
   const screen = Object.assign(new EventEmitter(), { getAllDisplays: () => [display],
     getDisplayNearestPoint: () => display, getCursorScreenPoint: () => ({ x: 60, y: 60 }) });
-  const bitmap = Buffer.alloc(600 * 400 * 4, 200);
-  for (let i = 3; i < bitmap.length; i += 4) bitmap[i] = 255;
+  const bitmap = Buffer.alloc(600 * 400 * 4);
+  bitmap.fill(Buffer.from([30, 80, 175, 255]));
   const thumbnail = nativeImage.createFromBitmap(bitmap, { width: 600, height: 400 });
+  let prepared = 0, requested = 0;
   service = require('../main/screenshot-service.cjs').create({ app, BrowserWindow, ipcMain, nativeImage, screen,
     getRendererRoot: () => client, getTheme: () => ({}), timeoutMs: 1500,
+    captureWindows: () => null,
+    prepareWindows: () => {
+      prepared++;
+      return () => {
+        requested++;
+        return [{ width: 600, height: 400, bgra: Buffer.from(bitmap) }];
+      };
+    },
     desktopCapturer: { async getSources() {
       snapshots.push({ ownerVisible: owner.isVisible(), otherVisible: other.isVisible(), bounds: owner.getBounds() });
       if (captureFailure) throw Error('Isolated acquisition failure');
@@ -108,7 +121,41 @@ app.whenReady().then(async () => {
   const png = thumbnail.resize({ width: 40, height: 30 }).toDataURL();
   await win.webContents.executeJavaScript(`void (async()=>{await screenshotAPI.claim();await screenshotAPI.finish({action:'copy',dataUrl:${JSON.stringify(png)}})})();true`);
   await until(() => owner.isVisible() && clips === 1, 'restore after copy');
-  report.cases.push('Keyboard activation and production overlay IPC copy restore owner exactly once');
+  await until(() => js('picker.files().length === 1 && tray.querySelector("img")?.naturalWidth === 40'), 'hidden capture thumbnail');
+  assert.equal(await js('draftInput.value'), '保留草稿');
+  assert.equal(await js('document.activeElement === draftInput'), true);
+  report.cases.push('Hidden capture restores the owner and attaches the exact edited crop once without overwriting text');
+
+  await menu('nchatScreenshot');
+  const priorSnapshots = snapshots.length;
+  assert.equal(await js('soduWorkAPI.warmScreenshot()'), true);
+  const empty = await until(() => editors()[0], 'hidden empty editor');
+  await until(() => !empty.webContents.isLoading(), 'warm editor loaded');
+  assert.equal(empty.isVisible(), false);
+  assert.equal(prepared, 1);
+  assert.equal(requested, 0);
+  assert.equal(snapshots.length, priorSnapshots);
+  await click('#nchatScreenshot');
+  win = await overlay();
+  assert.equal(win, empty);
+  assert.equal(requested, 1);
+  assert.equal(snapshots.length, priorSnapshots);
+  report.cases.push('Opening the menu prepares an empty editor, explicit click requests a single native frame');
+  win.webContents.sendInputEvent({ type: 'mouseDown', x: 25, y: 25, button: 'left', clickCount: 1 });
+  win.webContents.sendInputEvent({ type: 'mouseMove', x: 225, y: 125, modifiers: ['leftButtonDown'] });
+  win.webContents.sendInputEvent({ type: 'mouseUp', x: 225, y: 125, button: 'left', clickCount: 1 });
+  await until(() => win.webContents.executeJavaScript('ScreenshotEditor.getState().selection?.width === 200'), 'drag selection');
+  win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+  await until(() => js('picker.files().length === 2 && tray.querySelectorAll("img")[1]?.naturalWidth === 200'), 'normal capture thumbnail');
+  assert.equal(clips, 2);
+  assert.deepEqual(await js(`(async () => {
+    const files = picker.files(), img = await createImageBitmap(files[1]);
+    const ctx = document.createElement('canvas').getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    return [draftInput.value, files[1].type, img.width, img.height, ...ctx.getImageData(0, 0, 1, 1).data];
+  })()`), ['保留草稿', 'image/png', 200, 100, 175, 80, 30, 255]);
+  await js('picker.clear();document.getElementById("draft").hidden=true');
+  report.cases.push('Drag and Enter attach one full-resolution PNG alongside existing attachments with correct channel order');
 
   for (const mode of ['failure', 'timeout']) {
     captureFailure = mode === 'failure'; captureBlocked = mode === 'timeout';

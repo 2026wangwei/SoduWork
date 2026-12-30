@@ -35,7 +35,7 @@ function fixture(options = {}) {
     isDestroyed() { return this.destroyed; }
     isVisible() { return this.visible; }
     isMinimized() { return false; }
-    showInactive() { this.visible = true; }
+    showInactive() { this.visible = true; this.wasShown = true; }
     show() { this.visible = true; }
     hide() { this.visible = false; this.hideCount = (this.hideCount || 0) + 1; }
     focus() { this.focusCount++; }
@@ -59,6 +59,7 @@ function fixture(options = {}) {
   const nativeImage = { createFromBuffer(bytes) { return { isEmpty: () => false, toPNG: () => bytes,
     getSize: () => ({ width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }) }; } };
   const service = create({ app: { getAppPath: () => root, isReady: () => true }, BrowserWindow: Window,
+    captureWindows: options.captureWindows, warmMs: options.warmMs,
     ipcMain: { handle: (name, fn) => handlers.set(name, fn), removeHandler: name => handlers.delete(name) }, screen,
     desktopCapturer: { async getSources(request) {
       captures.push(request);
@@ -83,6 +84,158 @@ function fixture(options = {}) {
   const ready = async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)); };
   return { service, call, owner, windows, ready, screen, captures, writes, clips, event, handlers };
 }
+
+function windowsFixture(t, options = {}) {
+  const displays = [
+    { id: 1, bounds: { x: -80, y: 0, width: 80, height: 60 }, scaleFactor: 1 },
+    { id: 2, bounds: { x: 0, y: 0, width: 80, height: 60 }, scaleFactor: 2 },
+  ];
+  const native = [];
+  const f = fixture({ displays, manualReady: true, warmMs: options.warmMs,
+    captureWindows(screens, screen, { signal }) {
+      native.push({ screens, screen, signal, visible: f.owner.isVisible() });
+      const frames = screens.map(display => {
+        const { width, height } = captureSize([display]);
+        return { width, height, bgra: Buffer.alloc(width * height * 4, display.id) };
+      });
+      return options.capture ? options.capture(frames) : frames;
+    } });
+  t.after(() => f.service.dispose());
+  return { ...f, native };
+}
+
+test('only a visible desk main frame may warm editors and only with native capture enabled', async t => {
+  const fallback = fixture(); t.after(() => fallback.service.dispose());
+  assert.equal(await fallback.call('screenshot-warm'), false);
+  const f = windowsFixture(t);
+  const subframe = { sender: f.owner.webContents, senderFrame: { url: f.owner.webContents.url } };
+  assert.equal(await f.handlers.get('screenshot-warm')(subframe), false);
+  f.owner.hide();
+  assert.equal(await f.call('screenshot-warm'), false);
+  f.owner.show();
+  await f.owner.loadFile(path.resolve(__dirname, '../index.html'));
+  assert.equal(await f.call('screenshot-warm'), false);
+  assert.equal(f.windows.length, 1);
+  assert.equal(f.native.length + f.captures.length, 0);
+});
+
+test('warming coalesces empty windows until explicit hidden capture; only the edited crop reaches the draft', async t => {
+  const f = windowsFixture(t);
+  assert.equal(await f.call('screenshot-warm'), true);
+  const [left, right] = f.windows.slice(1);
+  let delivered = false;
+  const pixels = Promise.all([left, right].map(win => f.call('screenshot-data', win))).then(data => {
+    delivered = true; return data;
+  });
+  assert.equal(await f.call('screenshot-warm'), true);
+  assert.equal(await f.call('screenshot-warm', left), false);
+  assert.equal((await f.call('screenshot-data')).ok, false);
+  assert.equal((await f.call('screenshot-ready', left)).ok, false);
+  assert.equal((await f.call('screenshot-claim', left)).ok, false);
+  await f.ready();
+  assert.equal(delivered, false);
+  assert.equal(f.native.length + f.captures.length, 0);
+  assert.ok(f.owner.visible && !f.owner.hideCount && !f.owner.focusCount);
+  assert.ok([left, right].every(win => !win.visible && !win.focusCount && !win.wasShown));
+  const pending = f.call('screenshot-start', f.owner, { hideOwner: true, attachToComposer: true });
+  const [a, b] = await pixels;
+  assert.equal(f.windows.length, 3);
+  assert.equal(await f.call('screenshot-warm'), false);
+  assert.equal(f.native.length, 1);
+  assert.equal(f.native[0].screen, f.screen);
+  assert.equal(f.native[0].visible, false);
+  assert.equal(f.captures.length, 0);
+  assert.deepEqual([a.displayId, a.width, a.height, a.bgra[0]], ['1', 80, 60, 1]);
+  assert.deepEqual([b.displayId, b.width, b.height, b.bgra[0]], ['2', 160, 120, 2]);
+  await f.call('screenshot-ready', left); await f.ready();
+  assert.equal(left.visible || right.visible, false);
+  await f.call('screenshot-ready', right); await f.ready();
+  assert.ok(left.visible && right.visible);
+  assert.equal(right.focusCount, 1);
+  assert.equal((await f.call('screenshot-claim', right)).ok, true);
+  const dataUrl = png(72, 41);
+  await f.call('screenshot-finish', right, { action: 'copy', dataUrl });
+  assert.deepEqual(await pending, { ok: true, action: 'copy', png: Buffer.from(dataUrl.split(',')[1], 'base64') });
+  assert.ok(left.destroyed && right.destroyed && f.owner.visible);
+  assert.equal(f.owner.focusCount, 1);
+  assert.equal(f.clips.length, 1);
+});
+
+test('idle editor teardown releases pending pixel requests without capture, showing or focusing', async t => {
+  for (const reason of ['timeout', 'display-metrics-changed', 'close', 'navigation', 'crash', 'dispose']) {
+    const f = windowsFixture(t, { warmMs: reason === 'timeout' ? 10 : 5000 });
+    await f.call('screenshot-warm');
+    const pixels = f.call('screenshot-data', f.windows[1]);
+    if (reason === 'timeout') await new Promise(resolve => setTimeout(resolve, 30));
+    if (reason === 'display-metrics-changed') f.screen.emit(reason);
+    if (reason === 'close') f.owner.destroy();
+    if (reason === 'navigation') f.owner.webContents.emit('did-start-navigation', {}, '', false, true);
+    if (reason === 'crash') f.windows[2].webContents.emit('render-process-gone');
+    if (reason === 'dispose') f.service.dispose();
+    assert.ok(f.windows.slice(1).every(win => win.destroyed && !win.wasShown), reason);
+    assert.equal((await pixels).ok, false, reason);
+    assert.equal(f.native.length + f.captures.length, 0, reason);
+    assert.equal(f.owner.focusCount, 0, reason);
+    assert.equal(f.screen.listenerCount('display-metrics-changed'), 0, reason);
+  }
+});
+
+test('a different owner or changed geometry cannot inherit the waiting editor', async t => {
+  for (const changed of ['owner', 'geometry']) {
+    const f = windowsFixture(t);
+    await f.call('screenshot-warm');
+    const old = f.windows[1], pixels = f.call('screenshot-data', old);
+    let owner = f.owner;
+    if (changed === 'owner') {
+      owner = new f.owner.constructor(); await owner.loadFile(path.resolve(__dirname, '../desk.html')); owner.show();
+    } else {
+      const [left, right] = f.screen.getAllDisplays();
+      f.screen.getAllDisplays = () => [{ ...left, scaleFactor: 2 }, right];
+    }
+    const pending = f.call('screenshot-start', owner);
+    assert.ok(old.destroyed);
+    assert.equal((await pixels).ok, false);
+    const editor = f.windows.at(-2);
+    assert.equal((await f.call('screenshot-data', editor)).width, changed === 'owner' ? 80 : 160);
+    assert.equal((await f.call('screenshot-cancel', old)).ok, false);
+    await f.call('screenshot-cancel', editor); assert.equal((await pending).cancelled, true);
+    assert.equal(owner.focusCount, 1);
+    if (owner !== f.owner) assert.equal(f.owner.focusCount, 0);
+  }
+});
+
+test('failed, incomplete or invalid native frames fall back to Electron on every monitor', async t => {
+  for (const capture of [
+    async () => { throw Error('helper failed'); }, () => null, frames => frames.slice(0, 1),
+    ([a, b]) => [a, { ...b, width: 180, bgra: Buffer.alloc(180 * b.height * 4) }],
+    ([a, b]) => [a, { ...b, bgra: b.bgra.subarray(4) }],
+    ([a, b]) => [a, { ...b, bgra: new Uint8Array(b.bgra) }],
+  ]) {
+    const f = windowsFixture(t, { capture });
+    const pending = f.call('screenshot-start');
+    const frames = await Promise.all(f.windows.slice(1).map(win => f.call('screenshot-data', win)));
+    assert.equal(f.native.length, 1);
+    assert.equal(f.captures.length, 2);
+    assert.deepEqual(frames.map(frame => frame.dataUrl), [png(80, 60), png(160, 120)]);
+    assert.ok(frames.every(frame => !frame.bgra));
+    await f.call('screenshot-cancel', f.windows[1]); await pending;
+  }
+});
+
+test('cancelling native acquisition aborts the helper and suppresses late fallback or display', async t => {
+  let release;
+  const f = windowsFixture(t, { capture: () => new Promise(resolve => { release = resolve; }) });
+  const pending = f.call('screenshot-start');
+  const editor = f.windows[1], pixels = f.call('screenshot-data', editor);
+  assert.equal(f.native[0].signal.aborted, false);
+  await f.call('screenshot-cancel', editor);
+  assert.equal(f.native[0].signal.aborted, true);
+  assert.equal((await pending).cancelled, true);
+  assert.equal((await pixels).ok, false);
+  release(null); await f.ready();
+  assert.equal(f.captures.length, 0);
+  assert.ok(f.windows.slice(1).every(win => win.destroyed && !win.wasShown));
+});
 
 test('explicit hidden capture hides only its owner before pixels are acquired and restores it after cancel', async t => {
   const f = fixture({ onCapture(owner) { assert.equal(owner.isVisible(), false); } });
@@ -131,7 +284,8 @@ test('cancellation during compositor delay restores the owner and never captures
   f.owner.webContents.emit('did-start-navigation', {}, 'file:///other.html', false, true);
   assert.equal((await pending).cancelled, true); assert.equal(f.owner.isVisible(), true);
   await new Promise(resolve => setTimeout(resolve, 60));
-  assert.equal(f.captures.length, 0); assert.equal(f.windows.length, 1);
+  assert.equal(f.captures.length, 0); assert.equal(f.windows.length, 3);
+  assert.ok(f.windows.slice(1).every(win => win.destroyed && !win.wasShown));
 });
 
 test('capture never reveals an owner that was already hidden before starting', async t => {
@@ -204,6 +358,19 @@ test('copy finishes exactly once and frees old overlays; concurrent start does n
   assert.equal((await f.call('screenshot-data', overlay)).ok, false);
   const next = f.call('screenshot-start'); await f.ready(); await f.call('screenshot-cancel', f.windows[3]); await next;
 });
+test('only a composer copy returns the validated crop, never a full screen or a saved file', async t => {
+  for (const [attachToComposer, action] of [[true, 'copy'], [true, 'save'], ['true', 'copy']]) {
+    const f = fixture(); t.after(() => f.service.dispose());
+    const pending = f.call('screenshot-start', f.owner, { attachToComposer }); await f.ready();
+    const overlay = f.windows[1], dataUrl = png(123, 45);
+    await f.call('screenshot-claim', overlay);
+    assert.deepEqual(await f.call('screenshot-finish', overlay, { action, dataUrl }), { ok: true });
+    const expected = { ok: true, action };
+    if (attachToComposer === true && action === 'copy') expected.png = Buffer.from(dataUrl.split(',')[1], 'base64');
+    assert.deepEqual(await pending, expected);
+    assert.equal(f.clips.length, action === 'copy' ? 1 : 0);
+  }
+});
 test('save cancel and write failure retain editing; selected PNG path is only written after success', async t => {
   let cancel = true, fail = true;
   const options = { dialog: () => ({ canceled: cancel, filePath: 'chosen-image.png' }), get writeFailure() { return fail; } };
@@ -240,9 +407,15 @@ test('missing display source and load failure return actionable errors without l
 test('a pending capture cannot open overlays after its owner closes', async t => {
   let release;
   const f = fixture({ capture: () => new Promise(resolve => { release = resolve; }) }); t.after(() => f.service.dispose());
-  const pending = f.call('screenshot-start'); await f.ready(); f.owner.destroy();
+  const pending = f.call('screenshot-start'); await f.ready();
+  assert.equal(f.windows.length, 3);
+  const data = f.call('screenshot-data', f.windows[1]);
+  assert.equal((await f.call('screenshot-claim', f.windows[1])).ok, false);
+  f.owner.destroy();
   assert.deepEqual(await pending, { ok: true, cancelled: true });
-  release([]); await f.ready(); assert.equal(f.windows.length, 1);
+  assert.equal((await data).ok, false);
+  release([]); await f.ready(); assert.equal(f.windows.length, 3);
+  assert.ok(f.windows.slice(1).every(win => win.destroyed && !win.wasShown));
 });
 test('invalid completion and clipboard failure preserve the same editable capture for retry', async t => {
   const options = { clipFailure: true }, f = fixture(options); t.after(() => f.service.dispose());
@@ -277,8 +450,10 @@ test('screen capture timeout cannot later display stale pixels or retain capture
   t.after(() => f.service.dispose());
   const pending = f.call('screenshot-start');
   await new Promise(resolve => setTimeout(resolve, 30));
-  assert.match((await pending).error, /超时/); assert.equal(f.windows.length, 1);
-  release([]); await f.ready(); assert.equal(f.windows.length, 1);
+  assert.match((await pending).error, /超时/); assert.equal(f.windows.length, 3);
+  assert.ok(f.windows.slice(1).every(win => win.destroyed && !win.wasShown));
+  release([]); await f.ready(); assert.equal(f.windows.length, 3);
+  assert.ok(f.windows.slice(1).every(win => win.destroyed && !win.wasShown));
 });
 test('owner navigation cancels capture while the editor cannot navigate or open child windows', async t => {
   const f = fixture(); t.after(() => f.service.dispose());
