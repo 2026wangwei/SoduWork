@@ -211,6 +211,20 @@ button.connector-row-tags:hover .connector-tag {box-shadow:0 0 0 1px var(--accen
 [data-tags-error]:not(:empty) {color:var(--danger,var(--ruby-red))}
 [data-tags-error]:empty,[data-tags-preview]:empty {display:none}
 .connector-common-section {margin-top:26px}
+[data-library-group] + [data-library-group]:not([hidden]) {margin-top:18px}
+[data-library-group] h3 {
+  display:flex;align-items:center;gap:8px;margin:0 0 10px;
+  font:600 var(--ui-font-14,14px)/1.5 var(--font-ui);color:var(--ink-2)
+}
+[data-library-count] {
+  padding:1px 7px;border-radius:8px;background:var(--conn-soft);color:var(--conn-muted);
+  font:500 var(--ui-font-12,12px)/1.5 var(--font-ui);font-variant-numeric:tabular-nums
+}
+.connector-unavailable {
+  display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;
+  border-radius:10px;background:var(--bg-1);color:var(--ink-2);font:var(--ui-font-14,14px)/1.5 var(--font-ui)
+}
+.connector-unavailable .sw-btn {flex:none}
 .connector-section-heading {display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin-bottom:14px}
 .connector-section-heading b {margin-inline-end:auto}
 .connector-section-heading select {
@@ -287,7 +301,7 @@ button.connector-row-tags:hover .connector-tag {box-shadow:0 0 0 1px var(--accen
 .connector-empty{padding:24px 18px;text-align:center;border-top:1px solid var(--line-2)}
 .connector-empty[hidden]{display:none}.connector-empty b{font-size:var(--ui-font-14, 14px);font-weight:500}.connector-empty p{color:var(--ink-3);font-size:var(--ui-font-13, 13px);margin:6px 0 16px}.connector-empty .btn-mini{font-size:var(--ui-font-13, 13px);min-height:34px;padding:7px 14px}
 .connector-access-note{padding:10px 12px;margin:0 0 14px;font-size:var(--ui-font-13, 13px);line-height:1.6;background:var(--bg-1);border-radius:8px;color:var(--ink-3)}
-.cap-connections-view .cap-connector-save{margin:0 18px 12px;display:flex;align-items:center;gap:12px;font-size:var(--ui-font-12, 12px);color:var(--ink-3)}.cap-connections-view .cap-connector-save[hidden]{display:none}
+.cap-connections-view .cap-connector-save{margin:0 18px 12px;display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:var(--ui-font-12, 12px);color:var(--ink-3)}.cap-connections-view .cap-connector-save[hidden]{display:none}
 .connector-library-empty{margin:0;padding:24px 18px;border-top:1px solid var(--line-2);color:var(--ink-3);font:var(--ui-font-13, 13px)/1.7 var(--font-ui);text-align:center}
 .cap-modal.cap-connector-library{width:min(560px,calc(100vw - 32px));max-height:100%}
 .connector-account-choice{display:block;width:100%;border:0;border-bottom:1px solid var(--line);padding:14px 4px;background:none;font:var(--ui-font-14, 14px)/1.5 var(--font-ui);color:var(--ink);text-align:left}.connector-account-choice:hover{color:var(--accent)}

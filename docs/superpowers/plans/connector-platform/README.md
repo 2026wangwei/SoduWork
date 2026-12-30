@@ -12,7 +12,7 @@ The Hub and desktop flows below apply to SoduWork-hosted calls. The host adapter
 
 **Primary acceptance criterion.** A new system on a supported protocol and authentication method should require only a declaration. A new protocol needs a trusted driver. Quick Setup generates the declaration, the host validates it and handles private settings and consent, and agents discover tools on demand. Keep local personal connections and reuse connectors across agent backends. Adding a supported service should require no changes to general chat, desktop core, Hub core or Runner.
 
-The [shared product model](product-model.md) defines connectors, tools, configurations, instances and references. It adds domain filtering, identity and version hints, and generation and validation of shareable references. Catalog labels preserve execution permissions. Connections and credentials stay in their original execution domain.
+The [shared product model](product-model.md) defines connectors, tools, configurations, instances and references. It adds provider filtering, domain search, identity and version hints, and generation and validation of shareable references. Catalog labels preserve execution permissions. Connections and credentials stay in their original execution domain.
 
 > **P1.9 adds [business acceptance levels](quality.md) to the bundled catalog.** The P1.7 baseline and [six P1.8 read pilots](builtins.md) remain in place. The [59-provider inventory](builtin-inventory.md) separates evidence from account access. Offline trials only. Reads remain opt-in. See the [acceptance checklist](acceptance.md) and [test results](verification.md).
 
