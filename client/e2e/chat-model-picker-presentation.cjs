@@ -186,6 +186,16 @@ if (typeof electron === 'string') {
     assert.ok(await js(`Boolean(document.querySelector('[data-model-name="same-id"][data-model-provider="org"]'))`));
     await click(account);
     await until('document.querySelector("[data-effort-slider]")?.max === "3" && document.querySelector("[data-effort-label]")?.textContent === "auto"');
+    await js('document.querySelector("[data-effort-slider]").focus()');
+    await key('End');
+    await until('thinkingCalls.at(-1)?.enabled === "maximumcomputationbudget"');
+    assert.ok(await js('document.activeElement.matches("[data-effort-slider]")'));
+    await click('.nmodel-button');
+    await until('document.querySelector(".nmodel-pop").hidden');
+    await open();
+    await until('document.querySelector("[data-effort-slider]")');
+    await click('[data-effort-reset]');
+    await until('thinkingCalls.at(-1)?.enabled === "auto"');
     win.setContentSize(320, 480); await delay(150);
     await js('document.querySelector("[data-effort-slider]").focus()');
     for (const [keyCode, level] of [['End', 'maximumcomputationbudget'], ['Home', 'minimumcomputationbudget']]) {
