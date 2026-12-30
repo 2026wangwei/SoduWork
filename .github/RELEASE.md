@@ -224,20 +224,16 @@ model. Configure these repository variables under Settings → Secrets and varia
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `RELEASE_NOTES_API_URL` | Full HTTPS chat-completions endpoint | `https://api.openai.com/v1/chat/completions` |
+| `RELEASE_NOTES_API_URL` | Full HTTPS chat-completions endpoint | Required for model generation |
 | `RELEASE_NOTES_MODEL` | Provider's model ID | Required for model generation |
-| `RELEASE_NOTES_API_KEY_SECRET` | Name of the GitHub Secret containing the matching key, never the key value | `RELEASE_NOTES_API_KEY` |
+| `RELEASE_NOTES_API_KEY_SECRET` | Name of the GitHub Secret containing the matching key, never the key value | Required for model generation |
 | `RELEASE_NOTES_TIMEOUT_SECONDS` | Network-operation timeout, integer from 1 to 600 seconds | `300` |
 | `RELEASE_NOTES_MAX_TOKENS` | Output token budget including thinking, integer from 1 to 131072 | `32768` |
 
-For an existing `OPENROUTER_API_KEY` Secret, set `RELEASE_NOTES_API_KEY_SECRET`
-to `OPENROUTER_API_KEY`, `RELEASE_NOTES_API_URL` to
-`https://openrouter.ai/api/v1/chat/completions`, and `RELEASE_NOTES_MODEL` to the
-chosen model ID. Change the endpoint, model and secret name together when switching
-providers. A missing selected Secret does not fall back to another provider's key.
-A non-default Secret name requires an explicit endpoint; it never uses the
-OpenAI endpoint implicitly.
-Model and provider access rules still apply; a free model may be rate limited.
+Configure one gateway, model and matching Secret for all release branches.
+The workflow sends only the selected key to the configured HTTPS endpoint.
+Missing settings leave the notes unavailable. A request failure never switches
+models, looks up an alternate provider or follows redirects.
 
 Empty numeric variables use their defaults. Invalid values leave generated notes
 unavailable without making a model request. The request uses system/user messages,
@@ -246,16 +242,10 @@ the generation step. Changing these variables affects new generation runs;
 reruns that restore an existing artifact keep that artifact's notes.
 Source-only and Hub-only diagnostic builds do not generate desktop notes.
 
-For OpenRouter, generation requires a `:free` model or `openrouter/free`. Before
-inference, the job checks the public model catalog and verifies zero pricing,
-including request fees. If a configured `:free` model is missing from the catalog
-or the inference endpoint returns HTTP 404, the job tries `openrouter/free`
-once on the same endpoint. Both routes must pass the same price checks before
-use. Set `RELEASE_NOTES_MODEL=openrouter/free` to use the router directly.
-Missing prices, conditional prices, catalog failures and nonzero prices stop
-generation. No other provider or key is tried. OpenRouter requests also set zero provider price limits for prompt,
-completion and request charges. The check applies to the main, EU and US
-OpenRouter endpoints; other configured services keep their existing request format.
+For reasoning models, allow time for generation within the shortest active
+preflight job. Leave time for checkout, validation and artifact upload.
+The network timeout applies per blocking operation. A response with a
+`length` finish reason indicates an output budget issue.
 
 Generation logs record the model, timing, request settings, HTTP status and a
 bounded failure category. Invalid output also records the failing stage, a specific
@@ -272,10 +262,8 @@ These counters complement elapsed time without another model call. Logs never in
 keys, private endpoint addresses, complete commit inputs, raw provider responses, arbitrary usage
 metadata or reasoning content. Failed generation
 creates a GitHub Actions warning annotation and a job summary while packaging
-continues. The warning distinguishes access denial, rate limits, missing or paid
-models, catalog verification failures and invalid output. When a replacement is
-needed, it directs maintainers to allow a free model/provider in OpenRouter and
-update the repository variable `RELEASE_NOTES_MODEL` before starting a new run.
+continues. Warnings distinguish access denial, rate limits, an unavailable model,
+transport failures and invalid output.
 
 The JSON contains Chinese, English, Japanese and Korean prose with matching
 section/item IDs and commit provenance. The model selects up to five
