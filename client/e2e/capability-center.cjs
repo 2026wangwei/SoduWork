@@ -338,19 +338,16 @@ if (typeof electron === 'string') {
         await until('document.getElementById("capRecordSearch")?.checkVisibility()');
         await click('#capModalClose');
       } else if (tab === 'connections') {
-        await click('[data-library-expand]');
-        await checkRows('#commonConnectors:not(.compact)');
-        await js('document.querySelector("#commonConnectorsHeading").scrollIntoView({ block: "start" })');
+        await until('document.querySelector(".connector-connections:not(.compact)")');
+        await checkRows('#personalConnectors:not(.compact)');
         await capture('connections-expanded');
         await click('[data-library-expand]');
         await until('document.querySelector(".connector-library-grid.compact")');
-        await js('document.getElementById("capContent").scrollTop = 0');
         await click('[data-connection-choice]');
         await click('[data-connection-group=attention]');
         assert.match(await js('document.getElementById("capContent").innerText'), /Gmail/);
         await click('[data-connection-choice]');
         await click('[data-connection-group=all]');
-        await click('[data-mine-expand]');
         await click('.connector-row-menu summary');
         await click('[data-edit-connection-tags]');
         for (const id of skins) {

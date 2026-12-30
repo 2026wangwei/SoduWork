@@ -676,9 +676,32 @@
     return '';        // Tool cards already represent toolcall blocks; do not render them twice.
   }
 
+  // Match entire routine transitions only. Free-form descriptions, decisions,
+  // results and rich text stay visible, even when they start with the same verb.
+  function routineProgress(text, family) {
+    if (!text || text.length > 90 || /[\r\n]/.test(text)) return false;
+    if (family === 'reads') {
+      const topics = text.match(/^(?:我)?(?:继续|接着|再|接下来)(?:读取|读|查看|看看|查阅)(.+?)[。！：:]?$/u);
+      if (!topics) return /^(?:Continuing to read|Reading more) (?:files|documentation|reference documents)\.?$/i.test(text);
+      return topics[1].split(/，?并查看|[、，：和与]|以及/u).every(subject =>
+        /^(?:相关|其余|剩余|其他|更多|开发|交付|双语|中英文|配置|双语配置|图标设计|插件开发|本地应用|本地应用结构|开发工作流|工作流|校验脚本)?(?:文件|规范文档|参考资料|资料|文档|规范|说明|的用法)$|^(?:插件开发|本地应用结构|图标设计|开发工作流|工作流|交付|双语配置)$/u.test(subject));
+    }
+    if (family === 'changes') {
+      const step = text.replace(/^(?:页面外壳|样式|主题|字典|数据定义|配置|样式文件|字典模块)(?:已)?完成[。，]\s*/u, '');
+      const action = step.match(/^(?:我)?(?:现在|接下来|继续|接着|再)?(?:写|编写|修改|完善)([^（(]+?)(?:（([^（）]+)）)?[。：:]?$/u);
+      if (!action) return /^(?:Continuing to (?:write|edit)|Writing|Editing) (?:the )?(?:remaining files|next module|stylesheets)\.?$/i.test(text);
+      if (!/^(?:页面外壳|主题样式|样式|(?:双语)?字典模块|(?:游戏)?数据定义|配置文件|样式文件|相关文件|剩余文件|其余模块|下一个模块|交互逻辑)$/u.test(action[1])) return false;
+      // Only plain component lists qualify. A design choice in parentheses remains visible.
+      return !action[2] || action[2].split('、').every(item =>
+        /^(?:(?:中英文|双语)?(?:全量)?\s*(?:UI\s*)?文案|标题|菜单|按钮|提示|敌人|物品|天赋|生成表|技能|装备|角色|关卡)$/u.test(item));
+    }
+    return family === 'commands' && /^(?:继续执行命令|接着运行命令|运行下一条命令|继续运行命令|Running the next command)[。.:：]?$/i.test(text);
+  }
+
   // Use message positions for display only; the stored conversation and tool receipts stay intact.
   function _commandTimeline(snapshot, input, {
     start = 0, end = snapshot.messages?.length || 0, historicalPage = false, boundaries = new Set(),
+    finals = new Set(), progressRows = [],
   } = {}) {
     const messages = snapshot.messages || [];
     const folded = new Set();
@@ -698,18 +721,23 @@
       }
     }
     const indices = snapshot.history?.messageIndices;
-    let group = [], pending = [], actor;
+    let group = [], pending = [], actor, family, lead = false;
     const source = value => global.AgentBrand?.sourceKey?.(value) ||
       JSON.stringify([value?.agentId || '', value?.runId || '', value?.nodeKey || '']);
-    const renderThoughts = thoughts => thoughts.map(({ index, blocks, owner }) => {
+    const renderDetails = details => details.map(({ index, blocks, owner }) => {
       folded.add(index);
       return blocks.map(({ block, blockIndex, k }) => {
+        if (block.kind === 'text') {
+          return '<div class="ntext" data-user-content data-tool-node="progress:' + ctx.esc(owner) + '">' +
+            ctx.esc(block.text) + '</div>';
+        }
         foldedThinkingOwners.set(k, owner);
         return _blockHtml(index, block, blockIndex, snapshot, historicalPage, true);
       }).join('');
     }).join('');
     const flush = () => {
-      if (group.length) {
+      // Keep the inline filename and diff for a single file operation.
+      if (group.length && (family === 'commands' || group.length > 1)) {
         const anchor = group[0].index;
         const key = String(group[0].tool.id || anchor);
         const hasReasoning = pending.length || group.some(row => row.before.length);
@@ -720,7 +748,7 @@
             ...Object.getOwnPropertyDescriptors(tool),
             after: { value: anchor, enumerable: true, writable: true, configurable: true },
             ...(hasReasoning ? { commandActivity: { value: {
-              key, before: renderThoughts(before), after: renderThoughts(after),
+              key, before: renderDetails(before), after: renderDetails(after),
             }, enumerable: true } } : {}),
           }));
         });
@@ -728,45 +756,77 @@
       group = [];
       pending = [];
       actor = undefined;
+      family = undefined;
+      lead = false;
     };
     const adopt = next => {
       if (actor !== undefined && actor !== next) flush();
       actor = next;
     };
+    function sameBatch(message, operations) {
+      if (!lead || !group.length || !operations.length || group.length + operations.length > 10) return false;
+      const first = group[0];
+      if (messages[first.index].taskId !== message.taskId ||
+          (message.sourceAgent && source(message.sourceAgent) !== actor)) return false;
+      const phase = tool => progressRows.length
+        ? chatTools.toolProgressBoundary(tool, progressRows) : tool.goalProgressCount;
+      const initial = phase(first.tool);
+      return operations.every(({ type, tool }) => type === family && source(tool.sourceAgent || message.sourceAgent) === actor) &&
+        [...group, ...operations].every(({ tool }) => tool.state === 'done' && !tool.isError &&
+          !ctx._openTool.has(tool.id) && phase(tool) === initial);
+    }
     for (let index = start; index < end; index++) {
       const message = messages[index];
-      const commands = (at.get(index) || []).map(tool => ({
-        tool, ordinary: chatTools.isCommandTool(tool) && chatTools.render(tool).commandOnly,
-      }));
+      const operations = (at.get(index) || []).map(tool => {
+        if (chatTools.isCommandTool(tool) && chatTools.render(tool).commandOnly) return { tool, type: 'commands' };
+        const group = chatTools.fileGroup?.(tool);
+        return { tool, type: group === 'isolated' ? null : group };
+      });
       if (boundaries.has(index) || (indices && index > start && indices[index] !== indices[index - 1] + 1)) flush();
+      if (family && operations.length && operations[0].type !== family) flush();
+      const blocks = message.blocks || [];
+      const texts = blocks.filter(block => block.kind === 'text' && block.text?.trim());
+      const text = texts[0]?.text.trim();
+      const raw = String(message.text || '').trim();
       const isolated = message.role !== 'assistant' || message.historyTranscriptBoundary ||
         message.historyDisplayTruncated || message.taskOutputKey || message.attachments?.length ||
-        String(message.text || '').trim() || commands.some(command => !command.ordinary);
-      const blocks = message.blocks || [];
-      if (isolated || blocks.some(block => block.kind !== 'thinking' &&
-        String(block.kind).toLowerCase() !== 'toolcall' && (block.kind !== 'text' || block.text?.trim()))) {
+        finals.has(index) || message.errorMessage || operations.some(operation => !operation.type);
+      // Only collapse a completed follow-up with its own matching tool calls.
+      // Keep the first statement of each batch visible as its introduction.
+      const transition = !isolated && texts.length === 1 && sameBatch(message, operations) &&
+        (!raw || raw === text) && message.done !== false && texts[0].done !== false &&
+        !/^(error|aborted|cancelled|canceled|length|max_tokens)$/i.test(message.stopReason || '') &&
+        (historicalPage || index < messages.length - 1 || message.done === true) &&
+        !blocks.slice(0, blocks.indexOf(texts[0])).some(b => String(b.kind).toLowerCase() === 'toolcall') &&
+        routineProgress(text, family);
+      if (isolated || (raw && !transition) || blocks.some(block => block.kind !== 'thinking' &&
+        String(block.kind).toLowerCase() !== 'toolcall' && (block.kind !== 'text' || (block.text?.trim() && !transition)))) {
         flush();
       } else {
         const owner = _messageOwner(index, snapshot);
         const thoughts = blocks.flatMap((block, blockIndex) => {
+          if (transition && block === texts[0]) return [{ block, blockIndex }];
           if (block.kind !== 'thinking') return [];
           return [{ block, blockIndex, ...thinkingState(index, block, blockIndex, snapshot, historicalPage) }];
         });
-        if (thoughts.some(({ active, label, open, block, k }) => active || label !== '深度思考' ||
-          block.reasoningPhase || (open && foldedThinkingOwners.get(k) !== owner))) flush();
+        if (thoughts.some(({ active, label, open, block, k }) => block.kind === 'thinking' && (active || label !== '深度思考' ||
+          block.reasoningPhase || (open && foldedThinkingOwners.get(k) !== owner)))) flush();
         else if (thoughts.length) {
           // Older archives can identify the command without branding its parent message.
           if (message.sourceAgent) adopt(source(message.sourceAgent));
           pending.push({ index, blocks: thoughts, owner });
         }
       }
-      for (const { tool, ordinary } of commands) {
+      for (const { tool, type } of operations) {
         ordered.push(tool);
-        if (!ordinary) {
+        if (!type) {
           flush();
           continue;
         }
+        if (family && family !== type) flush();
         adopt(source(tool.sourceAgent || message.sourceAgent));
+        family = type;
+        if (!group.length) lead = !!text;
         group.push({ tool, index, before: pending });
         pending = [];
       }
@@ -1143,7 +1203,7 @@
     // Tool-only thinking messages fold into their related activity batch while
     // raw messages and tool receipts remain available through expansion.
     const { tools: renderTools, folded } = _commandTimeline(ctx._snap, visibleTools, {
-      start: messageStart, boundaries,
+      start: messageStart, boundaries, finals: finalReplies, progressRows,
     });
     const toolsByMessage = new Map();
     renderTools.forEach((tool) => {
@@ -1153,6 +1213,16 @@
     });
     const latestUser = allMessages.findLastIndex(message => message.role === 'user');
     const atHistoryEnd = !(history.messageEnd < history.totalMessages);
+    // A long turn may begin before either the IPC page or the renderer window.
+    // This display-only bubble never becomes a message owner or a tool anchor.
+    if (ctx._snap.localReplica && atHistoryEnd && latestUser < messageStart && !ctx._pending &&
+        !list.previousElementSibling?.classList.contains('nchat-archive')) {
+      const prompt = latestUser >= 0 ? allMessages[latestUser] : history.leadingPrompt;
+      const position = latestUser >= 0 ? history.messageIndices?.[latestUser] : history.leadingUserMessageIndex;
+      if (prompt?.role === 'user' && Number.isSafeInteger(position)) {
+        parts.push(userHtml(prompt, 'history-prompt:' + position));
+      }
+    }
     const pendingHistoryText = atHistoryEnd ? pendingUserText(ctx._snap) : '';
     const preflight = ctx._sendPreflight;
     const historyMessage = preflight?.historyMessage && preflight.view === ctx._viewEpoch &&
@@ -1444,11 +1514,14 @@
     const carriedCards = !settledNow && outputScope === nextOutputScope && global.ChatDecorateCarry ? ChatDecorateCarry.capture(list) : null;
     const messageHtml = global.ChatOutputLinks && (ctx._snap.status !== 'streaming' || global.ChatDeliveries)
       ? ChatOutputLinks.decorate(rawMessageHtml, ctx._outs, ctx._ref, deliverySnapshot, outputScope === nextOutputScope ? list : null) : rawMessageHtml;
+    const finishStatus = stick && outputScope === nextOutputScope && st === 'idle' &&
+      !busy && !failed && !paused && !execution.stopped;
     outputScope = nextOutputScope;
     const quotedMediaHint = !settledNow && messageHtml.includes('代码围栏内写');
     const archivedImages = !settledNow && ctx._outs?.some(file => file.versionId && global.ChatOutputLinks?.isImage(file));
     if (global.ChatTools && ChatTools.patchList) ChatTools.patchList(list, messageHtml, {
       preserveDeco: Boolean(carriedCards),
+      finishStatus,
       // Resolve earlier inline declarations before diffing so their decoded
       // pixels survive a later running or incomplete turn.
       prepareFragment: !settledNow && (archivedImages || quotedMediaHint || /data-(?:local-media-declaration|media-candidate|output-image-ref)/.test(messageHtml))

@@ -14,15 +14,21 @@
   const cancelOnlyKeys = new WeakMap();
   let session;
 
-  function turn(ctx) {
+  function turn(ctx, allowLeading = false) {
     const snap = ctx._snap, rows = snap?.messages || [];
     const index = rows.findLastIndex(row => row.role === 'user');
     const user = rows[index];
-    if (!ctx._ref || !user || ctx._pending || ctx._localQueue?.length || snap.pendingUi ||
+    if (!ctx._ref || !snap || ctx._pending || ctx._localQueue?.length || snap.pendingUi ||
         snap.pendingPermissions?.length || snap.history?.messageEnd < snap.history?.totalMessages ||
         !rows.slice(index + 1).some(row => row.role === 'assistant') || creator.restricted(ctx) ||
         global.ChatDeliveries?.isSettled(snap) === false) return;
-    const id = user.submissionId || user.sentAt || snap.history?.messageIndices?.[index] || index;
+    // Manual plugin review needs a stable turn identity, never an inferred user prompt.
+    const history = snap.history;
+    if (!user && !(allowLeading && rows[0]?.role === 'assistant' && history?.messageStart > 0 &&
+        history.messageEnd === history.totalMessages && history.messageEnd > history.messageStart &&
+        typeof history.leadingUserSubmissionId === 'string' && history.leadingUserSubmissionId.trim())) return;
+    const id = user ? user.submissionId || user.sentAt || history?.messageIndices?.[index] || index
+      : history.leadingUserSubmissionId;
     return { user, key: JSON.stringify([ctx._ref, ctx._viewEpoch, ctx._draftScopeEpoch, id]) };
   }
   function reset(ctx) {
@@ -90,9 +96,10 @@
       restoreComposer?.();
       restoreComposer = undefined;
     }
+    const allowLeading = manual && kind === 'plugin';
     const sameTurn = () => {
       if (local) return local.current();
-      return (request ? pendingKey(ctx) : turn(ctx)?.key) === key;
+      return (request ? pendingKey(ctx) : turn(ctx, allowLeading)?.key) === key;
     };
     const ownsView = () => session === row && root.isConnected && sameTurn() &&
       global.SoduWorkAPI.taskStorageKey('ops') === owner;
@@ -522,7 +529,7 @@
       accept(choice ? choice.run : () => handler(text), choice ? t(choice.label) : t('已提供信息'));
       return true;
     }
-    const row = session = { ctx, root, key, owner, entry, list, request, dispose, consume, explain, source, enabled,
+    const row = session = { ctx, root, key, owner, entry, list, request, allowLeading, dispose, consume, explain, source, enabled,
       local, sameTurn, active: () => !closed, privateReply: () => natural && current() };
     if (expired()) return expire();
     source?.(true);
@@ -617,7 +624,7 @@
       return true;
     }
     const artifact = entry.artifact;
-    const latest = turn(ctx);
+    const latest = turn(ctx, manual && entry.kind === 'plugin');
     if (!latest || !list || !card || draft.ref !== ctx._ref || !draft.revision || !draft.target) {
       if (manual) notify('请在当前对话打开最新成果');
       return true;
@@ -649,7 +656,7 @@
     // A manual historical artifact cannot borrow the latest user's input.
     const current = !manual || button.closest('.nmsg.ai[data-delivery-current="true"][data-delivery-final="true"]');
     const state = current && creator.current(ctx);
-    begin(ctx, list, latest.key, entry.kind, flow => artifact.start(flow, draft, current ? latest.user.text : '',
+    begin(ctx, list, latest.key, entry.kind, flow => artifact.start(flow, draft, current ? latest.user?.text || '' : '',
       state?.kind === entry.kind ? state : undefined, current ? latest.user : undefined), manual, source);
     return true;
   }
@@ -682,11 +689,11 @@
         session.owner === global.SoduWorkAPI.taskStorageKey('ops')) return;
     const state = creator.current(ctx);
     if (!state?.kind && !session) return;
-    const latest = settled && turn(ctx);
+    const latest = settled && turn(ctx, session?.ctx === ctx && session.allowLeading);
     if (session?.ctx === ctx && (session.key !== latest?.key || !session.root.isConnected ||
         session.owner !== global.SoduWorkAPI.taskStorageKey('ops'))) reset(ctx);
     if (session) return session.source?.(true);
-    if (!latest || interrupted.get(ctx) === latest.key || !creator.enabled(state?.kind)) return;
+    if (!latest?.user || interrupted.get(ctx) === latest.key || !creator.enabled(state?.kind)) return;
     const entry = registry.get(state.kind);
     if (!entry) return;
     const kind = entry.kind;

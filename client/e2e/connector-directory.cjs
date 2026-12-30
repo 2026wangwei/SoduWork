@@ -41,11 +41,20 @@ async function checkEnterpriseDirectory(){
  assert.deepEqual(await selectProvider('company'),['全部','企业','个人']);
  assert.equal(await js('document.querySelector("#companyProvider [data-library-count]").textContent'),'2');
  assert.ok(await visible('#companyConnectors'));
- assert.equal(await visible('#commonConnectors'),false);
+ assert.equal(await visible('#personalConnectors'),false);
  await selectProvider('personal');
  assert.equal(await visible('#companyConnectors'),false);
  assert.ok(await visible('[data-platform-connect]'));
  assert.ok(await visible('[data-template]'));
+ assert.ok(await page(()=>{
+   const list=document.getElementById('commonConnectors');
+   list.scrollTop=list.scrollHeight;
+   return list.scrollTop>0;
+ }));
+ await selectProvider('');
+ assert.equal(await js('document.getElementById("commonConnectors").scrollTop'),0);
+ assert.ok(await visible('#companyConnectors'));
+ await selectProvider('personal');
  await fill('#capSearch','CRM');
  assert.equal(await visible('[data-company-connect="company-2"]'),false);
  assert.equal(await js('document.querySelector("[data-library-empty]").textContent'),'未找到匹配的个人连接器。');
@@ -640,8 +649,44 @@ async function checkProviderDirectory() {
 async function expandMine(){
  if(await js('document.querySelector("[data-mine-expand]")?.getAttribute("aria-expanded")==="false"'))await click('[data-mine-expand]');
 }
+async function checkEmptyLayout(){
+ await win.loadFile(path.join(__dirname,'fixtures/connector-directory.html'),{search:'empty'});
+ await click('[data-cap-tab=connections]');
+ await wait('document.querySelector("[data-connections-empty]:not([hidden])")');
+ assert.equal(await js('document.querySelector("[data-library-expand]").getAttribute("aria-expanded")'),'true');
+ // A native window can be capped at the host monitor's work area.
+ win.webContents.enableDeviceEmulation({screenPosition:'desktop',viewSize:{width:2560,height:1404},scale:1});
+ await wait('innerWidth===2560&&innerHeight===1404');
+ const layout=await page(()=>{
+   const empty=document.querySelector('[data-connections-empty]');
+   const grid=document.getElementById('commonConnectors');
+   const content=document.getElementById('capContent');
+   const {top,bottom}=grid.getBoundingClientRect();
+   const cards=[...grid.querySelectorAll('.connector-library-card:not([hidden])')];
+   const visible=cards.map(card=>card.getBoundingClientRect()).filter(r=>r.top>=top&&r.bottom<=bottom);
+   const rows=new Set(visible.map(r=>r.top)).size;
+   const gap=content.getBoundingClientRect().bottom-bottom;
+   grid.scrollTop=grid.scrollHeight;
+   const last=cards.at(-1).getBoundingClientRect();
+   return {empty:empty.offsetHeight,rows,gap,pageOverflow:content.scrollHeight-content.clientHeight,
+     reached:grid.scrollTop>0&&last.top>=top&&last.bottom<=bottom+1};
+ });
+ assert.ok(layout.empty>0&&layout.empty<180,JSON.stringify(layout));
+ assert.ok(layout.rows>=8&&layout.gap>=0&&layout.gap<=24&&layout.pageOverflow<=1&&layout.reached,JSON.stringify(layout));
+ await fill('#capSearch','工具');
+ assert.equal(await js('document.getElementById("commonConnectors").scrollTop'),0,'Search starts at the first result');
+ win.webContents.disableDeviceEmulation();
+ report.checks.push('大屏空态紧凑，连接器目录默认展开并填满剩余高度，搜索后回到顶部');
+}
 async function checkFoldLimits(){
  const before = await js('selectionWrites');
+ win.webContents.enableDeviceEmulation({screenPosition:'desktop',viewSize:{width:1180,height:1404},scale:1});
+ await wait('innerHeight===1404');
+ await click('[data-mine-expand]');
+ await click('[data-library-expand]');
+ assert.equal(await js('document.querySelectorAll("#personalConnectors .connector-library-card:not([hidden])").length'),12);
+ assert.equal(await js('document.querySelectorAll("#companyConnectors .connector-library-card:not([hidden])").length'),2);
+ assert.equal(await js('document.querySelectorAll("[data-quality]:not([hidden])").length'),0);
  for (const total of [12,13,18]) {
    await page(total => {
      const content = document.querySelector('#capContent');
@@ -657,19 +702,25 @@ async function checkFoldLimits(){
    await click(total===12?'[data-mine-expand]':'[data-mine-more]');
    assert.equal(await count(),total);
    await click('#commonConnectors .connector-overflow');
-   for (const id of ['myConnections','commonConnectors']) {
-     const metrics=await page(id=>{
-       const grid=document.getElementById(id);
-       grid.scrollTop=grid.scrollHeight;
-       const last=[...grid.children].filter(node=>!node.hidden).at(-1);
-       return {scrolled:grid.scrollTop>0, rows:Math.round(grid.clientHeight/last.offsetHeight),
-         reached:Math.abs(grid.getBoundingClientRect().bottom-last.getBoundingClientRect().bottom)<2};
-     },id);
-     assert.deepEqual(metrics,{scrolled:id==='commonConnectors'||total>12,rows:4,reached:true});
-   }
+   const metrics=await page(()=>{
+     const grid=document.getElementById('myConnections');
+     const common=document.getElementById('commonConnectors');
+     const heading=document.getElementById('commonConnectorsHeading');
+     const top=heading.getBoundingClientRect().top;
+     common.scrollTop=100;
+     grid.scrollTop=grid.scrollHeight;
+     const mineTop=grid.scrollTop;
+     const kept=common.scrollTop===100;
+     common.scrollTop=common.scrollHeight;
+     const last=[...grid.children].filter(node=>!node.hidden).at(-1);
+     return {scrolled:grid.scrollTop>0, rows:Math.round(grid.clientHeight/last.offsetHeight),
+       independent:kept&&grid.scrollTop===mineTop&&common.scrollTop>100&&heading.getBoundingClientRect().top===top,
+       reached:Math.abs(grid.getBoundingClientRect().bottom-last.getBoundingClientRect().bottom)<2};
+   });
+   assert.deepEqual(metrics,{scrolled:total>12,rows:4,independent:true,reached:true});
    await click('[data-mine-expand]');
    assert.equal(await count(),12);
-   assert.ok(await js('document.querySelector("#commonConnectors").scrollTop>0'));
+   assert.equal(await js('document.querySelectorAll("#commonConnectors .connector-library-card:not([hidden])").length'),55);
    await click('[data-library-expand]');
    await page(total=>{
      const content=document.querySelector('#capContent');
@@ -678,15 +729,16 @@ async function checkFoldLimits(){
    },total);
    assert.equal(await count(),5);
  }
+ win.webContents.disableDeviceEmulation();
  assert.equal(await js('selectionWrites'),before);
- report.checks.push('The two four-row grids scroll independently at the 12/13/18 boundaries without selection writes');
+ report.checks.push('大屏已添加列表最多四行，12、13、18 个连接时上下独立滚动，收起不修改连接');
 }
 async function checkGeometry(width,columns){
  await expandMine();
  win.setContentSize(width,780);await delay(80);
  if(await js('document.querySelector("[data-library-expand]").getAttribute("aria-expanded")==="false"'))await click('[data-library-expand]');
  const geometry=await page(()=>{
-  const mine=document.querySelector('[data-my-connections]'),common=document.querySelector('[data-connector-library]');
+  const mine=document.querySelector('[data-my-connections]'),common=document.getElementById('commonConnectors');
   const grid=el=>({columns:getComputedStyle(el).gridTemplateColumns.split(' ').length,
    fits:el.scrollWidth<=el.clientWidth+1,ownScroll:el.scrollHeight>el.clientHeight+1&&/auto|scroll/.test(getComputedStyle(el).overflowY),
    cards:[...el.children].filter(x=>!x.hidden).map(x=>{const r=x.getBoundingClientRect();return{left:r.left,right:r.right};})});
@@ -694,49 +746,39 @@ async function checkGeometry(width,columns){
   for(let el=common.parentElement;el;el=el.parentElement){
    if(el.scrollHeight>el.clientHeight+1&&/auto|scroll/.test(getComputedStyle(el).overflowY))scrollParents.push(el.id||el.className);
   }
-  return{width:innerWidth,documentWidth:document.documentElement.scrollWidth,mine:grid(mine),common:grid(common),scrollParents,
+  return{width:innerWidth,documentWidth:document.documentElement.scrollWidth,mine:grid(mine),common:grid(common),
+   groups:[...common.querySelectorAll('.connector-library-grid')].map(grid),scrollParents,
    ordered:mine.getBoundingClientRect().bottom<=common.getBoundingClientRect().top,
    noSeparateSearch:!document.querySelector('[data-connector-search]')};
  });
  assert.equal(geometry.mine.columns,columns,JSON.stringify(geometry));
- assert.equal(geometry.common.columns,columns,JSON.stringify(geometry));
+ assert.equal(geometry.groups.length,2);
+ for(const group of geometry.groups) assert.equal(group.columns,columns,JSON.stringify(geometry));
  assert.ok(geometry.ordered&&geometry.noSeparateSearch,JSON.stringify(geometry));
  assert.ok(geometry.documentWidth<=geometry.width+1,JSON.stringify(geometry));
- for(const grid of [geometry.mine,geometry.common]){
+ for(const grid of [geometry.mine,geometry.common,...geometry.groups]){
   assert.ok(grid.fits,JSON.stringify(geometry));
-  assert.equal(grid.ownScroll, grid.cards.length > 4 * columns, JSON.stringify(geometry));
+  assert.equal(grid.ownScroll, grid===geometry.common || (grid===geometry.mine && grid.cards.length > 2 * columns), JSON.stringify(geometry));
   assert.ok(grid.cards.every(card=>card.left>=0&&card.right<=geometry.width+1),JSON.stringify(geometry));
  }
- assert.deepEqual(geometry.scrollParents,['capContent'],'Only the shared catalog should scroll outside the two grids: '+JSON.stringify(geometry));
- await page(()=>{document.querySelector('#capContent').scrollTo({top:0,behavior:'instant'});});
- await wait('document.querySelector("[data-connection-choice]").getBoundingClientRect().top>=document.querySelector("#capContent").getBoundingClientRect().top-1');
+ assert.deepEqual(geometry.scrollParents,[],'No page scroll around the two lists: '+JSON.stringify(geometry));
  if(width===1180||width===390)await shot('connections-'+(width===1180?'wide':'narrow'));
  if(width===1180){
   await fill('#capSearch','客户服务');
   assert.equal(await js('document.querySelector(".connector-common-section").hidden'),true);
- }
+ } else await js('document.getElementById("commonConnectors").scrollTop=200');
  await click('#capAddButton');
  assert.equal(await js('document.querySelector("#capSearch").value'),'');
  assert.equal(await js('document.querySelector(".connector-common-section").hidden'),false);
  assert.equal(await modalClosed(),true,'添加连接应定位页面常用区，不另开目录弹层');
- await wait('document.querySelector("[data-connector-library]").getBoundingClientRect().top<innerHeight&&document.querySelector("#capContent").scrollTop>0');
- // Do not resize the window halfway through a smooth scroll to the library.
- await page(async()=>{
-  const el=document.querySelector('#capContent');
-  let position,stable=0;
-  for(let i=0;i<45 && stable<3;i++){
-   await new Promise(resolve=>setTimeout(resolve,30));
-   stable=position===el.scrollTop?stable+1:0;
-   position=el.scrollTop;
-  }
- });
- const located=await page(()=>{const content=document.querySelector('#capContent');const grid=document.querySelector('[data-connector-library]').getBoundingClientRect();return{scroll:content.scrollTop,top:grid.top,bottom:grid.bottom,height:innerHeight};});
- assert.ok(located.scroll>0&&located.top<located.height&&located.bottom>0,JSON.stringify(located));
+ await wait('document.activeElement.id==="commonConnectorsHeading"');
+ assert.equal(await js('document.getElementById("commonConnectors").scrollTop'),0);
  if(width===1180||width===390)await shot('catalog-'+(width===1180?'wide':'narrow'));
- report.checks.push('列表与服务目录共用页面滚动，目录显示 '+columns+' 列：'+width+'px');
+ report.checks.push('两区独立滚动，添加连接定位常用区首项，目录显示 '+columns+' 列：'+width+'px');
 }
 app.whenReady().then(async()=>{try{
  win=new BrowserWindow({show:false,width:1180,height:850,webPreferences:{contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
+ await checkEmptyLayout();
  await win.loadFile(path.join(__dirname,'fixtures/connector-directory.html'));
  await wait('document.querySelector("[data-cap-tab=connections]")');await click('[data-cap-tab=connections]');
  await wait('document.querySelectorAll("[data-connection-key]").length===5&&document.querySelectorAll(".connector-library-card").length===55');
@@ -747,10 +789,12 @@ app.whenReady().then(async()=>{try{
  assert.ok(initial.titles[0].startsWith('我的连接器')&&initial.titles[1].startsWith('连接器目录'),JSON.stringify(initial));
  assert.equal(await modalClosed(),true);
  report.checks.push('页面直接展示我的连接器与连接器目录，原生和企业来源正确且飞书去重');
- assert.equal(await js('document.querySelectorAll("#commonConnectors .connector-library-card:not([hidden])").length'),12);
+ assert.equal(await js('document.querySelector("[data-mine-expand]").getAttribute("aria-expanded")'),'true');
+ assert.equal(await js('document.querySelectorAll(".connector-library-card:not([hidden])").length'),55);
+ assert.deepEqual(await page(()=>[...document.querySelectorAll('[data-quality]:not([hidden])')].map(card=>card.dataset.template).sort()),
+   ['connector-figma','connector-google-drive']);
  assert.equal(await js('document.querySelectorAll("#companyConnectors .connector-library-card:not([hidden])").length'),2);
  await checkEnterpriseDirectory();
- assert.equal(await js('document.querySelectorAll("[data-quality]:not([hidden])").length'),0);
  await checkFoldLimits();
  await click('[data-connection-choice]');await click('[data-connection-group=disabled]');
  assert.equal(await count(),1);assert.equal(await js('document.querySelector(".connector-quick").textContent'),'启用');
@@ -780,7 +824,7 @@ app.whenReady().then(async()=>{try{
  const names=await js('[...document.querySelectorAll(".connector-row-name")].map(el=>el.textContent)');
  assert.deepEqual(names,await js(JSON.stringify(names)+'.sort((a,b)=>a.localeCompare(b))'));
  await page(()=>{const sort=document.querySelector('[data-connection-order]');sort.value='default';sort.dispatchEvent(new Event('change'));});
- report.checks.push('常用服务默认精简展示，筛选按账号状态区分');
+ report.checks.push('常用服务默认展开，筛选按账号状态区分');
  await fill('#capSearch','Figma');
  assert.equal(await count(),1);assert.equal(await js('document.querySelectorAll(".connector-library-card:not([hidden])").length'),1);
  assert.equal(await js('[...document.querySelectorAll(".connector-library-card")].filter(card=>card.getClientRects().length).length'),1);
@@ -892,7 +936,7 @@ app.whenReady().then(async()=>{try{
  await fill('#capSearch','');assert.equal(await count(),8);
  assert.equal(await js('document.querySelector("[data-template=connector-figma] .connector-library-action").textContent'),'已添加 · 管理');
  report.checks.push('新账号完成预检、探测与保存后同步回流两区，原有连接不被替换');
- await click('[data-library-expand]');
+ if(await js('document.querySelector("[data-library-expand]").getAttribute("aria-expanded")==="false"'))await click('[data-library-expand]');
  await click('[data-template=connector-figma]');await wait('document.querySelectorAll(".connector-account-choice").length===2');
  await click('.connector-account-choice');await wait('document.querySelector("#capMcpName").value==="Figma 工作账号"');
  await click('#capModalCancel');report.checks.push('多个账号可选择管理，原有账号仍可访问');

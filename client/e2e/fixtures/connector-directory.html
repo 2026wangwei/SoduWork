@@ -76,6 +76,10 @@ window.selectionWrites=0;window.holdSelection=false;window.failSelection=false;
 SoduWorkAPI.myMcpServers=async()=>structuredClone(connectionData);
 SoduWorkAPI.selectMcpServers=async changes=>{selectionWrites++;if(holdSelection)await new Promise(r=>window.finishSelection=r);if(failSelection)throw Error('保存失败');changes.forEach(c=>{if(c.kind==='personal')connectionData.personal.find(x=>x.id===c.id).enabled=c.enabled;else{const ids=new Set(connectionData.enabledCompany);c.enabled?ids.add(c.id):ids.delete(c.id);connectionData.enabledCompany=[...ids];}});return structuredClone(connectionData);};
 for(let i=0;i<48;i++)catalog.mcpTemplates.push({key:'fixture-'+i,name:'工具 '+i,description:'连接团队日常使用的工作数据',type:'http'});
+if(location.search==='?empty'){
+  window.connectionData={personal:[],company:[],enabledCompany:[]};
+  window.nativeStates={};
+}
 openCapabilityPanel();
 window.openConnector=()=>document.querySelector('[data-cap-tab="connections"]').click();
 </script></body></html>

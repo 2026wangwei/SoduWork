@@ -59,7 +59,9 @@ app.whenReady().then(async () => {
       // Its user's saved timestamp is needed to display the final reply duration.
       const longTurn = id === 'history-medium' && index >= 200;
       const commandTurn = id === 'history-long' && index >= 143 && index <= 145;
-      const question = !commandTurn && (longTurn ? index === 200 : index % 2 === 0);
+      const fileTurn = id === 'history-long' && index >= 139 && index <= 141;
+      const reads = id === 'history-long' ? [2, 3, 2][index - 131] : 0;
+      const question = !reads && !fileTurn && !commandTurn && (longTurn ? index === 200 : index % 2 === 0);
       const turn = longTurn ? 100 : Math.floor(index / 2);
       const elapsedMs = longTurn ? Math.round(23000 * (index - 200) / (count - 201)) : question ? 0 : 23000;
       const timestamp = Date.UTC(2026, 0, 1) + turn * 60000 + elapsedMs;
@@ -70,12 +72,31 @@ app.whenReady().then(async () => {
       if (id === 'history-long' && index === 135) content = [{ type: 'thinking', thinking: 'Saved early reasoning' }];
       if (id === 'history-long' && index === 137)
         content.push({ type: 'toolCall', id: 'cancelled-edit', name: 'edit', arguments: { path: 'fixture.txt' } });
+      if (reads) content = [
+        { type: 'thinking', thinking: 'Reviewing notes ' + index },
+        { type: 'text', text: ['先了解交付要求。', '继续读取图标设计、开发工作流、交付规范和双语配置文档。',
+          '再读交付与双语规范，并查看校验脚本的用法。'][index - 131] },
+        ...Array.from({ length: reads }, (_, i) => ({ type: 'toolCall', id: 'read-' + index + '-' + i,
+          name: 'read', arguments: { path: 'notes-' + index + '-' + i + '.md' } })),
+      ];
+      if (fileTurn) content = [
+        { type: 'thinking', thinking: 'Preparing module ' + index },
+        { type: 'toolCall', id: 'write-' + index, name: 'write', arguments: { path: 'module' + index + '.js', content: 'export {}' } },
+      ];
       if (commandTurn) content = index === 144
         ? [{ type: 'thinking', thinking: 'Archived command reasoning' }]
         : [{ type: 'toolCall', id: 'command-' + index, name: 'bash', arguments: { command: 'fixture-command' } }];
       entries.push({ type: 'message', id: 'm' + index, parentId: index ? entries.at(-1).id : null,
         timestamp: new Date(timestamp).toISOString(), message: { role: question ? 'user' : 'assistant', timestamp,
           content, ...(question ? {} : { completedAt: timestamp, stopReason: 'stop' }) } });
+      if (reads) for (const call of content.filter(block => block.type === 'toolCall')) entries.push({
+        type: 'message', id: 'result-' + call.id, parentId: entries.at(-1).id,
+        message: { role: 'toolResult', toolName: 'read', toolCallId: call.id, timestamp,
+          content: [{ type: 'text', text: 'Notes for ' + call.id }], isError: false },
+      });
+      if (fileTurn) entries.push({ type: 'message', id: 'result-' + index, parentId: 'm' + index,
+        message: { role: 'toolResult', toolName: 'write', toolCallId: 'write-' + index, timestamp,
+          content: [{ type: 'text', text: 'Written' }], isError: false } });
       if (commandTurn && index !== 144) entries.push({ type: 'message', id: 'result-' + index, parentId: 'm' + index,
         message: { role: 'toolResult', toolName: 'bash', toolCallId: 'command-' + index, timestamp,
           content: [{ type: 'text', text: 'Fixture command receipt' }], isError: false } });
@@ -115,7 +136,7 @@ app.whenReady().then(async () => {
     if (nextOpen) { const wait = nextOpen; nextOpen = null; await wait(); }
     const view = await history.open(options.chatId, { historyPreview: true, allowContinuation: true });
     views.set(view.ref, view);
-    return require('../main/pi-session/open-reply').openReply(app, view);
+    return require('../main/pi-session/open-reply').openReply(app, view, { localReplica: view.localReplica });
   });
   ipcMain.handle('pi-session-release', async (_event, ref) => { await views.get(ref)?.close(); views.delete(ref); return { ok: true }; });
   ipcMain.handle('pi-session-snapshot', async (_event, ref, options = {}) => {
@@ -152,28 +173,78 @@ app.whenReady().then(async () => {
   // view without a send. Hold the second IPC to exercise the actual handoff.
   const desktop = require('../main/conversation/desktop-history-reader.cjs').create({ app, session, store,
     trusted: event => event.sender === win.webContents, cards: async () => ({ cards: [] }) });
-  ipcMain.handle('pi-session-read-local', (event, id, options) => desktop.request(event, id, options));
+  let devicePages = 0;
+  ipcMain.handle('pi-session-read-local', (event, id, options) => {
+    if (options?.messageLimit) devicePages++;
+    return desktop.request(event, id, options);
+  });
   const pendingView = Promise.withResolvers();
   nextOpen = () => pendingView.promise;
   assert.equal(await js(`window.WorkspaceNavigation={consumeApplicationRoute:()=>true};
     NativeChat.enter('', 'history-medium', {passiveHistory:true, applicationRoute:{deviceHistory:true}})`), true);
   await until(contains(list, marker('history-medium', 301)), 'Device text is readable before the detail view resolves');
   assert.equal(await js('NativeChat.sessionInfo().devicePage'), true);
+  assert.equal(await js(contains(list, marker('history-medium', 200))), true, 'The plain device tail includes the split prompt');
   assert.equal(await js('!!document.querySelector("[data-device-details]")'), false);
   await js("document.querySelector('#nchatInput').focus()");
   await win.webContents.insertText('Next draft');
   pendingView.resolve();
+  await until('!NativeChat.sessionInfo().devicePage', 'The native view replaces the text preview');
   await until(contains('.nturn-summary', '23s'), 'The selected archive restores elapsed time without a click');
   assert.equal(nextOpen, null);
   assert.equal(await js("document.querySelector('#nchatInput').value"), 'Next draft');
   assert.equal(await js('!!document.querySelector("[data-device-details]")'), false);
+  // A question outside both the first and expanded window must appear once,
+  // including while an unrelated SQLite connection changes the database.
+  const [split] = store.register([{ id: 'split-turn', title: 'Split turn' }]);
+  const splitItems = [{ role: 'user', text: 'Split question', sentAt: 1000 },
+    ...Array.from({ length: 260 }, (_, i) => ({ role: 'assistant', text: 'Split step ' + i }))];
+  splitItems.at(-1).completedAt = 24000;
+  const guard = { expectedRevision: split.replicaRevision, expectedCatalogRevision: split.revision, expectedTransferId: '' };
+  store.saveConversationTranscript(split.id, splitItems, guard);
+  assert.equal(await js(`window.WorkspaceNavigation={consumeApplicationRoute:()=>true};
+    NativeChat.enter('', 'split-turn', {passiveHistory:true, applicationRoute:{deviceHistory:true}})`), true);
+  await until(contains(list, 'Split question'), 'The last question precedes the device tail');
+  const once = "document.querySelector('#nchatScroll').textContent.split('Split question').length === 2";
+  await until("Boolean(document.querySelector('#nchatList [data-turn-toggle][aria-expanded=false]'))", 'The single turn is folded');
+  const beforeScroll = devicePages;
+  await js(`(() => {
+    const status = document.querySelector('[data-history-status]');
+    window.historyNotices = [];
+    window.historyObserver = new MutationObserver(records => records.forEach(record =>
+      historyNotices.push(...Array.from(record.addedNodes, node => node.textContent))));
+    historyObserver.observe(status, { childList: true });
+  })()`);
+  await scrollEarlier();
+  await js(`document.querySelector('#nchatScroll').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }))`);
+  assert.equal(devicePages, beforeScroll, 'Wheel and Home at the first folded prompt do not request more rows');
+  assert.deepEqual(await js('historyNotices'), [], 'A collapsed first turn has no earlier conversation to load');
+  await js("document.querySelector('#nchatList [data-turn-toggle]').click()");
+  const writer = require('../main/conversation/replica-store.cjs').create(path.join(profile, 'history.sqlite'));
+  try {
+    writer.register([{ id: 'unrelated', title: 'Other' }]);
+    await scrollEarlier();
+    await until(contains(list, 'Split step 100'), 'The expanded page survives a separate write');
+    assert.equal(await js(once), true);
+    writer.register([{ id: 'unrelated', title: 'Other updated' }]);
+    await scrollEarlier();
+    await until(contains('.nchat-archive', 'Split step 20'), 'The cursor survives a separate write');
+    assert.equal(await js(once), true);
+    await scrollEarlier();
+    await until(contains('.nchat-archive', 'Split question'), 'The original question replaces the preview');
+    assert.deepEqual(await js('historyObserver.disconnect(); historyNotices'), [], 'Process paging never announces older dialogue');
+    assert.equal(await js(once), true);
+    await js("document.querySelector('.nchat-jump-latest').click()");
+    await until("document.querySelector('#nchatScroll').__soduworkScrollFollow.follow", 'Return from the split turn');
+    assert.equal(await js(once), true);
+  } finally { await writer.close(); }
   await js("delete window.WorkspaceNavigation; NativeChat.reset(); void 0");
 
   for (const row of rows) {
     assert.equal(await enter(row.id), true);
     await until(contains(list, marker(row.id, row.count - 1)), 'Latest message visible');
     if (row.id === 'history-medium')
-      assert.equal(await js(contains(list, marker(row.id, 200))), false, 'The first screen omits the beginning of this turn');
+      assert.equal(await js(contains(list, marker(row.id, 200))), true, 'The first screen includes the split prompt');
     await until(contains('.nturn-summary', '23s'), 'Completed turn has its archived elapsed time');
     const region = '.nchat-archive', status = '[data-history-status]';
     const first = region + ' [data-history-index]';
@@ -190,6 +261,8 @@ app.whenReady().then(async () => {
       delayed.release({ ...snapshot, status: 'streaming' });
       await until(node(status) + '.textContent === ""', 'Older request completes');
       assert.equal(await js(contains(list, final.text)), true);
+      assert.equal(await js("document.querySelectorAll('#nchatList [data-chat-node^=\"history-prompt:\"]').length"), 0);
+      assert.equal(await js("document.querySelector('#nchatList').textContent.split('history-medium message 200.').length"), 2);
       assert.equal(await js('NativeChat.isBusy()'), false);
     }
     const liveStart = row.count - 160;
@@ -258,6 +331,26 @@ app.whenReady().then(async () => {
     await until(contains(first, marker(row.id, 104)), 'Nearest prior page is above the live transcript');
     assert.equal(await js(contains(region + ' > :last-child', '用时 23s')), true);
     assert.equal(await js(contains(region, 'Saved early reasoning')), true);
+    assert.deepEqual(await js(`(() => {
+      const card = document.querySelector('.nchat-archive [data-history-index="131"] .ntool-batch');
+      const button = card?.querySelector('[data-tool-group]');
+      const collapsed = button?.getAttribute('aria-expanded') === 'false';
+      const lead = card?.closest('[data-history-index]')?.innerText.includes('先了解交付要求。');
+      button?.click();
+      return { collapsed, lead, count: card?.querySelector('.ntool-batch-count')?.textContent,
+        notes: card?.querySelectorAll('[data-tool-node^="progress:"]').length,
+        thoughts: card?.querySelectorAll('[data-think]').length,
+        files: card?.querySelectorAll('[data-tool^="history-long:read-"]').length };
+    })()`), { collapsed: true, lead: true, count: '7 项', notes: 2, thoughts: 2, files: 7 });
+    assert.deepEqual(await js(`(() => {
+      const card = document.querySelector('.nchat-archive [data-history-index="139"] .ntool-batch');
+      const button = card?.querySelector('[data-tool-group]');
+      const collapsed = button?.getAttribute('aria-expanded') === 'false';
+      button?.click();
+      return { collapsed, opened: button?.getAttribute('aria-expanded') === 'true',
+        thoughts: card?.querySelectorAll('[data-think]').length,
+        files: card?.querySelectorAll('[data-tool^="history-long:write-"]').length };
+    })()`), { collapsed: true, opened: true, thoughts: 3, files: 3 });
     assert.deepEqual(await js(`(() => {
       const page = document.querySelector('.nchat-archive');
       const owners = [143, 144, 145].map(i => page.querySelector('[data-history-index="' + i + '"]'));

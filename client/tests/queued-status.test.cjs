@@ -33,11 +33,117 @@ test('metrics follow queue, running and cancellation transitions', () => {
   current.snap.status = 'streaming';
   current.snap.execution.running = true;
   assert.match(view.metricsHtml(true), /data-thinking-label>处理中</);
-  assert.equal(status.work(current.snap), '正在理解你的要求…');
+  assert.equal(status.work(current.snap), '正在分析任务需求');
   current.snap.status = 'idle';
   current.snap.execution.running = false;
   assert.equal(status.runtimeBusy(current.snap), false);
   assert.match(view.metricsHtml(false), /data-thinking-label>已处理</);
+});
+
+test('the active file preparation takes precedence over earlier prose, then yields to the tool and its result', () => {
+  const first = { role: 'assistant', done: true, blocks: [{ kind: 'text', text: '开始生成文件' }] };
+  const row = { id: 'a', after: 1, name: 'write', state: 'running', args: { path: 'src/main.js' } };
+  const snap = { status: 'streaming', messages: [{ role: 'user' }, first], tools: [],
+    toolPreparations: [{ ...row, phase: 'preparing' }] };
+  assert.equal(status.work(snap), '正在编写程序代码');
+  snap.tools.push(row);
+  assert.equal(status.work(snap), '正在编写程序代码');
+  row.state = 'done';
+  assert.equal(status.work(snap), '正在分析执行结果');
+  snap.messages.push({ role: 'assistant', blocks: [{ kind: 'text', text: '结果' }, { kind: 'thinking' }] });
+  assert.equal(status.work(snap), '正在梳理解决思路');
+  snap.messages.at(-1).blocks.push({ kind: 'text', text: '已完成' });
+  assert.equal(status.work(snap), '正在组织回复内容');
+  snap.messages.push({ role: 'user' });
+  assert.equal(status.work(snap), '正在分析任务需求');
+});
+
+test('the spark stays visible with a distinct phase during tool calls and streaming text', () => {
+  const snap = { status: 'streaming', messages: [{ role: 'user' }] };
+  const view = status.createThinking(() => ({ snap }));
+  for (const [tool, label] of [
+    [{ name: 'bash', args: { command: 'npm test' } }, '正在执行自动化测试'],
+    [{ name: 'Build', toolKind: 'execute' }, '正在等待执行结果'],
+    [{ name: 'generate_image' }, '正在处理图像生成任务'],
+    [{ name: 'search' }, '正在检索相关信息'],
+    [{ name: 'read', args: { path: 'notes.txt' } }, '正在读取文档内容'],
+    [{ name: 'mcp__example__custom' }, '正在等待外部服务响应'],
+  ]) {
+    snap.tools = [{ ...tool, state: 'running', after: 0 }];
+    assert.equal(status.work(snap), label);
+    assert.notEqual(global.ChatTools.render(snap.tools[0])?.title, label);
+    assert.match(view.statusHtml(true), /nstatus-spark/);
+  }
+  snap.tools[0].state = 'done';
+  assert.match(view.statusHtml(true), /nstatus-spark.*正在分析执行结果</);
+  snap.messages.push({ role: 'assistant', blocks: [{ kind: 'text', text: '结果' }] });
+  assert.match(view.statusHtml(true), /nstatus-spark.*正在组织回复内容</);
+  snap.execution = { quality: { phase: 'reviewing' } };
+  assert.match(view.statusHtml(true), /nstatus-spark.*正在核验执行结果</);
+});
+
+test('file, browser and connector labels follow the current operation and never echo arguments', () => {
+  for (const [name, args, label, extra] of [
+    ['write', {}, '正在生成文件内容', { phase: 'preparing' }],
+    ['write_file', { file_path: 'src/INDEX.HTML' }, '正在构建页面内容'],
+    ['create_file', { path: 'components/Page.vue' }, '正在构建页面内容'],
+    ['write', { filePath: 'src/tool.py' }, '正在编写程序代码'],
+    ['write', { path: 'report.docx' }, '正在生成文档内容'],
+    ['edit', { path: 'report.md' }, '正在更新文档内容'],
+    ['edit_file', { path: 'index.js' }, '正在应用文件变更'],
+    ['delete_file', { path: 'index.html' }, '正在应用文件变更'],
+    ['read', { path: 'guide.md' }, '正在准备读取文件', { phase: 'preparing' }],
+    ['read', { path: 'notes.js/data.bin' }, '正在读取相关内容'],
+    ['mcp__server__read_file', { path: 'src/index.tsx' }, '正在读取源代码'],
+    ['glob', { pattern: '*.js' }, '正在检索工作区文件'],
+    ['web_search', { query: 'npm test' }, '正在检索网络信息'],
+    ['web_fetch', {}, '正在读取网页内容'],
+    ['mcp__tools__browser_navigate', {}, '正在操作浏览器'],
+    ['browser_take_screenshot', {}, '正在截取页面图像'],
+    ['plugin_mcp_call', { server: 'browser_search' }, '正在等待外部服务响应'],
+    ['mcp__web_search__custom', {}, '正在等待外部服务响应'],
+    ['unknown', { prompt: 'npm install' }, '正在等待执行结果'],
+  ]) {
+    const tool = { name, state: 'running', args, ...extra };
+    assert.equal(status.work({ tools: [tool] }), label, name);
+  }
+});
+
+test('only recognized invocations specialize command status, including Windows and the bundled browser', () => {
+  for (const [cmd, label] of [
+    ['cd src && npm run test:unit', '正在执行自动化测试'],
+    ['cmd.exe /c npm.cmd ci', '正在安装项目依赖'],
+    ['py -m pip install -r requirements.txt', '正在安装项目依赖'],
+    ['node --test tests/chat.test.cjs', '正在执行自动化测试'],
+    ['npx playwright test', '正在执行自动化测试'],
+    ['python3 -m pytest', '正在执行自动化测试'],
+    ['Set-Location client; npm run dev', '正在启动本地服务'],
+    ['node "C:\\Browser Use\\browser.mjs" shot current out.png', '正在截取页面图像'],
+    ['node scripts/browser.mjs do current', '正在操作浏览器'],
+    ['node scripts/mcp.mjs call server tool', '正在等待外部服务响应'],
+    ['node demo.js scripts/browser.mjs shot', '正在等待执行结果'],
+    ['echo "npm test; npm run dev"', '正在等待执行结果'],
+    ['git status', '正在等待执行结果'],
+  ]) {
+    assert.equal(status.work({ tools: [{ name: 'exec_command', state: 'running', args: { cmd } }] }), label, cmd);
+  }
+});
+
+test('parallel feedback counts executing tools in this turn only and yields to user input', () => {
+  const row = { state: 'running', name: 'write', id: 'file', after: 1, args: { path: 'a.html' } };
+  const snap = { status: 'streaming', messages: [{ role: 'assistant' }, { role: 'user' }],
+    tools: [{ ...row, id: 'old', after: 0 }, { id: 'web', after: 1, name: 'web_search', state: 'running' }],
+    toolPreparations: [{ ...row, phase: 'preparing' }] };
+  assert.equal(status.work(snap), '正在检索网络信息');
+  snap.tools.push(row);
+  assert.equal(status.work(snap), '正在并行处理多项操作');
+  snap.tools.push({ name: 'ask_user_question', id: 'ask', state: 'running', after: 1 });
+  assert.equal(status.work(snap), '等待输入');
+  snap.tools.pop();
+  snap.tools[1].state = 'done';
+  assert.equal(status.work(snap), '正在构建页面内容');
+  row.state = 'done';
+  assert.equal(status.work(snap), '正在分析执行结果');
 });
 
 test('reported queue diagnostics and positions survive optimistic input without claiming execution', () => {

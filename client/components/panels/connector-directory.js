@@ -284,7 +284,7 @@
   function menu(label='更多操作') {
     const el=text('details','connector-row-menu');const summary=text('summary');summary.setAttribute('aria-label',label);summary.append(global.SoduWorkMcpManagement.moreIcon());
     const body=text('div','connector-menu-body');el.append(summary,body);
-    // Keep the existing actions in the top layer, outside the four-row scrollport.
+    // Keep actions in the top layer so the accounts list cannot clip the menu.
     body.popover = 'manual';
     el.addEventListener('toggle', () => {
       if (!el.open || !el.isConnected) {
@@ -504,9 +504,12 @@
     const view = content._connectorContext?.isCurrent?.() ? content._connectorView : null;
     cleanup?.(view);
     content._connectorContext = ctx;
-    content._connectorView = view || {filter:'all',order:'default',expanded:false,mineExpanded:false};
+    content._connectorView = view || {filter:'all',order:'default',expanded:true,mineExpanded:true};
     const directory = content._connectorView;
-    if (directory.query !== ctx.query) directory.foldedResults = false;
+    if (directory.query !== ctx.query) {
+      directory.foldedResults = false;
+      content.scrollTop = 0;
+    }
     directory.query = ctx.query;
     const controls = document.getElementById('capActions');
     content.innerHTML =
@@ -525,8 +528,9 @@
         '<div id="myConnections" class="connector-connections" data-my-connections></div><div class="connector-empty sw-empty-state sw-empty-state--compact" data-connections-empty><span class="connector-empty-icon sw-empty-state-icon">' + ctx.ICON.connections + '</span><b class="sw-empty-state-title"></b><p class="sw-empty-state-description"></p><button class="btn-mini sw-empty-state-action" data-connection-empty-add hidden>清除筛选</button></div></section>'+
       '<section class="connector-common-section" aria-labelledby="commonConnectorsHeading"><header class="connector-section-heading">'+
         '<b id="commonConnectorsHeading" tabindex="-1">连接器目录</b><span data-connector-results hidden></span>'+
-        '<select data-library-provider aria-controls="companyConnectors commonConnectors"></select>'+
-        '<button class="connector-link" data-library-expand aria-controls="commonConnectors"></button></header>'+
+        '<select data-library-provider aria-controls="commonConnectors"></select>'+
+        '<button class="connector-link" data-library-expand aria-controls="personalConnectors"></button></header>'+
+        '<div id="commonConnectors" class="connector-library-scroll">'+
         '<div class="connector-unavailable" data-company-unavailable role="status" hidden>'+
           '<span>企业连接器加载失败，请重试。</span><button class="sw-btn sw-btn-subtle" type="button" data-company-retry>重试</button></div>'+
         '<section data-library-group="company" aria-labelledby="companyProvider" hidden>'+
@@ -535,8 +539,8 @@
         '<section data-library-group="personal" aria-labelledby="personalProvider" hidden>'+
           '<h3 id="personalProvider"><span>个人提供</span><span data-library-count></span></h3>'+
         '<p class="connector-quality-note" data-quality-note hidden>目录标记说明业务工具的验证范围。账号连接状态请查看「我的连接器」。</p>'+
-        '<div class="connector-library-grid" id="commonConnectors" data-connector-library></div></section>'+
-        '<p class="connector-library-empty" data-library-empty hidden></p></section></div>';
+        '<div class="connector-library-grid" id="personalConnectors" data-connector-library></div></section>'+
+        '<p class="connector-library-empty" data-library-empty hidden></p></div></section></div>';
     content.querySelector('[data-connector-retry]').onclick=ctx.retry;
     content.querySelector('[data-discard-selection]').onclick=ctx.discardAndRefresh;
     content.querySelector('[data-connection-empty-add]').onclick=()=>{
@@ -655,6 +659,7 @@
     }
     const expand = heading.parentElement.querySelector('[data-library-expand]');
     if(expand&&!expand.hidden&&expand.getAttribute('aria-expanded')!=='true')expand.click();
+    document.getElementById('commonConnectors').scrollTop = 0;
     heading.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
     heading.focus({preventScroll:true});
   }
@@ -728,7 +733,7 @@
       view.provider=provider.value;
       refresh();
       content._connectorUpdate();
-      company.scrollTop=holder.scrollTop=0;
+      content.querySelector('#commonConnectors').scrollTop=0;
     };
     expand.onclick=()=>{view.expanded=!view.expanded;refresh();};
     const more = overflowButton(expand);

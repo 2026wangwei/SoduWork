@@ -120,6 +120,38 @@ test('authorized downloads keep legacy sidebar origins without claiming native a
   assert.deepEqual(deleted.map(item => [item.id, item.deleted]), [['newer', true]]);
 });
 
+test('a split desktop turn survives unrelated commits without joining edits or duplicating the prompt', async t => {
+  const { app, reader, store, event } = fixture(t);
+  const [row] = await store.register([{ id: 'split', title: 'Saved' }]);
+  const items = [...messages(2), { role: 'user', text: 'Latest prompt' },
+    ...Array.from({ length: 501 }, (_, i) => ({ role: 'assistant', text: 'Step ' + i }))];
+  await store.saveConversationTranscript(row.id, items, guard(row));
+  const first = await reader.request(event, row.id);
+  assert.equal(first.snapshot.messages.length, 40);
+  assert.equal(first.snapshot.history.leadingUserMessageIndex, 2);
+  assert.equal(first.snapshot.history.leadingPrompt.text, 'Latest prompt');
+  const request = options => reader.request(event, first.ref, options);
+  const other = createWorker(path.join(app.getPath(), 'history.sqlite'));
+  try {
+    await other.register([{ id: 'different', title: 'Unrelated' }]);
+    const expanded = await request({ messageLimit: 160 });
+    assert.equal(expanded.snapshot.history.messageStart, 344);
+    assert.equal(expanded.snapshot.history.leadingPrompt.text, 'Latest prompt');
+    await other.register([{ id: 'different', title: 'Renamed' }]);
+    const cursor = await request({ messageEnd: 344, messageLimit: 80 });
+    assert.equal(cursor.snapshot.history.messageStart, 264);
+    assert.notEqual(cursor.snapshot.history.pageRevision, expanded.snapshot.history.pageRevision);
+    assert.equal(cursor.snapshot.history.validatedTailRevision, expanded.snapshot.history.pageRevision);
+    assert.equal(cursor.snapshot.history.leadingPrompt, undefined);
+    const full = await request({ messageLimit: 600 });
+    assert.equal(full.snapshot.history.leadingPrompt, undefined);
+    assert.equal(full.snapshot.messages.filter(m => m.text === 'Latest prompt').length, 1);
+    await store.saveConversationTranscript(row.id, [...items, { role: 'user', text: 'New turn' }], guard(row));
+    assert.equal((await request({ messageLimit: 160 })).code, 'HISTORY_CHANGED');
+    assert.equal((await request({ messageEnd: 344 })).code, 'HISTORY_CHANGED');
+  } finally { await other.close(); }
+});
+
 test('version check drops edited pages and a stale revision cannot expand another text', async t => {
   const { reader, store, event } = fixture(t);
   const [row] = await store.register([{ id: 'big', title: 'Original' }]);

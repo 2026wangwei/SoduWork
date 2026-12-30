@@ -234,6 +234,24 @@
         }
         else if (key.startsWith('tools:')) _syncTools(node, wanted);
         else if (key.startsWith('message:')) _syncMessage(node, wanted, opts);
+        else if (key === 'runtime-status' && global.ChatStatus?.updateCopy &&
+            !node.hasAttribute('aria-hidden') &&
+            node.firstElementChild?.classList.contains('nstatus-spark') &&
+            wanted.firstElementChild?.classList.contains('nstatus-spark')) {
+          // Keep both the spark and the text sheen on their original animation timelines.
+          global.ChatStatus.updateCopy(node.lastElementChild, wanted.lastElementChild.textContent);
+        }
+        else if (key === 'runtime-status' && opts.finishStatus && !wanted.classList.contains('show') &&
+            node.firstElementChild?.classList.contains('nstatus-spark') &&
+            global.matchMedia?.('(prefers-reduced-motion: no-preference) and (forced-colors: none)').matches) {
+          // Only the outgoing row owns this animation. A new reply or notice
+          // replaces it immediately and cannot be removed by its finish handler.
+          if (!node.hasAttribute('aria-hidden')) {
+            node.setAttribute('aria-hidden', 'true');
+            const fade = node.animate({ opacity: [1, 0] }, { duration: 120, easing: 'ease-out', fill: 'forwards' });
+            fade.onfinish = () => node.replaceWith(wanted);
+          }
+        }
         else if (key.startsWith('task-confirmation:') && global.TaskTraceApproval) node = global.TaskTraceApproval.patch(node, wanted);
         else if (node.outerHTML !== wanted.outerHTML) { node.replaceWith(wanted); node = wanted; }
       }
