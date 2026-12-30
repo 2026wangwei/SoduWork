@@ -145,6 +145,76 @@ test('personal configuration, imports and credentials stay on the device across 
  assert.doesNotMatch(h.calls[1].options.body,/here|private-fixture/);
 });
 
+test('a partial directory failure keeps local accounts and clears the warning on retry', async () => {
+  const h = harness();
+  await h.signIn('alice');
+  h.bridge.personalConnector = async () => ({ personal: [{ id: 'device', storage: 'local' }] });
+  for (const fail of [async () => new Response('{}', { status: 503 }), async () => { throw Error('offline'); }]) {
+    h.fetch = fail;
+    const offline = await h.api.myMcpServers();
+    assert.equal(offline.companyUnavailable, true);
+    assert.equal(offline.company.length, 0);
+    assert.equal(offline.personal[0].id, 'device');
+    h.fetch = async () => Response.json({ company: [], personal: [], enabledCompany: [] });
+    const empty = await h.api.myMcpServers();
+    assert.ok(!empty.companyUnavailable);
+    assert.equal(empty.company.length, 0);
+  }
+});
+
+test('a late directory response cannot undo a saved company selection on the next local edit', async () => {
+  const h = harness(), wait = deferred();
+  await h.signIn('alice');
+  const current = { company: [{ id: 'org', name: 'Shared' }], enabledCompany: ['Shared'], personal: [] };
+  h.bridge.personalConnector = async () => ({ personal: [{ id: 'device', storage: 'local' }] });
+  h.fetch = async (_, options) => options.method === 'PATCH' ? Response.json(current) : wait.promise;
+  const pending = h.api.myMcpServers();
+  await tick();
+  await h.api.selectMcpServers([{ kind: 'company', id: 'Shared', enabled: true }]);
+  wait.resolve(Response.json({ ...current, enabledCompany: [] }));
+  await pending;
+  const edited = await h.api.selectMcpServers([{ kind: 'personal', id: 'device', enabled: false }]);
+  assert.deepEqual(Array.from(edited.enabledCompany), ['Shared']);
+  assert.equal(h.calls.length, 2);
+});
+
+test('a concurrent outage cannot replace the response to a successful selection', async () => {
+  const h = harness(), local = deferred();
+  await h.signIn('alice');
+  const current = { personal: [], company: [{ name: 'Shared' }], enabledCompany: ['Shared'], warning: 'Policy required' };
+  h.fetch = async (_, options) => options.method === 'PATCH' ? Response.json(current) : new Response('{}', { status: 503 });
+  h.bridge.personalConnector = () => local.promise;
+  const pending = h.api.selectMcpServers([{ kind: 'company', id: 'Shared', enabled: true }]);
+  await tick();
+  h.bridge.personalConnector = async () => ({ personal: [] });
+  assert.equal((await h.api.myMcpServers()).companyUnavailable, true);
+  local.resolve({ personal: [] });
+  const saved = await pending;
+  assert.equal(saved.warning, current.warning);
+  assert.deepEqual(Array.from(saved.enabledCompany), ['Shared']);
+  const edited = await h.api.renameMyMcpServer('device', 'Example', 'Device');
+  assert.equal(edited.companyUnavailable, true);
+  assert.equal(edited.warning, undefined);
+});
+
+test('an unavailable directory keeps Hub retry routing until a successful list changes ownership', async () => {
+  const h = harness(), actions = [];
+  await h.signIn('alice');
+  const changes = [{ kind: 'personal', id: 'account', enabled: true }];
+  h.bridge.personalConnector = async action => { actions.push(action); return { personal: [] }; };
+  h.fetch = async () => Response.json({ personal: [{ id: 'account' }] });
+  await h.api.myMcpServers();
+  h.fetch = async () => new Response('{}', { status: 503 });
+  await assert.rejects(h.api.selectMcpServers(changes));
+  assert.equal((await h.api.myMcpServers()).personal.length, 0);
+  await assert.rejects(h.api.selectMcpServers(changes));
+  assert.deepEqual(actions, ['list', 'list']);
+  h.fetch = async () => Response.json({ personal: [] });
+  await h.api.myMcpServers();
+  await h.api.selectMcpServers(changes);
+  assert.equal(actions.at(-1), 'selection');
+});
+
 test('a failed Hub selection and a later local toggle retry in separate batches', async () => {
   require('../components/panels/connector-selection.js');
   const h = harness();

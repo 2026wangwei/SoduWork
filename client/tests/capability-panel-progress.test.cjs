@@ -15,16 +15,141 @@ function setup(capabilities, services = {}) {
     SoduWorkSkillCatalogSync: { runtimeApi: () => ({ capabilities }), runtimeMap: rows => new Map(rows) },
     ...services,
   };
-  context.window.SoduWorkSkillCatalogSync = context.SoduWorkSkillCatalogSync;
+  Object.assign(context.window, services, { SoduWorkSkillCatalogSync: context.SoduWorkSkillCatalogSync });
   vm.runInNewContext(source.replace('  window.openSkillPanel =', `
     window.fixture = {
       refreshRuntime, inventory: () => Array.from(runtimeSkills.keys()),
-      load, loadCurrent, setLoader: loader => { loadCurrent = loader; },
+      load, loadCurrent, render, connectorDirectoryContext, setLoader: loader => { loadCurrent = loader; },
       renderEmptySkills(content) { data = { skills: [] }; renderSkills(content); }
     };
     window.openSkillPanel =`), context);
   return { api: context.window.fixture, listeners };
 }
+
+function connectorPanel() {
+  const selection = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/connector-selection.js'), 'utf8'), selection);
+  const clicks = {}, reads = [], renders = [], writes = [];
+  const panel = {
+    classList: { contains: () => true, remove() {} }, contains: () => false,
+    querySelector: selector => selector === '.sch-head' ? { querySelector: () => null } : null,
+    querySelectorAll: () => ['plugins', 'connections'].map(tab => ({
+      getAttribute: () => tab, addEventListener: (_, click) => { clicks[tab] = click; },
+    })),
+  };
+  const nodes = { capPanel: panel, capBody: {}, capContent: { querySelector: () => null } };
+  const { api, listeners } = setup(null, {
+    document: { documentElement: { dataset: {} }, getElementById: id => nodes[id], querySelector: () => null },
+    SoduWorkAPI: {
+      taskStorageKey: () => 'fixture',
+      myMcpServers: () => new Promise(resolve => reads.push(resolve)),
+      selectMcpServers: changes => new Promise((resolve, reject) => writes.push({ changes, resolve, reject })),
+    },
+    SoduWorkConnectorSelection: selection.SoduWorkConnectorSelection,
+    SoduWorkConnectorDirectory: { count: () => 0, render: (_, ctx) => renders.push(ctx.getMcp()), sync() {}, dispose() {} },
+    SoduWorkSkillCatalogSync: { create: () => ({ sync() {}, stop() {} }) },
+    SoduWorkCapabilityPlugins: { hasCompleteCatalog: () => false },
+    SoduWorkPluginCatalogSync: { create: () => ({ start() {}, stop() {} }) },
+  });
+  api.render();
+  return { clicks, reads, renders, writes, listeners, directory: api.connectorDirectoryContext };
+}
+
+const directory = name => ({ company: [{ id: 'shared', name }], enabledCompany: [], personal: [] });
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('connector tab entry reuses an active read and refreshes the catalog when revisited', async () => {
+  const f = connectorPanel();
+  const initial = f.directory().refresh();
+  f.clicks.connections();
+  assert.equal(f.reads.length, 1);
+  f.reads[0](directory('first'));
+  await initial;
+  f.clicks.connections();
+  assert.equal(f.reads.length, 1, 'clicking the active tab is not a new entry');
+  f.clicks.plugins();
+  f.clicks.connections();
+  f.clicks.plugins();
+  f.clicks.connections();
+  assert.equal(f.reads.length, 2);
+  f.reads[1](directory('published'));
+  await settle();
+  assert.equal(f.renders.at(-1).company[0].name, 'published');
+  f.clicks.plugins();
+  f.clicks.connections();
+  const count = f.renders.length;
+  f.reads[2](directory('published'));
+  await settle();
+  assert.equal(f.renders.length, count, 'unchanged results keep the mounted controls');
+  assert.equal(f.writes.length, 0);
+});
+
+test('connector tab refresh cannot undo an edit or cross an account switch', async () => {
+  const f = connectorPanel();
+  const initial = f.directory().refresh();
+  f.reads[0](directory('service'));
+  await initial;
+  f.clicks.connections();
+  f.directory().onTagsSaved('company', 'shared', ['today']);
+  f.reads[1](directory('stale'));
+  await settle();
+  assert.equal(f.directory().getMcp().company[0].tags[0], 'today');
+  f.clicks.plugins();
+  f.clicks.connections();
+  f.listeners.get('soduwork-data-scope-changed')();
+  const next = f.directory().refresh();
+  f.reads[3](directory('new-account'));
+  await next;
+  f.reads[2](directory('old-account'));
+  await settle();
+  assert.equal(f.directory().getMcp().company[0].name, 'new-account');
+});
+
+test('a rejected selection can be discarded and reloaded without another write', async () => {
+  const f = connectorPanel();
+  const initial = f.directory().refresh();
+  f.reads[0](directory('retired'));
+  await initial;
+  f.directory().toggle('company', 'retired');
+  await settle();
+  f.directory().discardAndRefresh();
+  assert.equal(f.reads.length, 1, 'cannot discard an in-flight save');
+  f.writes[0].reject(Object.assign(new Error('removed'), {status: 409}));
+  await settle();
+  const refresh = f.directory().discardAndRefresh();
+  assert.equal(f.directory().state().pending, 0);
+  assert.equal(f.directory().getMcp().enabledCompany.length, 0);
+  f.reads[1](directory('replacement'));
+  await refresh;
+  assert.equal(f.directory().getMcp().company[0].name, 'replacement');
+  assert.equal(f.writes.length, 1);
+});
+
+test('entering connectors preserves a failed selection until an explicit save retry', async () => {
+  const f = connectorPanel();
+  const initial = f.directory().refresh();
+  f.reads[0](directory('service'));
+  await initial;
+  f.clicks.connections();
+  f.directory().toggle('company', 'service');
+  await settle();
+  f.writes[0].reject(new Error('offline'));
+  f.reads[1](directory('stale'));
+  await settle();
+  f.clicks.plugins();
+  f.clicks.connections();
+  await settle();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.directory().state().error, 'offline');
+  assert.equal(f.directory().getMcp().enabledCompany[0], 'service');
+  const retry = f.directory().retry();
+  await settle();
+  assert.equal(f.writes.length, 2);
+  f.writes[1].resolve({ ...directory('service'), enabledCompany: ['service'] });
+  assert.equal(await retry, true);
+  assert.equal(f.directory().state().pending, 0);
+});
 
 test('the panel waits for a bound account before loading skills and connections', async () => {
   let user = null, visible = true, reads = 0, applied = 0, skillReads = 0, skillUpdates = 0;

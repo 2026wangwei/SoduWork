@@ -339,7 +339,7 @@ if (typeof electron === 'string') {
         await click('#capModalClose');
       } else if (tab === 'connections') {
         await until('document.querySelector(".connector-connections:not(.compact)")');
-        await checkRows('.connector-library-grid:not(.compact)');
+        await checkRows('#personalConnectors:not(.compact)');
         await capture('connections-expanded');
         await click('[data-library-expand]');
         await until('document.querySelector(".connector-library-grid.compact")');

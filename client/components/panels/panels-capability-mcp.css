@@ -149,14 +149,14 @@
   max-height:calc(clamp(var(--connector-height),var(--rows-height),4 * var(--connector-height)) + 1px);
 }
 .connector-connections:not(.compact) {grid-auto-rows:var(--connector-height)}
-.connector-connections,.connector-library-grid {
+.connector-connections,.connector-library-scroll {
   overflow:auto;overscroll-behavior:contain;scroll-padding-block:3px;
 }
-.cap-connections-view :is(.connector-connections,.connector-library-grid) :focus-visible {
+.cap-connections-view :is(.connector-connections,.connector-library-scroll) :focus-visible {
   outline-offset:-2px
 }
-.cap-connections-view :is(.connector-connections,.connector-library-grid)::-webkit-scrollbar {width:10px}
-.cap-connections-view :is(.connector-connections,.connector-library-grid)::-webkit-scrollbar-thumb {
+.cap-connections-view :is(.connector-connections,.connector-library-scroll)::-webkit-scrollbar {width:10px}
+.cap-connections-view :is(.connector-connections,.connector-library-scroll)::-webkit-scrollbar-thumb {
   background:color-mix(in srgb,var(--conn-muted) 48%,transparent);border:2px solid transparent;
   background-clip:padding-box;border-radius:8px
 }
@@ -224,6 +224,22 @@ button.connector-row-tags:hover .connector-tag {box-shadow:0 0 0 1px var(--accen
   display:flex;flex-direction:column;flex:1;min-height:150px;margin-top:clamp(12px,4cqh,26px)
 }
 .connector-section-heading {display:flex;flex:none;align-items:center;flex-wrap:wrap;gap:8px 12px;margin-bottom:14px}
+/* Both provider groups scroll together below the directory controls. */
+.connector-library-scroll {flex:1;min-height:0}
+[data-library-group] + [data-library-group]:not([hidden]) {margin-top:18px}
+[data-library-group] h3 {
+  display:flex;align-items:center;gap:8px;margin:0 0 10px;
+  font:600 var(--ui-font-14,14px)/1.5 var(--font-ui);color:var(--ink-2)
+}
+[data-library-count] {
+  padding:1px 7px;border-radius:8px;background:var(--conn-soft);color:var(--conn-muted);
+  font:500 var(--ui-font-12,12px)/1.5 var(--font-ui);font-variant-numeric:tabular-nums
+}
+.connector-unavailable {
+  display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;
+  border-radius:10px;background:var(--bg-1);color:var(--ink-2);font:var(--ui-font-14,14px)/1.5 var(--font-ui)
+}
+.connector-unavailable .sw-btn {flex:none}
 .connector-section-heading b {margin-inline-end:auto}
 .connector-section-heading select {
   max-width:min(100%,18em);padding:5px 8px;border:1px solid var(--line-2);border-radius:8px;
@@ -303,7 +319,7 @@ button.connector-row-tags:hover .connector-tag {box-shadow:0 0 0 1px var(--accen
 }
 .cap-connections-view .connector-empty .connector-empty-icon svg {width:22px;height:22px}
 .connector-access-note{padding:10px 12px;margin:0 0 14px;font-size:var(--ui-font-13, 13px);line-height:1.6;background:var(--bg-1);border-radius:8px;color:var(--ink-3)}
-.cap-connections-view .cap-connector-save{margin:0 18px 12px;display:flex;align-items:center;gap:12px;font-size:var(--ui-font-12, 12px);color:var(--ink-3)}.cap-connections-view .cap-connector-save[hidden]{display:none}
+.cap-connections-view .cap-connector-save{margin:0 18px 12px;display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:var(--ui-font-12, 12px);color:var(--ink-3)}.cap-connections-view .cap-connector-save[hidden]{display:none}
 .connector-library-empty{margin:0;padding:24px 18px;border-top:1px solid var(--line-2);color:var(--ink-3);font:var(--ui-font-13, 13px)/1.7 var(--font-ui);text-align:center}
 .cap-modal.cap-connector-library{width:min(560px,calc(100vw - 32px));max-height:100%}
 .connector-account-choice{display:block;width:100%;border:0;border-bottom:1px solid var(--line);padding:14px 4px;background:none;font:var(--ui-font-14, 14px)/1.5 var(--font-ui);color:var(--ink);text-align:left}.connector-account-choice:hover{color:var(--accent)}
