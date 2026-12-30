@@ -1,6 +1,8 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
+const { sqlWrite } = require('./connector-intent.cjs');
 const proxy = require('../pi-session/app-mcp-proxy.cjs');
 const credentials = require('../../core/creation-credentials');
 const { sqlPreview } = require('./connector-sql-preview.cjs');
@@ -46,7 +48,7 @@ const mailbox = /^[^@\s<>,;:"]+@[^@\s<>,;:"]+\.[a-z]{2,}$/i;
 function operationId(owner, clientId, submissionId) {
   return crypto.createHash('sha256').update(JSON.stringify([owner, clientId, submissionId])).digest('hex');
 }
-function preview(choice, input) {
+function preview(choice, input, explicitSql = false) {
   if (!plain(input) || !Object.keys(input).length) return;
   const json = JSON.stringify(input, null, 2);
   if (json.length > 16384 || unsafe.test(json) || credentials.contains(json)) return;
@@ -59,11 +61,13 @@ function preview(choice, input) {
       : ['mysql', 'postgres', 'sqlite'].includes(choice.provider) ? '请核对目标，注意触发器和外键级联。' : '';
     const sql = sqlPreview(choice.provider, choice.writeTool, input);
     if (sql) {
-      const preview = [warning, sql].filter(Boolean).join('\n\n');
+      const impact = explicitSql ? '预计直接影响 1 行，执行时将核对行数。' : '';
+      const preview = [impact + warning, sql].filter(Boolean).join('\n\n');
       if (preview.length > 16384 || unsafe.test(preview) || credentials.contains(preview)) return;
       return { preview, previewFormat: 'sql' };
     }
-    return { preview: warning ? warning + '\n' + json : json };
+    if (!explicitSql) return { preview: warning ? warning + '\n' + json : json };
+    return;
   }
   if (choice.writeTool !== 'send_message') return { preview: json };
   const { from, to, subject, body } = input;
@@ -78,9 +82,13 @@ function failed(id, text) {
 
 // Keep the Hub capability in the host. The agent receives only this revocable
 // local lease. Sign and dispatch the original arguments, never the rendered SQL.
-async function create({ choice, turn, ticket, url, lifetime, authorize, interact, confirmation, onWritten, results, localDispatch, fetchImpl = global.fetch }) {
+async function create({ choice, turn, ticket, url, lifetime, authorize, interact, confirmation, onWritten, results,
+  localDispatch, validateChange, fetchImpl = global.fetch }) {
   if (!supported(choice.provider, choice.writeTool) || choice.writeTool === 'database_change' && confirmation !== 1) throw Error('未知写入操作');
   if (confirmation !== undefined && confirmation !== 1) throw Error('请更新客户端以确认写入');
+  const proposal = sqlWrite(turn?.text);
+  if (proposal && (!proposal.change || proposal.provider !== choice.provider || choice.writeTool !== 'database_change'))
+    throw Error('无法核对参数化 SQL 变更');
   let used = false;
   const connection = {
     url, token: ticket, revision: choice.revision, readCurrent: () => connection,
@@ -99,6 +107,21 @@ async function create({ choice, turn, ticket, url, lifetime, authorize, interact
       if (call && params.name === 'plugin_mcp_call' && (typeof tool !== 'string' || !/^[a-zA-Z0-9_]{1,120}$/.test(tool)))
         return reject();
       const writing = tool === choice.writeTool;
+      if (proposal && tool) {
+        const change = proposal.change;
+        if (!writing) {
+          // An explicit DML request only needs the target table's metadata.
+          if (tool !== 'describe_table' || args.arguments?.table !== change.table ||
+              (args.arguments.schema ?? 'public') !== (change.schema ?? 'public')) return reject();
+        } else {
+          // Never execute SQL supplied by the model. Bind its structured call
+          // to the original user turn before preview, proof or local preflight.
+          if (!isDeepStrictEqual(args.arguments, change))
+            return failed(id, '未执行。提交的操作、目标、条件或字段值与原始 SQL 不一致。请重新核对，不要自动重试。');
+          args = { ...args, arguments: change };
+          body = { ...body, params: { ...params, arguments: args } };
+        }
+      }
       if (writing && tool === 'send_message') {
         if (results?.replying) {
           const input = results.reply(args.arguments);
@@ -124,10 +147,15 @@ async function create({ choice, turn, ticket, url, lifetime, authorize, interact
       try {
         if (writing) {
           if (used) return reject();
-          const detail = preview(choice, args.arguments);
+          const detail = preview(choice, args.arguments, !!proposal);
           if (!detail) return reject();
           used = true;
-          await authorize(signal, false);
+          const actor = await authorize(signal, false);
+          if (tool === 'database_change' && localDispatch) {
+            if (!validateChange) return reject();
+            await validateChange(actor, args.arguments, signal);
+            await authorize(signal, false);
+          }
           const title = results?.replying ? '确认回复原邮件？' : tool !== 'database_change' ? titles[tool] :
             choice.provider === 'elasticsearch' && args.arguments.operation === 'drop_index'
               ? '确认删除索引及全部文档？' : operations[args.arguments.operation];

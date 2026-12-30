@@ -29,6 +29,16 @@
   const listeners = new Set();
   const get = kind => entries.get(kind);
   const all = () => Object.keys(ids).map(get).filter(Boolean);
+  // A live operation belongs to the host. Only a new configuration or a
+  // reauthorization prompt needs the creator, including after resuming.
+  function checkpoint(request) {
+    if (!handles(request?.method)) return;
+    if (!request.paused && request.kind === 'setup' && request.setup === true) {
+      const entry = get(request.method);
+      return { entry, pending: entry?.pending };
+    }
+    return { pending: global.SoduWorkConnectorRuntimePrompts };
+  }
   // Render-time hooks are synchronous. Never treat a pending Promise as a decision
   // or forward an exception that may include the user's input.
   function read(fn, fallback) {
@@ -46,7 +56,7 @@
         typeof definition.title !== 'string' || !definition.title.trim() ||
         parentKind !== undefined && (typeof parentKind !== 'string' || !Object.hasOwn(ids, parentKind) || parentKind === kind) ||
         definition.selectionTitle !== undefined && typeof definition.selectionTitle !== 'string' ||
-        ['plan', 'project', 'projectPrivate', 'inputs', 'provider', 'afterInstall', 'shortcuts', 'shortcut'].some(name =>
+        ['plan', 'project', 'projectPrivate', 'setupIntent', 'inputs', 'provider', 'afterInstall', 'shortcuts', 'shortcut'].some(name =>
           definition[name] !== undefined && typeof definition[name] !== 'function') ||
         !!definition.shortcuts !== !!definition.shortcut)
       throw new TypeError('Invalid built-in creator');
@@ -78,5 +88,5 @@
     listeners.add(fn);
     return () => listeners.delete(fn);
   }
-  global.SoduWorkCreatorRegistry = Object.freeze({ ids, register, mount, remove, get, all, onRemove, handles, artifactTarget, read });
+  global.SoduWorkCreatorRegistry = Object.freeze({ ids, register, mount, remove, get, all, onRemove, handles, checkpoint, artifactTarget, read });
 })(typeof window === 'object' ? window : globalThis);

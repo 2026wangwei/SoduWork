@@ -4,6 +4,7 @@ const path = require('node:path');
 const metadata = require('./metadata-snapshot.cjs');
 const credentials = require('../../core/creation-credentials');
 const configurations = new WeakMap();
+const declarations = new WeakMap();
 const maxBytes = 1024 * 1024;
 const revision = /^[a-f0-9]{64}$/;
 
@@ -68,7 +69,16 @@ async function annotate(items, readers) {
   if (!reader || item.userMessageIndex < 0 || source.userMessageIndex !== item.userMessageIndex ||
       !source.completedTurn || source.failedTurn || source.requirementTurn || source.turnId !== item.turnId ||
       source.connectorDigest !== item.versionHash || !revision.test(item.versionHash) ||
-      path.basename(item.relative) !== 'mcp-config.json' || item.size > maxBytes) return;
+      item.size > maxBytes) return;
+  const name = path.basename(item.relative);
+  if (name === 'connector.json' && process.env.SODUWORK_CONNECTOR_IMPORT === '1') {
+    // The receipt, not the contents, makes a card eligible. Only a review
+    // request may read the archived bytes and run the declaration preflight.
+    declarations.set(item, reader);
+    item.connectorDraft = { type: 'declaration' };
+    return;
+  }
+  if (name !== 'mcp-config.json') return;
   try {
     if (!reader.verify(item.path)) return;
     const file = await metadata.readAsync(reader.rootFor?.(item) || reader.root, item.path, { maxBytes, singleLink: true });
@@ -81,7 +91,7 @@ async function annotate(items, readers) {
   } catch { /* Unavailable, invalid or untrusted files get no connection action. */ }
 }
 
-async function read(session, ref, target, expected) {
+async function resolve(session, ref, target, expected, receipts) {
   if (typeof ref !== 'string' || typeof target !== 'string' || typeof expected !== 'string' ||
       !/^version:[a-f0-9]{64}$/.test(target) || !revision.test(expected)) return;
   const handle = session.get(ref);
@@ -89,11 +99,29 @@ async function read(session, ref, target, expected) {
     !handle.readOnly && !handle.inFlight?.();
   if (!active()) return;
   const snapshot = await require('./artifact-runtime').viewSnapshotAsync(handle);
-  const item = snapshot?.items.find(row => row.artifactId === target && row.versionHash === expected && configurations.has(row));
-  if (item && active()) {
+  const item = snapshot?.items.find(row => row.artifactId === target && row.versionHash === expected && receipts.has(row));
+  if (item && active()) return { item, active };
+}
+
+async function readDeclaration(session, ref, target, expected) {
+  const found = await resolve(session, ref, target, expected, declarations);
+  if (!found) return;
+  const { item, active } = found;
+  const reader = declarations.get(item);
+  if (!reader.verify(item.path)) return;
+  const file = await metadata.readAsync(reader.rootFor?.(item) || reader.root, item.path, { maxBytes, singleLink: true });
+  if (file.revision !== expected || !reader.verify(item.path, file.stat)) return;
+  await reader.authorize();
+  if (active()) return file;
+}
+
+async function read(session, ref, target, expected) {
+  const found = await resolve(session, ref, target, expected, configurations);
+  if (found) {
+    const { item } = found;
     const { name, authHint } = item.connectorDraft;
     return { ok: true, name, text: configurations.get(item), ...(authHint ? { authHint } : {}) };
   }
 }
 
-module.exports = { read, annotate, prepare };
+module.exports = { read, readDeclaration, annotate, prepare };

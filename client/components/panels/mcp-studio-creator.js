@@ -17,6 +17,9 @@
   }
   function matches(request) {
     if (endpoint(request)) return true;
+    if (global.SoduWorkConnectorSetupConversation?.serviceRequest(request)) return true;
+    if (/^(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(?:(?:只|仅|先)?(?:测试|验证)|配置|设置|连接|接入|连上|添加|新增|创建|新建)|connect\b)/i.test(request) &&
+        global.SoduWorkConnectorSetupLanguage?.parse(request)?.provider) return true;
     const address = request.search(/\b(?:jdbc:)?(?!https?:)[a-z][\w.+-]{0,63}:\/\//i);
     const first = (address < 0 ? request : request.slice(0, address)).split(/[，,。！!\n#]/, 1)[0].trim();
     const fromDocument = request.match(/^(?:请)?(?:参照|参考|根据|按照)(?:这个|这份|该|上传的)?(?:文件|附件|文档|接入说明)[，,\s]*(?:请)?(?:帮我|给我|为我)?(?:创建|新建|制作|配置)([^。！？?\n，,、]{0,32})连接器(?:$|[。，,！：:]|\s*#)/u);
@@ -53,20 +56,43 @@
       (request.readInput && /^[a-z][\w+-]{0,62}$/i.test(request.name) && request.name);
     if (!name) return;
     // Never derive new public labels from a private host, database or login.
-    const explicit = labels.setupHashtags(target?.labels ?? text);
+    const explicit = request.input?.takePassword || request.input?.needsPassword ? [] : labels.setupHashtags(target?.labels ?? text);
     const tags = labels.safe(explicit.length ? explicit : request.input?.tags || []);
     return localRequest(name, tags, request);
   }
   function projectPrivate(text, state) {
-    const input = global.SoduWorkDatabaseInput?.privatePaste?.(text, state.templateKey);
-    if (!input) return;
-    const name = global.SoduWorkDatabaseInput.names[input.provider];
-    return localRequest(name, input.tags, { name, input });
+    const service = global.SoduWorkConnectorSetupConversation?.serviceRequest(text, state);
+    if (service) return localRequest(service.name, [], service);
+    const local = global.SoduWorkConnectorSetupLanguage?.parse(text, { templateKey: state?.templateKey });
+    if (local?.invalid) return;
+    const input = local?.provider ? local : global.SoduWorkDatabaseInput?.privatePaste?.(text, state?.templateKey);
+    if (input) {
+      const name = global.SoduWorkDatabaseInput.names[input.provider] || input.provider;
+      if (input.needsPassword && !Object.keys(input.values).length && (!input.intent || input.intent === 'add') && !input.access &&
+          !input.name && !input.scopes && input.tls === undefined) return localRequest(name, [], { name });
+      return localRequest(name, input.tags, { name, input });
+    }
+    // A user may name just the service and a password. Open a blank setup
+    // for that service, without binding the secret to a future destination.
+    // Never reuse a partial configuration, another template or a pasted URL.
+    const names = global.SoduWorkDatabaseInput?.names;
+    if (!names || state?.templateKey || state?.assetId || text.length > 50000 ||
+        /[\r\n]|:\/\/|(?:host|port|主机|地址|端口)\s*[:=：]/i.test(text)) return;
+    const command = text.trim().match(/^(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(连接|接入|连上|配置|设置|添加|新增|新建|创建|connect\b(?: to\b)?)\s*「?([a-z][a-z0-9_-]{0,31})」?(?:\s*(连接器|数据库))?[\s，,]+(?:密码|口令|令牌|密钥|password|passwd|pwd|token|api[_ -]?key)\s*(?:[:=：]|是|为|\bis\b)\s*\S/i);
+    if (!command) return;
+    const [, action, target, kind] = command;
+    const id = global.SoduWorkConnectorTags.service(target);
+    const database = Object.hasOwn(names, id) && names[id];
+    if (!database && !kind && /^(?:添加|新增|新建|创建|设置)$/.test(action)) return;
+    if (global.CreationCredentials.sensitiveSubmission(target)) return;
+    return localRequest(database || '企业服务', [], { name: database || target });
   }
   function localRequest(name, tags, request) {
     const labels = global.SoduWorkConnectorTags;
     request.tags = tags;
-    const message = ['连接「' + name + '」', labels.format(tags)].filter(Boolean).join(' ');
+    // Only the fixed provider name can leave a credential-bearing paste.
+    // Keep even explicit header labels inside the local setup session.
+    const message = ['连接「' + name + '」', request.input?.takePassword || request.input?.needsPassword ? '' : labels.format(tags)].filter(Boolean).join(' ');
     const scope = global.SoduWorkAPI.taskStorageKey('ops');
     if (!scope) return;
     const expiry = setTimeout(() => { request = null; }, 15 * 60 * 1000);
@@ -79,30 +105,23 @@
     } };
   }
 
-  function runtime(flow, request) {
-    const retry = () => runtime(flow, request);
-    const finish = (title, detail, done = true, id) => done && id
-      ? flow.answer('connected', { id })
-      : flow.ask(title, detail, [{ id: 'retry', label: '重试', run: retry }]);
-    const option = (id, label, action, primary = false, extra) =>
-      ({ id, label, primary, run: () => flow.answer(action, extra) });
-    if (request.paused) return flow.ask(request.title, '', [option('resume', '继续', 'resume', true)]);
-    if (request.kind === 'confirm') return flow.ask(request.title, request.preview,
-      [option('approve', '确认执行', 'approve', true)]);
-    if (request.kind === 'select') return flow.ask(request.title, '', request.options.map((item, index) => {
-      const label = [t(item.source === 'service' ? '团队账号' : item.source === 'company' ? '团队' : '个人'), item.name,
-        global.SoduWorkConnectorTags.format(item.tags)].filter(Boolean).join(' · ');
-      return { ...option('use-' + index, label, 'select', false, { key: item.key }), aliases: [String(index + 1)] };
-    }));
-    if (request.retry) return flow.ask(request.title, request.label, [option('retry', '重试', 'retry', true)]);
-    if (request.setup) return global.SoduWorkConnectorChat.start({ ...flow, finish }, {
+  function setup(flow, request) {
+    flow = global.SoduWorkConnectorSetupConversation?.wrap(flow) || flow;
+    const retry = () => setup(flow, request);
+    const finish = (title, detail, done = true, id, outcome) => {
+      if (done && id) return flow.answer('connected', { id });
+      if (outcome === 'unknown') return flow.ask(title, detail, [
+        { id: 'stop', label: '结束本次请求', run: flow.cancel },
+      ]);
+      return flow.ask(title, detail, [{ id: 'retry', label: '重试', run: retry }]);
+    };
+    return global.SoduWorkConnectorChat.start({ ...flow, finish }, {
       runtime: !request.setupOnly || request.provider === 'feishu', title: request.title,
       renewing: request.renewing === true, expectedName: request.label,
       name: request.setupOnly ? request.provider : undefined, provider: request.provider, tags: request.tags,
       requiresNewConnection: request.requiresNewConnection === true,
       reconnectId: request.reconnectId, platform: request.provider === 'feishu' ? 'feishu' : undefined,
     });
-    throw new TypeError('Unsupported connector checkpoint');
   }
 
   const shortcuts = [
@@ -119,12 +138,25 @@
       else global.SoduWorkCapabilities.openPlatform(item.id);
     },
     pending: {
-      method: 'connector', start: runtime,
-      cancel: request => request.paused || request.kind === 'confirm' || request.renewing ? 'cancel' : 'pause',
+      method: 'connector', start: setup,
+      cancel: request => request.renewing ? 'cancel' : 'pause',
       status: action => action === 'pause' ? '已暂停连接' : action === 'cancel' ? '已取消这次操作。' : '正在核对连接配置…',
       expired: '连接请求已失效，请在当前会话重试',
     },
     project, projectPrivate,
+    setupIntent(text, state) {
+      if (state.operation === 'improve' || /^(?:请)?(?:参照|参考|按照|根据)/.test(text)) return;
+      const service = global.SoduWorkConnectorSetupConversation?.serviceRequest(text, state);
+      if (service) return service;
+      if (/^(?:(?:请|帮我)?(?:连接|接入|连上)\s*(?:自定义\s*)?|connect (?:to )?)「?MCP」?(?:\s+#[^\n]+)?$/i.test(text))
+        return { custom: true, tags: global.SoduWorkConnectorTags.suggest(text) };
+      const target = endpoint(text);
+      if (target) return { custom: true, endpoint: target.url };
+      const request = global.SoduWorkConnectorChat.request(text, state);
+      if (request && (request.input || request.platform || request.copyFrom || request.provider ||
+          request.byScheme || state.templateKey || global.SoduWorkConnectorTags.service(request.name) ||
+          /^(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?(?:连接|接入|连上)|connect\b)/i.test(text))) return request;
+    },
     plan(text, state, user) {
       if (/^(?:(?:请|帮我)?(?:连接|接入|连上)\s*(?:自定义\s*)?|connect (?:to )?)「?MCP」?(?:\s+#[^\n]+)?$/i.test(text.trim())) {
         return { start: flow => global.SoduWorkConnectorChat.start(flow, {

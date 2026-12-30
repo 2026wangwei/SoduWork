@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "tool": "find_sky_windows",
+      "args": {"take": 2, "fromHour": 13},
+      "response": {
+        "windows": [
+          {"windowId": "w1", "dome": "North", "minutes": 4, "available": true, "observer": "Fixture observer"}
+        ]
+      },
+      "expect": [{"dome": "North", "minutes": 4, "available": true}]
+    }
+  ]
+}

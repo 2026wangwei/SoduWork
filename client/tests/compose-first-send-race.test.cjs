@@ -75,7 +75,39 @@ function fixture(t, { modelReady = Promise.resolve(true), openReady, send, first
 const oldPlugin = { pluginId: 'local:app-developer', name: '即用开发' };
 const newPlugin = { pluginId: 'local:new-plugin', name: 'New draft plugin' };
 
-test('ordinary starter sends a password in the user brief together with an HTML attachment', async t => {
+for (const changed of [false, true]) test('private first send waits for its built-in with a ' +
+    (changed ? 'different selection' : 'matching catalog row'), async t => {
+  const requests = [];
+  const f = fixture(t, { firstSendApi: {
+    async startFirstSend(req) { requests.push(req); return { ok: true, row: { title: 'Setup' } }; },
+    async waitFirstSend() { return { ok: true, row: { status: 'accepted', sessionId: 'setup' } }; },
+    async attachFirstSend() { return { ok: true, ref: 'setup-ref', sessionId: 'setup', snapshot: { messages: [] } }; },
+  } });
+  f.g.CreationCredentials = require('../core/creation-credentials');
+  f.g.SoduWorkConnectorTags = require('../core/connector-tags');
+  for (const file of ['core/creator-registry', 'components/panels/conversation-creation',
+    'components/panels/mcp-studio-creator', 'core/connector-setup', 'components/panels/connector-config', 'core/connector-database-input'])
+    new Function('window', fs.readFileSync(path.join(ROOT, file + '.js'), 'utf8'))(f.g);
+  const picker = f.compose._pluginMention;
+  const row = { pluginId: 'local:mcp-studio', builtIn: true };
+  picker.setCreator = item => {
+    if (item) queueMicrotask(() => picker.restore([changed ? newPlugin : row]));
+  };
+  picker.resolveCreator = async id => id === row.pluginId ? row : null;
+  f.type('配置 MySQL，密码=synthetic-only');
+  await f.submit();
+  if (changed) {
+    assert.deepEqual(requests, []);
+    assert.deepEqual(f.plugins(), [newPlugin]);
+    return;
+  }
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].text, '连接「MySQL」');
+  assert.deepEqual(requests[0].turn.plugins.map(item => item.pluginId), [row.pluginId]);
+  assert.doesNotMatch(JSON.stringify(requests), /synthetic-only/);
+});
+
+test('ordinary starter keeps the survey request and HTML attachment without sending login details', async t => {
   const requests = [];
   const f = fixture(t, { firstSendApi: {
     async startFirstSend(req) { requests.push(req); return { ok: true, row: { title: 'Survey' } }; },
@@ -94,10 +126,145 @@ test('ordinary starter sends a password in the user brief together with an HTML 
   f.type(text);
   await f.submit();
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].text, text);
-  assert.equal(requests[0].turn.inputPreparation.userText, text);
+  const safe = f.g.CreationCredentials.publicText(text);
+  assert.match(safe, /问卷小程序/);
+  assert.equal(requests[0].text, safe);
+  assert.equal(requests[0].turn.inputPreparation.userText, safe);
+  assert.doesNotMatch(JSON.stringify(requests), /demo|synthetic-only/);
   assert.deepEqual(requests[0].attachments, [reference]);
   assert.equal(f.input.value, '');
+});
+
+function templateStarter(t) {
+  const f = fixture(t), starts = [];
+  f.g.CreationCredentials = require('../core/creation-credentials');
+  f.g.SoduWorkConnectorTags = require('../core/connector-tags');
+  for (const file of ['core/creator-registry', 'components/panels/conversation-creation',
+    'components/panels/mcp-studio-creator'])
+    new Function('window', fs.readFileSync(path.join(ROOT, file + '.js'), 'utf8'))(f.g);
+  f.g.SoduWorkCreationDialogue = {
+    reset() {}, active: () => false,
+    startLocal(ctx, state, text, input, current, localOnly) {
+      starts.push([state.templateKey, text, input === f.input, current(), localOnly]);
+      // An unsupported template must still never fall back to the model.
+      return undefined;
+    },
+  };
+  f.g.WorkspaceHost = { open: (_route, payload) => ({ ...payload }) };
+  function route(templateKey, options = {}, trusted = true) {
+    const click = Object.assign(new f.g.Event('click'), { isTrusted: trusted,
+      currentTarget: { dataset: { template: templateKey, templateLabel: 'MySQL' } } });
+    return f.g.SoduWorkCreation.open('connector', { templateKey, brief: '连接「MySQL」', ...options }, click);
+  }
+  return { ...f, starts, route };
+}
+
+test('a directory click starts only a local template setup once, with no fallback to a model', async t => {
+  const f = templateStarter(t);
+  // The built-in creator appears in selected(), but was not a manual draft selection.
+  f.compose._pluginMention.selected = () => [{ pluginId: 'local:mcp-studio' }];
+  const payload = f.route('connector-mysql');
+  await f.g.openComposePanel(payload);
+  assert.deepEqual(f.starts, [['connector-mysql', '连接「MySQL」', true, true, true]]);
+  f.type('');
+  await f.g.openComposePanel(payload);
+  assert.equal(f.starts.length, 1);
+  assert.equal(f.calls.length + f.opens.length + f.readyCalls(), 0);
+});
+
+for (const change of ['adapter', 'cloud', 'round-trip']) test(
+  'a pending local template lookup expires after an execution change: ' + change, async t => {
+    const f = templateStarter(t), lookup = deferred(), started = deferred();
+    let admitted;
+    f.g.SoduWorkCreationDialogue.startLocal = async (_ctx, _state, _text, _input, current) => {
+      assert.equal(current(), true);
+      started.resolve();
+      await lookup.promise;
+      admitted = current();
+      return admitted;
+    };
+    const opening = f.g.openComposePanel(f.route('connector-mysql'));
+    await started.promise;
+    if (change === 'adapter') f.runtime('freehand');
+    else {
+      f.location('cloud');
+      if (change === 'round-trip') f.location('local');
+    }
+    lookup.resolve();
+    await opening;
+    assert.equal(admitted, false);
+    assert.equal(f.calls.length + f.opens.length + f.readyCalls(), 0);
+  });
+
+test('leaving local template setup restores the ordinary draft and ignores stale releases', async t => {
+  const f = templateStarter(t), creator = f.g.SoduWorkCreation;
+  f.type('unsent personal draft', [newPlugin]);
+  await f.g.openComposePanel(f.route('connector-mysql'));
+  const state = creator.current(f.compose);
+  f.type('');
+  f.g.SoduWorkCreationDialogue.active = () => true;
+  f.input.dataset.localSetup = 'true';
+  f.type('private reply');
+  creator.releaseLocal(f.compose, state);
+  assert.equal(creator.current(f.compose), state);
+  assert.equal(f.draft(state.key), '');
+  assert.equal(f.draft(), 'unsent personal draft');
+  // The dialogue disposes its private input before releasing the creator.
+  f.type('');
+  delete f.input.dataset.localSetup;
+  f.g.SoduWorkCreationDialogue.active = () => false;
+  creator.releaseLocal(f.compose, state);
+  assert.equal(f.input.value, 'unsent personal draft');
+  assert.deepEqual(f.plugins(), [newPlugin]);
+  f.newSession();
+  assert.equal(f.input.value, 'unsent personal draft');
+  assert.deepEqual(f.plugins(), [newPlugin]);
+  await f.g.openComposePanel(f.route('connector-redis'));
+  f.type('newer template draft');
+  creator.releaseLocal(f.compose, state);
+  assert.equal(f.input.value, 'newer template draft');
+  assert.equal(f.draft(), 'unsent personal draft');
+  assert.equal(f.calls.length + f.opens.length, 0);
+});
+
+test('restored, expired, unrelated or synthetic template requests only prefill the composer', async t => {
+  const f = templateStarter(t);
+  for (const route of [f.route('a', {}, false), f.g.SoduWorkCreation.open('connector', {
+    templateKey: 'b', brief: '连接「MySQL」',
+  }, { isTrusted: true, type: 'click', currentTarget: { dataset: { template: 'b', templateLabel: 'MySQL' } } }),
+    JSON.parse(JSON.stringify(f.route('c'))), f.route('d', { assetId: 'another' }),
+    f.route('e', { operation: 'improve' }), f.route('f', { brief: 'other text' }),
+    f.route('g', { provider: 'other' }), f.route('h', { contextPrompts: ['background'] }),
+    { ...f.route('i'), prefill: 'changed text' }, { ...f.route('j'), projectId: 'project' }]) {
+    await f.g.openComposePanel(route);
+    assert.equal(f.input.value, route.prefill);
+    assert.equal(f.starts.length, 0, route.creation.templateKey);
+  }
+  const scoped = f.route('k');
+  f.owner('account-b');
+  await f.g.openComposePanel(scoped);
+  const expired = f.route('l');
+  t.mock.method(Date, 'now', () => Number.MAX_SAFE_INTEGER);
+  await f.g.openComposePanel(expired);
+  assert.equal(f.starts.length + f.calls.length + f.opens.length, 0);
+});
+
+test('a directory click leaves the template draft and other context unsent', async t => {
+  const f = templateStarter(t);
+  await f.g.openComposePanel(f.route('connector-mysql', {}, false));
+  f.type('keep my draft');
+  await f.g.openComposePanel(f.route('connector-mysql'));
+  assert.equal(f.input.value, 'keep my draft');
+  f.compose._attachments = { has: () => true, files: () => [{ name: 'draft.txt' }], clear() {} };
+  await f.g.openComposePanel(f.route('connector-postgres'));
+  f.compose._attachments = null;
+  f.compose._pluginMention.draft = () => [newPlugin];
+  await f.g.openComposePanel(f.route('connector-mariadb'));
+  f.compose._pluginMention.draft = () => [];
+  const unhandled = f.route('connector-redis');
+  delete f.g.SoduWorkCreationDialogue.startLocal;
+  await f.g.openComposePanel(unhandled);
+  assert.equal(f.starts.length + f.calls.length + f.opens.length, 0);
 });
 
 test('the history send uses the ordinary starter and foreign prefills cannot submit', async t => {
@@ -127,6 +294,30 @@ test('an unavailable archived harness keeps the follow-up unsent', async t => {
   assert.equal(await f.g.submitHistoryContinuation(draft, () => true), false);
   assert.equal(f.input.value, 'Current request');
   assert.equal(f.calls.length, 0);
+});
+
+test('remote workflow retries send only explicit public instructions and leave unrelated drafts alone', async t => {
+  const f = fixture(t), retries = [];
+  f.g.CreationCredentials = require('../core/creation-credentials');
+  f.g.SoduWorkAPI.retryTaskPluginGate = async (...args) => { retries.push(args); return { ok: true }; };
+  const input = new El('textarea', 'nchatInput');
+  const context = {
+    _snap: { cloudHandoff: { workflow: true, workflowRecovery: {
+      runId: 'run', nodeKey: 'implement', ref: 'remote-ref', canRetry: true,
+    } } },
+    _ref: 'device-handle', _viewEpoch: 1, _draftScopeEpoch: 1, _sendState: 'idle',
+    _draftOwnerScope: () => 'owner', _mount: () => ({ querySelector: () => input }),
+  };
+  const sender = f.g.ChatSessionController.create(context);
+  const text = 'Please review password=synthetic-only';
+  input.value = text;
+  assert.equal(await sender._retryRemoteWorkflow({ withoutText: true }), true);
+  assert.equal(retries[0][3].instruction, '');
+  assert.equal(input.value, text);
+  context._snap.cloudHandoff.workflowRecovery.canRetry = true;
+  assert.equal(await sender._send(), true);
+  assert.equal(retries[1][3].instruction, f.g.CreationCredentials.publicText(text));
+  assert.doesNotMatch(JSON.stringify(retries), /synthetic-only/);
 });
 
 test('a failed remote workflow routes composer text to the pinned attempt and keeps newer input', async t => {

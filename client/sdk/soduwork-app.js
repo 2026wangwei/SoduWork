@@ -1,4 +1,4 @@
-/* SoduWork H5 SDK v1.7.0. Works in native app pages and authorized iframes.
+/* SoduWork H5 SDK v1.8.0. Works in native app pages and authorized iframes.
  * Parent: configure({allowedFrameOrigins:['https://business.example']}).
  * Child: configure({parentOrigin:'https://shell.example'}).
  * await soduWorkApp.chat.send({text:'...', requestId:crypto.randomUUID()}); */
@@ -6,7 +6,7 @@
   'use strict';
   if (global.soduWorkApp) return;
   const channel = 'soduwork.app/v1', native = global.soduWorkAppBridge;
-  const methods = new Set(['files.pickLocal','files.copyLocal','files.begin','files.append','files.finish','files.cancel','files.getUrl','ai.generate', 'context.get', 'user.getCurrent', 'notifications.list', 'library.list', 'library.read', 'conversations.list', 'conversations.messages', 'directory.list', 'composer.mention', 'composer.send', 'composer.insertText', 'composer.expand', 'composer.collapse', 'settings.get', 'settings.update', 'automation.create', 'data.apps', 'data.get', 'data.list', 'data.batch', 'data.assetPut', 'data.assetGet', 'mcp.connect',
+  const methods = new Set(['files.pickLocal','files.copyLocal','files.begin','files.append','files.finish','files.cancel','files.getUrl','ai.generate', 'context.get', 'user.getCurrent', 'notifications.list', 'library.list', 'library.read', 'conversations.list', 'conversations.messages', 'directory.list', 'composer.mention', 'composer.send', 'composer.insertText', 'composer.expand', 'composer.collapse', 'settings.get', 'settings.update', 'automation.create', 'data.apps', 'data.get', 'data.list', 'data.batch', 'data.assetPut', 'data.assetGet', 'mcp.connect', 'connector.read',
     'attachments.pick','attachments.begin','attachments.append','attachments.finish','attachments.release','attachments.check']);
   const origins = new Set([location.origin]), pending = new Map();
   const listeners = new Set(), dataListeners = new Set();
@@ -29,6 +29,8 @@
     : [...global.crypto.getRandomValues(new Uint8Array(16))].map(value => value.toString(16).padStart(2, '0')).join('');
   function invoke(method, params) {
     if (!methods.has(method)) return Promise.reject(Error('H5 桥未开放此方法'));
+    if (method === 'connector.read' && (global.parent !== global || !native?.request))
+      return Promise.reject(Error('连接器读取仅支持原生即用顶层页面'));
     if (native?.request) return native.request(method, params || {});
     if (global.parent === global || !parentOrigin) return Promise.reject(Error('未连接 SoduWork 即用壳，请配置 parentOrigin'));
     if (pending.size >= 16) return Promise.reject(Error('桥接请求过多'));
@@ -50,7 +52,7 @@
     }
     if (!native || data.type !== 'request' || !origins.has(event.origin)) return;
     const frame = [...document.querySelectorAll('iframe')].find(item => item.contentWindow === event.source);
-    if (!frame || !methods.has(data.method) || inFlight >= 16) return;
+    if (!frame || data.method === 'connector.read' || !methods.has(data.method) || inFlight >= 16) return;
     // Only declared methods and exact child origins. Attachment requests expose
     // opaque IDs and bounded binary chunks, never filesystem paths or raw IPC.
     let currentOrigin;
@@ -121,10 +123,11 @@
       return result;
     } catch(error){try{await invoke('files.cancel',{id:begin.id});}catch(_){}throw error;}
   }
-  global.soduWorkApp = Object.freeze({ version: '1.7.0', configure, request: invoke, createRequestId: id,
+  global.soduWorkApp = Object.freeze({ version: '1.8.0', configure, request: invoke, createRequestId: id,
     files:Object.freeze({pickLocal:()=>invoke('files.pickLocal',{}),copyLocal:options=>invoke('files.copyLocal',options),importFile:saveLocalFile,getUrl:options=>invoke('files.getUrl',options)}),
     ai: Object.freeze({generate: options => invoke('ai.generate', {...options, requestId: options?.requestId || id()})}),
     data: Object.freeze({ apps: () => invoke('data.apps',{}), get: options => invoke('data.get', options), list: options => invoke('data.list', options), batch: options => invoke('data.batch', options), assetPut: options => invoke('data.assetPut',options), assetGet: options => invoke('data.assetGet',options) }),
+    connector: Object.freeze({read:options => invoke('connector.read',options)}),
     mcp: Object.freeze({connect:options => invoke('mcp.connect',options)}),
     attachments: Object.freeze({ pick: () => invoke('attachments.pick', {}), importFile,
       release: ids => invoke('attachments.release',{ids}), check: ids => invoke('attachments.check',{ids}) }),

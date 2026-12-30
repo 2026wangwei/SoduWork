@@ -92,6 +92,35 @@ test('folded text remains both an exact text file and the original submission', 
   assert.equal(f.attachments.submissionText(''), text);
 });
 
+test('a private paste stays editable locally and cannot create a second unredacted TXT submission', async () => {
+  for (const entry of ['配置 MySQL 密码=synthetic-only', '令牌：synthetic-only', 'host=db.invalid user=demo']) {
+    const f = fixture();
+    f.context.CreationCredentials = require('../core/creation-credentials');
+    const text = entry + '\n' + '长输入'.repeat(650);
+    f.paste(text);
+    assert.equal(f.input.value, text);
+    assert.equal(f.attachments.files().length, 0);
+    assert.equal((await f.attachments.refs({})).length, 0);
+  }
+});
+
+test('a credential spanning folded text and its suffix cannot be attached during a retry', async () => {
+  const f = fixture(), prefix = 'Notes '.repeat(300) + '\npass';
+  f.context.CreationCredentials = require('../core/creation-credentials');
+  f.paste(prefix);
+  assert.equal(f.attachments.files().length, 1);
+  f.attachments.add([new File(['regular upload'], 'reference.txt')]);
+  f.events.get('compositionstart')();
+  f.input.value = 'word=synthetic-only';
+  f.input.dispatchEvent(new Event('input'));
+  assert.equal(f.input.value, 'word=synthetic-only');
+  const refs = await f.attachments.refs({});
+  assert.deepEqual(Array.from(refs, row => row.name), ['reference.txt']);
+  f.events.get('compositionend')();
+  assert.equal(f.input.value, prefix + 'word=synthetic-only');
+  assert.deepEqual(Array.from(f.attachments.files(), row => row.name), ['reference.txt']);
+});
+
 test('cumulative typing, selection paste and appended text preserve original order', () => {
   const f = fixture({ prefix: '前缀' + '中'.repeat(1495) + '替换' });
   f.input.selectionStart = 1497; f.input.selectionEnd = 1499;

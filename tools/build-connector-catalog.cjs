@@ -1,9 +1,15 @@
 'use strict';
 // Deterministic, credential-free authoring resources derived from reviewed definitions.
 const fs=require('node:fs'),path=require('node:path');
+const { execFileSync } = require('node:child_process');
 const root=path.resolve(__dirname,'..'),dir=path.join(root,'skills/mcp-tools/connectors/providers');
 const providers=fs.readdirSync(dir).filter(f=>f.endsWith('.json')).sort().map(f=>JSON.parse(fs.readFileSync(path.join(dir,f),'utf8')));
-const catalog=providers.map(d=>({id:d.id,name:d.name,description:d.description,category:d.category,setup:d.setup,
+// Reuse the Hub's offline, standard-library-only validator. No raw QA record
+// or authority to publish evidence belongs in the materialized author skill.
+const python = process.env.CONNECTOR_CONTRACT_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+const quality = JSON.parse(execFileSync(python, ['-I', '-B', '-S',
+  path.join(root, 'tools/contracts/connector-read/builtin_quality.py'), '--catalog'], { encoding: 'utf8' }));
+const catalog=providers.map(d=>({id:d.id,name:d.name,description:d.description,category:d.category,setup:d.setup,quality:quality[d.id],
  fields:[...d.fields,...(d.tools.some(t=>!t.readOnly)?[{key:'ALLOW_WRITES',label:'允许写入操作',type:'boolean',secret:false,required:false,default:'false'}]:[])],
  tools:d.tools.map(t=>({name:t.name,readOnly:t.readOnly,description:t.description})),officialDocs:[...(d.authDocs||[]),...d.officialDocs],limitations:d.limitations}));
 const output='[\n'+catalog.map(d=>JSON.stringify(d)).join(',\n')+'\n]\n';

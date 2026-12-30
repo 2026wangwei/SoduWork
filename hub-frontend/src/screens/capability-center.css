@@ -184,13 +184,22 @@
 .cap-admin-templates[open] summary svg{transform:rotate(90deg)}
 .cap-template-search { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 14px 0; color: var(--ink-3); }
 .cap-template-search .filter-input { width: min(100%, 360px); }
+.cap-template-filters { padding: 10px 14px 0; }
+.cap-template-filters button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .cap-admin-template-grid{display:grid;padding:12px 14px 0;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:12px}
 .cap-admin-template{display:flex;flex-direction:column;gap:6px;align-items:flex-start;min-width:0;min-height:98px;padding:16px;border:1px solid var(--line);border-radius:11px;
   background:var(--surface);text-align:left;font:inherit;color:inherit;cursor:pointer}
-.cap-admin-template:hover{border-color:color-mix(in srgb,var(--accent) 38%,var(--line));box-shadow:var(--shadow-sm)}
+.cap-admin-template:enabled:hover{border-color:color-mix(in srgb,var(--accent) 38%,var(--line));box-shadow:var(--shadow-sm)}
+.cap-admin-template:disabled { background: var(--surface-1); cursor: not-allowed; }
 .cap-admin-template .template-glyph { flex: none; width: 32px; height: 32px; padding: 7px; border-radius: 9px; color: var(--accent); background: var(--accent-soft); margin-right: 9px; }
 .cap-admin-template .connector-product-icon + .template-glyph { display: none; }
-.cap-admin-template b{display:flex;align-items:center;font-size:max(var(--font-min-readable, 14.5px), 13px);font-weight:630;color:var(--ink)}
+.cap-admin-template b{display:flex;align-items:center;width:100%;font-size:max(var(--font-min-readable, 14.5px), 13px);font-weight:630;color:var(--ink)}
+.cap-template-grade { flex: none; margin-inline-start: auto; padding-inline-start: 8px; color: var(--ink-3); font-weight: 500; }
+.cap-template-grade.verified { color: var(--ok); }
+.cap-template-grade.pilot { color: var(--accent); }
+.cap-template-grade.disabled { color: var(--warn); }
+.cap-template-grade, .cap-template-scope { font-size: max(var(--font-min-readable, 14.5px), 12px); }
+.cap-template-scope { color: var(--ink-2); line-height: 1.5; }
 .cap-admin-template>span{display:-webkit-box;margin-top:5px;overflow:hidden;color:var(--ink-3);font-size:max(var(--font-min-readable, 14.5px), 12px);
   line-height:1.45;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 .cap-admin-template em{display:inline-block;margin-top:auto;padding:3px 7px;border-radius:20px;

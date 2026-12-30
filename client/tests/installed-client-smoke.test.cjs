@@ -5,15 +5,16 @@ const smokeFile = path.resolve(__dirname, '../../tools/ci/installed-client-smoke
 const source = fs.readFileSync(smokeFile, 'utf8');
 const smokeRequire = require('node:module').createRequire(smokeFile);
 
-async function launch(t, platform, validProfile = true, realKeychain = false) {
+async function launch(t, platform, validProfile = true, realKeychain = false, connectors = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-install-acceptance-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const installed = path.join(root, 'installed');
   const profile = path.join(root, validProfile ? 'soduwork-acceptance-profile-test' : 'personal-profile');
   const output = path.join(root, 'result.json');
   const state = { platform, pid: process.pid, env: { SODUWORK_USER_DATA: '/must-not-use-existing-profile',
+      SODUWORK_CONNECTOR_READS: '1', SODUWORK_CONNECTOR_UPGRADES: '1', SODUWORK_CHAT_CONNECTOR_READS: '1',
       ...(realKeychain ? { SODUWORK_MAC_REAL_KEYCHAIN: '1' } : {}) },
-    argv: ['node', 'smoke', path.join(installed, 'app'), installed, profile, output, '9.9.1'] };
+    argv: ['node', 'smoke', path.join(installed, 'app'), installed, profile, output, '9.9.1', 'write', ...(connectors ? ['--connectors'] : [])] };
   const launches = [], errors = [];
   const childError = new Error('Intentional stop after capturing the application launch');
   await vm.runInNewContext(source, {
@@ -51,12 +52,23 @@ for (const platform of ['darwin', 'linux', 'win32']) {
     assert.equal(args.includes('--use-mock-keychain'), platform === 'darwin');
     assert.ok(args.includes('--user-data-dir=' + result.profile));
     assert.equal(env.SODUWORK_USER_DATA, result.profile);
-    assert.equal(env.SODUWORK_USER_DATA, result.profile);
+    assert.equal(env.SODUWORK_CONNECTOR_READS, undefined);
+    assert.equal(env.SODUWORK_CONNECTOR_UPGRADES, undefined);
+    assert.equal(env.SODUWORK_CHAT_CONNECTOR_READS, undefined);
     assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:9');
     assert.equal(result.report.ok, false, 'A launch error must not produce successful acceptance');
     assert.equal(result.report.limitations.some(text => text.includes('Keychain')), platform === 'darwin');
   });
 }
+
+test('connector acceptance enables the read pilot only inside the requested smoke process', async t => {
+  const result = await launch(t, 'darwin', true, false, true);
+  assert.equal(result.error, result.childError);
+  const { env } = result.launches[0];
+  for (const key of ['IMPORT', 'READS', 'BINDINGS']) assert.equal(env['SODUWORK_CONNECTOR_' + key], '1');
+  assert.equal(env.SODUWORK_CHAT_CONNECTOR_READS, '1');
+  assert.equal(env.SODUWORK_CONNECTOR_UPGRADES, undefined);
+});
 
 test('Mac acceptance rejects a personal profile before launching the application', async t => {
   const result = await launch(t, 'darwin', false);

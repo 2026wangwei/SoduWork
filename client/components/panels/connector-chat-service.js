@@ -5,9 +5,10 @@
   const messages = {
     stale: '账号或连接草稿已变化，请重新开始连接',
     catalog: '暂时无法读取连接器目录，请稍后重试',
+    disabled: '此连接器已暂停新增，仍可管理已有连接。',
     invalid: '无法确认连接目标或权限，请重新生成无凭据配置',
     fields: '请核对所需的连接字段，再重新测试',
-    credentials: '请在配置卡片中填写凭据，或使用官方账号授权',
+    credentials: '请补充连接凭据，或使用官方账号授权',
     oauth: '授权未完成，请重新授权或填写凭据',
     managed: '企业授权未完成，请重试或联系管理员。',
     registration: '自动注册未完成，请使用已登记的客户端 ID。',
@@ -30,6 +31,9 @@
     duplicate: '已有同名连接，请重新选择连接或更换名称',
     busy: '正在处理连接，请稍候',
     save: '未能确认保存结果，请刷新连接列表后重试',
+    unknown: '保存结果暂时未知，请先在我的连接器核对状态，避免重复保存。',
+    expired: '本次配置已过期，请重新开始连接。',
+    cancelled: '已取消本次配置。',
   };
   const safeErrors = new WeakMap();
   function fail(code, field) {
@@ -40,8 +44,7 @@
   const errorMessage = error => safeErrors.get(error) || '';
   const sameList = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
   const allowed = (spec, key) => (!spec.enabledTools?.length || spec.enabledTools.includes(key)) && !spec.disabledTools?.includes(key);
-  const changeScope = /^(DATA|SCHEMA)_WRITE_SCOPE$/;
-  const insertScope = /_INSERT_(?:TABLES|COLLECTIONS|PREFIXES)$/;
+  const scopes = global.SoduWorkConnectorConfig.databaseScopes;
   const text = value => typeof value === 'string' ? value.trim() : '';
   const sameName = (a, b) => text(a).toLowerCase() === text(b).toLowerCase();
   const allRows = catalog => [...(catalog.personal || []), ...(catalog.company || [])];
@@ -189,14 +192,16 @@
       if (typeof key !== 'string' || !/^[A-Za-z_][\w-]{0,63}$/.test(key) || ['__proto__', 'constructor', 'prototype'].includes(key) ||
           keys.has(key)) fail('invalid');
       keys.add(key);
-      if (!remote && (key === 'ALLOW_WRITES' || !writes && (insertScope.test(key) || changeScope.test(key)))) continue;
+      if (!remote && (key === 'ALLOW_WRITES' || !writes && scopes.isScope(key))) continue;
       const secret = privateKeys.has(key) || field.secret !== false || /(?:_PEM|_PRIVATE_KEY|_ACCESS_KEY(?:_ID)?|_SECRET_ID|_TOKEN|_PASSWORD|_API_KEY|^TRELLO_KEY)$/.test(key);
       const boolean = field.type === 'boolean' || field.pattern === '^(true|false)$';
+      const fallback = boolean ? 'false' : '';
       fields.push(Object.freeze({
         key, label: (text(field.label) || key).replace(/[ \t]*（可选(?:，[^）]*)?）$/, ''), secret, type: boolean ? 'boolean' : 'text',
         required: field.required === true || key === token ||
-          insertScope.test(key) && !source.some(field => changeScope.test(field.key)),
-        default: secret ? '' : text(field.default) || (boolean ? 'false' : ''),
+          scopes.isInsert(key) && !source.some(field => scopes.isChange(field.key)),
+        default: secret || setup.kind === 'database' && scopes.isScope(key)
+          ? '' : text(field.default) || fallback,
         example: secret ? '' : text(field.example),
         ...(field.pattern ? { pattern: field.pattern } : {}),
       }));
@@ -290,12 +295,124 @@
     finally { bytes.fill(0); }
   }
 
+  // Host-owned, per-plan setup operations. Only the caller knows the private
+  // values. Retried requests are matched by digest, never by retaining a draft.
+  function setupTask({ owns, current, probe, save, invalidate, close, dispatched, deadline }) {
+    const setupId = global.crypto.randomUUID();
+    const requests = new Map();
+    let revision = 0, terminal = false, waiting, timer;
+    function receipt(state, code, details) {
+      const result = Object.freeze({ setupId, revision, state, ok: !code, ...(code && { code }), ...details });
+      if (code) safeErrors.set(result, messages[code]);
+      return result;
+    }
+    let latest = receipt('ready');
+    function finish(result) {
+      terminal = true;
+      latest = result;
+      global.clearTimeout?.(timer);
+      waiting?.(result);
+      waiting = undefined;
+      if (result.state !== 'completed') void close();
+      return result;
+    }
+    function stop(code) {
+      if (dispatched()) return finish(receipt('unknown', 'unknown'));
+      return finish(receipt(code === 'cancelled' ? code : 'expired', code));
+    }
+    function status() {
+      if (!owns()) {
+        if (!terminal) stop('stale');
+        return receipt('expired', 'stale');
+      }
+      if (!terminal && Date.now() >= deadline) return stop('expired');
+      if (!terminal && !current()) return stop('stale');
+      return latest;
+    }
+    timer = global.setTimeout?.(() => { if (!terminal) stop('expired'); }, Math.max(0, deadline - Date.now()));
+    timer?.unref?.();
+    function cancel() {
+      const result = status();
+      // Once a save crossed the commit boundary, cancellation cannot undo
+      // it. Keep awaiting its actual receipt, or report an unknown outcome.
+      return terminal || dispatched() ? result : stop('cancelled');
+    }
+    async function execute(action, values, tags, digest) {
+      try {
+        await digest;
+        if (!status().ok) return latest;
+        const result = action === 'probe' ? await probe(values) : await save(values, tags);
+        if (terminal) return status();
+        if (!owns() || Date.now() >= deadline) return status();
+        const { authenticationTested, connectivityTested, verificationScope } = result;
+        const report = { authenticationTested, connectivityTested, verificationScope };
+        if (action === 'save') return finish(receipt('completed', null, {
+          ...report, id: result.id, available: result.available, tagsSaved: result.tagsSaved,
+        }));
+        return latest = receipt('verified', null, report);
+      } catch (error) {
+        if (terminal || !current() || Date.now() >= deadline) return status();
+        if (dispatched()) return stop('unknown');
+        invalidate();
+        const code = safeErrors.has(error) ? error.code : 'invalid';
+        if (code === 'stale') return stop(code);
+        return latest = receipt('failed', code);
+      } finally {
+        waiting = undefined;
+      }
+    }
+    async function apply(input) {
+      const now = status();
+      if (terminal && !now.ok) return now;
+      const { requestId, expectedRevision, action, values = {}, tags = [] } = input || {};
+      if (input?.setupId !== undefined && input.setupId !== setupId ||
+          typeof requestId !== 'string' || !/^[\w.:-]{1,128}$/.test(requestId) ||
+          !Number.isSafeInteger(expectedRevision) || !['probe', 'save'].includes(action) ||
+          !values || typeof values !== 'object' || Array.isArray(values) ||
+          !Array.isArray(tags) || tags.some(tag => typeof tag !== 'string')) return receipt('failed', 'invalid');
+      // Snapshot before any await. A correction in the composer must not
+      // mutate the request being fingerprinted or saved.
+      const copied = Object.fromEntries(Object.keys(values).sort().map(key => [key, values[key]]));
+      if (Object.values(copied).some(v => v !== undefined && !['string', 'boolean'].includes(typeof v)))
+        return receipt('failed', 'fields');
+      const labels = tags.slice();
+      const prior = requests.get(requestId);
+      if (prior) {
+        try {
+          if (prior.action !== action || expectedRevision !== prior.revision ||
+              await prior.digest !== await fingerprint([copied, labels])) return receipt('failed', 'changed');
+        } catch { return receipt('failed', 'invalid'); }
+        const result = await prior.promise;
+        const observed = status();
+        return terminal && !observed.ok ? observed : result;
+      }
+      if (terminal) return receipt('failed', 'stale');
+      if (waiting) return receipt('failed', 'busy');
+      if (expectedRevision !== revision || action === 'save' && latest.state !== 'verified')
+        return receipt('failed', 'changed');
+      if (requests.size >= 128) return stop('expired');
+      revision++;
+      latest = receipt(action === 'probe' ? 'verifying' : 'saving');
+      const digest = fingerprint([copied, labels]);
+      const stopped = new Promise(resolve => { waiting = resolve; });
+      const promise = Promise.race([stopped, execute(action, copied, labels, digest)]);
+      requests.set(requestId, { revision: expectedRevision, action, digest, promise });
+      return promise;
+    }
+    return Object.freeze({ inspect: status, apply, status, cancel });
+  }
+
   async function prepare({ templateKey, draft, verifyDraft, api, isCurrent, name: preferred, allowWrites = false,
     studio = false, selection,
     reconnectId, renewalChecked = false }) {
     const owner = api.taskStorageKey('ops');
     let cancelled = false, finished = false, busy = false;
-    const current = () => !cancelled && !finished && owner === api.taskStorageKey('ops') && (!isCurrent || isCurrent());
+    let task, deadline, dispatched = false;
+    function owns() {
+      try { return !!owner && owner === api.taskStorageKey('ops'); }
+      catch { return false; }
+    }
+    const current = () => !cancelled && !finished && owns() && (!deadline || Date.now() < deadline) && (!isCurrent || isCurrent());
     const assertCurrent = () => { if (!current()) fail('stale'); };
     async function call(operation, errorCode) {
       assertCurrent();
@@ -367,6 +484,8 @@
       row = { type: 'http', url: managed.url, enabledTools: managed.tools };
     }
     const template = !managed && key && catalog?.mcpTemplates?.find(item => item.key === key);
+    const quality = global.SoduWorkConnectorConfig.quality(template);
+    if (quality?.status === 'disabled' && !reconnectId) fail('disabled');
     // Only the Hub can resolve the command behind a fixed system tool.
     const system = !!(template && !original && !template.configurable && template.template?.type === 'stdio' &&
       global.SoduWorkConnectorTags?.isSystem(key));
@@ -433,17 +552,24 @@
       managed?.flow === 'personalKey' ? [{ key: 'PERSONAL_API_KEY', label: 'API Key', secret: true, required: true }] :
       template?.connectionFields || definition?.fields ||
       Object.keys(row.headers || {}).map(key => ({ key, label: key, secret: true, required: true }));
-    const available = (managed?.tools.map(name => ({ name, readOnly: true })) || template?.tools || definition?.tools || []).filter(tool => allowed(row, tool.name))
+    const sqlProvider = scopes.queryProvider(database);
+    const querySql = sqlProvider && (database === 'sqlite' || !allowWrites) &&
+      scopes.supportsQuery(source, template.tools) && allowed(row, 'query_sql');
+    const available = (managed?.tools.map(name => ({ name, readOnly: true })) || template?.tools || definition?.tools || [])
+      .filter(tool => allowed(row, tool.name) && (!sqlProvider || tool.name !== 'query_sql' || querySql))
       .map(tool => Object.freeze({ name: tool.name, readOnly: tool.readOnly === true }));
     const writeTools = Object.freeze(available.filter(tool => !tool.readOnly));
     const writeSwitch = !remote && source.some(field => field.key === 'ALLOW_WRITES' && field.type === 'boolean');
     const canAllowWrites = writeTools.length > 0 && writeSwitch;
+    const splitDataScopes = Boolean(database && canAllowWrites && scopes.supportsSplit(source) &&
+      writeTools.some(tool => tool.name === 'database_change'));
     const writes = allowWrites === true && canAllowWrites;
     const tools = Object.freeze(available.filter(tool => tool.readOnly || writes));
     if (!remote && !system && !tools.length && !canAllowWrites) fail('invalid');
     const auth = definition ? selectedAuthentication(definition, tools) : { fields: source };
     const flow = auth.flow;
-    const fields = fieldList(auth.fields, writes, flow?.tokenKey, remote, setup);
+    const fields = fieldList(sqlProvider && !querySql
+      ? auth.fields.filter(field => field.key !== 'SQL_QUERY_TABLES') : auth.fields, writes, flow?.tokenKey, remote, setup);
     const fileDatabase = database && setup.auth?.mode === 'file';
     const requiresIdentity = !database && setup.auth?.mode === 'required';
     const requiresProbe = !!managed || !!database || requiresIdentity || provider === 'google-drive';
@@ -494,9 +620,16 @@
       if (!tools.length || template && (item.templateKey !== key || item.command && item.command !== 'soduwork-connector' ||
           item.args?.length && (item.args.length !== 1 || item.args[0] !== provider))) return false;
       if (definition && (item.apiDefinition?.id !== definition.id || item.apiDefinition.baseUrl !== definition.baseUrl)) return false;
+      // A matching tool name cannot establish which operations or targets a
+      // saved database_change grant permits. Keep the selected scope explicit.
+      if (database && (writes ? splitDataScopes : ![undefined, '', 'false'].includes(item.env?.ALLOW_WRITES))) return false;
+      // Reuse is offered before the optional SQL question. A plain connection
+      // must not silently inherit a separate SQL grant from an existing one.
+      if (sqlProvider && item.env?.SQL_QUERY_TABLES) return false;
+      const ordinary = tool => !sqlProvider || tool.name !== 'query_sql';
       const granted = (template?.tools || definition.tools).filter(tool => allowed(item, tool.name) &&
-        (tool.readOnly || item.env?.ALLOW_WRITES === 'true')).map(tool => tool.name);
-      return sameList(granted, tools.map(tool => tool.name));
+        ordinary(tool) && (tool.readOnly || item.env?.ALLOW_WRITES === 'true')).map(tool => tool.name);
+      return granted.length > 0 && sameList(granted, tools.filter(ordinary).map(tool => tool.name));
     }
     function reusable(list) {
       const selected = new Set(list.enabledCompany || []);
@@ -530,17 +663,24 @@
       // the draft contains only writes and the user has not approved them.
       if (!remote && !system && !tools.length) fail('invalid');
       if (!values || typeof values !== 'object' || Object.keys(values).some(key => !fields.some(field => field.key === key))) fail('fields');
-      const pairs = fields.map(field => [field.key, fieldValue(field, values[field.key],
+      const pairs = fields.map(field => [field.key, fieldValue(field, Object.hasOwn(values, field.key) ? values[field.key] : undefined,
         (binding || authorizing) && field.key === oauth?.tokenField, setup)]);
       const filled = Object.fromEntries(pairs);
       validateSetup(setup, filled);
       if (writeSwitch) filled.ALLOW_WRITES = String(writes);
-      const scoped = database && writes && fields.some(field => changeScope.test(field.key));
-      const insert = scoped && fields.some(field => insertScope.test(field.key) && filled[field.key]);
-      const change = scoped && (filled.DATA_WRITE_SCOPE || filled.SCHEMA_WRITE_SCOPE ||
-        insert && ['redis', 'mongodb'].includes(database));
-      const selectedTools = tools.filter(tool => !scoped || tool.readOnly ||
-        (tool.name === 'database_change' ? change : insert));
+      const scoped = database && writes && fields.some(field => scopes.isChange(field.key));
+      const grants = scoped && scopes.grants(database, filled);
+      if (grants?.mixed) fail('fields');
+      if (database) scopes.omitEmpty(filled);
+      if (querySql && filled.SQL_QUERY_TABLES && (!scopes.queryTarget(database, filled[setup.database]) ||
+          !scopes.acceptsQueryTables(filled.SQL_QUERY_TABLES, filled.READ_TABLES, database)))
+        fail('fields', 'SQL_QUERY_TABLES');
+      const selectedTools = tools.filter(tool => {
+        if (querySql && tool.name === 'query_sql') return !!filled.SQL_QUERY_TABLES;
+        if (!scoped || tool.readOnly) return true;
+        return tool.name === 'database_change' ? grants.change : grants.insert;
+      });
+      if (querySql && !selectedTools.length) fail('fields', 'SQL_QUERY_TABLES');
       if (scoped && !selectedTools.some(tool => !tool.readOnly)) fail('fields');
       return {
         id, name, type: remote ? 'http' : 'stdio', templateKey: remote ? '' : approvedTarget,
@@ -565,7 +705,7 @@
     async function release() {
       const previous = attempt;
       attempt = binding = bindingRevision = checked = undefined;
-      if (previous && !finished && api.taskStorageKey('ops') === owner) {
+      if (previous && !finished && owns()) {
         try { await api.cancelConnectorOAuth(previous); }
         catch { /* Hub expires abandoned attempts independently. */ }
       }
@@ -739,7 +879,10 @@
           fail('stale');
         if (allRows(currentList).some(item => sameName(item.name, name) && item.id !== id)) fail('duplicate');
         await verify();
-        const response = await call(() => api.saveMyMcpServer(spec, reconnect || null), 'save');
+        const response = await call(() => {
+          dispatched = true;
+          return api.saveMyMcpServer(spec, reconnect || null);
+        }, 'save');
         const added = response?.personal?.find(item => item.id === id && item.name === name && item.enabled);
         if (response?.ok !== true || !added || binding && (managed || pinned) &&
             (added.oauth?.provider !== provider || added.oauth.connectionId !== binding.connectionId)) fail('save');
@@ -775,15 +918,31 @@
       });
     }
 
+    function close() {
+      cancelled = true;
+      // An unanswered save may already have consumed the authorization.
+      // Do not revoke it behind the saved connection's back.
+      if (dispatched) attempt = undefined;
+      return release();
+    }
     return Object.freeze({ name, target, database, provider, setup, databaseInput, officialDocs, fields, accepts, acceptsCredential,
+      qualityNote: global.SoduWorkConnectorConfig.qualityText(quality)?.detail,
       credentialFields: (values, enabled) => credentialFields(setup, fields, values, enabled),
       requiresProbe, existing, get tools() {
         return personal ? discoveredTools.map(name => ({ name, readOnly: true })) : tools;
-      }, writeTools, canAllowWrites,
+      }, writeTools, canAllowWrites, splitDataScopes, querySql,
       allowWrites: writes, unknownScope: remote && !managed || system, system,
       managed: managed && Object.freeze({ selfService: !!personal, personal: managed.personal === true, actor: managed.actor, environment: managed.environment, flow: managed.flow, independentTags }),
       permissions: system ? Object.freeze([...(template.permissions || [])]) : undefined,
-      oauth, authorize, probe, save, reuse, cancel() { cancelled = true; return release(); } });
+      get task() {
+        if (!task) {
+          deadline = Date.now() + 15 * 60 * 1000;
+          task = setupTask({ owns, current, probe, save, close, deadline,
+            invalidate: () => { checked = undefined; }, dispatched: () => dispatched });
+        }
+        return task;
+      },
+      oauth, authorize, probe, save, reuse, cancel() { return task ? task.cancel() : close(); } });
   }
 
   global.SoduWorkConnectorChatService = Object.freeze({ prepare, errorMessage, managedId });

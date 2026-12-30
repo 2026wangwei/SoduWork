@@ -1,4 +1,5 @@
 'use strict';
+const recipients = require('./connector-recipient.cjs');
 const path = require('path');
 const { scope } = require('../platform-connections/runtime.cjs');
 const resources = require('../access-control/resource-read-scope');
@@ -17,6 +18,7 @@ function names(value) {
 }
 
 function failure(error) {
+  if (error?.message === 'SCOPE_DENIED') return recipients.failure();
   return { ok: false, failureKind: 'skill-selection', retrySafe: true,
     reason: '技能没能在发送前准备好：' + String(error?.message || error).slice(0, 500) };
 }
@@ -59,8 +61,9 @@ function resolver({ app, identityOf, identity, skillDirs, fetchPolicy, ensure, o
     const checked = assertCurrent();
     const items = wanted.map(name => checked.get(name) || contracts.find(row => row.name === name));
     if (items.some(row => !row?.path || !row.installed)) throw Error('所选技能没有完整安装，请刷新技能列表后重试');
+    const declared = recipients.skill(app, current, wanted, checked);
     onResolved?.(submissionId, items);
-    return { items };
+    return { items, ...declared };
   };
 }
 
@@ -72,6 +75,16 @@ async function prepare(options, turn, sdk) {
     const resolved = await options.resolveSkills(selected, turn?.submissionId);
     const items = selected.map(name => resolved?.items?.find(row => row.name === name));
     if (items.some(row => !row?.path)) throw Error('有技能在发送前已失效，请重新选择');
+    const recipient = recipients.verify(resolved, 'skill', selected[0], items[0]);
+    if (recipient) {
+      // The host pinned the exact SKILL.md bytes. Do not load another copy
+      // from a mutable path or expose the generic filesystem tool.
+      const instructions = resolved.readerInstructions;
+      if (selected.length !== 1 || typeof instructions !== 'string' || !instructions.trim() ||
+          Buffer.byteLength(instructions) > 32768) return recipients.failure();
+      return { ok: true, names: selected, dirs: [], skills: [], recipient,
+        prompt: '【本轮明确选用的技能】仅使用本轮授权的连接器工具。以下是技能说明。\n' + instructions };
+    }
     const dirs = items.map(row => path.resolve(row.path));
     if (!sdk) require('../windows-fs-watch-guard.cjs').install();
     const engine = sdk || await import('@earendil-works/pi-coding-agent');
@@ -98,6 +111,7 @@ async function prepareRunner(options, turn, runtime) {
     const resolved = await options.resolveSkills(selected, turn?.submissionId);
     const items = selected.map(name => resolved?.items?.find(row => row.name === name));
     if (items.some(row => !row?.path)) throw Error('有技能在发送前已失效，请重新选择');
+    if (resolved.recipient !== undefined) return recipients.failure('UNSUPPORTED');
     return await (runtime || require('../agent-runtime/process-session')).prepareSkills(options.app, {
       cwd: options.cwd, names: selected, items: items.map(row => ({ name: row.name, path: path.resolve(row.path) })),
     });

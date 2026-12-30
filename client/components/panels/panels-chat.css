@@ -427,6 +427,10 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 .connector-login-actions{display:flex;flex-wrap:wrap;gap:8px}
 .connector-login-preview button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .nask-ui .connector-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto;color:var(--ink)}
+.connector-sql-confirm .connector-sql{margin:4px 8px}
+.connector-sql-confirm .connector-sql i{display:block;font-style:normal;line-height:1.6}
+.connector-sql-confirm .connector-preview{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto;color:var(--ink)}
+.connector-sql-confirm .ask-actions .sw-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .connector-sql .connector-target{color:var(--ink);font-weight:500;overflow-wrap:anywhere}
 .connector-sql .connector-warning{color:var(--ink-2);white-space:pre-wrap;overflow-wrap:anywhere}
 .connector-sql pre{margin:8px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg-0);

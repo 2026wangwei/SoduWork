@@ -51,6 +51,22 @@ def _auth(app):
     return app.get("tokenAuth", "client_secret_basic" if app.get("clientSecret") else "none")
 
 
+def public_registration(callback):
+    return {"client_name": "SoduWork", "redirect_uris": [callback],
+            "token_endpoint_auth_method": "none", "response_types": ["code"],
+            "grant_types": ["authorization_code", "refresh_token"]}
+
+
+def managed_client_metadata():
+    """The configured Hub origin owns both URLs. Nothing is taken from an HTTP request."""
+    callback = api.registry.callback_url()
+    _url(callback)
+    client_id = callback.rsplit("/", 1)[0] + "/managed-client.json"
+    _url(client_id)
+    return {"client_id": client_id, **public_registration(callback),
+            "token_endpoint_auth_methods_supported": ["none"]}
+
+
 def validate(app, *, offline=False):
     """Only the approved deployment supplies endpoints, flow, identity path and client settings."""
     issuer = _url(app.get("issuer"))
@@ -59,6 +75,11 @@ def validate(app, *, offline=False):
     if required or app.get("tokenUrl"):
         _url(app.get("tokenUrl"))
     user = app.get("flow", _USER) == _USER
+    if app.get("clientRegistration") == "metadata":
+        document = managed_client_metadata()
+        if (not user or app.get("discovery") != "mcp" or _auth(app) != "none"
+                or app.get("clientId") != document["client_id"] or [app.get("redirectUri")] != document["redirect_uris"]):
+            raise ValueError(_INVALID)
     if user:
         if required or app.get("authorizationUrl"):
             _url(app.get("authorizationUrl"))
@@ -294,6 +315,9 @@ async def _server_metadata(app):
 
 def _supports_client(app, server):
     field = "token_endpoint_auth_methods_supported"
+    if app.get("clientRegistration") == "metadata":
+        return (server.get("client_id_metadata_document_supported") is True
+                and _contains(server, field, "none"))
     if field not in server or _contains(server, field, _auth(app)):
         return True
     # Some issuers advertise only their confidential-client authenticators. In auto
@@ -353,7 +377,8 @@ async def resolve_endpoints(app):
     """Fill missing endpoints under the approved realm. Explicit URLs remain exact pins."""
     user = app["flow"] == _USER
     userinfo = app.get("identitySource") == "oidc"
-    if app.get("tokenUrl") and (not user or app.get("authorizationUrl")) and not userinfo:
+    if (app.get("tokenUrl") and (not user or app.get("authorizationUrl")) and not userinfo
+            and app.get("clientRegistration") != "metadata"):
         return app
     validate(app, offline=True)
     cache, key, now = _cache(app)
@@ -429,6 +454,9 @@ async def exchange(app, grant, *, issuer=""):
         data["refresh_token"] = grant["refresh_token"]
     else:
         raise AuthorizationExpired("缺少可用的平台授权，请重新连接")
+    if app.get("clientRegistration") == "metadata":
+        # A directory cache hit cannot authorize sending a code or a refresh token.
+        await discover(app)
     return await _submit(app, app["tokenUrl"], data)
 
 

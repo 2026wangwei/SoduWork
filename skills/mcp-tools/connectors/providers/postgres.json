@@ -121,6 +121,14 @@
       "example": "public.orders, reporting.summary"
     },
     {
+      "key": "SQL_QUERY_TABLES",
+      "label": "自定义 SQL 可查询的普通表（只读账号，默认 public，可填 schema.表名，留空关闭）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}){0,63}$",
+      "example": "public.orders, reporting.summary"
+    },
+    {
       "key": "VERIFY_TABLE",
       "label": "只读测试表（可选）",
       "secret": false,
@@ -129,8 +137,32 @@
       "example": "public.orders"
     },
     {
+      "key": "DATA_INSERT_SCOPE",
+      "label": "允许新增记录的表（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
+    },
+    {
+      "key": "DATA_UPDATE_SCOPE",
+      "label": "允许修改记录的表（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
+    },
+    {
+      "key": "DATA_DELETE_SCOPE",
+      "label": "允许删除记录的表（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
+    },
+    {
       "key": "DATA_WRITE_SCOPE",
-      "label": "允许增删改记录的表（可选，逗号分隔）",
+      "label": "兼容旧配置 · 允许增删改记录的表（可选，逗号分隔）",
       "secret": false,
       "required": false,
       "pattern": "^(?:\\*|(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *(?:[A-Za-z_][A-Za-z0-9_]{0,62}\\.)?[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
@@ -282,6 +314,47 @@
       "query": {
         "limit": "limit",
         "offset": "offset"
+      },
+      "readOnly": true
+    },
+    {
+      "name": "query_sql",
+      "description": "仅可查询单独授权的PostgreSQL普通表。单条 SELECT，逐列指定，可 JOIN、分组、聚合、排序。用 ? 绑定业务值，按顺序传入 params。不支持 SELECT *、子查询、CTE、脚本或写入。返回 columns、rows 和 truncated，默认 20 行，最多 100 行。",
+      "method": "GET",
+      "path": "/query",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sql": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "一条只读查询，使用 ? 绑定参数。"
+          },
+          "params": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            },
+            "maxItems": 32,
+            "description": "按占位符顺序提供标量值。"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        },
+        "required": [
+          "sql"
+        ]
       },
       "readOnly": true
     },

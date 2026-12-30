@@ -1,0 +1,11 @@
+nav, .selection { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+nav { margin-bottom: 18px; }
+#filter-all { margin-left: 14px; }
+button[aria-pressed=true] { color: white; background: var(--accent); border-color: var(--accent); }
+.selection { padding: 13px 20px; font-size: 14px; font-weight: 550; gap: 24px; }
+.selection span:last-child { margin-left: auto; color: var(--muted); }
+aside { color: var(--muted); margin: 17px 2px; font-size: 14px; }
+@media (max-width: 520px) {
+  #filter-all { margin-left: 0; }
+  .selection { gap: 8px; }
+}

@@ -143,7 +143,9 @@ function intent(text, catalog, recall) {
     return { provider, setup: true, setupOnly, explicit, tags: explicit.length ? tags.safe(explicit) : suggested };
   }
   if (negative.test(prose) && explicit.length) return { unavailable: true };
-  const matched = tags.match(normalized, pool, isDatabase);
+  // SQL carries a dialect, never an account selection. Even a connection
+  // named exactly like the provider must not shadow a second account.
+  const matched = parsed.sqlWrite ? { status: 'none' } : tags.match(normalized, pool, isDatabase);
   const hits = matched.status === 'none' ? pool : matched.rows;
   const candidates = hits.filter(row => explicit.every(tag => scope(row).has(canonical(tag))));
   if (!candidates.length) return { unavailable: true };
@@ -152,7 +154,7 @@ function intent(text, catalog, recall) {
   const rows = uncertain ? candidates : qualified;
   const managedRows = rows.filter(row => tags.isManaged(kind(row)));
   if (managedRows.length && (writing || managedRows.some(row => !binding(catalog, kind(row))))) return { unavailable: true };
-  return { provider, rows, writing, explicit, updateOnly,
+  return { provider, rows, writing, explicit, updateOnly, ...(parsed.sqlWrite && { sqlWrite: true }),
     ask: confirmTarget || uncertain || rows.length !== 1 || matched.status === 'ambiguous' ||
     managed.ids.length > 1 || managedRows.some(row => {
       const info = binding(catalog, kind(row));
@@ -203,7 +205,10 @@ function probeState(row, selected, result) {
     const required = row.env?.VERIFY_TABLE ? 'table_read' : file ? 'file' :
       db.fields.some(field => field.key === 'VERIFY_TABLE') ||
       !db.fields.length && ['optional', 'required'].includes(db.setup?.auth?.mode) ? 'database' : undefined;
-    if (required && result.verificationScope !== required) return 'error';
+    // A custom query probe also verifies the effective database and identity.
+    const checkedTables = required === 'database' && ['mysql', 'postgres'].includes(selected.provider) &&
+      result.verificationScope === 'table_read' && (row.env?.SQL_QUERY_TABLES || row.conversationRef === true);
+    if (required && result.verificationScope !== required && !checkedTables) return 'error';
     if (file) return result.connectionState === 'configured' && result.authenticationTested === false ? 'file' : 'error';
     if (result.connectionState === 'configured' && result.authenticationTested === false &&
         (!result.verificationScope || result.verificationScope === 'configuration') &&
@@ -305,6 +310,8 @@ async function resolve({ text, catalog, permitted, ask, refresh, verify, recall,
       selected.mode = 'confirm';
       selected.writeTool = row.writeTool;
     }
+    if (target.sqlWrite && (!db || selected.writeTool !== 'database_change'))
+      return { stop: '此连接没有本轮所需的记录变更权限。请检查授权，不要切换账号或改用其他工具执行 SQL。' };
     if (db && target.updateOnly) {
       if (selected.writeTool !== 'database_change')
         return { stop: '已选中数据库连接，但本轮未获修改记录的权限。请提示用户检查记录增删改授权，不要改用其他连接或直连数据库。' };

@@ -97,6 +97,23 @@ function setup(enabled, respond) {
   return { window, scroll, list, ctx, calls, opened, body: document.body };
 }
 
+test('old fork drafts keep private input editable without sending credentials over IPC', async () => {
+  const { window, calls, body } = setup(true, (_channel, _op, data) => ({ ok: true, value: { version: data.version + 1 } }));
+  window.CreationCredentials = require('../core/creation-credentials');
+  window.ConnectorSecretFile = require('../core/connector-secret-file');
+  const input = window.document.createElement('textarea');
+  body.append(input);
+  window.LocalChatFork.edit({ id: 'branch', version: 0, draft: '' }, input);
+  for (const text of ['OTP is synthetic-only', 'host=synthetic-only.invalid', '编辑普通草稿']) {
+    input.value = text;
+    input.oninput();
+    await tick();
+    assert.equal(input.value, text);
+  }
+  assert.doesNotMatch(JSON.stringify(calls), /synthetic-only/);
+  assert.deepEqual(calls.map(([, , data]) => data.draft), ['', '', '编辑普通草稿']);
+});
+
 test('forking a paginated reply uses the page anchor and its absolute index across hidden messages', async () => {
   const snapshot = {
     history: { messageStart: 75, messageEnd: 100, messageIndices: [76, 81], nextIsUser: true },

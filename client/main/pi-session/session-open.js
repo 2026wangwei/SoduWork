@@ -320,6 +320,7 @@ async function open(opts) {
      * and process-tree termination behavior.
      */
     args.customTools = [prepared[1], ...imageTools(resources), ...setupTools(accessPolicy), questions.definition,
+      ...require('./connector-reader.cjs').definitions(state, accessPolicy, resources),
       require('./vision-read-tool').create(sdk, args.cwd, identity, () => prep.model)];
     created = await require('./background-process').run(() => sdk.createAgentSession(args));
     require('../access-control/pi-tool-selection').restore(created.session, sdk,
@@ -459,6 +460,7 @@ async function open(opts) {
         sessionManager: previous.sessionManager,
         ...(policy.mode === 'readonly' ? { tools: ['read', 'list', 'glob', 'grep', questions.definition.name] } : {}),
         customTools: [bash, ...imageTools(nextResources), ...setupTools(policy), questions.definition,
+          ...require('./connector-reader.cjs').definitions(state, policy, nextResources),
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {
@@ -738,6 +740,7 @@ async function open(opts) {
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.session.sessionManager,
         customTools: [bash, ...imageTools(nextResources), ...setupTools(previous.policy), questions.definition,
+          ...require('./connector-reader.cjs').definitions(state, previous.policy, nextResources),
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
       try {

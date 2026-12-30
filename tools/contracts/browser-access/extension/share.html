@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>共享当前视图</title>
+<link rel="stylesheet" href="share.css">
+<script type="module" src="share.js"></script>
+<body data-state="init">
+  <header><span class="mark">S</span>SoduWork <span class="badge">本机验证</span></header>
+  <main>
+    <h1 id="title">共享当前视图</h1>
+    <p id="origin"></p>
+    <section id="options" hidden>
+      <label><input type="checkbox" disabled checked><span id="status"></span> · 必选</label>
+      <label><input type="checkbox" id="date"><span id="dateLabel"></span> · 按示例周统计</label>
+      <p id="fieldNotice">示例周为 2026 年 12 月 14 日至 20 日。编号只用于本机去重，标题和个人信息列不参与。</p>
+    </section>
+    <section id="summary" tabindex="-1" role="status" aria-live="polite">核对来源中…</section>
+    <p id="notice">仅交给本机验证程序，输出所选记录的状态汇总。关闭即清除预览，不发送给模型。</p>
+    <footer>
+      <button id="cancel">取消</button>
+      <button id="preview" class="primary" hidden>本机预览</button>
+      <button id="confirm" class="primary" hidden>仅本轮使用</button>
+    </footer>
+  </main>
+</body>
+</html>

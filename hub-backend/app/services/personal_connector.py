@@ -131,6 +131,14 @@ def execute(request, item):
         spec["allowedTools"] = [tool["name"] for tool in visible]
     else:
         conversation_reads.restrict(spec, row, write)
+    if request["action"] == "validate-change":
+        # A personal preview has no dispatch authority. Revalidate the exact
+        # arguments at call time even after the user approves the preview.
+        if write != "database_change":
+            raise ValueError("Database change grant required")
+        from .connector_host_database_policy import validate_proposal
+        validate_proposal(spec, request.get("arguments"))
+        return {"valid": True}
     if request["action"] == "list":
         tools = visible if visible is not None else connector_broker.discover(name, spec, spec["startupTimeoutSeconds"])
         return {"server": name, "tools": tools[:200]}
@@ -140,10 +148,10 @@ def execute(request, item):
         if request.get("confirmed") is not True or not isinstance(arguments, dict):
             raise ValueError("Confirmation required")
         if tool == "database_change":
-            from .connector_database_change import validate_proposal
+            from .connector_host_database_policy import validate_proposal
             validate_proposal(spec, arguments)
         if tool == "insert_row":
-            from .connector_insert_schema import authorize
+            from .connector_host_database_policy import authorize
             authorize(spec["args"][0], spec["env"], arguments)
         if spec.get("_databasePreview") is True:
             spec["_databaseApproved"] = True
@@ -179,6 +187,7 @@ def dispatch(request):
                 "skipped": batch["skipped"]}
     item = normalize(request["spec"], request.get("old"))
     if action == "prepare":
+        mcp_servers.require_catalog_admission(item, request.get("old"))
         return project(item)
     if "linear" in request:
         from . import connector_linear_mcp as linear
@@ -211,7 +220,7 @@ def dispatch(request):
         return {**connector_health.metadata(result),
                 "tools": result.get("tools", []), "toolCount": len(result.get("tools", [])),
                 "missingEnabledTools": result.get("missingEnabledTools", [])}
-    if action in {"list", "call"}:
+    if action in {"list", "call", "validate-change"}:
         return execute(request, item)
     raise ValueError("Unknown action")
 

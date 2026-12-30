@@ -1,0 +1,137 @@
+/* Match the Hub's spacing, neutral surfaces and focus treatment without any remote assets. */
+:root {
+  --ink: #122238;
+  --muted: #536176;
+  --line: #d9e3ed;
+  --accent: #2e61b9;
+  --tint: #edf4ff;
+  --shadow: 0 12px 26px -22px #1c3e6570;
+  font: 15px/1.5 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color: var(--ink);
+  background: #eef3f8;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+body[data-site=erp] { --accent: #097568; --tint: #e5f6f1; }
+header, section, .brand, label, footer { display: flex; align-items: center; gap: 12px; }
+header {
+  padding: 16px max(4%, (100% - 1080px) / 2);
+  background: white;
+  border-bottom: 1px solid var(--line);
+}
+.brand { gap: 9px; font-weight: 550; }
+.brand b { font-size: 18px; letter-spacing: .04em; }
+svg {
+  width: 36px;
+  height: 36px;
+  padding: 7px;
+  border-radius: 10px;
+  fill: none;
+  color: white;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  background: var(--accent);
+}
+small {
+  margin-left: auto;
+  padding: 3px 10px;
+  border-radius: 8px;
+  font-weight: 550;
+  background: var(--tint);
+  color: var(--accent);
+}
+main { width: min(92%, 1080px); margin: 0 auto; }
+section { margin: 32px 0 18px; flex-wrap: wrap; }
+h1 { margin: 0 auto 0 0; font-size: 24px; }
+p, footer, label { color: var(--muted); }
+strong { padding-left: 18px; margin-left: 6px; border-left: 1px solid var(--line); }
+button, select {
+  padding: 7px 13px;
+  font: inherit;
+  color: inherit;
+  background: white;
+  border: 1px solid #bccbdc;
+  border-radius: 9px;
+  cursor: pointer;
+}
+select { color: var(--ink); }
+button:hover, select:hover { border-color: var(--accent); background: var(--tint); }
+button:focus-visible, select:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+article, [data-login] {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+[data-login] {
+  width: min(100%, 410px);
+  margin: clamp(24px, 50svh - 170px, 170px) auto 24px;
+  display: grid;
+  padding: clamp(24px, 5vw, 36px);
+}
+[data-login] p { margin: 0 0 14px; }
+[data-login] button {
+  text-align: left;
+  font-weight: 600;
+  padding: 15px 18px;
+  color: var(--accent);
+}
+[data-login] button::after { content: "→"; float: right; }
+article { overflow: hidden; }
+article > div { overflow: auto; }
+[role=grid] { display: table; }
+[role=row] { display: table-row; }
+[role=columnheader], [role=gridcell] { display: table-cell; }
+[hidden] { display: none !important; }
+table, [role=grid] {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+th, td, [role=columnheader], [role=gridcell] {
+  white-space: nowrap;
+  text-align: left;
+  padding: 16px 20px;
+  border-bottom: 1px solid #e9f0f6;
+}
+th, [role=columnheader] { color: var(--muted); font-weight: 500; background: #f6f9fc; }
+td:first-child, [role=gridcell]:nth-child(2) { font-weight: 600; }
+tbody tr:hover, [role=row]:hover { background: var(--tint); }
+.state { font-weight: 550; }
+.pending { color: #975108; }
+.active { color: #2e61b9; }
+.done { color: #097568; }
+.closed { color: var(--muted); }
+.rejected { color: #b43445; }
+[role=status] { text-align: center; margin: 70px 0; }
+footer { justify-content: space-between; padding: 14px 20px; }
+
+@media (max-width: 900px), (max-height: 640px) {
+  main { width: 96%; }
+  header { padding: 9px 2%; }
+  section { gap: 8px; margin: 14px 0; }
+  h1 { font-size: 21px; }
+  th, td, [role=columnheader], [role=gridcell], footer { padding: 9px 12px; }
+  button, select { padding: 6px 10px; }
+}
+@media (max-width: 700px) {
+  main { width: 92%; }
+  header { padding: 12px 4%; }
+  h1, strong { flex: 1; }
+  label { order: 1; width: 100%; }
+  select { flex: 1; min-width: 0; }
+  strong { padding: 0; margin: 0; border: none; }
+}
+@media (max-width: 480px) {
+  h1 { flex-basis: 100%; }
+  [data-login] { margin-top: 32px; }
+  article::after {
+    content: "左右滑动表格查看其余列";
+    display: block;
+    padding: 8px 12px;
+    color: var(--muted);
+    background: #f6f9fc;
+  }
+}

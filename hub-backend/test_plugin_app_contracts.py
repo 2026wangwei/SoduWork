@@ -15,6 +15,16 @@ class PluginAppTests(unittest.TestCase):
                               'content': base64.b64encode(b'<!doctype html><title>Offline</title>').decode()}]
         return body
 
+    def test_connector_reader_declaration_is_package_only(self):
+        body = self.static_body()
+        body['ui']['contributions'][0]['source']['bridge']['capabilities'] = ['connector.read']
+        imported = plugin_packages.personal_draft(plugin_packages.parse(plugin_drafts.build(body)))
+        self.assertEqual(imported['ui']['contributions'][0]['source']['bridge']['capabilities'], ['connector.read'])
+        external = self.body()
+        external['ui']['contributions'][0]['source']['bridge']['capabilities'] = ['connector.read']
+        with self.assertRaisesRegex(ValueError, '包内'):
+            plugin_drafts.build(external)
+
     def test_static_h5_entry_roundtrips_with_its_declared_resources(self):
         body = self.static_body()
         parsed = plugin_packages.parse(plugin_drafts.build(body))

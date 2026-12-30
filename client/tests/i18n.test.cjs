@@ -401,6 +401,19 @@ test('website packaging guidance follows every existing renderer locale', () => 
   }
 });
 
+test('connector filters, identity and version hints follow the selected locale', () => {
+  const c = client(), taxonomy = require('../core/connector-taxonomy');
+  const phrases = [...taxonomy.domains, ...taxonomy.actions, '按业务领域筛选', '全部领域', '原生驱动',
+    'GraphQL / 远程 MCP（只读）', '个人自建', '企业模板', '个人授权', '企业共享服务', '企业与个人联合授权',
+    '身份待确认', '更新状态', '已是最新（当前客户端内置版本）', '暂时无法检查（无可用更新源）',
+    '有更新（本次导入）', '授权范围', '新增工具或可见字段，请核对读取范围后再授权。'];
+  for (const phrase of phrases) {
+    const labels = ['zh-CN', 'en-US', 'ja-JP', 'ko-KR'].map(locale => c.api.translateText(phrase, locale));
+    assert.equal(labels[0], phrase);
+    assert.equal(new Set(labels).size, 4, phrase);
+  }
+});
+
 function client(saved = {}, blocked = false, options = {}) {
   const storage = options.storage || new Map(Object.entries(saved)), listeners = new Map(), sent = [];
   const context = vm.createContext({

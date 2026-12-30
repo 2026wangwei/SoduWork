@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "ppm": {
+      "type": "http",
+      "url": "https://ppm.example.invalid/api/mcp",
+      "enabled": false,
+      "headers": {
+        "X-MCP-Key": "",
+        "Authorization": ""
+      },
+      "authHint": "login",
+      "enabledTools": [
+        "product_list"
+      ]
+    }
+  }
+}

@@ -46,7 +46,7 @@ async def confirm(session, client, body):
     if selection["name"] not in servers:
         raise ValueError(_CHANGED)
     if selection["writeTool"] == "database_change":
-        from .connector_database_change import validate_proposal
+        from .connector_host_database_policy import validate_proposal
         validate_proposal(servers[selection["name"]], body["arguments"])
     now = int(time.time())
     ttl = min(60, claims["exp"] - now)

@@ -59,6 +59,16 @@ async def client_metadata():
     return await public_client_metadata("")
 
 
+@router.get("/managed-client.json")
+def managed_client_metadata():
+    """Only an opted-in deployment publishes this document. Never resolve secrets or contact issuers here."""
+    from ..services import managed_bindings
+    try:
+        return managed_bindings.published_client_metadata()
+    except ValueError:
+        raise HTTPException(404, "无法提供公开客户端信息", headers={"Cache-Control": "no-store"}) from None
+
+
 async def public_client_metadata(route):
     from ..services import personal_oauth
     try:

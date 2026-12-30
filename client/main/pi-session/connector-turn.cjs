@@ -54,7 +54,65 @@ function request(options, turn, text, plugins = [], excludeServers = []) {
   return turn.submissionId ? { ...target, submissionId: turn.submissionId } : { ...target, protectConnectors: true };
 }
 
-async function prepare(options, cancelled = () => false, excludeServers = [], { text = '', turn = {}, plugins = [] } = {}) {
+function ordinaryText(options, turn, text, plugins) {
+  if (turn.interactiveConnectors !== true || plugins.length || turn.skills?.length ||
+      turn.plugins?.length || turn.pluginIds?.length) return '';
+  return userText(options, turn, text);
+}
+
+function userText(options, turn, text) {
+  if (!options || options.readOnly || options.accessPolicy?.mode === 'readonly' || options.taskRef ||
+      options.intent === 'goal' || options.appContext || turn.internal || turn.controlled || turn.taskId ||
+      turn.goalMode || turn.source === 'automation') return '';
+  const original = turn.inputPreparation?.userText;
+  return typeof original === 'string' ? original : text;
+}
+
+function matchesReader(options, turn, text) {
+  if (options?.connectorTransport !== 'runner' || typeof options.matchConnectorReader !== 'function') return false;
+  const query = ordinaryText(options, turn, text, []);
+  return Boolean(query && options.matchConnectorReader(query) === true);
+}
+
+function rejected(code) {
+  return { cleanup() {}, blocked: require('./connector-recipient.cjs').failure(code) };
+}
+
+function recipientText(options, turn, text, plugins, recipient) {
+  if (!require('./connector-recipient.cjs').explicit(turn, recipient)) return '';
+  if (recipient.kind === 'plugin' ? plugins.length !== 1 || plugins[0].pluginId !== recipient.id : plugins.length) return '';
+  const query = userText(options, turn, text);
+  return query.trim() ? query : '';
+}
+
+async function prepare(options, cancelled = () => false, excludeServers = [],
+    { text = '', turn = {}, plugins = [], recipient } = {}) {
+  // A matched new binding never falls back to the legacy CLI, even if it
+  // vanished while the runtime was preparing the same submission.
+  if (options?.connectorTransport === 'runner') {
+    if (recipient || options.connectorReaderMatched || matchesReader(options, turn, text)) return rejected('UNSUPPORTED');
+  } else if (typeof options?.resolveAgentReader === 'function') {
+    const query = recipient ? recipientText(options, turn, text, plugins, recipient) : ordinaryText(options, turn, text, plugins);
+    if (query && !cancelled() && (!recipient || !excludeServers.length)) {
+      let lease;
+      try { lease = await options.resolveAgentReader({ text: query, submissionId: turn.submissionId || '',
+        ...(recipient ? { recipient } : {}) }); }
+      catch { return rejected('SCOPE_DENIED'); }
+      if (lease !== null) {
+        if (!lease?.reader || typeof lease.cleanup !== 'function') {
+          if (typeof lease?.cleanup === 'function') lease.cleanup();
+          return rejected(lease?.code);
+        }
+        let released = false;
+        const cleanup = () => { if (!released) { released = true; lease.cleanup(); } };
+        if (cancelled()) cleanup();
+        return { reader: lease.reader, cleanup, redact: value => String(value || ''), augment: context.augment };
+      }
+    }
+  }
+  // An installed declaration requires its own lease, even on a host with
+  // the feature disabled. Never retry it with chat, MCP or the legacy CLI.
+  if (recipient) return rejected();
   const target = request(options, turn, text, plugins, excludeServers);
   if (!target) return { cleanup() {}, redact: value => String(value || ''), augment: context.augment };
   let grant = null, cleaned = false;
@@ -81,4 +139,4 @@ async function prepare(options, cancelled = () => false, excludeServers = [], { 
   return { cleanup, redact, hasSecrets: Boolean((grant?.servers?.length || grant?.platformLease) && grant?.redact),
     augment: (value, extraGuide) => context.augment(value, [grant?.guide ?? unavailable, extraGuide].filter(Boolean).join('\n\n')) };
 }
-module.exports = { resolver, prepare, request };
+module.exports = { resolver, prepare, request, matchesReader };

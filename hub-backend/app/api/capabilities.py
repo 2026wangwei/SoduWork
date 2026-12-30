@@ -70,7 +70,9 @@ def _personal_mcp_spec(body: dict, client: Client) -> dict:
         return previous
     if previous:
         raw = mcp_servers.restore(raw, previous)
-    return mcp_servers.personal_spec(raw)
+    item = mcp_servers.personal_spec(raw)
+    mcp_servers.require_catalog_admission(item, previous)
+    return item
 
 
 def _version_at_least(value: str, expected: tuple[int, int, int]) -> bool:

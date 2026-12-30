@@ -20,6 +20,7 @@ function createTurnQueue(now, onCompleted) {
   const items = [];
   let sequence = 0;
   let active = null;
+  let previousCompletedId = '';
   let pauseReason = '';
   // Keep automatic turn failures separate from an explicit pause requested by
   // guidance/stop/recovery controls.  A fresh message may release only the
@@ -142,6 +143,8 @@ function createTurnQueue(now, onCompleted) {
 
   async function run(item, send) {
     active = item;
+    item.previousCompletedId = previousCompletedId;
+    previousCompletedId = '';
     const startingPauseRevision = pauseRevision;
     const taskId = item.options.taskId;
     const record = (status, reason = '') => {
@@ -201,6 +204,9 @@ function createTurnQueue(now, onCompleted) {
       if (status === 'completed' && typeof onCompleted === 'function') {
         try { await onCompleted(result); } catch (_) { /* Delivery sync never changes task success. */ }
       }
+      // Convey adjacency to the host even if another turn skipped tool setup.
+      // A cancelled, paused or failed turn never qualifies as a predecessor.
+      if (status === 'completed' && !item.stopRequested) previousCompletedId = item.id;
     } catch (error) {
       const renewal = !enteredSend && item.options.modelRecovery && error?.failureKind === 'model-ticket-renewal';
       result = { ok: false, reason: String(error && error.message || error),
@@ -233,8 +239,9 @@ function createTurnQueue(now, onCompleted) {
       // The queued turn owns the selection and source, which can differ
       // from the current composer. Its previous input is being replaced.
       const { inputPreparation, ...turn } = item.options;
-      if (require('./creation-turn.cjs').rejectPrivateInput(edited, turn, undefined, { effectiveIds: turn.pluginIds })) return false;
-      item.text = edited;
+      const message = require('./creation-turn.cjs').messageForDelivery(edited, turn, undefined, { effectiveIds: turn.pluginIds });
+      if (message.refusal) return false;
+      item.text = message.text;
       // Pi and Runner use the current message when no separate composer wording applies.
       delete item.options.inputPreparation;
     }
@@ -314,6 +321,7 @@ function createTurnQueue(now, onCompleted) {
     resetIfIdle,
     state: () => ({ paused: Boolean(pauseReason), reason: pauseReason,
       failure: pauseSource === 'turn' && turnFailure ? { ...turnFailure } : null,
+      ...(active?.previousCompletedId ? { previousCompletedId: active.previousCompletedId } : {}),
       activeQueueId: active && active.id || '', activeSubmissionId: active && active.options.submissionId || '',
       activeTaskId: active && active.options.taskId || '', tasks: Array.from(taskTurns.values()) }),
     size: () => items.length };

@@ -14,6 +14,9 @@ test('unsupported permissions and conflicting aliases fail instead of widening a
 });
 test('tool listing is not represented as business authorization',()=>{
  assert.equal(status({ok:true,authenticationTested:false},true).state,'idle');assert.equal(status({ok:false,authenticationTested:false},true).state,'bad');assert.equal(status({ok:true,authenticationTested:true},true).state,'ok');
+ const checked=status({ok:true,authenticationTested:true},true);
+ assert.equal(checked.title,'连接检查通过');
+ assert.match(checked.detail,/访问权限/);
 });
 
 test('PEM clipboard input preserves line breaks without changing ordinary tokens',()=>{
@@ -63,6 +66,8 @@ test('only unversioned and v1 setup data can configure a reviewed connector', ()
 test('new database providers require an explicit matching setup and runtime', () => {
   const template = {...reviewed('postgres'),key:'connector-demo',runtimeKind:'demo',
     template:{command:'soduwork-connector',args:['demo']}};
+  assert.equal(config.setup(template), null, 'new providers must not inherit custom SQL grants by copying SQL fields');
+  template.connectionFields = template.connectionFields.filter(field => field.key !== 'SQL_QUERY_TABLES');
   assert.equal(config.setup(template).kind,'database');
   for (const change of [{setup:undefined},{runtimeKind:'other'},{category:'其他'},{setup:{kind:'service'}}]) {
     assert.equal(config.setup({...template,...change}),null);
@@ -92,6 +97,58 @@ test('reject invalid roles, command substitution, privilege switches and secret 
   assert.deepEqual(resolve({key:'api:custom',apiDefinition:{}}), {});
   const localOnly = reviewed('s3');
   assert.equal(config.setup({...localOnly,setup:{...localOnly.setup,tls:{...localOnly.setup.tls,localOnly:false}}}), null);
+});
+test('database setup rejects write scopes as connection roles and implicit split authorizations', () => {
+  const template = reviewed('postgres');
+  for (const key of ['DATA_INSERT_SCOPE', 'DATA_UPDATE_SCOPE', 'DATA_DELETE_SCOPE']) {
+    const setup = { ...template.setup, user: key };
+    assert.equal(config.setup({ ...template, setup }), null);
+    for (const patch of [{ default: '*' }, { required: true }, { secret: true }, { type: 'boolean' }]) {
+      const connectionFields = template.connectionFields.map(field => field.key === key ? { ...field, ...patch } : field);
+      assert.equal(config.setup({ ...template, connectionFields }), null);
+    }
+  }
+});
+test('SQLite requires opt-in SQL tables within ordinary read limits and never treats them as a target', () => {
+  const template = reviewed('sqlite');
+  const { acceptsQueryTables } = config.databaseScopes;
+  const names = Array.from({ length: 64 }, (_, index) => 'entry' + index).join(',');
+  assert.equal(acceptsQueryTables(names), true);
+  assert.equal(acceptsQueryTables('items, products', 'users,items, products'), true);
+  assert.equal(acceptsQueryTables('items', 'Items'), false);
+  for (const value of [names + ',other', '*', 'items,', 'items,other.name', 'x'.repeat(64), 'SQLite_schema', 'a\nb', undefined])
+    assert.equal(acceptsQueryTables(value), false);
+  assert.equal(config.setup({ ...template, setup: { ...template.setup, database: 'SQL_QUERY_TABLES' } }), null);
+  for (const change of [{ default: 'items' }, { required: true }, { type: 'boolean' }, { pattern: '' }, { secret: true }]) {
+    const connectionFields = template.connectionFields.map(field => field.key === 'SQL_QUERY_TABLES' ? { ...field, ...change } : field);
+    assert.equal(config.setup({ ...template, connectionFields }), null);
+  }
+});
+test('network SQL grants require ordinary tables and match the qualified PostgreSQL read scope', () => {
+  const { acceptsQueryTables, queryTarget } = config.databaseScopes;
+  for (const id of ['mysql', 'postgres']) {
+    const template = reviewed(id);
+    assert.equal(config.setup({ ...template, setup: { ...template.setup, user: 'SQL_QUERY_TABLES' } }), null);
+    for (const change of [{ default: 'items' }, { required: true }, { type: 'boolean' }, { pattern: '' }, { secret: true }]) {
+      const connectionFields = template.connectionFields.map(field => field.key === 'SQL_QUERY_TABLES' ? { ...field, ...change } : field);
+      assert.equal(config.setup({ ...template, connectionFields }), null);
+    }
+    const names = Array.from({ length: 64 }, (_, index) => 'entry' + index).join(',');
+    assert.equal(acceptsQueryTables(names, undefined, id), true);
+    assert.equal(acceptsQueryTables('items', 'Items', id), false);
+    for (const value of [names + ',extra', '*', 'orders,*', 'items,', 'a.b.c', 'x'.repeat(64), 'a\nb', undefined])
+      assert.equal(acceptsQueryTables(value, undefined, id), false);
+    assert.equal(queryTarget(id, 'store'), true);
+  }
+  for (const system of ['MYSQL', 'sys', 'performance_schema', 'information_schema'])
+    assert.equal(queryTarget('mysql', system), false);
+  assert.equal(acceptsQueryTables('public.items', undefined, 'mysql'), false);
+  assert.equal(acceptsQueryTables('items,finance.sales', 'public.items, finance.sales', 'postgres'), true);
+  assert.equal(acceptsQueryTables('public.items', 'items', 'postgres'), true);
+  assert.equal(acceptsQueryTables('sales', 'finance.sales', 'postgres'), false);
+  assert.equal(acceptsQueryTables('pg_items,finance.pg_sales', undefined, 'postgres'), true);
+  for (const value of ['pg_catalog.pg_class', 'PG_temp_3.items', 'information_schema.tables'])
+    assert.equal(acceptsQueryTables(value, undefined, 'postgres'), false);
 });
 test('scheme switching checks both protocols and preserves explicit ports and all unrelated fields', () => {
   const template = reviewed('clickhouse');

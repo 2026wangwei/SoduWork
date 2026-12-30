@@ -32,7 +32,27 @@ if (!receipt.ok) throw new Error(receipt.reason);
 
 `soduwork-app.js` 是可直接复制到业务站点的公共 JS。即用壳负责当前即用的原生对话、权限和刷新；H5 不访问 Electron、设备凭据或原生会话 ref。
 
-## TypeScript 接入（SDK 1.7）
+## 读取已审核的连接器（SDK 1.8）
+
+此预览能力默认关闭，仅支持本机安装的包内即用主页面，一次只能发起一个请求。入口的 `source.bridge.capabilities` 只声明 `connector.read`，所有资源随包提供。宿主启用页面读取后，需要审核实际安装的入口，将槽位和工具绑定到本机执行的 REST 或个人密钥模式的 MCP HTTP 只读服务。用户还需单独批准此入口及可读取的字段。
+
+```ts
+/// <reference path="./soduwork-app.d.ts" />
+
+async function listProjects() {
+  const receipt = await soduWorkApp.connector.read({
+    slot: 'projects', tool: 'list_projects', args: { limit: 3 }
+  });
+  if (!receipt.ok) throw new Error(receipt.reason);
+  return receipt.value.rows.map(row => row.data);
+}
+```
+
+槽位和工具名以审核后的绑定为准。示例假定工具已声明整数参数 `limit`。每次调用最多提交 16 个已声明的整数参数，只返回获准字段。页面代码中不得放置凭据或服务地址，身份识别和授权由宿主处理。
+
+页面在内存会话中运行，禁用 iframe 转发、弹窗、远程媒体和 Worker。切换文档后当前访问失效。安装包或设置变化后，需重新打开页面并对新版本授权。拒绝读取时返回 `ok: false`，不包含数据行。请避免自动重试。
+
+## TypeScript 接入（SDK 1.8）
 
 将 [soduwork-app.d.ts](soduwork-app.d.ts) 与对应版本的 JavaScript 一起复制。
 页面仍照常加载 `soduwork-app.js`；把声明文件加入 TypeScript 编译输入，

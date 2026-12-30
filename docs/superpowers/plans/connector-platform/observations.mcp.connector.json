@@ -1,0 +1,32 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "astronomy.observations",
+  "version": "1.0.0",
+  "driver": "mcp.http/1",
+  "authNeeds": ["personalKey"],
+  "capabilities": {
+    "observations.read": ["list_observations"]
+  },
+  "tools": [
+    {
+      "name": "list_observations",
+      "purpose": "List recent observations and their operating status by station.",
+      "terms": ["天文观测", "观测记录", "observations"],
+      "access": "read",
+      "inputs": {
+        "limit": {"type": "integer", "required": true}
+      },
+      "output": {
+        "items": "observations",
+        "key": "id",
+        "expose": ["status", "station"],
+        "fields": {
+          "id": {"type": "integer", "required": true},
+          "status": {"type": "string", "required": true},
+          "station": {"type": "string", "required": true}
+        }
+      }
+    }
+  ]
+}

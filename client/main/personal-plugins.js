@@ -636,6 +636,29 @@ function get(app, pluginId) {
   return publicPlugin(plugin, true);
 }
 
+// Recipient checks require one unambiguous installation and current version.
+// Keep both the generation and the raw catalog private to the main process.
+function installedRow(app, id) {
+  const target = path.resolve(file(app));
+  const snapshot = require('./conversation/metadata-snapshot.cjs');
+  const source = snapshot.read(path.dirname(target), target, { maxBytes: 32 * 1024 * 1024 });
+  const pinned = snapshot.pinned(path.dirname(target), target, source);
+  const catalog = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(source.bytes));
+  const matches = catalog?.plugins?.filter(row => row?.id === id) || [];
+  const [plugin] = matches;
+  if (source.stat.nlink !== 1n || catalog?.schemaVersion !== SCHEMA || typeof id !== 'string' ||
+      matches.length !== 1 || plugin.builtIn || !Array.isArray(plugin.versions) ||
+      plugin.versions.filter(item => item.version === plugin.currentVersion).length !== 1) {
+    throw Error('本机插件安装记录无效');
+  }
+  return { plugin, version: current(plugin), unchanged: () => path.resolve(file(app)) === target && pinned() };
+}
+
+function getInstalled(app, id) {
+  const { plugin } = installedRow(app, id);
+  return { ...publicPlugin(plugin, true), installationId: plugin.installationId };
+}
+
 // Recompile a declared connection from the installed revision. Neither the
 // renderer nor a plugin can supply a command, document or credential here.
 function connectionDraft(item, checksum, name) {
@@ -777,6 +800,8 @@ function create(app, raw) {
   plugin.description = version.body.description;
   plugin.currentVersion = version.body.version;
   plugin.enabled = true;
+  // A reinstall, even with identical content, requires fresh recipient consent.
+  plugin.installationId = crypto.randomUUID();
   plugin.updatedAt = now();
   write(app, state);
   if (dropped.length) require('./personal-plugin-shared-media.cjs').discard(app, dropped, plugin.versions);
@@ -787,6 +812,7 @@ function setEnabled(app, pluginId, enabled) {
   const state = read(app);
   const plugin = state.plugins.find((item) => item.id === String(pluginId || ''));
   if (!plugin) throw new Error('个人插件不存在');
+  if (plugin.enabled !== Boolean(enabled)) plugin.installationId = crypto.randomUUID();
   plugin.enabled = Boolean(enabled); plugin.updatedAt = now(); write(app, state);
   return { ok: true, plugin: publicPlugin(plugin, true) };
 }
@@ -798,6 +824,7 @@ function setVersion(app, pluginId, versionName) {
   const version = (plugin.versions || []).find(
     (item) => item.version === text(versionName, 40));
   if (!version) throw new Error('这个个人插件版本不存在');
+  if (plugin.currentVersion !== version.version) plugin.installationId = crypto.randomUUID();
   plugin.currentVersion = version.version;
   plugin.name = version.body.name;
   plugin.description = version.body.description;
@@ -1020,6 +1047,6 @@ function install({ app, ipcMain, dialog, safeStorage, identityOf, fetchImpl }) {
 module.exports = {
   BUILDER_ID, APP_DEVELOPER_ID, SKILL_STUDIO_ID, MCP_STUDIO_ID, PRODUCT_INCUBATOR_ID, build, catalog, get, create, preflight, resolve, setVersion,
   resolveForUse, exportDraft, exportToFile, writeArchive, archiveDraftForSharing, install, publisherIdentity, signPayload, normalizeInstallSetup, configure, pruneUnavailableInherited,
-  preflightArchive, preflightCandidate, service,
+  preflightArchive, preflightCandidate, service, installedRow, getInstalled,
   _canonicalBytes: canonicalBytes, _read: read, _publicPlugin: publicPlugin,
 };

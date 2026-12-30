@@ -32,13 +32,21 @@ function gmailScope(spec) {
       !Array.isArray(spec.allowedTools) && permits('send_message'),
   };
 }
+// Static coverage for the offline inventory. A plan is not proof of a
+// connection or permission to run the probe. Database probes live in Python.
+function probeName(def) {
+  if (def.id === 'google-drive' || def.id === 'gmail' || GRAPH.has(def.id)) return 'connection_identity';
+  const name = CLOUD_PROBES[def.id]?.[0] || TOOLS[def.id];
+  return def.tools.find(item => item.name === name)?.name;
+}
 async function probe(spec, options = {}) {
   if (spec.command !== 'soduwork-connector' || !Array.isArray(spec.args) || spec.args.length !== 1)
     throw Error('连接器探测配置无效');
   try {
     const def = provider(spec.args[0]), values = settings(def, spec.env || {});
     const probe = CLOUD_PROBES[def.id];
-    let tool = def.tools.find(item => item.name === (probe?.[0] || TOOLS[def.id]));
+    const name = probeName(def);
+    let tool = def.tools.find(item => item.name === name);
     if (def.id === 'google-drive') tool = { name: 'connection_identity', method: 'GET',
       path: '/drive/v3/about', fixedQuery: { fields: 'user(permissionId)' }, readOnly: true,
       inputSchema: { type: 'object', properties: {}, additionalProperties: false } };
@@ -77,4 +85,4 @@ async function probe(spec, options = {}) {
       denied ? '授权已失效或权限不足，请重新连接平台账号' : '连接暂时无法验证，请检查配置、网络及执行机');
   }
 }
-module.exports = { probe };
+module.exports = { probe, probeName };

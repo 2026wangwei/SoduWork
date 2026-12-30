@@ -37,9 +37,9 @@
     return el;
   }
   const short = value => global.SoduWorkConnectorConfig?.summary(value) || String(value||'').split('。')[0];
+  const quality = item => global.SoduWorkConnectorConfig?.quality(item);
   function productName(item, templates) {
-    if (managed(item)) return '';
-    if (item.storage === 'hub') return tSegment('历史 Hub 连接');
+    if (managed(item) || item.storage === 'hub') return '';
     const label = item.label || item.templateName || templates.get(item.templateKey);
     if (label) return label;
     // An installed account can outlive its catalog entry, for example while the Hub is offline.
@@ -54,6 +54,51 @@
     const text = String(value ?? '');
     return i18n && typeof i18n.translateText === 'function' ? i18n.translateText(text) : text;
   };
+  const joinMeta = (...parts) => [...new Set(parts.filter(Boolean))].join(' · ');
+  // Identity describes the published policy, never the current grant or health of an account.
+  function bindingIdentity(binding) {
+    const mode = binding?.identityMode;
+    if (binding?.actor === 'user') {
+      if (binding.personal === true) {
+        if (mode === undefined || mode === 'personal') return tSegment('个人自建');
+      } else {
+        if (mode === 'organization_and_user') return tSegment('企业与个人联合授权');
+        if (mode === 'organization_user') return joinMeta(tSegment('企业模板'), tSegment('个人授权'));
+        if (mode === undefined) return tSegment('个人授权');
+      }
+    } else if (binding?.actor === 'service' && !binding.personal) {
+      if (mode === 'organization_service') return tSegment('企业共享服务');
+      if (mode === undefined) return tSegment('团队账号');
+    }
+    return tSegment('身份待确认');
+  }
+  function bindingLabels(binding) {
+    const team=binding?.actor==='service' && !binding.personal && binding.identityMode==='organization_service';
+    return {
+      identity:bindingIdentity(binding),
+      origin:binding && !binding.personal ? tSegment('企业提供') : '',
+      alias:team ? tSegment('团队账号') : '',
+    };
+  }
+  function accountMetadata(item, bindings) {
+    const local = item.storage === 'local';
+    if (!String(item.templateKey || '').startsWith('managed:')) {
+      const localSource = item.builtIn ? '系统提供 · 本机' : '本机';
+      return {identity:item.builtIn ? '' : tSegment('个人自建'),
+        source:tSegment(item.storage === 'hub' ? '历史 Hub 连接' : localSource)};
+    }
+    const linked = item.oauth?.provider === item.templateKey;
+    if (local) {
+      const personal = linked && /^managed:self-[a-f0-9]{32}$/.test(item.templateKey);
+      return {identity:tSegment(personal ? '个人自建' : '身份待确认'), source:tSegment('本机')};
+    }
+    const matches = bindings.filter(entry => entry?.id === item.templateKey);
+    const binding = matches.length === 1 && linked ? matches[0] : null;
+    return {...bindingLabels(binding), source:joinMeta('Hub', binding?.environment)};
+  }
+  function subtitle(model, service) {
+    return joinMeta(service !== model.name && service, model.identity, model.source);
+  }
   function models(mcp) {
     const native=entries().filter(x=>x.added);
     const nativeFeishu=native.filter(x=>x.key==='feishu');
@@ -63,16 +108,15 @@
         const multiple = native.some(other => other !== item && other.key === item.key);
         const suffix = multiple && (item.account || (extra ? item.connectionId.slice(0, 8) : tSegment('默认账号')));
         return {kind:'native',key:'native:'+item.key+(extra?':'+item.connectionId:''),item,
-          name:item.account||suffix||item.label,description:item.description,source:'本机'};
+          name:item.account||suffix||item.label,description:item.description,identity:tSegment('平台账号'),source:tSegment('本机')};
       }),
       ...(mcp.personal||[]).filter(x=>!nativeFeishu.some(owner=>platform()?.ownsRegistration?.(owner,x) ?? String(x.id).startsWith('soduwork-feishu-'))).map(item=>{
-        const binding = (mcp.managedBindings || []).find(entry => entry.id === item.templateKey);
-        const source = managed(item) && item.storage === 'local' ? tSegment('本机') : managed(item) ? [tSegment('企业提供'), binding?.environment,
-          binding?.actor === 'service' && tSegment('团队账号')].filter(Boolean).join(' · ') :
-          item.storage === 'hub' ? tSegment('历史 Hub 连接') : item.builtIn ? '系统提供 · 本机' : '本机';
-        return {kind:'personal',key:'personal:'+item.id,item,name:item.displayName||item.name,description:item.description,source};
+        return {kind:'personal',key:'personal:'+item.id,item,name:item.displayName||item.name,description:item.description,
+          ...accountMetadata(item, mcp.managedBindings || [])};
       }),
-      ...(mcp.company||[]).filter(x=>(mcp.enabledCompany||[]).includes(x.name)).map(item=>({kind:'company',key:'company:'+item.id,item,name:item.displayName||item.name,description:item.description,source:'企业提供'+(item.type==='http'?'':' · 本机')})),
+      ...(mcp.company||[]).filter(x=>(mcp.enabledCompany||[]).includes(x.name)).map(item=>({kind:'company',key:'company:'+item.id,item,
+        name:item.displayName||item.name,description:item.description,identity:tSegment('身份待确认'),
+        source:joinMeta(tSegment('企业提供'), item.type === 'stdio' && tSegment('本机'))})),
     ];
   }
   function status(model) {
@@ -80,7 +124,8 @@
     if(model.kind==='native')return {label:({connected:'已连接',disconnected:'已断开',needs_auth:'需要授权',needs_setup:'待连接',preparing:'准备中',connecting:'连接中',awaiting_user:'等待确认',error:'需检查',offline:'电脑离线',unknown:'待检查'})[x.state]||'待检查',tone:x.connected?'ok':['needs_auth','error'].includes(x.state)?'attention':'quiet'};
     if(model.kind==='personal'&&!x.enabled)return{label:'已停用',tone:'quiet'};
     const value=x.connectionState||x.health?.connectionState;
-    return {label:({verified:'已验证',needs_auth:'需重新授权',offline:'电脑离线',error:'需检查',configured:'已配置'})[value]||(model.kind==='company'?'已添加':'已配置'),tone:value==='verified'?'ok':['needs_auth','error','offline'].includes(value)?'attention':'quiet'};
+    const tone=['needs_auth','error','offline'].includes(value)?'attention':'quiet';
+    return {label:({verified:'连接检查通过',needs_auth:'需重新授权',offline:'电脑离线',error:'需检查',configured:'已配置'})[value]||(model.kind==='company'?'已添加':'已配置'),tone:value==='verified'?'ok':tone};
   }
   const filters = {all:'全部', connected:'已连接', configured:'已配置', attention:'需处理', disabled:'已停用'};
   function group(model, state) {
@@ -128,7 +173,7 @@
     const name = text('b','connector-row-name',model.name);
     name.dataset.userContent = '';
     const service = productName(model.item,new Map((ctx.data?.mcpTemplates || []).map(x => [x.key,x.name])));
-    copy.append(name,text('span','connector-row-description',service && service!==model.name ? service : model.source));
+    copy.append(name,text('span','connector-row-description',subtitle(model,service)));
     const state = status(model);
     layer.querySelector('[data-tag-account]').append(mark(model.item),copy,text('span','connector-state '+state.tone,state.label));
     const date = checked(model.item);
@@ -300,7 +345,8 @@
       if(editable) action('编辑标签', now=>editTags(ctx,now)).dataset.editConnectionTags=model.key;
       if(personal) action('编辑名称', now=>editName(ctx,now)).dataset.editConnectionName=model.key;
       const system = model.kind === 'personal' && tags()?.isSystem(model.item.templateKey);
-      if(guided() && (managed(model.item) || personal || system || native && global.soduWorkAPI?.platformConnections?.create))
+      const disabled = personal && quality(ctx.data?.mcpTemplates?.find(x=>x.key===model.item.templateKey))?.status==='disabled';
+      if(guided() && !disabled && (managed(model.item) || personal || system || native && global.soduWorkAPI?.platformConnections?.create))
         action(system ? '新增连接' : '连接其他账号', now=>{
           if(native) return ctx.createConnection(null,now.item);
           if(managed(now.item)) return openManaged(ctx,now.item);
@@ -332,7 +378,7 @@
       }else if(model.kind==='personal'){
         const toggle=action(model.item.enabled?'停用':'启用',now=>ctx.toggle('personal',now.item.id));toggle.dataset.toggleMcp=model.item.id;
         if(guided()&&managed(model.item)&&model.item.enabled)action('重新授权',now=>openManaged(ctx,now.item,now.item.id));
-        if(guided()&&!managed(model.item)&&model.item.canEdit&&!model.item.builtIn)action('用对话改进',now=>{
+        if(guided()&&!disabled&&!managed(model.item)&&model.item.canEdit&&!model.item.builtIn)action('用对话改进',now=>{
           if(!now.item.canEdit||now.item.builtIn||!guided())return;
           // Offer a new candidate without forwarding the existing endpoint, environment, or credentials.
           const template=ctx.data?.mcpTemplates?.find(x=>x.key===now.item.templateKey);
@@ -355,8 +401,8 @@
     const matches = [];
     for (const model of all) {
       const {item} = model;
-      model.service = productName(item,templates) || model.source;
-      if (![model.name,item.name,model.service,model.description,item.templateKey,item.key,model.source,display(item)]
+      model.subtitle = subtitle(model,productName(item,templates));
+      if (![model.name,item.name,model.subtitle,model.origin,model.alias,model.description,item.templateKey,item.key,display(item)]
         .some(value => String(value || '').toLowerCase().includes(needle))) continue;
       model.status = status(model);
       model.group = group(model,model.status);
@@ -407,7 +453,7 @@
       badge.className = 'connector-state '+state.tone;
       row.querySelector('.connector-row-name').textContent = model.name;
       row.querySelector('.connector-row-menu summary')?.setAttribute('aria-label', model.name+'的更多操作');
-      row.querySelector('.connector-row-description').textContent = model.service === model.name ? model.source : model.service;
+      row.querySelector('.connector-row-description').textContent = model.subtitle;
       const labels = tags()?.safe(item.tags) || [];
       const chips = row.querySelector('.connector-row-tags');
       if (chips.tagName==='BUTTON') {
@@ -430,8 +476,8 @@
         uninstall.disabled = ['preparing','connecting','awaiting_user'].includes(item.state);
       }
       const manage = row.querySelector('.connector-manage');
-      manage.title = [model.name,short(model.description),display(item)].filter(Boolean).join(' · ');
-      manage.setAttribute('aria-label',tSegment(model.kind==='native'&&!item.connected?'重新连接':'管理')+' '+model.name);
+      manage.title = joinMeta(model.name,model.subtitle,model.origin,short(model.description),display(item));
+      manage.setAttribute('aria-label',tSegment(model.kind==='native'&&!item.connected?'重新连接':'管理')+' '+joinMeta(model.name,model.subtitle));
       const quick = row.querySelector('.connector-quick');
       const needsAuth = (item.connectionState || item.health?.connectionState || item.state) === 'needs_auth';
       quick.textContent = model.group==='disabled' ? '启用' :
@@ -473,8 +519,10 @@
         (ctx.data && !ctx.data.summary?.mcpReady?'<p class="connector-access-note">公司尚未开放连接执行能力；已保存的配置会为你保留。</p>':'')+
         '<div id="myConnections" class="connector-connections" data-my-connections></div><div class="connector-empty sw-empty-state sw-empty-state--compact" data-connections-empty><span class="connector-empty-icon sw-empty-state-icon">' + ctx.ICON.connections + '</span><b class="sw-empty-state-title"></b><p class="sw-empty-state-description"></p><button class="btn-mini sw-empty-state-action" data-connection-empty-add hidden>清除筛选</button></div></section>'+
       '<section class="connector-common-section" aria-labelledby="commonConnectorsHeading"><header class="connector-section-heading">'+
-        '<b id="commonConnectorsHeading" tabindex="-1">常用连接器</b><span data-connector-results hidden></span>'+
+        '<b id="commonConnectorsHeading" tabindex="-1">连接器目录</b><span data-connector-results hidden></span>'+
+        '<select data-library-domain aria-label="按业务领域筛选" hidden></select>'+
         '<button class="connector-link" data-library-expand aria-controls="commonConnectors"></button></header>'+
+        '<p class="connector-quality-note" data-quality-note hidden>目录标记说明业务工具的验证范围。账号连接状态请查看「我的连接器」。</p>'+
         '<div class="connector-library-grid" id="commonConnectors" data-connector-library></div><p class="connector-library-empty" data-library-empty hidden>没有找到匹配的产品，试试其他名称，或使用连接地址添加。</p></section></div>';
     content.querySelector('[data-connector-retry]').onclick=ctx.retry;
     content.querySelector('[data-connection-empty-add]').onclick=()=>{
@@ -495,6 +543,7 @@
     });
     custom.dataset.connectorCustom = '';
     bar.querySelector('.connector-menu-body').prepend(custom);
+    const definitions = global.SoduWorkConnectorDefinitions?.mount(content, ctx);
     content._connectorActions = actions;
     content._connectorUpdate = () => reconcile(content,ctx,actions,directory);
     const expand = content.querySelector('[data-mine-expand]');
@@ -547,6 +596,7 @@
     directory.disposeIM ||= global.SoduWorkIMRemote?.mount(content,ctx);
     cleanup=next=>{
       if (next!==directory) directory.disposeIM?.();
+      definitions?.();
       menuEvents.abort();off?.();delete content._connectorContext;delete content._connectorView;
       delete content._connectorUpdate;delete content._connectorActions;delete content._connectorLibrarySync;
     };
@@ -569,6 +619,11 @@
     }
     const heading=document.getElementById('commonConnectorsHeading');
     if(!heading)return;
+    const domain = heading.parentElement.querySelector('[data-library-domain]');
+    if (domain?.value) {
+      domain.value='';
+      domain.dispatchEvent(new Event('change'));
+    }
     const expand = heading.parentElement.querySelector('[data-library-expand]');
     if(expand&&!expand.hidden&&expand.getAttribute('aria-expanded')!=='true')expand.click();
     heading.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
@@ -598,17 +653,19 @@
     return openPlatform(key,ctx);
   }
   const selected=(ctx,key)=>(ctx.getMcp()?.personal||[]).filter(x=>x.templateKey===key);
-  function manageTemplate(item,ctx,fromDirectory=false) {
+  function manageTemplate(item,ctx,fromDirectory=false,click) {
     if(ctx.isCurrent?.()===false)return;
     const rows=selected(ctx,item.key);
+    const disabled=quality(item)?.status==='disabled';
+    if (disabled && !rows.length) return ctx.editorContext().say(tSegment('此连接器已暂停新增，仍可管理已有连接。'));
     if(tags()?.isManaged?.(item.key) && !rows.length)return openManaged(ctx,item);
-    if(!rows.length)return fromDirectory&&guided()?ctx.createConnection(item):ctx.openMcpEditor(null,item);
+    if(!rows.length)return fromDirectory&&guided()?ctx.createConnection(item,null,click):ctx.openMcpEditor(null,item);
     if(rows.length===1&&fromDirectory)return managePersonal(ctx,rows[0],item);
-    const chooser=ctx.openModal(item.name,'选择要管理的连接','<div data-connector-accounts></div>','<button class="btn-mini" data-connector-another>连接其他账号</button>');
+    const chooser=ctx.openModal(item.name,'选择要管理的连接','<div data-connector-accounts></div>',disabled?'':'<button class="btn-mini" data-connector-another>连接其他账号</button>');
     chooser.querySelector('.cap-modal').classList.add('cap-connector-library');
     for(const row of rows)chooser.querySelector('[data-connector-accounts]').append(button([row.displayName||row.name,display(row)].filter(Boolean).join(' · '),()=>managePersonal(ctx,row,item),'connector-account-choice'));
     // The guide has already collected intent. Do not send "another account" back to the guide.
-    chooser.querySelector('[data-connector-another]').onclick=()=>tags()?.isManaged?.(item.key)?openManaged(ctx,item):
+    if(!disabled) chooser.querySelector('[data-connector-another]').onclick=()=>tags()?.isManaged?.(item.key)?openManaged(ctx,item):
       fromDirectory&&guided()?ctx.createConnection(item):ctx.openMcpEditor(null,item);
   }
   function mountLibrary(content,ctx) {
@@ -616,15 +673,18 @@
     const holder=content.querySelector('[data-connector-library]');
     const expand=content.querySelector('[data-library-expand]');
     const view=content._connectorView;
-    expand.onclick=()=>{view.expanded=!view.expanded;refresh();};
+    const domain=content.querySelector('[data-library-domain]');
+    const taxonomy=global.SoduWorkConnectorTaxonomy;
+    expand.onclick=()=>{view.expanded=!view.expanded;view.domain='';refresh();};
+    domain.onchange=()=>{view.domain=domain.value;if (view.domain) view.expanded=true;refresh();};
     const more = overflowButton(expand);
     const current=()=>content.isConnected&&content._connectorContext===ctx&&content.querySelector('[data-connector-library]')===holder&&api.taskStorageKey?.('ops')===owner;
     const cards=[];
-    function addCard(kind,item){
-      const card=button('',async()=>{
+    function addCard(kind,item,info,alias){
+      const card=button('',async event=>{
         if(!current()||card.disabled)return;
         if(kind==='native')return selectPlatform(item.key,ctx);
-        if(kind==='template')return manageTemplate(item,ctx,true);
+        if(kind==='template')return manageTemplate(item,ctx,true,event);
         const live=(ctx.getMcp().company||[]).find(x=>x.id===item.id);if(!live)return;
         if(ctx.state().pending||ctx.state().error){card.disabled=true;const ok=await ctx.retry();if(current()){card.disabled=false;refresh();if(!ok)label.textContent='重试保存';}return;}
         if((ctx.getMcp().enabledCompany||[]).includes(live.name))return contentActions().company(live);
@@ -632,44 +692,99 @@
         const ok=await ctx.retry();if(!current())return;
         card.disabled=false;if(ok)refresh();else label.textContent='保存未完成 · 重试';
       },'connector-library-card');
-      if(kind==='template')card.dataset.template=item.key;
+      if(kind==='template'){
+        card.dataset.template=item.key;
+        card.dataset.templateLabel=item.name;
+      }
       if(kind==='native')card.dataset.platformConnect=item.key;
       if(kind==='company')card.dataset.companyConnect=item.id;
       const name=item.label||item.name,copy=text('span','cap-template-copy'),label=text('em','connector-library-action');
-      copy.append(text('b','',name),text('span','connector-library-description',short(item.description)||'接入你的工作工具'),label);
+      const title=text('b','',name);
+      const evidence=global.SoduWorkConnectorConfig.qualityText(info);
+      if (evidence) {
+        card.dataset.quality=info.status;
+        title.append(text('span','connector-quality',evidence.label));
+      }
+      copy.append(title,text('span','connector-library-description',short(item.description)||'接入你的工作工具'),label);
       card.append(mark(item),copy);holder.append(card);
-      cards.push({kind,item,card,label,search:[name,item.key,item.description,item.category].join(' ').toLowerCase()});
+      // Presentation only. New providers supply data through the catalog,
+      // without a desktop registry or any change to the tool policy.
+      const product=kind==='template' && taxonomy?.describe(item);
+      const detail=product ? [product.domain,product.access,...product.actions].map(tSegment).join(' · ') : '';
+      const search=[name,item.key,item.description,item.category,alias,info?.listed===false ? '' : detail];
+      cards.push({kind,item,card,label,info,evidence,detail,domain:product?.domain,access:product?.access,
+        search:search.join(' ').toLowerCase()});
     }
     function contentActions(){return content?._connectorActions||global.SoduWorkMcpManagement.enhance(document.createElement('div'),{...ctx.editorContext(),compactConnections:true});}
     entries().filter(item=>!item.connectionId||item.connectionId==='default').forEach(item=>addCard('native',item));
-    if (guided()) for (const item of ctx.getMcp().managedBindings || []) {
-      if (tags()?.isManaged?.(item.id)) addCard('template', { key: item.id, name: item.label,
-        category: tSegment('企业提供'), risk: 'read',
-        description: [item.environment, tSegment(item.actor === 'service' ? '团队账号' : '个人')].filter(Boolean).join(' · ') });
+    if (guided()) {
+      const bindings=ctx.getMcp().managedBindings || [];
+      const unique=new Map();
+      for (const item of bindings) {
+        if (tags()?.isManaged?.(item?.id)) unique.set(item.id,unique.has(item.id) ? null : item);
+      }
+      for (const item of unique.values()) {
+        if (!item) continue;
+        const {identity,origin,alias}=bindingLabels(item);
+        addCard('template', {key:item.id, name:item.label, category:origin, risk:'read',
+          description:joinMeta(item.environment,identity)}, undefined, alias);
+      }
     }
     (ctx.getMcp().company||[]).forEach(item=>addCard('company',item));
-    [...(ctx.data?.mcpTemplates||[])].sort((a,b)=>Number(String(b.key||'').startsWith('connector-'))-Number(String(a.key||'').startsWith('connector-'))).forEach(item=>addCard('template',item));
+    const rank = info => !info ? 3 : ({verified:0,pilot:1,pending:2,disabled:4})[info.status];
+    (ctx.data?.mcpTemplates||[]).map(item=>({item,info:quality(item)}))
+      .sort((a,b)=>rank(a.info)-rank(b.info)).forEach(({item,info})=>addCard('template',item,info));
+    const domains=(taxonomy?.domains || []).filter(key=>cards.some(x=>x.domain===key && x.info?.listed!==false));
+    for (const key of ['', ...domains]) {
+      const option=text('option','',tSegment(key || '全部领域'));
+      option.value=key;
+      domain.append(option);
+    }
+    if (!domains.includes(view.domain)) view.domain='';
+    // Keep system, company and native entries. Only business-verified
+    // bundled connectors may join the compact list.
+    const compact = new Set(cards.filter(x=>!x.info || x.info.status==='verified' && x.info.listed).slice(0,compactLimit));
+    const expandable = compact.size>0 && cards.some(x=>x.info?.listed!==false && !compact.has(x));
     holder.append(more);
     function refresh(){
       if(!current())return;let count=0;const needle=String(ctx.query||'').trim().toLowerCase();
-      const expanded=!!needle||view.expanded;
+      const expanded=!!needle || !!view.domain || !compact.size || expandable && view.expanded;
+      domain.hidden=!expanded || !domains.length;
+      domain.value=view.domain;
       holder.classList.toggle('compact',!expanded);
-      expand.hidden=!!needle||!cards.length;
-      more.hidden=expanded||cards.length<=compactLimit;
+      more.hidden=expanded||!expandable;
+      expand.hidden=!!needle||!expandable;
       expand.setAttribute('aria-expanded',String(expanded));
       expand.textContent=expanded?'收起':'查看全部';
-      cards.forEach((x,index)=>{
-        const match=!needle||x.search.includes(needle);
-        x.card.hidden=!match||!expanded&&index>=compactLimit;if(match)count++;
+      let hasEvidence=false;
+      cards.forEach(x=>{
+        const match=(!view.domain || view.domain===x.domain) &&
+          (needle ? x.search.includes(needle) : x.info?.listed!==false);
+        x.card.hidden=!match||!expanded&&!compact.has(x);
+        if(match)count++;
+        if (!x.card.hidden && x.evidence) hasEvidence=true;
         let added=false;
         if(x.kind==='native')added=entries().some(e=>e.key===x.item.key && e.added);
         else if(x.kind==='template')added=selected(ctx,x.item.key).length>0;
         else added=(ctx.getMcp().enabledCompany||[]).includes(x.item.name);
-        x.card.classList.toggle('is-added',added);x.label.textContent=x.kind==='company'&&ctx.state().error?'重试保存':added?'已添加 · 管理':x.kind==='company'?'企业提供 · 待添加':x.kind==='native'?'账号授权 · 待连接':[x.item.category,x.item.risk==='read'?'只读':x.item.risk==='network'?'网络访问':'可能写入','待配置'].filter(Boolean).map(part => tSegment(part)).join(' · ');
-        x.card.title = [x.item.label||x.item.name,short(x.item.description),x.label.textContent].filter(Boolean).join(' · ');
+        x.card.classList.toggle('is-added',added);
+        const category=view.domain && x.access ? x.access : x.domain || x.item.category;
+        const risk=({__proto__:null,read:'只读',network:'网络访问'})[x.item.risk] || '可能写入';
+        if (x.kind==='company' && ctx.state().error) x.label.textContent='重试保存';
+        else if (added) x.label.textContent='已添加 · 管理';
+        else if (x.kind==='company') x.label.textContent='企业提供 · 待添加';
+        else if (x.kind==='native') x.label.textContent='账号授权 · 待连接';
+        else x.label.textContent=[category,risk,'待配置'].filter(Boolean).map(tSegment).join(' · ');
+        if (x.info?.status==='disabled') {
+          x.card.disabled=!added;
+          if (!added) x.label.textContent=tSegment('暂停新增');
+        }
+        x.card.title=joinMeta(x.item.label||x.item.name,short(x.item.description),x.detail,x.evidence?.detail,x.label.textContent);
+        if (x.detail) x.card.setAttribute('aria-description',x.detail);
       });
+      content.querySelector('[data-quality-note]').hidden=!expanded||!hasEvidence;
       content.querySelector('[data-connector-results]').textContent=String(count);content.querySelector('[data-library-empty]').hidden=!!count;
-      content.querySelector('.connector-common-section').hidden=!count&&!!content.querySelector('[data-connection-key]');
+      content.querySelector('.connector-common-section').hidden=!count&&!view.domain&&!!content.querySelector('[data-connection-key]');
     }
     content._connectorLibrarySync=refresh;refresh();
   }

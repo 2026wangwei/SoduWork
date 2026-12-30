@@ -152,6 +152,8 @@ function _snapshot(options, archiveSnapshot) {
     const transcript = ctx.liveAccess.view(archiveSnapshot || (options && typeof ctx.acc.uiSnapshot === 'function'
       ? ctx.acc.uiSnapshot({ ...options, requirementTools: require('./requirement-tool-page.cjs').bound(binding) }) : ctx.acc.snapshot()));
     const queue = ctx.turnQueue.state();
+    const recipient = require('./connector-recipient.cjs').selected(active);
+    if (recipient) queue.activeRecipient = recipient;
     // A failed preflight has no SDK message to update the transcript status.
     // Project its queue receipt on every snapshot, including refresh/reopen,
     // without changing an actual provider failure or pending user decision.

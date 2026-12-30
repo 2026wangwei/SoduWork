@@ -9,6 +9,8 @@ import json
 import re
 from urllib.parse import urlsplit
 
+from .connector_access import tool_allowed
+
 # Match complete operation names, including dotted, dashed and camel-case variants.
 # Do not suppress business operations such as list_meetings or list_my_boards.
 _HOST_TOOLS = frozenset({
@@ -39,12 +41,11 @@ def private_env(key):
 
 
 def allowed(spec: dict, tool: str) -> bool:
-    from app.services import mcp_servers
     name = str(tool or "")
     grants = spec.get("allowedTools")
     if (not name or len(name) > 200 or name != name.strip()
             or ("allowedTools" in spec and (not isinstance(grants, list) or name not in grants))
-            or not mcp_servers.tool_allowed(spec, name)):
+            or not tool_allowed(spec, name)):
         return False
     key = re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", name).lower()
     key = re.sub("[^a-z0-9]+", "_", key).strip("_")
@@ -86,6 +87,8 @@ def _public_links_only(value, label, origin, field=""):
 
 
 def private_values(spec, *, result=None):
+    from .connector_host_database_policy import RECORD_FIELDS, TARGET
+
     for key, value in (spec.get("headers") or {}).items():
         if key.lower() in {"accept", "content-type", "user-agent"}:
             continue
@@ -110,9 +113,10 @@ def private_values(spec, *, result=None):
         if url.port:
             yield url.port, "port"
     args = spec.get("args")
-    public = (_PUBLIC_DOMAINS.get(args[0]) if spec.get("command") == "soduwork-connector"
-              and spec.get("type", "stdio") == "stdio" and isinstance(args, list) and len(args) == 1
-              and isinstance(args[0], str) else None)
+    provider = (args[0] if spec.get("command") == "soduwork-connector"
+                and spec.get("type", "stdio") == "stdio" and isinstance(args, list) and len(args) == 1
+                and isinstance(args[0], str) else None)
+    public = _PUBLIC_DOMAINS.get(provider)
     for key, value in (spec.get("env") or {}).items():
         # Jira and similar providers include the site in each resource URL.
         # Exempt only the reviewed host label, never an equal password or account.
@@ -127,6 +131,12 @@ def private_values(spec, *, result=None):
             continue
         if key.endswith(("_INSERT_TABLES", "_INSERT_PREFIXES", "_INSERT_COLLECTIONS")):
             continue
+        if provider in TARGET and key in RECORD_FIELDS.values():
+            continue
+        if key == "SQL_QUERY_TABLES":
+            from .connector_query_scope import PROVIDERS
+            if provider in PROVIDERS:
+                continue
         if (key == "REDIS_DB" and spec.get("command") == "soduwork-connector"
                 and spec.get("type", "stdio") == "stdio" and spec.get("args") == ["redis"]):
             yield value, "redis_index"

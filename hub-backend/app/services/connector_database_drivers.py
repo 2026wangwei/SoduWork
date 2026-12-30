@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 
-from .connector_catalog import load_provider
+from .connector_assets import load_provider
 
 
 @dataclass(frozen=True)
@@ -18,7 +18,6 @@ class Driver:
     call: Callable[[dict, str, dict, int], object]
     validate: Callable[[dict], None] | None = None
     write_tool: str | None = None
-    write_scope: Callable[[dict], set[str]] | None = None
     write_result: Callable[[dict, dict, int], str] | None = None
     reviewed_definition: dict | None = None
 
@@ -29,11 +28,11 @@ _active: dict[str, int] = {}
 
 
 def _provider_path(kind: str) -> Path:
-    from .skills import bundled_root
+    from .connector_assets import database_providers
 
     if not isinstance(kind, str) or not re.fullmatch(r"[a-z][a-z0-9-]{1,60}", kind):
         raise ValueError("数据库连接器类型无效")
-    return Path(bundled_root()) / "mcp-tools/connectors/providers" / (kind + ".json")
+    return database_providers() / (kind + ".json")
 
 
 def _reviewed(kind: str) -> dict:

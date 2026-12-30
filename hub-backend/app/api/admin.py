@@ -1538,10 +1538,15 @@ async def probe_mcp_server(body: dict = Body(default_factory=dict),
     from ..services import mcp_servers as mcp
     spec = dict(body or {})
     # Resolve masked UI credentials to their stored values before probing.
+    prev = None
     if str(spec.get("id") or ""):
         prev = next((r for r in await mcp.load(session) if r["id"] == spec["id"]), None)
         if prev:
             spec = _mcp_restore(spec, prev)
+    try:
+        mcp.require_catalog_admission(mcp._clean_one(spec), prev)
+    except ValueError as exc:
+        return {"ok": False, "connectionState": "error", "error": str(exc)}
     return await mcp.probe_managed(spec)
 
 

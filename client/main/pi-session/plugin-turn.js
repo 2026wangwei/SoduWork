@@ -1,4 +1,5 @@
 'use strict';
+const recipients = require('./connector-recipient.cjs');
 const context = require('./plugin-context');
 const connectorContext = require('./connector-context.cjs');
 const connectorTurn = require('./connector-turn.cjs');
@@ -15,14 +16,14 @@ function requestedIds(turn) {
 
 function needsPreparation(options, turn, text) {
   // Even a plain-text turn must escape literal protocol delimiters.
-  return Boolean(requestedIds(turn).length || turn.skills?.length ||
+  return Boolean(connectorTurn.matchesReader(options, turn, text) || requestedIds(turn).length || turn.skills?.length ||
     [context.START, context.END, connectorContext.START, connectorContext.END].some(marker => text.includes(marker)) ||
     connectorTurn.request(options, turn, text));
 }
 
 // Pi checks the selection before it changes session state. Interactive connector
 // requests must wait until the turn is active so stop and UI replies reach it.
-async function authorize(opts, input, ids, turnContext = {}) {
+async function authorize(opts, input, ids, turnContext = {}, skillRecipient) {
   let grant = null, connectors = null, cleaned = false, activated = false;
   const cleanup = () => {
     // A connector may complete between an early release and the await in
@@ -37,12 +38,14 @@ async function authorize(opts, input, ids, turnContext = {}) {
   };
   const failure = error => {
     cleanup();
+    if (error?.message === 'SCOPE_DENIED') return recipients.failure();
     return { ok: false, failureKind: 'plugin-grant',
       retrySafe: error?.pluginAuthorization?.retrySafe !== false,
       reason: '插件没能在发送前完成授权：' + redact(error?.message || error),
       ...(error?.pluginAuthorization ? { pluginAuthorization: error.pluginAuthorization } : {}) };
   };
   try {
+    if (skillRecipient && ids.length) return recipients.failure();
     let resolved = { items: [], resourceBundles: [] };
     // Explicit plugins require strict authorization; ordinary connector fallback must not hide plugin grant failures.
     if (ids.length) {
@@ -59,6 +62,13 @@ async function authorize(opts, input, ids, turnContext = {}) {
     const plugins = context.compact(resolved && resolved.items);
     if (plugins.length !== ids.length || ids.some(id => !plugins.some(item => item.pluginId === id)))
       throw new Error('有插件在发送前已失效，请重新选择');
+    const recipient = skillRecipient || recipients.verify(resolved, 'plugin', ids[0], resolved.items[0]);
+    if (recipient && (grant || resolved.applicationGuide || resolved.applicationUnavailable ||
+        resolved.resourceBundles?.length || resolved.readRoots?.length || plugins.some(plugin =>
+          Object.values(plugin.capabilities).some(values => values.length)))) {
+      cleanup();
+      return recipients.failure();
+    }
     const authorization = context.authorization(plugins, {
       requestedIds: ids,
       capabilityIds: opts.capabilityIds, readOnly: opts.readOnly,
@@ -76,7 +86,7 @@ async function authorize(opts, input, ids, turnContext = {}) {
         const stopped = () => cleaned || cancelled();
         const optional = creation.selected(ids) || resolved.applicationUnavailable ? null : opts;
         if (!stopped()) connectors = await connectorTurn.prepare(optional, stopped, grant?.servers || [],
-          { text, turn: input, plugins: resolved.items });
+          { text, turn: input, plugins: resolved.items, recipient });
         if (!connectors || stopped()) {
           cleanup();
           return { ok: true, cancelled: true, manualStop: true };
@@ -87,13 +97,14 @@ async function authorize(opts, input, ids, turnContext = {}) {
         }
         return { ok: true, plugins, readRoots: resolved.readRoots || [], resourceBundles: resolved.resourceBundles || [],
           badges: plugins.map(({pluginId, name, version, scopeLabel}) => ({pluginId, name, version, scopeLabel})),
+          ...(connectors.reader ? { reader: connectors.reader } : {}),
           cleanup, redact, hasSecrets: Boolean(grant?.redact || connectors.hasSecrets),
           augment: (value, extraGuide) => connectors.augment(context.augment(value, plugins,
-            [resolved.applicationGuide, grant?.guide].filter(Boolean).join('\n\n'), input.pluginInputs), extraGuide),
+            [resolved.applicationGuide, grant?.guide].filter(Boolean).join('\n\n'), recipient ? undefined : input.pluginInputs), extraGuide),
         };
       } catch (error) { return failure(error); }
     }
-    return { ok: true, cleanup, activate };
+    return { ok: true, cleanup, activate, ...(recipient ? { recipient } : {}) };
   } catch (error) { return failure(error); }
 }
 

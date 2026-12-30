@@ -36,7 +36,8 @@ function expandEnv(value) {
     (_all, braced, plain) => process.env[braced || plain] || '');
 }
 
-let hostArguments;
+let hostArguments, stdioRead;
+let dispatched = false;
 function loadServers() {
   if (!configArg && process.env.SODUWORK_MCP_PLAN_STDIN === '1') {
     // Runner plans are opaque. Never expand dollar signs in credentials or
@@ -44,6 +45,15 @@ function loadServers() {
     delete process.env.SODUWORK_MCP_PLAN_STDIN;
     try {
       const plan = JSON.parse(readFileSync(0, 'utf8'));
+      // Only the host's private plan can request the controlled stdio path.
+      // Server declarations and inherited JSON configuration cannot opt in.
+      if (Object.hasOwn(plan, 'stdioRead') || Object.hasOwn(plan, 'stdioServer')) {
+        stdioRead = plan.stdioRead ?? null;
+        // Older bridges must see no servers rather than execute an unchecked call.
+        if (Object.hasOwn(plan, 'servers') || !stdioRead || stdioRead.server !== name) return {};
+        hostArguments = JSON.stringify(Object.hasOwn(plan, 'arguments') ? plan.arguments : {});
+        return { [name]: plan.stdioServer };
+      }
       hostArguments = JSON.stringify(plan.arguments || {});
       return plan.servers || {};
     } catch {
@@ -109,8 +119,8 @@ function boundedOutput(value, spec) {
 }
 
 /*
- * Run one operation per session: start the server, initialize, execute, and shut down.
- * Each CLI command opens a fresh stateful MCP session.
+ * Run one operation per process. The private HTTP bridges always initialize.
+ * Approved stdio reads may negotiate per-request metadata instead.
  */
 const SUPPORTED_VERSIONS = new Set(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
 const MAX_PROTOCOL_BYTES = 2_000_000;
@@ -124,9 +134,12 @@ function replyResult(message, expectedId) {
   if (Object.hasOwn(message, 'error') === Object.hasOwn(message, 'result')) {
     throw new Error('MCP 响应必须包含且仅包含 result 或 error');
   }
-  if (message.error) {
-    const code = message.error.code;
-    throw new Error('MCP 服务返回协议错误（' + (Number.isInteger(code) ? code : '格式不合法') + '）');
+  if (Object.hasOwn(message, 'error')) {
+    const code = message.error?.code;
+    const error = new Error('MCP 服务返回协议错误（' + (Number.isInteger(code) ? code : '格式不合法') + '）');
+    // Malformed errors are never a signal to try a legacy handshake.
+    if (Number.isSafeInteger(code) && typeof message.error.message === 'string') error.rpcCode = code;
+    throw error;
   }
   if (!message.result || typeof message.result !== 'object' || Array.isArray(message.result)) {
     throw new Error('MCP 结果必须是 JSON 对象');
@@ -136,7 +149,7 @@ function replyResult(message, expectedId) {
 
 function checkVersion(result) {
   if (!SUPPORTED_VERSIONS.has(result && result.protocolVersion)) {
-    throw new Error('MCP 协议版本不受支持');
+    throw Object.assign(new Error('MCP 协议版本不受支持'), { readCode: 'VERSION_UNSUPPORTED' });
   }
 }
 
@@ -232,7 +245,11 @@ async function soduWorkHttpSession(spec, fn) {
   return fn((method, params) => send(method, params, false));
 }
 
-async function session(spec, fn) {
+async function session(spec, fn, args) {
+  const reader = stdioRead === undefined ? null : (await import('./stdio-read.mjs')).prepare({
+    approval: stdioRead, spec, server: name, action: cmd, tool, args,
+    maxResultChars: runtimePolicy(spec).maxResultChars,
+  });
   if (spec.command === 'soduwork-api') return (await import('../connectors/api-runtime.cjs')).default.session(spec, fn);
   if (spec.command === 'soduwork-connector') {
     const {default: connector} = await import('../connectors/runtime.cjs');
@@ -241,13 +258,16 @@ async function session(spec, fn) {
   if (spec.type === 'http') return soduWorkHttpSession(spec, fn);
   const shim = (process.platform === 'win32' &&
     /^(npx|npm|pnpm|yarn|uvx|uv|deno|bunx)$/i.test(spec.command)) || /\.(cmd|bat)$/i.test(spec.command);
+  const deadline = reader ? performance.now() + Math.min(120000, runtimePolicy(spec).timeoutMs) : Infinity;
   const child = spawn(spec.command, spec.args || [], {
     stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-    env: { ...process.env, ...(spec.env || {}) },
-    shell: shim, detached: process.platform !== 'win32',
+    env: reader ? reader.env : { ...process.env, ...(spec.env || {}) },
+    shell: !reader && shim, detached: process.platform !== 'win32',
   });
   let id = 0, buf = '', totalBytes = 0, stderrBytes = 0, fatal = null, stopping = false;
-  const decoder = new StringDecoder('utf8'), pend = new Map();
+  let legacy = !reader, expiredProbe = null, partialFrame = false;
+  const decoder = reader ? new TextDecoder('utf-8', { fatal: true }) : new StringDecoder('utf8');
+  const pend = new Map();
   const closed = new Promise(resolve => child.once('close', resolve));
   function fail(error) {
     if (!fatal) fatal = error;
@@ -268,22 +288,30 @@ async function session(spec, fn) {
     if (!stopping) fail(new Error('MCP 进程输入流已关闭'));
   });
   child.stdout.on('error', () => fail(new Error('MCP 进程输出流已关闭')));
+  if (reader) child.stdout.on('end', () => {
+    if (!stopping) fail(new Error('MCP 进程输出流已关闭'));
+  });
   child.stderr.on('error', () => {});
   child.stderr.on('data', d => { stderrBytes = Math.min(MAX_PROTOCOL_BYTES, stderrBytes + d.length); });
   child.stdout.on('data', d => {
     if (fatal) return;
     totalBytes += d.length;
-    if (totalBytes > MAX_PROTOCOL_BYTES) return fail(new Error('MCP 返回内容超过安全上限'));
-    buf += decoder.write(d);
+    if (totalBytes > (reader ? 1048576 : MAX_PROTOCOL_BYTES)) return fail(new Error('MCP 返回内容超过安全上限'));
+    // A decoder may still be holding part of a multi-byte character even
+    // when the decoded string is empty. Only silence can trigger fallback.
+    if (reader && d.length) partialFrame = d.at(-1) !== 10;
+    try { buf += reader ? decoder.decode(d, { stream: true }) : decoder.write(d); }
+    catch { return fail(new Error('MCP 消息编码不合法')); }
     let at;
     while ((at = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, at).trim();
       buf = buf.slice(at + 1);
-      if (!line) continue;
+      if (!line && !reader) continue;
       let m;
-      try { m = JSON.parse(line); }
+      try { m = reader ? reader.parse(line) : JSON.parse(line); }
       catch {
         // Retain compatibility with peers that log plain text, but cap all bytes.
+        if (reader) return fail(new Error('MCP 消息格式不合法'));
         if (line.startsWith('{') || line.startsWith('[')) fail(new Error('MCP 返回的 JSON 格式不合法'));
         continue;
       }
@@ -291,7 +319,12 @@ async function session(spec, fn) {
         fail(new Error('MCP 消息格式不合法')); return;
       }
       if (Object.hasOwn(m, 'method')) {
+        if (reader && (typeof m.method !== 'string' || !m.method ||
+            Object.hasOwn(m, 'result') || Object.hasOwn(m, 'error'))) {
+          return fail(new Error('MCP 消息格式不合法'));
+        }
         if (Object.hasOwn(m, 'id')) {
+          if (!legacy) return fail(new Error('MCP 新协议不支持反向请求'));
           // IDs in each direction are independent. Never settle a pending call
           // with a server request (even if its ID collides).
           try {
@@ -301,6 +334,7 @@ async function session(spec, fn) {
         }
         continue;
       }
+      if (expiredProbe !== null && m.id === expiredProbe) continue;
       const entry = pend.get(m.id);
       if (!entry) { fail(new Error('MCP 响应 ID 与请求不一致')); return; }
       pend.delete(m.id);
@@ -311,29 +345,53 @@ async function session(spec, fn) {
 
   const rpc = (method, params) => new Promise((resolve, reject) => {
     if (fatal) return reject(fatal);
-    const requestId = ++id, runtime = runtimePolicy(spec, method);
+    const probe = reader && method === 'server/discover';
+    const requestId = ++id, runtime = runtimePolicy(spec, probe ? 'initialize' : method);
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) return reject(Object.assign(new Error('MCP 超时'), { readCode: 'LIMIT_EXCEEDED' }));
     const timer = setTimeout(() => {
       if (!pend.has(requestId)) return;
       // Cancellation is advisory. It never authorizes a replay of a tool call.
-      try { write({ jsonrpc: '2.0', method: 'notifications/cancelled',
-        params: { requestId, reason: 'Request deadline exceeded' } }); } catch {}
+      if (!reader || method !== 'initialize') {
+        try { write({ jsonrpc: '2.0', method: 'notifications/cancelled',
+          params: { requestId, reason: 'Request deadline exceeded' } }); } catch {}
+      }
+      if (probe && !partialFrame && !fatal) {
+        expiredProbe = requestId;
+        pend.delete(requestId);
+        reject(Object.assign(new Error('MCP 探测超时'), { probeTimeout: true }));
+        return;
+      }
       fail(new Error('等 ' + method + ' 超时（' + runtime.timeoutSeconds + ' 秒），未自动重试'));
-    }, runtime.timeoutMs);
+    }, Math.min(remaining, runtime.timeoutMs, probe ? 1500 : Infinity));
     pend.set(requestId, { resolve, reject, timer });
-    try { write({ jsonrpc: '2.0', id: requestId, method, params: params || {} }); }
+    try {
+      write({ jsonrpc: '2.0', id: requestId, method, params: params || {} });
+      if (reader && method === 'tools/call') dispatched = true;
+    }
     catch (error) { fail(error); }
   });
   const waitClosed = ms => new Promise(resolve => {
     const timer = setTimeout(() => resolve(false), ms);
     closed.then(() => { clearTimeout(timer); resolve(true); });
   });
-  try {
+  async function initialize() {
+    legacy = true;
     const initialized = await rpc('initialize', {
       protocolVersion: '2025-11-25', capabilities: {},
       clientInfo: { name: 'soduwork', version: '1.0' },
     });
     checkVersion(initialized);
     write({ jsonrpc: '2.0', method: 'notifications/initialized' });
+    return initialized;
+  }
+  try {
+    if (reader) {
+      const result = await reader.execute({ rpc, initialize, listTools });
+      if (fatal) throw fatal;
+      return result;
+    }
+    await initialize();
     return await fn(rpc);
   } finally {
     stopping = true;
@@ -356,7 +414,7 @@ async function session(spec, fn) {
         child.stdout.destroy(); child.stderr.destroy();
       }
     }
-    if (stderrBytes && process.env.SODUWORK_MCP_DEBUG) {
+    if (!reader && stderrBytes && process.env.SODUWORK_MCP_DEBUG) {
       console.error('[MCP stderr] ' + stderrBytes + ' bytes（内容已省略，避免输出凭据）');
     }
   }
@@ -402,6 +460,10 @@ function need(n) {
 }
 
 try {
+  if (stdioRead !== undefined && (!['call', 'list'].includes(cmd) || !Object.hasOwn(servers, name) ||
+      !servers[name] || (cmd === 'call' && (!tool || !toolAllowed(servers[name], tool))))) {
+    throw Object.assign(new Error('MCP 调用被拒绝'), { readCode: 'SCOPE_DENIED' });
+  }
   if (cmd === 'servers' || !cmd) {
     const names = Object.keys(servers);
     console.log(names.length
@@ -438,7 +500,7 @@ try {
       try { args = JSON.parse(rawArgs); }
       catch (e) { console.error('参数不是合法 JSON，请检查输入格式'); process.exit(2); }
     }
-    const out = await session(spec, (rpc) => rpc('tools/call', { name: tool, arguments: args }));
+    const out = await session(spec, (rpc) => rpc('tools/call', { name: tool, arguments: args }), args);
     if (process.env.SODUWORK_MCP_JSON === '1') console.log(JSON.stringify(out));
     else {
       const parts = (out.content || []).map((c) => (c.type === 'text' ? c.text : '[' + c.type + ']')).join('\n');
@@ -453,6 +515,10 @@ try {
      can trip libuv's closing-handle assertion on Windows after a successful call. */
   process.exitCode = 0;
 } catch (e) {
-  console.error('失败：' + e.message);
+  if (stdioRead !== undefined) {
+    const failed = dispatched ? 'RESULT_UNKNOWN' : 'TRANSPORT_ERROR';
+    const code = e.readCode || (e.rpcCode !== undefined ? 'PROTOCOL_ERROR' : failed);
+    console.error(JSON.stringify({ code, dispatched }));
+  } else console.error('失败：' + e.message);
   process.exitCode = 1;
 }

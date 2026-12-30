@@ -70,8 +70,32 @@
       "example": ""
     },
     {
+      "key": "DATA_INSERT_SCOPE",
+      "label": "允许新增记录的索引（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[a-z0-9][a-z0-9._-]{0,198}(?: *, *[a-z0-9][a-z0-9._-]{0,198}){0,63})$",
+      "example": "orders,products"
+    },
+    {
+      "key": "DATA_UPDATE_SCOPE",
+      "label": "允许修改记录的索引（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[a-z0-9][a-z0-9._-]{0,198}(?: *, *[a-z0-9][a-z0-9._-]{0,198}){0,63})$",
+      "example": "orders,products"
+    },
+    {
+      "key": "DATA_DELETE_SCOPE",
+      "label": "允许删除记录的索引（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[a-z0-9][a-z0-9._-]{0,198}(?: *, *[a-z0-9][a-z0-9._-]{0,198}){0,63})$",
+      "example": "orders,products"
+    },
+    {
       "key": "DATA_WRITE_SCOPE",
-      "label": "允许增删改记录的索引（可选，逗号分隔）",
+      "label": "兼容旧配置 · 允许增删改记录的索引（可选，逗号分隔）",
       "secret": false,
       "required": false,
       "pattern": "^(?:\\*|[a-z0-9][a-z0-9._-]{0,198}(?: *, *[a-z0-9][a-z0-9._-]{0,198}){0,63})$",

@@ -1,0 +1,27 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "soduwork.mongodb.metadata",
+  "version": "1.0.0",
+  "driver": "builtin.local/1",
+  "authNeeds": ["localAccount"],
+  "capabilities": { "database.mongodb.metadata": ["list_collections"] },
+  "tools": [
+    {
+      "name": "list_collections",
+      "purpose": "Count up to 20 visible MongoDB collections in the current database. Report first-batch coverage only. Never infer a total or return names or documents.",
+      "terms": ["MongoDB", "Mongo", "集合数量", "集合清单", "collection count"],
+      "access": "read",
+      "inputs": {},
+      "output": {
+        "fields": {
+          "coverage": { "type": "string", "required": true },
+          "observedCount": { "type": "integer", "required": true },
+          "limit": { "type": "integer", "required": true },
+          "moreObserved": { "type": "boolean", "required": true }
+        },
+        "expose": ["coverage", "observedCount", "limit", "moreObserved"]
+      }
+    }
+  ]
+}

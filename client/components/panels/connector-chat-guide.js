@@ -8,6 +8,7 @@
   const labels = global.SoduWorkConnectorTags;
   const display = tags => labels?.format(tags) || '';
   const databaseInput = global.SoduWorkDatabaseInput;
+  const databaseQuestions = global.SoduWorkDatabaseQuestions;
   // Only reviewed templates may switch transport. Never rewrite an OAuth target or a custom MCP URL.
   function transport(plan, values) {
     const { setup } = plan;
@@ -38,14 +39,16 @@
       .replace(/(?:连接器|账号|账户|邮箱|数据库|に接続|에 연결)$/, '').trim();
     const provider = labels?.service(command);
     const name = provider || command.replace(/^[「“‘"](.+)[」”’"]$/, '$1').trim();
-    const input = databaseInput?.read(text, state?.templateKey);
+    const spoken = global.SoduWorkConnectorSetupLanguage?.parse(text, { templateKey: state?.templateKey });
+    if (spoken?.invalid) return;
+    const input = spoken?.provider ? spoken : databaseInput?.read(text, state?.templateKey);
     const readInput = databaseInput?.deferred(text);
     if (input) {
       // A new catalog name can accompany a familiar URI. Resolve the selected
       // template first so an incompatible protocol still requires a choice.
       const explicit = input.uri && !provider && /^[a-z][\w.+-]{0,63}$/i.test(name);
       return { name: explicit ? name : databaseInput.names[input.requested] || input.requested,
-        input, readInput, ...(input.tags.length ? { tags: input.tags } : {}) };
+        input, readInput: spoken?.provider ? undefined : readInput, ...(input.tags.length ? { tags: input.tags } : {}) };
     }
     const address = !name && readInput && first.match(/\b(?:jdbc:)?([a-z][\w.+-]{0,31}):\/\//i);
     if (address && !/^https?$/i.test(address[1])) return { name: address[1], byScheme: true, readInput };
@@ -145,6 +148,7 @@
   }
 
   async function start(flow, { input, readInput, ...options }) {
+    flow = global.SoduWorkConnectorSetupConversation?.wrap(flow) || flow;
     flow.compact?.();
     if (options.platform) return platform(flow, options);
     let tags = options.tags || [];
@@ -172,7 +176,7 @@
     function endpointCard() {
       clear();
       selection = undefined;
-      flow.form('MCP', t('填写内容不会进入对话。'), {
+      return flow.form('MCP', t('填写内容不会进入对话。'), {
         fields: [
           { key: 'endpoint', label: 'MCP 服务地址', required: true, default: options.endpoint, example: 'https://example.com/mcp' },
           { key: 'headers', label: '凭据请求头名称', example: 'Authorization, X-API-Key' },
@@ -204,21 +208,52 @@
       options.dependency.id, options.dependency.checksum, options.dependency.name) :
       options.target ? () => bridge.connectorDraft(options.ref, options.target, options.revision) : undefined;
     const values = Object.create(null);
-    let plan, oauth, templateKey, draft, selection, loginQuestion, setTls, tlsEnabled, resumeRead;
+    let plan, oauth, templateKey, draft, selection, loginQuestion, setTls, tlsEnabled, resumeRead, writeMode;
     const retry = run => action('retry', '重试', run);
     const restart = () => prepare(false);
     const edit = action('edit', '重新配置', () => { input = readInput = undefined; return options.custom ? endpointCard() : restart(); });
     const clear = () => {
-      setTls = tlsEnabled = undefined;
+      setTls = tlsEnabled = writeMode = undefined;
       for (const key of Object.keys(values)) delete values[key];
       void plan?.cancel();
       plan = undefined;
     };
     flow.onDispose(() => { clear(); input = readInput = draft = selection = loginQuestion = options.endpoint = undefined; });
+    // Legacy embedders may only offer a question adapter. Desktop setup
+    // always supplies a local text prompt. Approval stays with the caller.
+    function askSetup(title, detail, choices) {
+      if (flow.natural && !options.runtime && choices.some(item => item.id === 'probe' || item.id === 'read')) {
+        return flow.ask(title, detail, choices, text => {
+          const answer = global.SoduWorkConnectorSetupLanguage.parse(text);
+          const probe = choices.find(item => item.id === 'probe');
+          const access = choices.find(item => item.id === answer?.access);
+          if (!answer?.provider && !answer?.invalid && answer?.intent === 'test' && (probe || access || !plan?.unknownScope)) {
+            options.intent = 'test';
+            const next = probe || access || choices.find(item => item.id === 'read');
+            if (next) return next.run();
+          }
+          return askSetup(title, detail, choices);
+        });
+      }
+      if (!flow.questions || options.runtime || !(plan?.database || input?.provider))
+        return flow.ask(title, detail, choices);
+      // A completed question must not replay a probe or save after an edit.
+      let answered = false;
+      return flow.questions({ questions: [{
+        key: 'step', type: 'select', required: true, label: t(title), description: detail,
+        options: choices.map(item => ({ value: item.id, label: t(item.label) })),
+      }] }, ({ step }) => {
+        if (answered) return;
+        answered = true;
+        const selected = choices.find(item => item.id === step);
+        if (!selected) return flow.cancel();
+        return selected.run();
+      });
+    }
     function failed(error, fallback, again) {
       if (!flow.current()) return;
       const hint = service.errorMessage?.(error);
-      flow.ask(hint || fallback, error?.field && plan?.fields.find(field => field.key === error.field)?.label,
+      askSetup(hint || fallback, error?.field && plan?.fields.find(field => field.key === error.field)?.label,
         [...(again ? [retry(again)] : []), edit]);
     }
     function selectDatabase(requested) {
@@ -236,7 +271,7 @@
         }
         return restart();
       }
-      flow.ask('数据库类型与地址不一致', join(t('所选数据库') + ' ' + requestedName, t('地址类型') + ' ' + addressName), [
+      askSetup('数据库类型与地址不一致', join(t('所选数据库') + ' ' + requestedName, t('地址类型') + ' ' + addressName), [
         action('use-address', t('使用地址连接') + ' ' + addressName, () => choose(provider),
           ['1', addressName, provider, '按 ' + addressName + ' 连接'], true),
         action('use-requested', t('重新填写地址') + ' · ' + requestedName, () => choose(requested), ['2', requestedName, requested]),
@@ -245,11 +280,15 @@
     async function load() {
       try {
         if (options.name && input && input.provider !== input.requested) return selectDatabase(input.requested);
-        if (service.managedId?.(options.provider)) {
+        if (options.localOnly && options.templateKey) {
+          templateKey = options.templateKey;
+        } else if (options.exactTemplate) {
+          templateKey = options.exactTemplate;
+        } else if (service.managedId?.(options.provider)) {
           templateKey = options.provider;
         } else if (options.runtime && options.provider) {
           templateKey = 'connector-' + options.provider;
-        } else if (input?.takePassword) {
+        } else if (input?.takePassword || flow.natural && input?.provider && !input.uri) {
           templateKey = 'connector-' + input.provider;
         } else if (options.name) {
           const catalog = await api.capabilityCatalog();
@@ -314,14 +353,23 @@
         join(target, t(login ? '请管理员在当前 Hub 为此地址开通登录授权。' : '请管理员核对鉴权方式和工具范围。')),
         [action('retry', '重新检查', restart, ['重试'], true)]);
     }
-    async function prepare(writes) {
+    function preparePlan(allowWrites, name = input?.name) {
+      return service.prepare({ templateKey, draft, verifyDraft, api, isCurrent: flow.current, allowWrites,
+        name: templateKey && !options.dependency && !options.runtime ? name : undefined,
+        studio: !!options.target || !!options.custom, selection,
+        reconnectId: independent ? undefined : options.reconnectId, renewalChecked: options.runtime === true });
+    }
+    async function prepare(writes, mode, database) {
       clear();
       flow.busy('正在核对连接配置…');
       try {
-        const result = await service.prepare({ templateKey, draft, verifyDraft, api, isCurrent: flow.current, allowWrites: writes,
-          studio: !!options.target || !!options.custom, selection,
-          reconnectId: independent ? undefined : options.reconnectId, renewalChecked: options.runtime === true });
+        const result = await preparePlan(writes);
         if (!flow.current()) return void result.cancel?.();
+        if (mode && (!result.splitDataScopes || !result.allowWrites || result.database !== database)) {
+          await result.cancel?.();
+          return failed(null, '已有连接发生变化，请重新选择。');
+        }
+        writeMode = mode;
         if (result.question?.kind === 'unavailable') return flow.ask('暂时无法验证企业授权，请稍后重试。', '',
           [action('retry', '重新检查', restart, ['重试'], true)]);
         resumeRead = options.runtime && options.reconnectId && result.oauth && result.managed?.actor === 'user' &&
@@ -347,11 +395,24 @@
         if (input && plan.databaseInput && !options.runtime && !options.dependency) {
           const requested = input.requested !== input.provider ? input.requested : plan.database;
           if (requested !== input.provider && plan.databaseInput.names[requested]) return selectDatabase(requested);
-          if (plan.database === input.provider) applyInput(input);
+          if (plan.database === input.provider && !flow.natural) applyInput(input);
         }
         if (options.dependency && plan.name !== options.dependency.name) {
           clear();
           return flow.finish('已有同名连接，已保留原配置。', '', false);
+        }
+        if (flow.natural && plan.database && !plan.managed && !plan.oauth && !options.runtime) {
+          return global.SoduWorkConnectorDatabaseConversation.start({
+            flow, plan, values, input, tags, options, transport, testLabel, preparePlan,
+            replace: next => { plan = next; }, reuseAction,
+          });
+        }
+        if (flow.natural && options.localOnly && !plan.managed && !plan.system && !plan.unknownScope &&
+            !plan.canAllowWrites && !plan.oauth && !plan.fields.some(item => item.required && !item.default)) {
+          return flow.ask(plan.name, t('要只测试连接，还是测试后保存？'), [
+            action('test', '只测试', () => { options.intent = 'test'; return chooseAccount(); }),
+            action('save', '测试后保存', () => { options.intent = 'save'; return chooseAccount(); }),
+          ]);
         }
         if (plan.managed) {
           if (plan.managed.selfService) return plan.fields.length ? credentials(true) : authorize();
@@ -372,7 +433,7 @@
         if (options.runtime) {
           if (!plan.tools.length) return flow.finish('此连接没有可用的只读操作', '', false);
           if (plan.oauth?.pinned) {
-            return flow.ask(options.title, join(plan.name, display(tags),
+            return flow.ask(options.title, join(plan.name, display(tags), plan.qualityNote,
               t('仅限读取。登录后将在当前 Hub 和执行机验证，保存并继续。')), [
               action('oauth', '登录并继续', () => credentials(true), ['登录'], true),
             ]);
@@ -383,17 +444,31 @@
           ]);
         }
         if (writes) return chooseAccount();
+        if (flow.natural && !plan.database && !plan.unknownScope && !plan.system && !options.dependency &&
+            !options.target && !options.custom) {
+          if (options.access === 'write' && !plan.canAllowWrites)
+            return flow.ask('当前连接没有可选的写入操作。', '', [action('read', '只读', chooseAccount)]);
+          if (options.access === 'write' && plan.canAllowWrites) return prepare(true);
+          if (options.access === 'read' || options.intent === 'test' || !plan.canAllowWrites) return chooseAccount();
+        }
+        if (plan.database && plan.splitDataScopes && flow.questions && databaseQuestions) {
+          return databaseQuestions.access(flow, plan, display(tags), access =>
+            access === 'read' ? chooseAccount() : prepare(true, access, plan.database));
+        }
         const choices = [];
         if (plan.unknownScope || plan.tools.length) choices.push(action('read', plan.unknownScope ? '继续核对' : '只读',
           chooseAccount, plan.unknownScope ? ['继续'] : ['只读访问', '只查询', '只看邮件', '收邮件', 'read only'], true));
         if (plan.canAllowWrites) choices.push(action('write', '允许写入', () => prepare(true), ['读写', '允许读写']));
-        flow.ask(plan.name + ' · ' + t('需要哪些权限？'), scope(), choices);
+        askSetup(plan.unknownScope && flow.natural ? plan.name + ' · ' + t('是否继续连接？') :
+          plan.name + ' · ' + t('需要哪些权限？'), scope(), choices);
       } catch (error) {
         selection = undefined;
         failed(error, '无法准备连接，请重试。');
       }
     }
     function scope() {
+      if (writeMode) return join(display(tags), databaseQuestions.summary(values), plan.qualityNote);
+      if (plan.database && !plan.allowWrites && !options.runtime) return join(display(tags), t('只读'), plan.qualityNote);
       if (plan.managed) return join(plan.managed.environment, t(plan.managed.actor === 'service' ? '团队账号' : '个人'),
         plan.oauth && t('网页登录'),
         plan.target, plan.tools.map(item => item.name).join(', '), display(tags));
@@ -402,7 +477,7 @@
       if (plan.unknownScope) return join(display(tags), plan.target, t('远程服务自行声明权限，可能包含写入操作。'));
       const gmail = { list_labels: '查看标签', list_messages: '搜索邮件', get_message: '读取邮件', send_message: '发送邮件' };
       const describe = tool => templateKey === 'connector-gmail' && Object.hasOwn(gmail, tool.name) ? t(gmail[tool.name]) : tool.name;
-      return join(display(tags), plan.target !== plan.name && plan.target, plan.tools.map(describe).join(', '),
+      return join(display(tags), plan.target !== plan.name && plan.target, plan.qualityNote, plan.tools.map(describe).join(', '),
         !plan.allowWrites && plan.canAllowWrites && t('默认关闭') + ' ' + plan.writeTools.map(describe).join(', '));
     }
     function reuseAction(item, index) {
@@ -425,8 +500,8 @@
     function chooseAccount() {
       const add = () => distinguish(flow, plan.existing, tags, next => { tags = next; return collect(); });
       if (options.copyFrom) return add();
-      if (options.dependency || !plan.existing.length) return collect();
-      flow.ask('要复用已有连接，还是新增一个？', join(scope(),
+      if (options.dependency || !plan.existing.length || options.fresh || options.takeFields) return collect();
+      askSetup('要复用已有连接，还是新增一个？', join(scope(),
         plan.database && t('复用前会对已有连接执行只读测试。')), [
         ...plan.existing.map(reuseAction),
         action('new', '新增连接', add),
@@ -451,7 +526,7 @@
         tlsEnabled = enabled;
         return done();
       };
-      flow.ask(join(plan.name, t('开启 TLS 加密吗？')), join(
+      askSetup(join(plan.name, t('开启 TLS 加密吗？')), join(
         plan.setup.tls.mode === 'scheme' && t('开启使用 HTTPS，关闭使用 HTTP。已填写的端口保持不变。'),
         t('关闭后，凭据和数据可能以明文传输。')), [
         action('tls-on', '开启 TLS（推荐）', () => select(true), ['开启 TLS', '开启', '启用', '是', 'on', 'yes'], true),
@@ -464,16 +539,33 @@
     function acceptsSrv(host, port, portField) {
       return port === portField?.default && !/^(?:localhost|[0-9.]+|::1)$/i.test(host);
     }
+    function reviewTarget() {
+      // Credentials and table selections belong to the old target, even
+      // when only the database changed on the same server.
+      input = readInput = undefined;
+      for (const field of plan.fields) if (field.secret) delete values[field.key];
+      delete values.VERIFY_TABLE;
+      delete values.READ_TABLES;
+      delete values.SQL_QUERY_TABLES;
+      for (const key of Object.keys(values))
+        if (global.SoduWorkConnectorConfig.databaseScopes.isScope(key)) delete values[key];
+      // Recompute local TLS flags if the new address crosses the loopback boundary.
+      setTls?.(tlsEnabled);
+      return chooseWriteScope(authentication);
+    }
     function changeDetails() {
       if (!plan.database || oauth || plan.managed) return [];
       const { host, port, database, user, srv, tls, authDb } = plan.setup;
       const endpoint = tls?.mode === 'scheme' ? tls.key : undefined;
       // Only reviewed address and account roles can be corrected here. Keep
-      // scopes, transport policy and authorization on their own cards.
+      // scopes, transport policy and authorization separate.
       const fields = plan.fields.filter(field => !field.secret && [host, port, database, user, endpoint].includes(field.key));
       if (!fields.length) return [];
       return [action('change-details', '修改连接信息', () => flow.form(plan.name,
-        join(t('填写内容不会进入对话。'), credentialFields().length && t('更改地址、端口或账号后，需要重新填写凭据。')), {
+        join(t('填写内容不会进入对话。'), credentialFields().length && t('更改地址、端口或账号后，需要重新填写凭据。'),
+          plan.allowWrites && t('更改连接目标或账号后，需要重新选择写入范围。'),
+          plan.querySql && values.SQL_QUERY_TABLES && t(plan.database === 'sqlite' ?
+            '更换文件后，需重新授权自定义 SQL。' : '更改连接目标或账号后，需重新授权自定义 SQL。')), {
           fields,
           prefill: key => values[key],
           check(data) {
@@ -492,16 +584,12 @@
             let changedTarget = false;
             for (const { key, default: fallback } of fields) {
               const value = data[key] || fallback;
-              if (key !== database && value !== (values[key] || fallback)) changedTarget = true;
+              if (value !== (values[key] || fallback)) changedTarget = true;
               values[key] = value;
             }
             if (!changedTarget) return confirmTest();
-            input = undefined;
-            for (const field of plan.fields) if (field.secret) delete values[field.key];
-            if (authDb && !values[user]) delete values[authDb];
-            // Recompute local TLS flags if the new address crosses the loopback boundary.
-            setTls?.(tlsEnabled);
-            return authentication();
+            if (authDb) delete values[authDb];
+            return reviewTarget();
           },
         }))];
     }
@@ -517,13 +605,39 @@
           check: data => data[key] && plan.accepts(field, data[key]) ? null :
             { key, message: '输入无效，请按要求重新填写。' },
           submit(data) {
+            if (values[key] === data[key]) return confirmTest();
             values[key] = data[key];
-            return confirmTest();
+            return reviewTarget();
           },
         });
       })];
     }
-    function collect(showScopes = false) {
+    function chooseWriteScope(proceed) {
+      if (!plan.database || !plan.allowWrites) return proceed();
+      if (writeMode) return databaseQuestions.scopes(flow, plan, writeMode, selected => {
+        if (!Object.keys(selected).length) return restart();
+        Object.assign(values, selected);
+        return proceed();
+      });
+      const scopes = global.SoduWorkConnectorConfig.databaseScopes;
+      const fields = plan.fields.filter(field => !field.secret && scopes.isScope(field.key) && !scopes.isSplit(field.key));
+      if (!fields.length) return proceed();
+      askSetup(join(plan.name, t('写入范围')), t('仅限制 SoduWork 中的 Agent，不改变数据库账号权限。每次写入仍需确认。'), [
+        action('all-resources', '全部资源', () => {
+          for (const field of fields) values[field.key] = '*';
+          return proceed();
+        }, ['全部表', '所有表', '全部数据库'], true),
+        action('limited-resources', '按资源限制权限', () => collect(proceed)),
+      ]);
+    }
+    function collect(afterScopes) {
+      if (options.takeFields) {
+        const supplied = options.takeFields(templateKey, plan);
+        delete options.takeFields;
+        if (!supplied) return flow.finish('请核对服务名称、字段和凭据后重新连接。', '', false);
+        Object.assign(values, supplied);
+      }
+      const showScopes = !!afterScopes;
       const { setup } = plan;
       const { tls, host, port, user, authDb, srv } = setup;
       const portField = plan.fields.find(item => item.key === port);
@@ -531,8 +645,11 @@
       const fields = plan.fields.filter(item => {
         const key = item.key;
         if (item.secret || tls && (key === tls.local || tls.mode !== 'scheme' && key === tls.key)) return false;
-        if (plan.database && ['VERIFY_TABLE', 'READ_TABLES'].includes(key)) return false;
-        if ((supplied || showScopes) && values[key]) return false;
+        // Scoped grants come only from the operation questions. The legacy
+        // form still handles old Hub templates without combining formats.
+        if (plan.database && global.SoduWorkConnectorConfig.databaseScopes.isSplit(key)) return false;
+        if (plan.database && ['VERIFY_TABLE', 'READ_TABLES', 'SQL_QUERY_TABLES'].includes(key)) return false;
+        if ((supplied || showScopes || flow.natural) && values[key]) return false;
         if (supplied && input.uri && key === port && item.default && !Object.hasOwn(input.values, key)) {
           values[key] = item.default;
           return false;
@@ -542,14 +659,14 @@
         return true;
       });
       const scopedField = field => plan.database && plan.allowWrites &&
-        /^(?:DATA|SCHEMA)_WRITE_SCOPE$|_INSERT_(?:TABLES|COLLECTIONS|PREFIXES)$/.test(field.key);
+        global.SoduWorkConnectorConfig.databaseScopes.isScope(field.key);
       const scopedFields = fields.filter(scopedField);
       const visibleFields = showScopes ? scopedFields : fields.filter(field => !scopedField(field));
       function proceed() {
         setTls = transport(plan, values);
         return setTls ? chooseTls(authentication) : authentication();
       }
-      if (!visibleFields.length) return chooseWriteScope();
+      if (!visibleFields.length) return chooseWriteScope(proceed);
       const canPaste = !options.runtime && !options.dependency && visibleFields.some(item => item.key === host);
       const portError = '端口应为 1 到 65535 之间的整数。';
       const invalid = '输入无效，请按要求重新填写。';
@@ -600,17 +717,7 @@
         ...field, label: '主机地址', joinLines: true,
         example: 'db.example.com' + (portField?.default ? ':' + portField.default : ''),
       } : field);
-      function chooseWriteScope() {
-        if (!scopedFields.length) return proceed();
-        flow.ask(join(plan.name, t('写入范围')), t('授权范围适用于当前数据库。每次变更仍需确认。'), [
-          action('all-resources', '全部资源', () => {
-            for (const field of scopedFields) values[field.key] = '*';
-            return proceed();
-          }, ['全部表', '所有表', '全部数据库'], true),
-          action('limited-resources', '按资源限制权限', () => collect(true)),
-        ]);
-      }
-      flow.form(join(plan.name, t('连接信息')), join(t('填写内容不会进入对话。'),
+      return flow.form(join(plan.name, t('连接信息')), join(t('填写内容不会进入对话。'),
         plan.allowWrites && setup.writeHint && t(setup.writeHint),
         canPaste && t('填写主机地址，或粘贴不含密码的数据库连接串。')), {
         fields: card,
@@ -620,7 +727,7 @@
           if (source) input = source;
           if (mismatch) return selectDatabase(plan.database);
           Object.assign(values, filled);
-          return showScopes ? proceed() : chooseWriteScope();
+          return showScopes ? afterScopes() : chooseWriteScope(proceed);
         },
       });
     }
@@ -637,12 +744,13 @@
     function authentication() {
       const fields = credentialFields();
       if (needsLocalCa() && !fields.some(field => field.key === plan.setup.tls.ca))
-        return flow.ask('当前 Hub 的本机 TLS 连接需要 CA 证书。', '', [...changeTls(authentication), edit]);
+        return askSetup('当前 Hub 的本机 TLS 连接需要 CA 证书。', '', [...changeTls(authentication), edit]);
       if (plan.managed && plan.oauth) return flow.ask(join(plan.name, t('授权登录')), join(scope(), plan.oauth.scopes.join(' ')), [
         action('oauth', '登录并继续', authorize, ['登录'], true),
       ]);
       if (plan.managed && !fields.length) return authorize();
       if (!fields.length) return confirmTest();
+      if (flow.natural && fields.some(item => values[item.key])) return credentials(false);
       if (!plan.oauth) return credentials(false);
       flow.ask(join(plan.name, t('如何授权？')), join(plan.target !== plan.name && plan.target,
         plan.oauth.scopes.join(' '), plan.oauth.provider === 'api' && plan.oauth.redirectUri), [
@@ -650,7 +758,7 @@
         action('credentials', '填写凭据', () => credentials(false)),
       ]);
     }
-    function credentials(useOAuth) {
+    function credentials(useOAuth, reenter = false) {
       oauth = useOAuth;
       const secrets = credentialFields().filter(field => !oauth || field.key !== plan.oauth.tokenField);
       if (!secrets.length) return authorize();
@@ -661,13 +769,19 @@
         if (flow.current()) return credentials(useOAuth);
       }));
       buttons.push(edit);
-      const gmail = templateKey === 'connector-gmail' && !plan.oauth;
-      flow.form(join(plan.name, t('填写凭据')), join(t('填写内容不会进入对话。'),
+      function gmailHint() {
+        if (templateKey !== 'connector-gmail' || plan.oauth) return '';
+        if (flow.natural) return t(plan.allowWrites ? '令牌需要 Gmail 读取和发送权限。' : '令牌需要 gmail.readonly 权限。');
+        return plan.allowWrites ? t('请准备具有 Gmail 读取和发送权限的 Google 访问令牌。') :
+          t('请准备具有 gmail.readonly 权限的 Google 访问令牌。');
+      }
+      return flow.form(flow.natural ? plan.name : join(plan.name, t('填写凭据')), join(t('填写内容不会进入对话。'),
         plan.managed && plan.oauth?.source !== 'local' && t('下一步将提交至当前 Hub 授权。'),
+        flow.natural && (plan.managed || plan.unknownScope) && t('提供凭据后将测试连接。'),
         input?.ignored && t('未应用额外的连接串参数，请核对后继续。'),
         needsLocalCa() && t('当前 Hub 的本机 TLS 连接需要 CA 证书。'),
-        gmail && (plan.allowWrites ? t('请准备具有 Gmail 读取和发送权限的 Google 访问令牌。') :
-          t('请准备具有 gmail.readonly 权限的 Google 访问令牌。'))), {
+        gmailHint()), {
+        explicitEdit: reenter,
         fields: secrets.map(field => ({ ...field, paste: text => global.SoduWorkConnectorConfig.credentialPaste(field.key, text) })),
         prefill: key => values[key] ?? input?.takePassword?.(plan, values, key),
         check(data) {
@@ -706,7 +820,7 @@
               action('new', '新增连接', () => confirmTest(result.accountHint)),
             ]);
         }
-        confirmTest(result.accountHint);
+        return confirmTest(result.accountHint);
       } catch (error) {
         if (flow.current() && plan?.managed?.selfService && loginQuestion) {
           const previous = selection.discovery;
@@ -731,7 +845,12 @@
       const field = plan.fields.find(item => item.key === key);
       flow.form(plan.name, t('填写内容不会进入对话。'), {
         fields: [field],
-        check: data => plan.accepts(field, data[key]) ? null : { key, message: '输入无效，请按要求重新填写。' },
+        check(data) {
+          if (!plan.accepts(field, data[key])) return { key, message: '输入无效，请按要求重新填写。' };
+          if (key === 'READ_TABLES' && values.SQL_QUERY_TABLES &&
+              !global.SoduWorkConnectorConfig.databaseScopes.acceptsQueryTables(values.SQL_QUERY_TABLES, data[key], plan.database))
+            return { key, message: '读取范围须包含自定义 SQL 已授权的表，请先修改或关闭自定义 SQL。' };
+        },
         submit(data) {
           if (data[key]) values[key] = data[key];
           else delete values[key];
@@ -739,37 +858,73 @@
         },
       });
     }
+    function queryStatus() {
+      return plan.querySql && values.SQL_QUERY_TABLES && t('自定义 SQL 已开启，仅可查询指定表。');
+    }
+    function readStatus() {
+      if (!plan.database || !values.READ_TABLES) return;
+      return join(t('限制读取范围'), plan.querySql ? t('指定资源') : values.READ_TABLES);
+    }
+    function chooseQueryTables() {
+      return databaseQuestions.queryTables(flow, plan, values, tables => {
+        if (tables) values.SQL_QUERY_TABLES = tables;
+        else delete values.SQL_QUERY_TABLES;
+        return confirmTest();
+      });
+    }
     function confirmTest(accountHint = '') {
       if (needsLocalCa()) return authentication();
+      if (automaticTest()) return test();
       const canCheckTable = plan.database && plan.fields.some(item => item.key === 'VERIFY_TABLE' && item.pattern) &&
         plan.tools.some(item => item.name === 'read_rows');
       const canLimit = canCheckTable && plan.fields.some(item => item.key === 'READ_TABLES' && item.pattern);
-      flow.ask(join(plan.name, t('现在测试连接吗？')), join(tlsStatus(), accountHint, scope(),
-        canCheckTable && values.VERIFY_TABLE,
-        canLimit && values.READ_TABLES && join(t('限制读取范围'), values.READ_TABLES),
-        plan.database && t('仅执行只读探测，不查询业务记录，不验证写入权限。'),
-        t(plan.managed ? '由当前 Hub 验证企业授权。' : '配置及凭据将提交至当前 Hub 和执行机进行测试，暂不保存。')), [
+      const canQuery = plan.querySql && !options.runtime && flow.questions && databaseQuestions &&
+        global.SoduWorkConnectorConfig.databaseScopes.queryTarget(plan.database, values[plan.setup.database]);
+      const hubHint = plan.managed ? '由当前 Hub 验证企业授权。' : '配置及凭据将提交至当前 Hub 和执行机进行测试，暂不保存。';
+      askSetup(join(plan.name, t('现在测试连接吗？')), join(tlsStatus(), accountHint, scope(), queryStatus(),
+        canCheckTable && values.VERIFY_TABLE && (plan.querySql ? t('指定测试表') : values.VERIFY_TABLE),
+        canLimit && readStatus(),
+        plan.database ? t('在本机进行只读测试，暂不保存。不查询业务记录，不验证写入权限。') :
+          t(hubHint)), [
         action('probe', '测试连接', test, ['测试', '开始测试', 'test'], true),
+        ...changeDetails(),
         ...changeTls(),
         ...(canCheckTable ? [action('table', '指定测试表', chooseTable)] : []),
-        ...(canLimit ? [action('limit', '限制读取范围', () => chooseTable('READ_TABLES'))] : []), edit,
+        ...(canLimit ? [action('limit', '限制读取范围', () => chooseTable('READ_TABLES'))] : []),
+        ...(canQuery ? [action('custom-sql', '自定义 SQL（只读）', chooseQueryTables)] : []), edit,
       ]);
+    }
+    function automaticTest() {
+      // Test after the user has supplied the missing details or consented to
+      // the actual destination. Do not add a second step just to run a probe.
+      return flow.natural && !plan.database && !options.runtime &&
+        (!options.localOnly || !!options.intent || !!plan.fields.length || !!plan.oauth);
+    }
+    async function execute(action) {
+      if (!flow.natural || !plan.task) return action === 'probe' ? plan.probe(values) : plan.save(values, tags);
+      const result = await plan.task.apply({ action, requestId: global.crypto.randomUUID(),
+        expectedRevision: plan.task.status().revision, values, tags });
+      if (!result.ok) throw result;
+      return { ...result, name: plan.name };
     }
     async function test() {
       flow.busy('正在测试连接…', true);
       try {
-        const result = await plan.probe(values);
+        const result = await execute('probe');
         if (!flow.current()) return;
+        if (options.intent === 'test') return flow.finish(testLabel(result), t('仅测试，未保存连接。'));
+        if (automaticTest() && !plan.unknownScope && !plan.system && result.authenticationTested) return save();
         if (resumeRead) {
           if (result.authenticationTested !== true) return flow.finish('账号或权限验证未通过', '', false);
           return save();
         }
         if (options.runtime && oauth && plan.oauth?.pinned && result.authenticationTested)
           return save();
-        const confirm = () => flow.ask(join(plan.name, testLabel(result)),
-          join(tlsStatus(), scope(), plan.database && values.READ_TABLES && join(t('限制读取范围'), values.READ_TABLES),
-            plan.database && t('实际读写权限以使用时为准。'), t('确认后会保存到当前 Hub 并启用。')), [
+        const confirm = () => askSetup(join(plan.name, testLabel(result)),
+          join(tlsStatus(), scope(), queryStatus(), readStatus(),
+            plan.database ? t('确认后将在本机加密保存并启用连接。实际权限以数据库为准。') : t('确认后会保存到当前 Hub 并启用。')), [
             action('save', '确认启用', save, ['确认保存并启用', '保存并启用', 'enable'], true),
+            ...changeDetails(),
             ...(!options.reconnectId || independent ? [action('tags', '编辑标签', () => editLabels(flow, tags, next => { tags = next; return confirm(); }))] : []), edit,
           ]);
         confirm();
@@ -779,30 +934,35 @@
         const correctable = ['dbAuth', 'dbProbe', 'dbTable', 'sqlite', 'needs_auth', 'probe', 'preflight', 'fields', 'credentials'].includes(error?.code);
         const details = correctable ? changeDetails() : [];
         const reenter = correctable && !oauth && credentialFields().length;
-        if (setTls || table || reenter || details.length) return flow.ask(service.errorMessage(error) || '测试未通过，请检查连接信息。',
+        if (setTls || table || reenter || details.length) return askSetup(service.errorMessage(error) || '测试未通过，请检查连接信息。',
           tlsStatus(), [retry(test), ...details, ...changeTls(),
             ...(['dbAuth', 'needs_auth'].includes(error?.code) ? changeAuthDb() : []),
             ...(table ? [action('table', '指定测试表', chooseTable)] : []),
-            ...(reenter ? [action('credentials', '填写凭据', () => credentials(false))] : []), edit]);
+            ...(reenter ? [action('credentials', '填写凭据', () => credentials(false, true))] : []), edit]);
         failed(error, '测试未通过，请检查连接信息。', test);
       }
     }
     async function save() {
       flow.busy('正在保存并启用连接…');
       try {
-        const result = await plan.save(values, tags);
+        const result = await execute('save');
         if (!flow.current()) return;
         flow.finish(t('已保存并启用') + ' ' + result.name, join(result.tagsSaved === false ?
           t('连接已保存，标签未保存，请更新 Hub 后重试。') : display(tags), plan.database ? testLabel(result) :
           !result.authenticationTested && t('尚未验证账号身份。'),
           !result.available && t('管理员尚未开放 mcp-tools，当前暂不可用。')), true, result.id);
-      } catch (error) { failed(error, '未能确认保存结果，请重新核对。'); }
+      } catch (error) {
+        if (error?.state === 'unknown' || error?.state === 'expired')
+          return flow.finish(service.errorMessage(error), '', false, undefined, error.state);
+        failed(error, '未能确认保存结果，请重新核对。');
+      }
     }
     return options.custom ? endpointCard() : load();
   }
   // A plugin binds connectors by their exact names. Never substitute a
   // similarly named account or modify an existing grant during installation.
   async function dependencies(flow, plugin, title, detail) {
+    flow = global.SoduWorkConnectorSetupConversation?.wrap(flow) || flow;
     const pending = [...new Set(plugin.dependencyReadiness.requiredMcp)];
     flow.busy('正在核对连接配置…');
     let catalog;

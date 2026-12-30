@@ -85,6 +85,23 @@ test('portable plugins cannot downgrade a login requirement and retain the stati
   }
 });
 
+test('a retired packaged template cannot be recreated through manual authoring', t => {
+  const f = fixture(t), plugin = personal.get(f.app, personal.MCP_STUDIO_ID);
+  const materialized = resources.materialize(plugin.localDraft.resources, f.root, 'maker');
+  const dir = path.join(materialized.directory, 'references/mcp-studio');
+  const tool = require(path.join(dir, 'scripts/mcp-config.cjs'));
+  const catalog = tool.catalog();
+  const item = catalog.find(row => row.id === 'github');
+  item.quality = { status: 'disabled', listed: false, verifiedTools: [], pilotTools: [] };
+  fs.writeFileSync(path.join(dir, 'references/connectors.json'), JSON.stringify(catalog));
+  const output = path.join(f.root, 'out');
+  assert.throws(() => tool.fromTemplate('github', output), /停止新增/);
+  assert.throws(() => tool.normalize({ mcpServers: { fixture: {
+    command: 'soduwork-connector', args: ['github'], env: {},
+  } } }), /停止新增/);
+  assert.equal(fs.existsSync(output), false);
+});
+
 test('all reviewed templates survive the packaged maker, actual Hub personal importer and portable plugin preflight', t => {
   const f = fixture(t), plugin = personal.get(f.app, personal.MCP_STUDIO_ID);
   const materialized = resources.materialize(plugin.localDraft.resources, f.root, 'maker');
@@ -92,7 +109,12 @@ test('all reviewed templates survive the packaged maker, actual Hub personal imp
   const documents = [];
   for (const entry of tool.catalog()) {
     const output = path.join(f.root, entry.id);
+    if (entry.quality.status === 'disabled') {
+      assert.throws(() => tool.fromTemplate(entry.id, output), /停止新增/);
+      continue;
+    }
     const templateReport = tool.fromTemplate(entry.id, output);
+    assert.deepEqual(templateReport.quality, entry.quality);
     const connectionName = entry.id === 's3' ? entry.id : entry.name;
     assert.deepEqual(templateReport.connections, [connectionName]);
     const config = fs.readFileSync(path.join(output, 'mcp-config.json'), 'utf8');
@@ -109,7 +131,8 @@ test('all reviewed templates survive the packaged maker, actual Hub personal imp
     assert.deepEqual(draft.mcpServers, [connectionName]);
     assert.equal(report.resources[0].sha256, crypto.createHash('sha256').update(draft.resources[0].content).digest('hex'));
   }
-  assert.equal(documents.length, 59);
+  assert.equal(tool.catalog().length, 59);
+  assert.equal(documents.length, tool.catalog().filter(row => row.quality.status !== 'disabled').length);
   const backend = path.resolve(__dirname, '../../hub-backend');
   const python = process.env.SODUWORK_TEST_PYTHON || path.join(backend, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
   const script = [
@@ -127,7 +150,7 @@ test('all reviewed templates survive the packaged maker, actual Hub personal imp
       AUTH_SECRET: 'connector-authoring-isolated-fixture-key', ADMIN_PASS: 'connector-authoring-isolated-fixture-password' } });
   assert.equal(result.status, 0, result.error?.message || result.stderr);
   const imported = JSON.parse(result.stdout);
-  assert.equal(imported.length, 59);
+  assert.equal(imported.length, documents.length);
   assert.ok(imported.every(r => r.valid && r.enabled === false), JSON.stringify(imported.filter(r => !r.valid)));
 });
 

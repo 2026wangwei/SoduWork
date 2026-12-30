@@ -26,6 +26,7 @@
     if (document.getElementById('composePanel')?.dataset?.stage === 'chat') return;
     const controls = _composeDraftControls(), chat = global.NativeChat;
     if (!controls.input || !chat) return;
+    if (controls.input.dataset?.localSetup === 'true') return;
     if (chat.rememberComposerDraft) chat.rememberComposerDraft(starterKey(), controls);
     else chat.rememberDraft?.(starterKey(), controls.input.value, controls.skills?.selected() || []);
   }

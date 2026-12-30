@@ -25,6 +25,7 @@ const CAPABILITIES = Object.freeze([
   'notifications.send',
   'composer.control',
   'mcp.connect',
+  'connector.read',
   'settings.read',
   'settings.write',
   'automation.create',
@@ -60,6 +61,7 @@ const METHOD_CAPABILITY = Object.freeze({
   'attachments.release': 'composer.control',
   'attachments.check': 'composer.control',
   'mcp.connect': 'mcp.connect',
+  'connector.read': 'connector.read',
   'settings.get': 'settings.read',
   'settings.update': 'settings.write',
   'automation.create': 'automation.create',
@@ -195,6 +197,23 @@ function normalizeRequest(raw) {
   if (method.startsWith('settings.')) {
     out.params = require('./app-settings-store.cjs').normalize(params);
     if (out.params.includeSecrets && !out.params.keys) throw Error('读取凭据时必须明确指定字段');
+    return out;
+  }
+  if (method === 'connector.read') {
+    const { slot, tool, args } = params;
+    const field = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+    const invalid = () => { throw Error('连接器读取参数无效'); };
+    if (Object.keys(params).length !== 3 || !['slot', 'tool', 'args'].every(key => Object.hasOwn(params, key)) ||
+        typeof slot !== 'string' || !/^[a-z][a-z0-9_-]{0,47}$/.test(slot) ||
+        typeof tool !== 'string' || !field.test(tool) || Object.prototype.toString.call(args) !== '[object Object]' ||
+        Object.keys(args).length > 16) invalid();
+    const values = {};
+    for (const [key, value] of Object.entries(args)) {
+      if (!field.test(key) || /^(?:constructor|prototype|password|token|secret|credential|authorization|api_key|url|principal|caller|origin|ref)$/i.test(key) ||
+          !Number.isSafeInteger(value)) invalid();
+      values[key] = value;
+    }
+    out.params = { slot, tool, args: values };
     return out;
   }
   if (method === 'mcp.connect') {

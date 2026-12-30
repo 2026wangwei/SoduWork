@@ -9,6 +9,10 @@ FastAPI + SQLAlchemy(async) + PostgreSQL（本地开发可回退 SQLite）。
 
 模块职责与状态归属见[首版范围](../docs/release-scope.md)。
 
+## 内置连接器业务验收
+
+目录从随包记录派生质量状态。参见[验收、停用和恢复](../docs/superpowers/plans/connector-platform/quality.zh-CN.md)。变更后运行 `python3 -m unittest test_connector_quality test_connector_admission`。
+
 ## Pi 可选的原生联网搜索
 
 Hub 管理员可以为平台付费的 OpenAI 兼容服务启用[智谱对话联网搜索](https://docs.bigmodel.cn/cn/guide/tools/web-search)。将 `ZHIPU_WEB_SEARCH_MODELS` 设置为由服务商 ID 和上游模型 ID 配对组成的 JSON 数组，例如 `[["provider-id","model-id"]]`，然后重启 Hub。默认为空列表。请只启用已确认在 Chat Completions 接口支持智谱联网搜索工具并返回结构化 `web_search` 记录的组合。搜索和模型调用都可能产生费用。
@@ -253,13 +257,65 @@ Gmail 的 `send_message` 仍要求填写 `from`、`to`、`subject` 和 `body`。
 
 内置连接器可声明 `conversationResult`。用 `list` 和 `get` 指向已审阅的只读列表与详情工具，用 `items`、`id` 和 `argument` 分别指定结果数组、元素标识和详情输入参数。可选的 `page` 对象通过 `argument` 和 `next` 指定列表工具的游标参数和响应中的下一页游标字段。`next` 可以是一个顶层字段名，也可以是由 2 至 4 个字段名组成的路径数组，如 HubSpot 联系人的 `["paging", "next", "after"]`。Hub 与桌面端都校验声明及对应的工具结构。该映射只用于核对已有结果，不会增加授权。
 
+## 合成网页适配的审核与部署
+
+先将所有 Hub 节点升级到 `0108_merge_history_reviews`，再启用[网页适配审核](../docs/superpowers/plans/connector-platform/hub-review.zh-CN.md)。原有审核记录沿用 `mcp.http/1`。目前 `browser.read/1` 只允许 PPM 和 ERP 合成样例。上架仅发布适配版本信息，不创建 MCP 策略、浏览器会话或 Agent 读取权限。
+
+审核方需独立复现回放并核对声明及结果。在各节点将 `SODUWORK_BROWSER_REVIEW_FILE` 指向运维管理的只读 JSON 文件绝对路径。文件及其父目录由运维控制。大小至多 64 KiB，POSIX 禁止组写及其他用户写。仅在受信环境更新，切勿直接挂载作者提供的文件。内容约定如下。
+
+- 顶层 `version` 为整数 `1`，`entries` 为数组，每个声明摘要只列一次。
+- 每项仅含 `site`（`ppm` 或 `erp`）、`definition`（预检的声明摘要）、`replayDigest`（经独立复核的回放摘要）和 `expiresAt`（UTC，格式 `YYYY-MM-DDTHH:mm:ssZ`）。两个摘要均为 64 位小写十六进制 SHA-256。
+- Hub 核对运维文件和审核记录的匹配关系。回放真实性由部署方独立核对。文件缺失、损坏、摘要不匹配或过期会阻止上架。已发布版本的证据不再匹配时，详情中没有有效目标，审核记录仍为 `published`。恢复原有效证据可能使目录项重新生效。要持续停用，先对当前发布版本下架或撤销。
+- 回滚时先下架并移除挂载。保留新版表结构及审计记录。存在任何网页适配审核历史时，迁移会拒绝降到旧版，防止将历史记录误作 MCP 授权。
+
 ## 独立 Runner 连接器验证
 
-在 Hub 测试环境中进入 `hub-backend`，运行 `python3 e2e_runner_connectors.py`。脚本创建仅监听本机的隔离 Hub、临时 Runner 身份和 SQLite 数据库，验证认证、读取范围、拒绝未确认写入以及正常退出。
+在 Hub 测试环境中进入 `hub-backend`，运行 `python3 e2e_runner_connectors.py`。脚本创建仅监听本机的隔离 Hub、临时 Runner 身份和 SQLite 数据库，验证认证、读取范围、分项写入授权和正常退出。还会检查 Runner 能否拒绝未确认的写入，以及已确认但未经授权的删除记录和删表操作。
 
 Windows 实机验收时，在 Windows 的隔离工作目录中使用 `requirements-runner-build.txt` 准备构建环境，通过 `build-runner.ps1` 生成可执行文件。再使用 Hub 测试环境运行 `python e2e_runner_connectors.py --require-windows --runner-exe ..\client\runner\soduwork-runner.exe`。脚本还会停止测试 Hub，通过独立程序的私有通道验证连接和读取。Windows 验收参数会拒绝其他平台和纯源码运行。
 
 ## Runner 数据库适配器
+
+独立部署的即用服务端和可信插件可使用自己的数据库账号和[直连 SDK 0.4.0](../tools/connector-runtime/README.zh-CN.md)。SDK 列出驱动支持的全部操作。调用方决定允许哪些调用、何时需要确认。数据库或文件系统按实际权限执行。升级前须把 0.1.x 中的限制迁移到调用方或数据库账号。SDK 会拒绝工具清单、写入开关和所有权限范围字段。
+
+SQLite、PostgreSQL 和 MySQL 的事务由调用方决定。自 0.3.0 起，调用方须选择 `begin()` 后显式提交或回滚，或用 `autocommit(change)` 单独提交一次变更。旧版直接调用 `db.call("database_change", change)` 会被拒绝。SoduWork 对已批准的操作仍逐项提交。
+
+**下列配置仅适用于 SoduWork 托管调用。** 宿主适配层保留已保存的限制，并在 Agent 每次写入前请求确认。Runner 通过 `connector_database.execute` 调用，模型工具不能选取直连适配器。
+
+宿主对七种内置数据库通过 `ALLOW_WRITES=true` 和 `database_change` 实施分项写入授权。`DATA_INSERT_SCOPE`、`DATA_UPDATE_SCOPE` 和 `DATA_DELETE_SCOPE` 分别限定新增、修改和删除的资源。填写用英文逗号分隔的表名、集合名、索引名或 Redis 键前缀。单独的 `*` 表示全部资源。`SCHEMA_WRITE_SCOPE` 独立控制结构变更，包括删除表、集合或索引。Redis 不支持结构变更。读取范围另行配置。
+
+只要任一分项记录范围非空，就必须清空旧版 `DATA_WRITE_SCOPE` 和驱动的仅新增范围（`*_INSERT_TABLES`、`MONGO_INSERT_COLLECTIONS` 或 `REDIS_INSERT_PREFIXES`），混填会被拒绝。原授权保持不变，旧版 SQL 仅新增连接仍走 `insert_row`。无需数据库迁移。
+
+请同步升级桌面端、Hub 和 Runner。本机个人连接在展示 `database_change` 确认前，由桌面端通过私有通道调用 Runner 的 `validate-change` 检查操作、参数和目标范围。预检不执行写入，也不授予执行权限。用户逐次确认后，Runner 会在执行时再次核对。写入工具仅公布已授权的操作，不公布目标清单，不接收原始 SQL。
+
+### SQLite 自定义只读查询
+
+`query_sql` 单独使用 `SQL_QUERY_TABLES` 授权。显式列出 1 至 64 个普通表名，大小写与库中一致，留空关闭。禁止通配符。若已设 `READ_TABLES`，前者必须是后者的子集。原有工具允许与禁用清单仍生效。该权限独立于普通读取和写入，不能从导入文件授予。
+
+```json
+{"sql":"SELECT customer_id, SUM(amount) AS total FROM orders WHERE amount > ? GROUP BY customer_id ORDER BY total DESC","params":[100],"limit":10}
+```
+
+仅支持单条 `SELECT` 或非递归 `WITH … SELECT`。业务值通过 `?` 按序绑定。限制为 4,096 字符、32 个标量参数和 32 KiB 请求。默认 20 行，最多 100 行、64 列和 64 KiB 结果。结果使用 `columns`、`rows` 和 `truncated`。不支持脚本、注释、视图、虚表、系统表、生成列、识别出的凭据列或未列入白名单的函数。
+
+[执行器](app/services/connector_sqlite_query.py)使用只读文件和同一读取快照，在 SQLite 编译语句时校验访问，执行预算为 2 秒和 50 万条虚拟机指令。进度回调在执行过程中检查预算，连接级限制不提供进程内存硬隔离。可参阅 SQLite [授权回调](https://www.sqlite.org/c3ref/set_authorizer.html)和[进度回调](https://www.sqlite.org/c3ref/progress_handler.html)。
+
+### MySQL 和 PostgreSQL 自定义查询
+
+结构化写入请保留在另一个连接。使用独立只读账号，关闭 `ALLOW_WRITES`，在 `SQL_QUERY_TABLES` 中填写最多 64 个普通表名。清空即撤权。上文的工具过滤和读取范围同样生效。MySQL 填当前库中的准确表名。PostgreSQL 接受 `schema.table`，省略模式时使用 `public`。连接测试检查授权表，不读取业务记录。[Runner](app/services/connector_network_query.py) 每次查询都开启新的只读事务，核对账号、涉及的表和列，结束时回滚并关闭连接。
+
+- MySQL 仅支持 InnoDB 表。请在表或库上直接授予 `SELECT`。[授权检查](https://dev.mysql.com/doc/refman/8.4/en/show-grants.html)拒绝角色、额外权限及无法识别的授权格式。执行器设置[只读事务](https://dev.mysql.com/doc/refman/8.4/en/commit.html)和 [2,000 毫秒的 SELECT 超时](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_execution_time)。
+- PostgreSQL 使用普通账号，直接授予模式使用权和表读取权。执行器拒绝角色成员、具有数据库或目标模式创建权的账号、对所查表有写权限的账号，以及视图、分区表、继承表和启用行级安全策略的表。执行器核对[有效权限](https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)，配置[只读事务](https://www.postgresql.org/docs/current/sql-set-transaction.html)和 [2 秒语句超时](https://www.postgresql.org/docs/current/runtime-config-client.html#GUC-STATEMENT-TIMEOUT)。
+
+可使用上面的参数化示例。[查询编译器](app/services/connector_query_compiler.py)重新生成单条 `SELECT`。须明确列名，支持最多四张表的等值连接（`INNER` 或 `LEFT`）、筛选、分组、聚合后筛选、排序和行数限制。可用聚合包括 `COUNT(*)`、`COUNT`、`SUM`、`AVG`、`MIN`、`MAX`。筛选值用 `?` 绑定。暂不支持子查询、CTE、窗口函数、注释、脚本、任意函数、生成列、可识别的凭据字段和 SQL 写入。
+
+SQL 最长 4,096 个字符，最多绑定 32 个标量，整个请求不超过 32 KiB。结果最多 16 列，单值最多 4,096 字节，总计不超过 64 KiB。默认取 20 行，最多 100 行。请先检查 `truncated` 再判断结果是否完整。执行器也在各阶段间检查耗时。数据库超时与输出限制无法保证进程内存或端到端总耗时的硬上限。
+
+### 结构化变更
+
+桌面端将用户明确输入的参数化单行 SQL [编译为结构化变更](../client/main/conversation/connector-sql-change.cjs)，并在预览前核对 Agent 本次提交的 `database_change` 参数。确认、签发与执行共用同一份结构化参数。Hub 和 Runner 不接受原始写 SQL。这项输入方式沿用已有按表、按操作授权，不增加工具或权限。自动化任务不能借此取得会话写权限。
+
+执行器在提交前核对目标表直接变更一行。出现错误时尝试显式回滚，提交结果不明时不自动重放。SQLite 还检查[连接总变更数](https://www.sqlite.org/c3ref/total_changes.html)。PostgreSQL 按[入向外键动作](https://www.postgresql.org/docs/current/catalog-pg-constraint.html)拒绝可能级联修改子表的删除和关联列更新。MySQL 仅支持事务表上的单行数据操作，受限账号可能无法[查看触发器](https://dev.mysql.com/doc/refman/8.4/en/information-schema-triggers-table.html)。在允许写入前，请核对该表的触发器和外键级联。直接影响行数不代表跨表影响总数。
 
 MySQL 账号只需对完整主键拥有 `SELECT` 权限、对修改列拥有 `UPDATE` 权限，即可按主键修改一行。如果数据库拒绝回读修改列，已提交的更新会返回 `readback: unavailable`。新增记录无需全表读取权限。可选的测试表仍需具备读取权限。MySQL 拒绝默认的 `SELECT *` 时，Runner 只查询有读取权限且未标记为 `INVISIBLE` 的列，原筛选和排序保持不变。可读列超过 64 个时请明确指定查询列。Runner 使用行标识前会核对[主键索引](https://dev.mysql.com/doc/refman/8.4/en/show-index.html)和[列权限](https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html)，禁止只凭部分主键或普通唯一索引执行变更。
 

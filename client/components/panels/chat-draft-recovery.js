@@ -139,6 +139,10 @@
   function keepsEmptyFirstSend(key, marker) {
     return Boolean(marker?.intentId && (key === 'first-send-draft:' + marker.intentId || key === marker.sessionId));
   }
+  function privateDraft(text, creating) {
+    return global.ConnectorSecretFile?.marked(text) || global.CreationCredentials?.sensitiveSubmission?.(text) ||
+      global.CreationCredentials?.configuration?.(text, creating);
+  }
   function _loadConversationDrafts() {
     if (ctx._draftStorageLoaded) return;
     ctx._draftStorageLoaded = true;
@@ -157,8 +161,15 @@
           typeof saved.taskId === 'string' && saved.taskId && typeof saved.requestId === 'string'
           ? { owner: saved.owner, taskId: saved.taskId, requestId: saved.requestId } : null;
         const keptEmpty = keepsEmptyFirstSend(key, row?.firstSendRetry);
-        if (key && (rework || !saved && (text.trim() || skills.length || keptEmpty || row?.rework?.taskId && row.rework.owner)))
-        ctx._conversationDrafts.set(key, { text, skills, updatedAt: updatedAt || Date.now(), ...(rework ? { rework } : {}), ...(row.review ? { review: row.review } : {}), ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) });
+        if (key && (rework || !saved && (text.trim() || skills.length || keptEmpty || row?.rework?.taskId && row.rework.owner))) {
+          // A draft written by an earlier client must pass today's privacy
+          // checks before another window can mirror it again.
+          const memoryOnly = privateDraft(text, key.startsWith('create:'));
+          ctx._conversationDrafts.set(key, { text, skills, updatedAt: updatedAt || Date.now(),
+            ...(memoryOnly ? { memoryOnly: true } : {}), ...(rework ? { rework } : {}),
+            ...(row.review ? { review: row.review } : {}), ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) });
+          if (memoryOnly) _scheduleDraftStorage();
+        }
       });
     } catch (_) { /* a corrupt browser draft must never block the chat */ }
   }
@@ -205,6 +216,7 @@
   }
   function _rememberConversationText(key, value, selections, creating = false) {
     if (restoringDraft) return;
+    if (!key && ctx._mount?.()?.querySelector?.('#nchatInput')?.dataset?.localSetup === 'true') return;
     _loadConversationDrafts();
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
     // Unsent forks use the owner-bound journal and must not evict any ordinary drafts.
@@ -231,9 +243,8 @@
         opts.acceptanceArtifactVersionId && owner && !review) {
       review = { owner, taskId: opts.taskRef, approvalId: opts.approvalId || '', version: opts.acceptanceArtifactVersionId };
     }
-    const memoryOnly = global.ConnectorSecretFile?.marked(text) || global.CreationCredentials?.sensitiveSubmission?.(text) ||
+    const memoryOnly = privateDraft(text, creating || resolvedKey.startsWith('create:')) ||
       global.SoduWorkCreationDialogue?.active(ctx) ||
-      global.CreationCredentials?.configuration?.(text, creating || resolvedKey.startsWith('create:')) ||
       (creating || resolvedKey.startsWith('create:') || global.SoduWorkCreation?.intent(text) ||
       ctx._conversationDrafts.get(resolvedKey)?.memoryOnly) && global.CreationCredentials?.contains(text);
     if (text.trim() || skills.length || rework?.owner || firstSendRetry && (attachmentDrafts.get(resolvedKey)?.length ||
@@ -256,7 +267,7 @@
     if (restoringDraft) return;
     const controls = composer || _draftComposer(), input = controls.input;
     const resolvedKey = draftKey(key || _draftKeyForCurrentSession());
-    if (!input || resolvedKey.startsWith('local-fork:')) return;
+    if (!input || input.dataset?.localSetup === 'true' || resolvedKey.startsWith('local-fork:')) return;
     // Persist the complete logical body once. Input-card Files are a view of
     // that body and must not be restored alongside the same saved text.
     const files = _ordinaryDraftFiles(controls.attachments?.files?.());
@@ -386,6 +397,7 @@
       if (!stored?.firstSendRetry?.sessionId) {
         const edited = stored && stored.text !== row.text;
         ctx._conversationDrafts.set(key, { text: edited ? stored.text : '', skills: edited ? stored.skills : [],
+          ...(edited && stored.memoryOnly ? { memoryOnly: true } : {}),
           firstSendRetry: marker, updatedAt: Date.now() });
       }
       ctx._failedConversationDrafts.delete(key);

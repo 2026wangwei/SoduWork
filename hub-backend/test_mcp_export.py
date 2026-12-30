@@ -66,8 +66,12 @@ class ExportServiceTests(unittest.TestCase):
                 for private in ("private", "LOCAL_SECRET", "do-not-export"):
                     self.assertNotIn(private, result["content"])
                 parsed = mcp_management.personal_candidates(mcp_import.parse(result["content"].encode(), result["filename"]))
-                self.assertTrue(parsed["items"][0]["valid"], parsed)
-                self.assertEqual(parsed["items"][0]["row"]["templateKey"], template["key"])
+                if template.get("quality", {}).get("status") == "disabled":
+                    self.assertFalse(parsed["items"][0]["valid"])
+                    self.assertIn("停用", parsed["items"][0]["errors"][0])
+                else:
+                    self.assertTrue(parsed["items"][0]["valid"], parsed)
+                    self.assertEqual(parsed["items"][0]["row"]["templateKey"], template["key"])
 
     def test_unreviewed_command_and_managed_local_account_are_skipped_without_diagnostics(self):
         result, rows = self.export(http_row(), http_row("custom", "custom", type="stdio", command="C:/private/tool.exe",

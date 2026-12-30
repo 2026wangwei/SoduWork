@@ -163,7 +163,7 @@ export default function Skills() {
           ['layers', tx("已发现 Skill"), total],
           ['check', dirty ? tx("待保存开放数") : tx("已开放"), activeCount],
           ['users', tx("个人提交"), catalog.personalSubmissions?.length ?? catalog.summary?.personalSubmissions ?? 0],
-          ['plug', tx("推荐连接器"), catalog.mcpTemplates?.length ?? catalog.summary?.mcpTemplates ?? 0],
+          ['plug', tx("连接器模板"), catalog.mcpTemplates?.length ?? catalog.summary?.mcpTemplates ?? 0],
         ].map(([icon, label, count]) => <div key={icon}>
           <Icon name={icon} aria-hidden="true" /><span>{label}</span><strong>{count}</strong>
         </div>)}

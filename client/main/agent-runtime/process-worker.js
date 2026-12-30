@@ -85,6 +85,7 @@ const peer = createRpcPeer({
       return value;
     }
     if (tag === 'soduwork.session') return session(data.ref);
+    if (tag === 'soduwork.reader') return require('./process-reader.cjs').proxy(peer, data);
     if (tag === 'soduwork.grant') return { ...data.value, redact: text => redact(text, data.rules),
       cleanup: () => peer.notify('releaseGrant', [data.id]) };
     throw Error('Unknown host capability');

@@ -1,0 +1,20 @@
+{
+  "ppm": {
+    "path": "/ppm.html",
+    "role": "table",
+    "label": "缺陷列表",
+    "headers": ["缺陷编号", "状态", "发现日期", "负责人", "标题", null],
+    "columns": { "id": "缺陷编号", "status": "状态", "date": "发现日期" },
+    "idPrefix": "BUG-",
+    "statuses": ["待处理", "处理中", "待验证", "已关闭", "已驳回"]
+  },
+  "erp": {
+    "path": "/erp.html",
+    "role": "grid",
+    "label": "采购订单",
+    "headers": ["供应商", "订单编号", "申请日期", "审批状态", "摘要", null],
+    "columns": { "id": "订单编号", "status": "审批状态", "date": "申请日期" },
+    "idPrefix": "PO-",
+    "statuses": ["待审批", "已批准", "已驳回"]
+  }
+}

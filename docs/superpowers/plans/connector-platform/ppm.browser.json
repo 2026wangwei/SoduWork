@@ -1,0 +1,43 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "example.ppm.browser",
+  "version": "0.1.0",
+  "driver": "browser.read/1",
+  "authNeeds": [
+    "browserSession"
+  ],
+  "site": "ppm",
+  "view": {
+    "role": "table",
+    "label": "缺陷列表",
+    "headers": [
+      "缺陷编号",
+      "状态",
+      "发现日期",
+      "负责人",
+      "标题",
+      null
+    ],
+    "columns": {
+      "id": "缺陷编号",
+      "status": "状态",
+      "date": "发现日期"
+    },
+    "idPrefix": "BUG-",
+    "statuses": [
+      "待处理",
+      "处理中",
+      "待验证",
+      "已关闭",
+      "已驳回"
+    ]
+  },
+  "fields": [
+    "status",
+    "date"
+  ],
+  "tool": "view_summary",
+  "coverage": "selection",
+  "actions": []
+}

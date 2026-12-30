@@ -61,6 +61,7 @@ test('every typed low-level request reaches the real public allowlist with valid
     'data.batch': {collection: 'notes', operations: [{id: 'note', value: {}, expectedRevision: 0}]},
     'data.assetPut': {name: 'icon.png', type: 'image/png', data: new Uint8Array([1])},
     'data.assetGet': {id: 'asset_' + 'd'.repeat(64)},
+    'connector.read': {slot: 'projects', tool: 'list_projects', args: {limit: 3}},
     'mcp.connect': {server: 'service', url: 'https://app.example/mcp', credentialKey: 'credential'},
     'attachments.pick': {}, 'attachments.begin': {name: 'note.txt', type: 'text/plain', size: 1},
     'attachments.append': {id: attachment, offset: 0, data: new Uint8Array([1])},
@@ -76,7 +77,7 @@ test('every typed low-level request reaches the real public allowlist with valid
   for (const [method, params] of Object.entries(inputs)) await f.app.request(method, params);
   assert.deepEqual(f.calls.map(row => row.method).sort(), Object.keys(inputs).sort());
   await assert.rejects(f.app.request('conversation.open', {title: 'Private'}), /未开放/);
-  assert.equal(f.calls.length, 37, 'native-only methods must not reach the host');
+  assert.equal(f.calls.length, 38, 'native-only methods must not reach the host');
 });
 
 test('actual readonly host replies conform for identity, context, directory, both notification cursors and both library formats', async () => {

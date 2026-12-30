@@ -722,6 +722,7 @@ for (const boundary of ['user', 'tool', 'run', 'manual']) {
 
 test('a permission can mask a Pi question without answering, duplicating or reviving it on another view', async () => {
   const { sandbox, renderer, ctx } = setupRender();
+  sandbox.CreationCredentials = require('../core/creation-credentials');
   const prompts = [], sent = [], closed = [];
   sandbox.SoduWorkQuestions = { askUserQuestion(options) {
     prompts.push(options);
@@ -754,24 +755,38 @@ test('a permission can mask a Pi question without answering, duplicating or revi
   assert.equal(sent[0][1].values.note, 'current');
 });
 
-test('Pi validates long or sensitive replies locally and retries only checked answers on the same request', async () => {
+test('Pi accepts sensitive replies but sends and retries only public text on the same request', async () => {
   const { sandbox, renderer, ctx } = setupRender();
-  const prompts = [];
+  const prompts = [], sent = [];
   sandbox.SoduWorkQuestions = { askUserQuestion(options) { prompts.push(options); return { close() {} }; } };
   sandbox.CreationCredentials = require('../core/creation-credentials');
   ctx._scheduleRender = () => renderer._render();
-  ctx._api = () => ({ answerUi: async () => ({ ok: false }) });
-  ctx._snap.pendingUi = { method: 'askUserQuestion', requestId: 'ask-user:retry', questions: [] };
+  ctx._api = () => ({ answerUi: async (_ref, answer) => { sent.push(answer); return { ok: false }; } });
+  ctx._snap.pendingUi = { method: 'askUserQuestion', requestId: 'ask-user:retry', questions: [
+    { key: 'format', type: 'select', options: [{ value: 'memo' }], allowCustom: true },
+    { key: 'preset', type: 'select', options: [{ value: 'host=template' }] },
+    { key: 'note', type: 'textarea' }, { key: 'connection', type: 'text' },
+    { key: 'count', type: 'number' }, { key: 'flag', type: 'boolean' },
+  ] };
   renderer._render();
   const prompt = prompts[0];
   assert.equal(prompt.validateReply('字'.repeat(5000)), undefined);
   assert.match(prompt.validateReply('字'.repeat(5001)), /5000/);
-  assert.match(prompt.validateReply('密码：示例123'), /密码/);
-  await prompt.onAnswer({ city: '北京', count: 0, flag: false, privateText: '密码：示例123' });
-  assert.deepEqual({ ...prompts[1].initialValues }, { city: '北京', count: 0, flag: false });
+  assert.equal(prompt.validateReply('密码：示例123'), undefined);
+  await prompt.onAnswer({ format: 'password=synthetic-only', preset: 'host=template', note: '给我摘要，密码：示例123。',
+    connection: 'host=demo.invalid user=reader', count: 0, flag: false });
+  const expected = { format: '[敏感信息已隐藏]', preset: 'host=template', note: '给我摘要，[敏感信息已隐藏]。',
+    connection: '[敏感信息已隐藏]', count: 0, flag: false };
+  assert.deepEqual({ ...sent[0].values }, expected);
+  assert.deepEqual({ ...prompts[1].initialValues }, expected);
+  assert.doesNotMatch(JSON.stringify([sent, prompts[1].initialValues, ctx._snap]), /示例123|synthetic-only|demo\.invalid/);
   ctx._snap.pendingUi.requestId = 'ask-user:other';
   renderer._render();
   assert.equal(prompts[2].initialValues, undefined);
+  delete sandbox.CreationCredentials;
+  await prompts[2].onAnswer({ note: '密码：示例123' });
+  assert.equal(sent.length, 1);
+  assert.equal(prompts[3].initialValues, undefined);
 });
 
 function setupPickerRender(getTasksSnapshot) {

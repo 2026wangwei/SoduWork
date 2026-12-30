@@ -310,7 +310,8 @@ async function capture({ row, workRoot, workspace, previous, retained, journal, 
         if (verifiedTurn) entry.source.completedTurn = true;
         // Only the host's completed Studio turn can issue a connector receipt.
         if (verifiedTurn && !verifiedTransfer && !requirement && !journal.failedTurn && journal.mcpStudio === true &&
-            path.basename(relative) === 'mcp-config.json') {
+            (path.basename(relative) === 'mcp-config.json' ||
+             (process.env.SODUWORK_CONNECTOR_IMPORT === '1' && path.basename(relative) === 'connector.json'))) {
           const change = journal.files.find(file => file.path === relative);
           if (['created', 'modified'].includes(change?.action)) entry.source.connectorDigest = change.after?.hash;
         }

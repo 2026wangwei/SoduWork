@@ -1,0 +1,47 @@
+# SoduWork connector kit 0.1.0
+
+[简体中文](README.zh-CN.md) · **English**
+
+Independent app servers and trusted plugins can use a single Node.js entry point for seven databases and two network read drivers. No SoduWork, Hub, DSH or Cordis installation is required. Hosts and apps own authorization, confirmation, transaction decisions, auditing and retries. Each service enforces the privileges of the supplied account.
+
+## Offline start
+
+Extract the complete archive into a new `connector-sdk` directory. From that directory run `node connector-sdk/example.cjs` with Node.js 24 for local discovery and declaration validation. The network dependencies are bundled. Database drivers additionally require Python 3.11+. SQLite uses the standard library. Use a second argument `{ python: '/absolute/path/to/python3' }` if the default interpreter is too old. Install the appropriate remote database drivers for that interpreter.
+
+Run the following code in a trusted server next to the extracted directory. Set `APP_DATABASE` to the absolute path of a local SQLite file containing an `orders` table. Check business identity and ownership before calling the function.
+
+```js
+const { connect, drivers } = require('./connector-sdk');
+
+async function lookup(id) {
+  if (!Number.isSafeInteger(id)) throw Error('Invalid id');
+  const db = connect({ provider: 'sqlite', env: { SQLITE_PATH: process.env.APP_DATABASE } });
+  try {
+    return await db.call('read_rows', { table: 'orders', where: { id }, limit: 1 });
+  } finally {
+    await db.close();
+  }
+}
+```
+
+## Apps and Agent adapters
+
+| API | Purpose |
+|---|---|
+| `drivers()` | List available drivers, connection field names, transaction and SQL capabilities offline |
+| `connect(settings)` | Use `provider` and `env` for a database. REST and MCP accept `declaration`, `target` and `credential`. MCP also requires `catalog` and any necessary `mirrors`. Pass declarations and catalogs as original JSON bytes. Do not mix settings |
+| `capabilities()` | Returns `driver`, `transactions`, `querySql` and `writes`. Actual account privileges may be lower |
+| `await listTools()` | Discover operations by name and input schema. Use declared argument names, which may differ from HTTP parameters |
+| `await health()` | Check `verificationScope`, `connectivityTested` and `authenticationTested`. Network declarations only check local configuration |
+| `await call(name, args)` | Invoke the chosen operation and receive its native result shape. Handle errors by `code`. Verify the target first for `OUTCOME_UNKNOWN` |
+| `await close()` | Release this connection. New requests fail with `CLOSED`. Uncommitted sessions end. Completed commits remain in effect |
+
+- `writes = explicit` covers SQLite, PostgreSQL and MySQL. Use `await db.begin()`, then `tx.call('database_change', change)`, followed by explicit commit or rollback. Use `db.autocommit(change)` for independent changes. Use `query_sql` for read-only SQL.
+- `writes = native` covers Redis, MongoDB, ClickHouse and Elasticsearch. Use `db.call('database_change', change)` with each driver's native semantics. There is no shared multi-step rollback.
+- `writes = none` covers `rest.http/1` and `mcp.http/1`. The current scope is public HTTPS, personal bearer credentials and supported read declarations. Managed dual credentials and browser connectors are outside this package.
+
+Keep settings, targets, catalogs and credentials in trusted code and out of model inputs. Do not serve the kit to browsers. New Agent runtimes can call these interfaces through their own adapters. Managed calls retain their host's authorization and approval flow.
+
+## Further integration
+
+The [database migration guide](../connector-runtime/README.md) and [network guide](../connector-network-runtime/README.md) are available in both the checkout and the extracted kit. Each subdirectory is usable on its own. The root `versions.json` records component versions. Check `SHA256SUMS` against a trusted delivery channel.

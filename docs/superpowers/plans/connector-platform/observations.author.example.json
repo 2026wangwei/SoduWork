@@ -1,0 +1,11 @@
+{
+  "id": "astronomy.observations",
+  "version": "1.0.0",
+  "tool": "list_observations",
+  "capability": "observations.read",
+  "purpose": "List recent observations and their operating status by station.",
+  "terms": ["天文观测", "观测记录", "observations"],
+  "authNeeds": ["personalKey"],
+  "key": "id",
+  "expose": ["status", "station"]
+}

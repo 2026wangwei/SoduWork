@@ -1,0 +1,56 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "example.ppm",
+  "version": "0.1.0",
+  "driver": "mcp.http/1",
+  "authNeeds": [
+    "userOAuth",
+    "organizationHeader"
+  ],
+  "capabilities": {
+    "products.read": [
+      "product_list"
+    ]
+  },
+  "tools": [
+    {
+      "name": "product_list",
+      "purpose": "List approved products and unresolved defect counts.",
+      "access": "read",
+      "inputs": {},
+      "output": {
+        "items": "products",
+        "expose": [
+          "name",
+          "status",
+          "unresolvedBugCount"
+        ],
+        "key": "id",
+        "fields": {
+          "id": {
+            "type": "integer",
+            "required": true
+          },
+          "name": {
+            "type": "string",
+            "required": true
+          },
+          "status": {
+            "type": "string",
+            "required": true
+          },
+          "unresolvedBugCount": {
+            "type": "integer",
+            "required": true
+          }
+        }
+      },
+      "terms": [
+        "产品",
+        "产品清单",
+        "产品矩阵"
+      ]
+    }
+  ]
+}

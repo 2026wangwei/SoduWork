@@ -2,6 +2,15 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const { probe } = require('../../skills/mcp-tools/connectors/health.cjs');
 const spec = (id, env) => ({ command: 'soduwork-connector', args: [id], env });
+test('static probe availability includes only reviewed endpoint plans', () => {
+  const { probeName } = require('../../skills/mcp-tools/connectors/health.cjs');
+  const { provider } = require('../../skills/mcp-tools/connectors/validation.cjs');
+  for (const id of ['gmail', 'google-drive', 'outlook']) assert.equal(probeName(provider(id)), 'connection_identity');
+  assert.equal(probeName(provider('jira')), 'get_myself');
+  assert.equal(probeName(provider('aws-ec2')), 'describe_regions');
+  assert.equal(probeName(provider('hubspot')), undefined);
+  assert.equal(probeName({ id: 'jira', tools: [] }), undefined);
+});
 test('身份探测请求固定身份接口，只返回状态，不泄漏响应或令牌', async () => {
   let request;
   const out = await probe(spec('figma', { FIGMA_PAT: 'fixture-pat' }), { fetchImpl: async (url, init) => {

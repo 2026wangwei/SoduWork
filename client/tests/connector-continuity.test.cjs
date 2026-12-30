@@ -792,6 +792,50 @@ test('adding another MySQL connection starts setup even when an account exists',
   }
 });
 
+test('explicit SQL routes by provider alone and requires a current interactive write tool', async t => {
+  const text = 'Run on MySQL UPDATE prod SET title = ? WHERE id = ? params ["#prod 第一条记录 PostgreSQL",42]';
+  const first = entry('MySQL', ['订单'], 'mysql', { writeTool: 'database_change' });
+  const second = entry('prod', ['prod'], 'mysql', { writeTool: 'database_change' });
+  const data = catalog(first, second, entry('other', ['prod']));
+  const f = fixture(t, data, {
+    request: async (_, body) => {
+      const selection = { ...body.connectorSelection, writeTool: 'database_change' };
+      assert.equal(selection.mode, 'confirm');
+      return { mcpGrant: { ticket: 'fixture', servers: [selection.name], writeConfirmation: 1, connectorSelection: selection } };
+    },
+  });
+  const pending = f.start(text);
+  const question = await f.wait();
+  assert.deepEqual(question.options.map(row => row.name), ['MySQL', 'prod']);
+  assert.equal(f.answer(question, 'select', { key: '0' }), true);
+  const grant = await pending;
+  assert.deepEqual(grant.servers, ['MySQL']);
+  assert.match(grant.guide, /单行 SQL 变更/);
+  assert.doesNotMatch(grant.guide, /#prod|UPDATE prod|第一条记录 PostgreSQL/);
+  grant.cleanup();
+  for (const patch of [{}, { writeTool: 'insert_row' }]) {
+    const read = fixture(t, catalog(entry('reports', [], 'mysql', patch)));
+    const denied = await read.start(text);
+    assert.deepEqual(denied.servers, []);
+    assert.deepEqual(read.requests, []);
+    assert.deepEqual(read.probes, []);
+    denied.cleanup();
+  }
+  const malformed = fixture(t, catalog(first));
+  const conflict = await malformed.start('MySQL 执行 UPDATE prod SET title = ? 参数 ["x"]', { excludeServers: ['legacy'] });
+  assert.equal(conflict.conflict, true);
+  assert.deepEqual(conflict.servers, []);
+  conflict.cleanup();
+  for (const input of ['MySQL 执行 UPDATE prod SET title = ? 参数 ["x"]',
+    'MySQL 执行 DELETE FROM prod WHERE id = ?; DROP TABLE prod 参数 [1]']) {
+    const denied = await malformed.start(input);
+    assert.deepEqual(denied.servers, []);
+    assert.deepEqual(malformed.requests, []);
+    assert.deepEqual(malformed.probes, []);
+    denied.cleanup();
+  }
+});
+
 test('database record and schema requests select a single confirmed tool while reads stay read-only', async t => {
   for (const provider of ['mysql', 'postgres', 'sqlite', 'clickhouse', 'mongodb', 'redis', 'elasticsearch']) {
     const row = entry('warehouse', ['仓储'], provider, { writeTool: 'database_change', args: [provider] });
@@ -911,6 +955,18 @@ const ping = { ok: true, connectionState: 'configured', authenticationTested: fa
 const probeReceipt = (row, status, mode = 'read') => routing.probe(identity(),
   async () => ({ ok: true, json: async () => status }), new AbortController().signal, row,
   { provider: row.templateKey.slice('connector-'.length), kind: 'personal', mode });
+
+test('MySQL and PostgreSQL accept the scoped query probe after database and identity verification', async () => {
+  for (const kind of ['mysql', 'postgres']) {
+    const row = entry('orders', [], kind, { env: { SQL_QUERY_TABLES: 'orders' } });
+    const result = { ...ping, verificationScope: 'table_read', connectionState: 'verified', authenticationTested: true };
+    assert.equal(await probeReceipt(row, result), 'verified');
+    assert.equal(await probeReceipt({ ...row, env: {}, conversationRef: true }, result), 'verified');
+    assert.equal(await probeReceipt(row, { ...result, authenticationTested: false }), 'error');
+    assert.equal(await probeReceipt(row, { ...result, connectivityTested: false }), 'error');
+    assert.equal(await probeReceipt(row, { ...result, target: 'connector-mongodb' }), 'error');
+  }
+});
 
 test('a real anonymous database ping requires one explicit, revision-bound read confirmation', async t => {
   for (const provider of ['redis', 'mongodb', 'elasticsearch']) {

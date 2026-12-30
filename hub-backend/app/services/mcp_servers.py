@@ -12,6 +12,9 @@ import uuid
 from collections import Counter
 from urllib.parse import parse_qsl, urlsplit
 
+from .connector_access import TOOL_MAX as _TOOL_MAX
+from .connector_access import tool_allowed as tool_allowed
+from .connector_access import tool_names as _names
 from .connector_probes import probe_managed
 from .connector_probes import probe_sync as probe_sync
 from .local_base import _data_root
@@ -23,25 +26,8 @@ SETTING_KEY = "mcp_servers"
 _MAX = 200
 _PERSONAL_MAX = 20
 _MASK = "••••"
-_TOOL_MAX = 200
 _STARTUP_TIMEOUT = 10
 _TOOL_TIMEOUT = 60
-
-
-def _names(value) -> list[str]:
-    """Normalize a bounded tool selector without accepting wildcard grants."""
-    if isinstance(value, str):
-        value = re.split(r"[\r\n,]+", value)
-    if not isinstance(value, list):
-        return []
-    out: list[str] = []
-    for raw in value:
-        name = str(raw or "").strip()[:200]
-        if name and name != "*" and name not in out:
-            out.append(name)
-        if len(out) >= _TOOL_MAX:
-            break
-    return out
 
 
 def _seconds(value, default: int, low: int, high: int) -> int:
@@ -106,6 +92,15 @@ def validate_size(raw: dict) -> None:
         raise ValueError("连接授权引用格式不正确")
     if raw.get("type") not in (None, "", "http", "stdio"):
         raise ValueError("只支持 stdio 和 Streamable HTTP")
+    # Do not turn a JSON null or boolean into a grant on a table named None or True.
+    env = raw.get("env") or {}
+    if "SQL_QUERY_TABLES" in env:
+        from .connector_query_scope import PROVIDERS, provider, tables
+        kind = str(raw.get("templateKey") or "").strip().removeprefix("connector-")
+        if kind not in PROVIDERS and str(raw.get("command") or "").strip() == "soduwork-connector":
+            kind = provider(parse_arguments(raw.get("args")))
+        if kind in PROVIDERS:
+            tables(kind, env)
 
 def runtime_path() -> str:
     """Return the out-of-repository runtime configuration path used by SODUWORK_MCP_SERVERS."""
@@ -147,14 +142,6 @@ def _clean_one(d: dict) -> dict:
         "approved": bool(d.get("approved", False)),
         "approvedTarget": str(d.get("approvedTarget") or "").strip()[:400],
     }
-
-
-def tool_allowed(spec: dict, name: str) -> bool:
-    """Apply connection policy.  Deny lists have final precedence."""
-    tool = str(name or "")
-    enabled = set(_names(spec.get("enabledTools")))
-    disabled = set(_names(spec.get("disabledTools")))
-    return (not enabled or tool in enabled) and tool not in disabled
 
 
 def tool_policy_result(names: list[str], spec: dict) -> dict:
@@ -349,6 +336,28 @@ def personal_spec(raw: dict) -> dict:
     return item
 
 
+def require_catalog_admission(item: dict, previous: dict | None = None) -> None:
+    """Check new provider instances only, using normalized rows and a trusted saved record.
+
+    A catalog withdrawal must not invalidate existing accounts during load, use,
+    edits or bulk replacement. Company imports can omit templateKey entirely.
+    """
+    if item.get("type") != "stdio" or item.get("command") != "soduwork-connector":
+        return
+    args = item["args"]
+    if len(args) != 1:
+        return
+    from .capability_catalog import mcp_template
+    template = mcp_template("connector-" + args[0])
+    if not template or template.get("quality", {}).get("status") != "disabled":
+        return
+    if (previous and item.get("id") and item["id"] == previous.get("id")
+            and previous.get("type", "stdio") == "stdio" and previous.get("command") == item["command"]
+            and parse_arguments(previous.get("args")) == args):
+        return
+    raise ValueError("此内置连接器已停用，不能新建连接。已有连接仍可管理。")
+
+
 def is_builtin(item: dict) -> bool:
     from .capability_catalog import mcp_template
     template = mcp_template(str(item.get("templateKey") or "").strip())
@@ -408,6 +417,7 @@ async def personal_save(session, client, rows: list[dict]) -> list[dict]:
         raise ValueError("连接标识或名称与暂不可用的连接重复，请刷新后重试")
     for item in clean:
         old = previous.get(item["id"])
+        require_catalog_admission(item, old)
         # Withdrawn policies must not prevent unrelated edits or disabling a saved grant.
         if old and is_managed(old) and (item == old or item == {**old, "enabled": False}):
             continue
@@ -432,7 +442,7 @@ async def personal_save(session, client, rows: list[dict]) -> list[dict]:
 
 async def client_view(session, client, *, conversation=False) -> dict:
     from . import conversation_reads, managed_bindings, mcp_tags
-    published = await managed_bindings.catalog(session, client, summary=True)
+    published = await managed_bindings.catalog(session, client, summary=True, include_identity=not conversation)
     org = mcp_tags.company_view(client, [item for item in await load(session) if item.get("enabled") and _usable(item)])
     selected = {str(name) for name in (getattr(client, "mcp_enabled", None) or [])}
     personal = personal_load(client)
@@ -518,9 +528,11 @@ async def save(session, rows: list[dict]) -> list[dict]:
     from sqlalchemy.exc import IntegrityError
     row = await session.get(models.AppSetting, SETTING_KEY)
     from . import connector_storage
-    if row is not None:
-        # A bad key or damaged envelope must never look like an empty catalog.
-        connector_storage.published(row.value)
+    # A bad key or damaged envelope must never look like an empty catalog.
+    stored = connector_storage.published(row.value) if row is not None else []
+    previous = {r["id"]: r for r in stored if isinstance(r, dict) and isinstance(r.get("id"), str)}
+    for item in clean:
+        require_catalog_admission(item, previous.get(item["id"]))
     encoded = connector_storage.company(clean)
     if row is None:
         session.add(models.AppSetting(key=SETTING_KEY, value=encoded))

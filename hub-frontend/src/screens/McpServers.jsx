@@ -20,10 +20,40 @@ const blank = () => ({ id: '', name: '', type: 'stdio', command: 'npx', args: []
   url: '', headers: {}, keycloak: {}, description: '', enabled: true,
   startupTimeoutSeconds: 10, toolTimeoutSeconds: 60, enabledTools: [], disabledTools: [] })
 
+// Older catalogs lack quality metadata. Keep their generation templates
+// discoverable via search without treating them as default suggestions.
+const legacyHidden = new Set(['connector-kling', 'connector-runway', 'connector-volcengine-ark', 'connector-elevenlabs'])
+
+function templateQuality(item) {
+  if (typeof item.key !== 'string' || !item.key.startsWith('connector-')) return { status: '', listed: true }
+  const { status, listed, verifiedTools, pilotTools } = item.quality || {}
+  const fallback = { status: 'pending', listed: typeof listed === 'boolean' ? listed : !legacyHidden.has(item.key) }
+  if (status === 'disabled') return { ...fallback, status }
+  if (!['verified', 'pilot'].includes(status) || typeof listed !== 'boolean' || !Array.isArray(item.tools)) return fallback
+  // Account health and template trust are independent of business acceptance.
+  // Connectivity checks do not establish business acceptance.
+  const reads = new Set(item.tools.filter(t => t?.readOnly === true && t.name !== 'ping').map(t => t.name))
+  const valid = tools => Array.isArray(tools) && new Set(tools).size === tools.length &&
+    tools.every(name => typeof name === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(name) && reads.has(name))
+  if (!valid(verifiedTools) || !valid(pilotTools) ||
+      (status === 'verified' ? !verifiedTools.length : verifiedTools.length || !pilotTools.length)) return fallback
+  return { status, listed, verifiedTools, pilotTools }
+}
+
+function templateAction(existing, disabled, risk) {
+  if (existing) return tx("已接入 · 查看配置")
+  if (disabled) return tx('暂停新增')
+  let label = tx("模板含写操作")
+  if (risk === 'read') label = tx("只读")
+  if (risk === 'network') label = tx("需联网")
+  return tx("{0} · 配置接入", [label])
+}
+
 export default function McpServers({ templates = [] }) {
   useLocale();
   const [rows, setRows] = useState(null)
   const [templateQuery, setTemplateQuery] = useState('')
+  const [qualityFilter, setQualityFilter] = useState('')
   const [edit, setEdit] = useState(null)      // Selected row, new-entry marker, or null.
   const [del, setDel] = useState(null)
   const [importPreview, setImportPreview] = useState(null)
@@ -40,9 +70,22 @@ export default function McpServers({ templates = [] }) {
   if (!rows) return <Loading />
 
   const needle = templateQuery.trim().toLowerCase()
-  const visibleTemplates = needle ? templates.filter(item =>
-    [item.key, item.name, item.description, item.template?.name].some(value =>
-      value?.toLowerCase().includes(needle))) : templates
+  const labels = {
+    verified: tx('已验证'), pilot: tx('试验中'), pending: tx('待验证'), disabled: tx('已停用'),
+  }
+  const matches = templates.map(item => ({ item, ...templateQuality(item) })).filter(
+    ({ item, verifiedTools = [], pilotTools = [] }) => !needle ||
+      [item.key, item.name, item.description, item.template?.name, ...verifiedTools, ...pilotTools]
+        .some(value => typeof value === 'string' && value.toLowerCase().includes(needle)))
+  const filters = [
+    ['', needle ? tx('全部匹配') : tx('默认目录'), row => !!needle || row.listed],
+    ...Object.entries(labels).map(([key, label]) => [key, label, row => row.status === key]),
+    ['hidden', tx('已收起'), row => !row.listed],
+  ]
+  const [, , include] = filters.find(([key]) => key === qualityFilter)
+  const visibleTemplates = matches.filter(include)
+    .sort((a, b) => Number(b.status === 'verified') - Number(a.status === 'verified'))
+  const editTemplate = templates.find(t => t.key === edit?.templateKey)
 
   async function persist(server, original, remove = false) {
     setBusy(true)
@@ -62,10 +105,10 @@ export default function McpServers({ templates = [] }) {
     finally { setBusy(false) }
   }
 
-  function openTemplate(item) {
+  function openTemplate(item, existing, disabled) {
     const preset = item?.template || {}
-    const existing = rows.find((row) => row.templateKey === item.key || row.name === preset.name)
     if (existing) { setEdit(existing); return }
+    if (disabled) return
     setEdit({
       ...blank(), ...preset, id: '', templateKey: item.key || '',
       name: preset.name || item.name || '',
@@ -128,25 +171,38 @@ export default function McpServers({ templates = [] }) {
         <details className="cap-admin-templates" open>
           <summary className="cap-admin-section-title">
             <Icon name="chevron" aria-hidden="true" />
-            <b>{tx("从可信模板接入")}</b>
-            <em>{templates.length}{tx(" 项推荐")}</em>
+            <b>{tx("连接器模板")}</b>
+            <em>{templates.length}{tx(" 项")}</em>
           </summary>
           <div className="cap-template-search">
-              <span>{tx("模板仅供配置，不会自动授权。请先验证工具清单，再按需启用。")}</span>
+            <span>{tx("连接探测不能替代业务验收。验证和试验仅覆盖卡片所列的只读工具。")}</span>
             <FilterInput type="search" placeholder={tx("搜索连接器模板")} value={templateQuery}
               onChange={event => setTemplateQuery(event.target.value)} />
-            {needle && <span role="status">{visibleTemplates.length ? visibleTemplates.length + tx(" 项") : tx("没有匹配的结果")}</span>}
           </div>
-          <div className="cap-admin-template-grid" tabIndex={0} role="region" aria-label={tx("推荐连接器")}>
-            {visibleTemplates.map((item) => {
-              const connected = rows.some((row) => row.templateKey === item.key || row.name === item.template?.name)
-              const risk = item.risk === 'read' ? tx("只读") : item.risk === 'network' ? tx("需联网") : tx("可写入")
+          <div className="cap-template-filters">
+            <div className="cap-admin-access" role="group" aria-label={tx("业务验收状态")}>
+              {filters.map(([key, label, include]) =>
+                <button key={key} type="button" aria-pressed={qualityFilter === key}
+                  onClick={() => setQualityFilter(key)}>{label}<span>{matches.filter(include).length}</span></button>)}
+            </div>
+          </div>
+          <div className="cap-admin-template-grid" tabIndex={0} role="region" aria-label={tx("连接器模板")}>
+            {!visibleTemplates.length && <span className="cap-result-count" role="status">{tx("没有匹配的结果")}</span>}
+            {visibleTemplates.map(({ item, status, verifiedTools = [], pilotTools = [], listed }) => {
+              const existing = rows.find(row => row.templateKey === item.key) ||
+                rows.find(row => !row.templateKey && row.name === item.template?.name)
+              const disabled = status === 'disabled' && !existing
               return (
-                <button key={item.key} className="cap-admin-template" onClick={() => openTemplate(item)}
+                <button key={item.key} type="button" className="cap-admin-template" disabled={disabled}
+                  onClick={() => openTemplate(item, existing, disabled)}
                   title={[...(item.permissions || []), ...(item.requires || [])].join(' · ')}>
-                  <b><ConnectorIcon value={item} /><Icon name="plug" className="template-glyph" aria-hidden="true" />{item.name}</b>
+                  <b><ConnectorIcon value={item} /><Icon name="plug" className="template-glyph" aria-hidden="true" />{item.name}
+                    {status && <small className={'cap-template-grade ' + status}>{labels[status]}</small>}
+                  </b>
                   <span>{item.description}</span>
-                  <em>{connected ? tx("已接入 · 查看配置") : tx("{0} · 配置接入", [risk])}</em>
+                  {verifiedTools.length > 0 && <small className="cap-template-scope">{tx("验证范围")} · {verifiedTools.join(', ')}</small>}
+                  {pilotTools.length > 0 && <small className="cap-template-scope">{tx("试验范围")} · {pilotTools.join(', ')}</small>}
+                  <em>{!listed && tx('已收起') + ' · '}{templateAction(existing, disabled, item.risk)}</em>
                 </button>
               )
             })}
@@ -158,7 +214,7 @@ export default function McpServers({ templates = [] }) {
         <div className="mcp-empty">
           <span className="mcp-empty-ico"><Icon name="plug" /></span>
           <b>{tx("还没有可用连接")}</b>
-          <span>{tx("从可信模板开始，或新建 HTTP / stdio 连接。保存前可以就地探测工具清单。")}</span>
+          <span>{tx("选择模板或新建 HTTP / stdio 连接。保存前可检查工具清单。")}</span>
         </div>
       ) : (
         <div className="mcp-list">
@@ -204,9 +260,13 @@ export default function McpServers({ templates = [] }) {
       </div>
 
       {edit && <McpForm initial={edit === 'new' ? null : edit} busy={busy}
-        template={templates.find(t => t.key === edit.templateKey)}
+        template={editTemplate}
         onClose={() => setEdit(null)}
         onSave={async (v) => {
+          if (!edit.id && editTemplate && templateQuality(editTemplate).status === 'disabled') {
+            toast(tx('此模板已停用，不能新增连接。'))
+            return
+          }
           if (await persist(v, edit === 'new' || !edit.id ? null : edit)) setEdit(null)
         }} />}
       {del && <Confirm title={tx("移除连接器")} danger confirmText={tx("移除")}

@@ -1,4 +1,4 @@
-/** Browser globals for the public SoduWork H5 SDK 1.7.0. Load soduwork-app.js separately. */
+/** Browser globals for the public SoduWork H5 SDK 1.8.0. Load soduwork-app.js separately. */
 declare namespace SoduWorkApp {
   type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
   interface JsonObject { [key: string]: JsonValue; }
@@ -20,6 +20,12 @@ declare namespace SoduWorkApp {
     /** Only the native top-level page may authorize direct iframes. */
     allowedFrameOrigins?: string[];
   }
+  interface ConnectorReadOptions {
+    slot: string;
+    tool: string;
+    args: Record<string, number>;
+  }
+  interface ConnectorRow { data: Record<string, string | number | boolean | null>; }
   interface Context {
     appId: string;
     contributionId: string;
@@ -279,6 +285,7 @@ declare namespace SoduWorkApp {
     'data.batch': { params: DataBatchOptions; result: Receipt<{ items: (DataRecord | DeletedRecord)[] }> };
     'data.assetPut': { params: AssetPutOptions; result: Receipt<{ asset: Asset }> };
     'data.assetGet': { params: AssetGetOptions; result: Receipt<AssetContent> };
+    'connector.read': { params: ConnectorReadOptions; result: Receipt<{ value: { rows: ConnectorRow[] } }> };
     'mcp.connect': { params: McpConnectOptions; result: Receipt<{ connected: boolean; server: string }> };
     'attachments.pick': { params: NoParams; result: Receipt<{ items: Attachment[] }> };
     'attachments.begin': { params: AttachmentBeginOptions; result: Receipt<{ id: string; chunkBytes: number }> };
@@ -294,7 +301,7 @@ declare namespace SoduWorkApp {
     : [params: RequestMap[M]['params']];
 
   interface SDK {
-    readonly version: '1.7.0';
+    readonly version: '1.8.0';
     configure(options?: ConfigureOptions): void;
     createRequestId(): string;
     /** Transport errors may reject; ok:false and uncertain receipts remain explicit. */
@@ -332,6 +339,7 @@ declare namespace SoduWorkApp {
       assetPut(options: AssetPutOptions): Promise<Result<'data.assetPut'>>;
       assetGet(options: AssetGetOptions): Promise<Result<'data.assetGet'>>;
     }>;
+    readonly connector: Readonly<{ read(options: ConnectorReadOptions): Promise<Result<'connector.read'>> }>;
     readonly mcp: Readonly<{ connect(options: McpConnectOptions): Promise<Result<'mcp.connect'>> }>;
     readonly attachments: Readonly<{
       pick(): Promise<Result<'attachments.pick'>>;

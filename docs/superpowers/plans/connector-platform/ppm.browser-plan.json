@@ -1,0 +1,9 @@
+{
+  "id": "example.ppm.browser",
+  "version": "0.1.0",
+  "site": "ppm",
+  "fields": [
+    "status",
+    "date"
+  ]
+}

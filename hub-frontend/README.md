@@ -18,6 +18,10 @@ Before deleting a custom model service, review its model list and the visible me
 
 Service cards adapt from one to four columns according to the available content width. View opens model details in a dialog without resizing or rearranging the service grid. Add, discover and configure actions remain visible; enable/disable and deletion are in the More popover, with the existing deletion confirmation retained.
 
+Open Connector Management under capability configuration to filter by source, review versions and publish or revoke managed read-only MCP declarations. For synthetic web adapters, verify the site, requested fields and adapter digest. Publishing requires independent replay evidence matching the deployment and updates only the catalog. It grants no access to live sites, accounts or models. See the [review guide](../docs/superpowers/plans/connector-platform/hub-review.md).
+
+Under **Capability catalog → Connectors**, filter bundled templates by business validation. Only the listed read tools are verified or in a pilot. A successful connection check does not verify business operations or grant access. Use search or **Hidden by default** to find unlisted templates. A disabled template blocks new connections from that card while existing connections remain manageable. System MCP templates are counted separately from the four validation states.
+
 ## Upload client installers
 
 In **Client releases**, choose one original installer and a release channel, or

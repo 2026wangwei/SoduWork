@@ -61,6 +61,7 @@ async def save_one(session, client, body):
         # Legacy catalogs may omit default ports and fixed template arguments.
         previous = mcp_servers.personal_spec(old) if old else {}
         clean = mcp_servers.personal_spec(mcp_servers.restore(raw, previous))
+        mcp_servers.require_catalog_admission(clean, previous)
     except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc)) from exc
     from . import connector_oauth

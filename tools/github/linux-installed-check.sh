@@ -86,6 +86,9 @@ if [ "$phase" = prepare ]; then
   exit 0
 fi
 test "$phase" = verify
+# Only the candidate supports the optional read probe. Keep the old version unmodified.
+candidate_args=()
+case "${8:-}" in --connectors) candidate_args=(--connectors) ;; '') ;; *) exit 64 ;; esac
 app=$(cat /acceptance-app)
 if [ "$kind" = deb ]; then dpkg-query -W -f='${Version}\n' soduwork > /evidence/package-version.txt
 elif [ "$kind" = rpm ]; then rpm -q --qf '%{VERSION}-%{RELEASE}\n' soduwork > /evidence/package-version.txt; fi
@@ -127,11 +130,11 @@ smoke() {
         fi
         sleep 0.2
       done
-      exec xvfb-run -a "$1/soduwork" /checks/ci/installed-client-smoke.cjs "$1/soduwork" "$1" "$2" "$3" "$4" "$5"
-    ' bash "$app" "$profile" "/evidence/$1.json" "$2" "$3"
+      exec xvfb-run -a "$1/soduwork" /checks/ci/installed-client-smoke.cjs "$1/soduwork" "$1" "${@:2}"
+    ' bash "$app" "$profile" "/evidence/$1.json" "${@:2}"
 }
-smoke fresh "$version" write
-smoke restart "$version" read
+smoke fresh "$version" write "${candidate_args[@]}"
+smoke restart "$version" read "${candidate_args[@]}"
 if [ "$kind" = deb ]; then apt-get remove -y soduwork
 elif [ "$kind" = rpm ]; then rpm -e soduwork
 else rm -rf -- "$app"; fi
@@ -158,7 +161,7 @@ else
   elif [ "$kind" = rpm ]; then rpm -i "$package"; app=/opt/SoduWork
   else tar -xzf "$package" -C /opt/acceptance; app=/opt/acceptance/$archive_root; fi
 fi
-smoke restored "$version" read
+smoke restored "$version" read "${candidate_args[@]}"
 if [ "$kind" = deb ]; then apt-get remove -y soduwork
 elif [ "$kind" = rpm ]; then rpm -e soduwork
 else rm -rf -- "$app"; fi

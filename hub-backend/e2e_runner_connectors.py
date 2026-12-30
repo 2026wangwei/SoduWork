@@ -47,12 +47,46 @@ async def verify(runner, path):
     if not result.get("ok") or result["data"]["result"]["rows"] != [[47, "original"]]:
         raise AssertionError("Runner did not return the expected SQLite row")
 
+    # Custom reads need their own table grant even when the account can write.
+    report = {**spec, "allowedTools": ["query_sql"], "enabledTools": ["query_sql"]}
+    query = {"sql": "WITH q AS (SELECT label FROM sample WHERE id = ?) SELECT label FROM q", "params": [47]}
+    denied = await request("mcp.call", report, tool="query_sql", arguments=query)
+    if denied.get("ok") is not False:
+        raise AssertionError("An existing account cannot acquire custom SQL implicitly")
+    report["env"] = {**spec["env"], "SQL_QUERY_TABLES": "sample"}
+    listed = await request("mcp.list", report)
+    if not listed.get("ok") or [item["name"] for item in listed["data"]["tools"]] != ["query_sql"]:
+        raise AssertionError("Unexpected custom query tool list")
+    result = await request("mcp.call", report, tool="query_sql", arguments=query)
+    if not result.get("ok") or result["data"]["result"]["rows"] != [["original"]]:
+        raise AssertionError("Runner failed a bound SQL query")
+    denied = await request("mcp.call", report, tool="query_sql", arguments={"sql": "DELETE FROM sample"})
+    if denied.get("ok") is not False:
+        raise AssertionError("Read-only SQL must never run a write")
+
     # The saved account permits writes, but a preview is not approval to execute.
     preview = {**spec, "allowedTools": ["database_change"], "_databasePreview": True}
     denied = await request("mcp.call", preview, tool="database_change", arguments={
         "operation": "update", "table": "sample", "where": {"id": 47}, "values": {"label": "changed"}})
     if denied.get("ok") is not False or "授权范围" not in str(denied.get("error")):
         raise AssertionError("Runner did not reject the write at the approval boundary")
+    # Exercise the same grant across the wire. Approval never substitutes
+    # for the operation and resource scope checked by the standalone Runner.
+    scoped = {**preview, "env": {"SQLITE_PATH": str(path), "ALLOW_WRITES": "true",
+                                  "DATA_INSERT_SCOPE": "sample", "DATA_UPDATE_SCOPE": "sample"}}
+    listed = await request("mcp.list", scoped)
+    if not listed.get("ok") or len(listed["data"]["tools"]) != 1:
+        raise AssertionError("Expected a single scoped database tool")
+    change = listed["data"]["tools"][0]
+    if (change["name"] != "database_change"
+            or change["inputSchema"]["properties"]["operation"]["enum"] != ["insert", "update"]):
+        raise AssertionError("Standalone Runner widened a scoped write grant")
+    for proposal in [{"operation": "delete", "table": "sample", "where": {"id": 47}},
+                     {"operation": "drop_table", "table": "sample"}]:
+        denied = await request("mcp.call", {**scoped, "_databaseApproved": True},
+                               tool="database_change", arguments=proposal)
+        if denied.get("ok") is not False:
+            raise AssertionError("Approval must not authorize an out-of-scope operation")
     with closing(sqlite3.connect(path)) as db:
         if db.execute("SELECT id, label FROM sample").fetchall() != [(47, "original")]:
             raise AssertionError("The denied write modified SQLite")
@@ -191,5 +225,7 @@ if __name__ == "__main__":
     print(json.dumps({"ok": True, "platform": platform.system(), "machine": platform.machine(),
                       "runner": "executable" if exe else "source",
                       "checks": ["standalone handshake", "SQLite probe", "tool scope", "read",
-                                 "unapproved write denied", "unchanged data", "clean shutdown"] +
+                                 "scoped SQL read", "SQL write denied", "unapproved write denied",
+                                 "split write scope", "delete and drop denied",
+                                 "unchanged data", "clean shutdown"] +
                                 (["private probe", "private read without Hub"] if exe else [])}))

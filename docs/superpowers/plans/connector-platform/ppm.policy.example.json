@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 1,
+  "authorizationServers": {
+    "company": {
+      "issuer": "https://accounts.example/realms/staff",
+      "discovery": "oidc"
+    }
+  },
+  "bindings": [
+    {
+      "id": "demo",
+      "label": "PPM fixture",
+      "version": 1,
+      "environment": "test",
+      "userIds": [
+        "alice"
+      ],
+      "transport": "mcpHttp",
+      "url": "https://ppm.example.invalid/api/mcp",
+      "flow": "authorizationCodePkce",
+      "issuerRef": "company",
+      "clientId": "public-app",
+      "scopes": [
+        "openid"
+      ],
+      "identitySource": "oidc",
+      "organizationHeader": "X-MCP-Key",
+      "organizationKeyRef": "DEMO",
+      "tools": [
+        {
+          "name": "product_list",
+          "description": "List products visible to this user.",
+          "readOnly": true,
+          "scope": "resource"
+        }
+      ]
+    }
+  ]
+}

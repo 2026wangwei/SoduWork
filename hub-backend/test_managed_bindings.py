@@ -135,6 +135,22 @@ class ResourceFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class ResourceBindings(ResourceFixture):
+    async def test_directory_identity_is_derived_from_valid_policies_only(self):
+        self.publish(
+            {**self.item, "id": "own", "organizationHeader": "", "organizationKeyRef": ""},
+            {**self.item, "id": "team", "flow": "organizationKey", "personalHeader": "",
+             "tools": [{"name": "list_items", "readOnly": True, "scope": "resource"}]},
+            {**self.item, "id": "missing", "organizationKeyRef": "MISSING"})
+        reply = await self.req("GET", "/mcp-servers", "alice")
+        entries = reply.json()["managedBindings"]
+        self.assertEqual({row["id"]: row["identityMode"] for row in entries}, {
+            "managed:demo": "organization_and_user", "managed:own": "organization_user",
+            "managed:team": "organization_service"})
+        for row in entries:
+            self.assertEqual(set(row), {"id", "label", "actor", "environment", "identityMode"})
+        self.assertNotIn("managedBindings", (await self.req("GET", "/mcp-servers", "bob")).json())
+        self.exchange.assert_not_awaited()
+
     async def test_approved_mcp_with_independent_keys_and_no_legacy_dispatch(self):
         self.assertFalse(await self.providers("bob"))
         claims = await self.connect()
@@ -306,6 +322,34 @@ class ResourceBindings(ResourceFixture):
         self.key.write_text("line1\nline2")
         with self.assertRaises(ValueError):
             managed_bindings.secret("DEMO")
+
+    async def test_extended_parameters_require_a_sealed_v2_mcp_mapping(self):
+        path = Path(self.cfg.connector_bindings_file)
+        for kind in ("number", "numberOrString"):
+            child = {"name": "detail", "readOnly": True, "scope": "resource", "parameters": {"key": kind},
+                     "required": ["key"]}
+            with self.assertRaises(ValueError):
+                managed_bindings.Read.model_validate(child)
+            self.item["tools"] = [self.tool, child]
+            self.publish()
+            with self.assertRaises(ValueError):
+                managed_bindings.deployment()
+            self.assertFalse(await self.providers())
+            data = json.loads(path.read_text())
+            data["schemaVersion"] = 2
+            path.write_text(json.dumps(data))
+            binding, = managed_bindings.deployment().bindings
+            with self.assertRaises(ValueError):
+                binding.check()
+            self.assertFalse(await self.providers())
+            with self.assertRaises(ValueError):
+                binding.tools[1].arguments({"key": 71}, "alice")
+            self.assertEqual(binding.tools[1].arguments({"key": 71}, "alice", linked=True), {"key": 71})
+            for key in (True, 2**53, 1e20, -0.0, float("inf"), float("nan")):
+                with self.assertRaises(ValueError):
+                    binding.tools[1].arguments({"key": key}, "alice", linked=True)
+            self.discovery.assert_not_called()
+            self.invoked.assert_not_called()
 
     async def test_self_requires_identity_and_pinned_argument(self):
         self.tool.update(fixed={}, parameters={"owner": "string"})

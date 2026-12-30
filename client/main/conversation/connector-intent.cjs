@@ -104,8 +104,94 @@ function databaseRequest(text) {
     /[\p{Script=Han}]表的?(?:所有|全部)?(?:数据|记录|字段)/u.test(request);
 }
 
+// Only an explicit execution request can supply the missing read verb.
+// Routing never authorizes SQL. The Runner checks the statement and table grant.
+const sqlRun = /^(?:(?:(?:请|麻烦)\s*)?(?:帮我\s*)?(?:在|使用|用)?\s*(sqlite|mysql|postgres(?:ql)?|pg)\b\s*(?:[中上]\s*)?(?:执行|运行|execute\b|run\b)|(?:please\s+)?(?:run|execute)\s+(?:on|in)\s+(sqlite|mysql|postgres(?:ql)?|pg)\b)/i;
+const sqlNames = { sqlite: 'SQLite', mysql: 'MySQL', postgres: 'PostgreSQL' };
+const otherSql = /\b(?:insert|update|delete|replace|create|alter|drop|attach|detach|pragma|vacuum|reindex|analyze|begin|commit|rollback|into|truncate|merge|grant|revoke|copy|call|lock)\b/i;
+
+// The original user turn is the only source of an explicit SQL proposal.
+// Keep the SQL and JSON in their original spelling (especially Unicode data).
+// A recognized but invalid request must not fall back to a generic write.
+function sqlWrite(text) {
+  if (typeof text !== 'string') return;
+  const original = text.trim();
+  const prefix = sqlRun.exec(original);
+  const body = (prefix ? original.slice(prefix[0].length) : original).trim()
+    .replace(/^[:：]\s*/, '').replace(/^(?:自定义\s*SQL|custom\s+SQL)\b\s*[:：]?\s*/i, '');
+  if (!prefix || !/^(?:insert|update|delete)\b/i.test(body)) {
+    // A pasted statement or a malformed prefix may still contain a service,
+    // a write verb and an account name. Do not route those as ordinary prose.
+    const sample = original.normalize('NFKC');
+    if (!/\b(?:insert|update|delete)\b/i.test(sample)) return;
+    const database = /\b(?:mysql|postgres(?:ql)?|pg|sqlite|sql)\b/i.test(sample);
+    const statement = /\b(?:insert\s+into|delete\s+from)\b/i.test(sample);
+    if (/(?:参数|\bparams)\s*[:=]?\s*\[/i.test(sample) ||
+        database && /\/\*|--/.test(sample) ||
+        statement && (database || /\b(?:where|values|select)\b/i.test(sample)) ||
+        /\bupdate\b/i.test(sample) && /\bset\b/i.test(sample) && sample.includes('=')) return {};
+    return;
+  }
+  const provider = tags.service(prefix[1] || prefix[2]);
+  const invalid = { provider };
+  if (text.length > 16384 || !Object.hasOwn(sqlNames, provider) || credentials.contains(text) ||
+      credentials.contains(text.normalize('NFKC')) || localRequest(text)) return invalid;
+  const separator = /[ \t\r\n]+(?:参数|params)\s*[:：=]?\s*(?=\[)/i.exec(body);
+  if (!separator) return invalid;
+  try {
+    const sql = body.slice(0, separator.index);
+    const params = JSON.parse(body.slice(separator.index + separator[0].length), (key, value, context) => {
+      // Reject silent rounding of large IDs and high precision amounts.
+      if (typeof value === 'number' && context?.source !== String(value)) {
+        const raw = context?.source;
+        if (!raw || raw.length > 48 || !/^-?\d+\.\d+$/.test(raw) ||
+            raw.replace(/0+$/, '').replace(/\.$/, '') !== String(value)) throw Error();
+      }
+      return value;
+    });
+    const change = require('./connector-sql-change.cjs').compileChange(provider, sql, params);
+    if (!change || credentials.contains(JSON.stringify(change))) return invalid;
+    return { provider, change };
+  } catch {
+    return invalid;
+  }
+}
+
 function parse(text) {
   if (!text || text.length > 16384 || credentials.contains(text) || localRequest(text)) return;
+  const proposal = sqlWrite(text);
+  if (proposal) {
+    if (!proposal.change) return;
+    // No identifier or parameter can supply a connection name, tag or follow-up.
+    const normalized = sqlNames[proposal.provider];
+    return { plain: normalized, normalized, prose: '写入 ' + normalized, writing: true,
+      updateOnly: false, setupOnly: false, family: 'database', sqlWrite: true };
+  }
+  const command = text.normalize('NFKC').trim();
+  const prefix = sqlRun.exec(command);
+  if (prefix) {
+    const provider = tags.service(prefix[1] || prefix[2]);
+    if (!Object.hasOwn(sqlNames, provider)) return;
+    const body = command.slice(prefix[0].length).trim().replace(/^:|;$/g, '').trim();
+    const custom = /^(?:自定义\s*SQL|custom\s+SQL)\b/i.exec(body);
+    const sql = custom ? body.slice(custom[0].length).replace(/^\s*:\s*/, '').trim() : body;
+    if (custom || /^(?:select|with)\b/i.test(sql) || otherSql.test(sql)) {
+      if (command.length > 2000 || /[\r\n@`#]|:\/\//.test(command) || /;|--|\/\*|是否|能否|吗[?。]?$/.test(body) ||
+          explain.test(body) || negative.test(body) || credentials.contains(command) ||
+          write.test(body) || resultWrite.test(body) || restore.test(body) || otherSql.test(sql) ||
+          tags.services(body).some(id => id !== provider) || provider !== 'sqlite' && /\bwith\b/i.test(sql) ||
+          (sql && !/^(?:select\b.+|with\b.+\bselect\b.+)/i.test(sql))) return;
+      // SQL identifiers and parameter values must never choose a connection.
+      const normalized = sqlNames[provider];
+      return { plain: text, normalized, prose: '查询 ' + normalized, writing: false, updateOnly: false,
+        setupOnly: false, family: 'database' };
+    }
+  }
+  // In a pasted statement COUNT is not a request to select a connection.
+  const selectAt = command.search(/\bselect\b/i);
+  if (selectAt >= 0 && /\b(?:from\s|count\s*\()/i.test(command.slice(selectAt)) &&
+      (selectAt === 0 || /^with\b/i.test(command) || /\bselect\s+(?:count\s*\(|\*)/i.test(command) ||
+       tags.services(command.slice(0, selectAt)).some(id => Object.hasOwn(sqlNames, id)))) return;
   // Addresses, links and quoted message bodies cannot select a provider or
   // authorize new accounts. A short first line can request a write preview.
   const plain = text.includes('`') && databaseRequest(text) ? text.replaceAll('`', '') : text;
@@ -163,6 +249,7 @@ function hasBindingRole(text) {
 
 function requiresBindingCheck(turn, { unmatched = false } = {}) {
   if (!hasBinding(turn) || !turn.text) return false;
+  if (sqlWrite(turn.text)) return true;
   const text = turn.text.normalize('NFKC').trim();
   if (tags.hashtags(text).length) return true;
   // A bare switch may name a custom connection. Only a complete directory
@@ -179,5 +266,5 @@ function requiresBindingCheck(turn, { unmatched = false } = {}) {
     (/数据库|\bdatabase\b/i.test(text) || tags.services(text).length > 0);
 }
 
-module.exports = { parse, requested, hasBinding, requiresBindingCheck, roles, read, negative, databaseRequest, requestsSelection,
+module.exports = { parse, sqlWrite, requested, hasBinding, requiresBindingCheck, roles, read, negative, databaseRequest, requestsSelection,
   followUp, paging, referencesResult };

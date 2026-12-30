@@ -322,6 +322,7 @@ function _push(BrowserWindow, handle, touched, snapshot) {
   _streamTransport.push(ref, touched, snapshot, { BrowserWindow, handle });
 }
 function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capabilityGrantsOf, getOverlayWindow,
+  connectorReaderOptions,
   onQuotaExceeded, authorizeAI, confirmFullAccess = require('../access-control/full-access-consent').confirm }) {
   /* Check runtime availability before presenting a usable composer. */
   _app = app;
@@ -1443,6 +1444,11 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         resolveSkills: skillTurn.resolver({ app, identity, identityOf: sendIdentityOf || identityOf,
           skillDirs: () => _skillDirs(app),
           onResolved: (submissionId, items) => require('./skill-failure-context.cjs').prepared(session.get(ref), submissionId, items) }),
+        ...(typeof connectorReaderOptions === 'function' && !spec.readOnly && !spec.taskRef && !requirementBot && !work.first &&
+          !newAutomation && !editSource && !continuationGrant ? {
+          createConnectorReader: connectorReaderOptions({ app, identity, getHandle: () => session.get(ref),
+            allowed: liveSkills.allowsConnectors }),
+        } : {}),
         resolveConnectors: require('./connector-turn.cjs').resolver({
           app, identity, identityOf: sendIdentityOf || identityOf, ref, openingConnection,
           getHandle: () => session.get(ref), isActive: handle => _isActive(handle),
@@ -1849,10 +1855,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       return { ok: false, accepted: false, notSent: true, reason: creation.templateWarning };
     const effectiveIds = clearing ? [] : selectedPluginIds.length
       ? [...new Set(selectedPluginIds)] : s.snapshot?.().activePlugins || [];
-    const refused = creation.rejectPrivateInput(text, rawOptions, undefined, {
+    const message = creation.messageForDelivery(text, rawOptions, undefined, {
       effectiveIds, restricted: Boolean(appRequest || s.taskRef || s.taskIds?.length || s.usageSourceType === 'automation'),
     });
-    if (refused) return refused;
+    if (message.refusal) return message.refusal;
+    text = message.text;
+    rawOptions = message.turn;
     const creating = creation.selected(effectiveIds);
     if (creating) {
       const invalid = creation.check(effectiveIds, { ...rawOptions, skills: selectedSkills, pluginInputs }, text);
@@ -1982,6 +1990,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       ...(automationTurn ? { source: 'automation' } : {}),
       ...(interactiveConnectors ? { interactiveConnectors: true } : {}),
       ...(interactiveQuestions ? { interactiveQuestions: true } : {}),
+      ...(interactiveQuestions && pluginIds.length && typeof connectorReaderOptions === 'function'
+        ? { interactiveRecipient: true } : {}),
       ...(taskTurn?.acceptanceOnly ? { beforeTurn: taskTurn.beforeTurn, afterTurn: taskTurn.afterTurn,
         promptText: taskTurn.text, ...(taskTurn.reportPath ? { acceptanceReportPath: taskTurn.reportPath } : {}) } : {}),
       ...(nativeRework ? { promptText: staged.promptText } : {}),
@@ -2329,6 +2339,8 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
       const result = await sendConversation(ref, text, files, options, value => { completion = value; });
       return { ...result, completion };
     },
+    // Keep late-mounted declaration review behind the artifact owner check.
+    getOwnedSession: ref => session.get(ref),
     find: id => session.findBySessionId(id),
   };
 }

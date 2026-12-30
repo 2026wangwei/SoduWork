@@ -64,9 +64,6 @@ function createPiSessionBridge(options) {
         const create = runtimeSpec.id === 'dsh' ? createDshAdapter : createRunnerRuntimeAdapter;
         return create({ app: opts.app, runtimeSpec });
       });
-  const runtimeHost = createCordisHost(registry, opts.context);
-  runtimeHost.register(piAdapter);
-  runnerAdapters.forEach(adapter => runtimeHost.register(adapter, adapter.id === 'dsh' ? installDsh : undefined));
 
   // Archive providers survive catalog removal without registering execution.
   const retiredHistory = Array.isArray(opts.historyAdapters) ? opts.historyAdapters
@@ -81,6 +78,11 @@ function createPiSessionBridge(options) {
   const pendingDisposals = new Set();
   const fileStores = new Map();
   const memoryStore = new MemoryGoalCheckpointStore();
+  let shutdown;
+
+  function assertOpen() {
+    if (shutdown) throw new RuntimeContractError('RUNTIME_DISPOSED', 'Runtime bridge is closed');
+  }
 
   function checkpointStore(app) {
     if (opts.checkpointStore) {
@@ -225,10 +227,13 @@ function createPiSessionBridge(options) {
   }
 
   async function openNative(legacyOptions) {
+    assertOpen();
     const adapterId = String(legacyOptions.adapterId || 'pi');
     // Only the bounded handover belongs in the native process. The transcript
     // and the desktop authorization grant stay with the logical conversation.
-    const { deviceHistoryRecovery, deviceContinuationGrant, ...nativeOptions } = legacyOptions;
+    const { deviceHistoryRecovery, deviceContinuationGrant, createConnectorReader, ...nativeOptions } = legacyOptions;
+    let native;
+    if (createConnectorReader) Object.assign(nativeOptions, createConnectorReader({ adapterId, getNative: () => native }));
     if (deviceHistoryRecovery) {
       nativeOptions.startDeviceSegment = true;
       nativeOptions.accessConversationId = deviceHistoryRecovery.row.id;
@@ -239,7 +244,8 @@ function createPiSessionBridge(options) {
     const record = legacyOptions.resumePath ? await registry.resumeSession(request) : await registry.createSession(request);
     const details = record.adapterId === 'pi' ? getPiSessionDetails(record.session) : getRunnerSessionDetails(record.session);
     if (!details?.handle) { await registry.disposeSession(record.adapterId, record.session.id); throw Error('Agent Runtime did not expose its compatibility handle'); }
-    return { record, raw: details.handle, details };
+    native = details.handle;
+    return { record, raw: native, details };
   }
 
   let deviceTransfer = null;
@@ -253,6 +259,7 @@ function createPiSessionBridge(options) {
     }
     const releases = [];
     try {
+      assertOpen();
       for (const id of historyIds) openingHistoryIds.add(id);
       for (const id of ids) releases.push(deviceTransfer?.admit(id));
       return await openRegisteredSession(openOptions);
@@ -439,6 +446,7 @@ function createPiSessionBridge(options) {
           void runtimeSegments.save(legacyOptions.app, restored).catch(() => {});
         }
       }
+      assertOpen();
       const ref = String(raw.ref || '');
       const sessionId = String(restored?.id || raw.sessionId || record.session.id || '');
       if (!ref || byRef.has(ref) || bySessionId.has(sessionId)) {
@@ -487,6 +495,7 @@ function createPiSessionBridge(options) {
   // Passive remote views share lookup, UI events and disposal with ordinary
   // sessions. They deliberately have no registered local execution runtime.
   function attachView(raw, { historyPreview = false } = {}) {
+    assertOpen();
     if (historyPreview && (!raw?.readOnly || !raw.localReplica)) throw Error('只有本机只读历史可作为独立视图打开');
     if (!raw?.ref || !raw.sessionId || byRef.has(raw.ref) || (!historyPreview && bySessionId.has(raw.sessionId))) {
       throw new RuntimeContractError('SESSION_IDENTITY_CONFLICT', '会话已经打开，请接回原会话');
@@ -1166,6 +1175,7 @@ function createPiSessionBridge(options) {
   }
 
   function addRuntime(declaration) {
+    assertOpen();
     const spec = defaultRuntimeCatalog.normalize(declaration);
     if (spec.transport !== 'runner') throw new RuntimeContractError('INVALID_RUNTIME_CATALOG', 'A Runner adapter is required');
     const existing = registry.describe(spec.id);
@@ -1232,7 +1242,11 @@ function createPiSessionBridge(options) {
       }));
   }
 
-  async function dispose() {
+  function dispose() {
+    return shutdown ||= Promise.resolve().then(drain);
+  }
+
+  async function drain() {
     closeAll();
     await Promise.allSettled([...pendingDisposals]);
     await runtimeHost.dispose();
@@ -1324,6 +1338,10 @@ function createPiSessionBridge(options) {
     if (typeof sessionModule[name] === 'function') {
       api[name] = (...args) => sessionModule[name](...args);
     }
+  });
+  const runtimeHost = createCordisHost(registry, opts.context, !opts.context, register => {
+    register(piAdapter);
+    for (const adapter of runnerAdapters) register(adapter, adapter.id === 'dsh' ? installDsh : undefined);
   });
   return Object.freeze(api);
 }

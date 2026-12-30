@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "providers": {
+    "elevenlabs": {
+      "listed": false
+    },
+    "gmail": {
+      "pilot": {
+        "revision": "e14264394ed89757b77dda465a96e8876f8c3703db1b9fc6633ed59cb0698ca2",
+        "tools": [
+          "list_messages",
+          "get_message"
+        ]
+      }
+    },
+    "google-drive": {
+      "pilot": {
+        "revision": "3c35cc88301f28607cc38c8e855af288436685b062e0696402baeeac3e7c7abe",
+        "tools": [
+          "list_files",
+          "get_file_metadata"
+        ]
+      }
+    },
+    "hubspot": {
+      "pilot": {
+        "revision": "fbf946e30f37f32f25886e3e46f76882c66cb3a8eb18d49a292c6897ca927add",
+        "tools": [
+          "list_contacts",
+          "get_contact"
+        ]
+      }
+    },
+    "jira": {
+      "pilot": {
+        "revision": "724f87f50c5970c25dca56b185e054c8e03318d17f964afac2b7206583284875",
+        "tools": [
+          "search_issues_jql",
+          "get_issue"
+        ]
+      }
+    },
+    "kling": {
+      "listed": false
+    },
+    "mongodb": {
+      "pilot": {
+        "revision": "0e6164a2cd0e20574979a737e3a94545b6cb4b6726e7e0fc20034f5b14997c0c",
+        "tools": [
+          "list_collections"
+        ]
+      }
+    },
+    "mysql": {
+      "pilot": {
+        "revision": "1d3dca333b6eaafadbc2296b2f3161fb9a2a9977386006700f49aa1d2dc48ddf",
+        "tools": [
+          "list_tables"
+        ]
+      }
+    },
+    "runway": {
+      "listed": false
+    },
+    "volcengine-ark": {
+      "listed": false
+    }
+  }
+}

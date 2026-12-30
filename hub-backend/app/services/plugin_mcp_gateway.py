@@ -538,10 +538,10 @@ def _confirmed_result(provider, arguments, result):
 async def _confirmed_call(session, client, claims, name, spec, tool, arguments):
     provider = spec["args"][0]
     if tool == "database_change":
-        from .connector_database_change import validate_proposal
+        from .connector_host_database_policy import validate_proposal
         validate_proposal(spec, arguments)
     if tool == "insert_row":
-        from .connector_insert_schema import authorize
+        from .connector_host_database_policy import authorize
         if not isinstance(arguments.get("table"), str) or not isinstance(arguments.get("values"), dict) or (
                 "schema" in arguments and (provider != "postgres" or not isinstance(arguments["schema"], str))):
             raise ValueError("新增记录的目标或字段无效")

@@ -1,0 +1,64 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Synthetic observatory",
+    "version": "3.0.0"
+  },
+  "servers": [{"url": "https://observatory.example.invalid"}],
+  "components": {
+    "securitySchemes": {
+      "personal": {"type": "http", "scheme": "bearer"}
+    }
+  },
+  "security": [{"personal": []}],
+  "paths": {
+    "/night/v3/windows": {
+      "get": {
+        "operationId": "find_sky_windows",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "take",
+            "required": true,
+            "schema": {"type": "integer", "minimum": 1, "maximum": 4}
+          },
+          {
+            "in": "query",
+            "name": "fromHour",
+            "required": true,
+            "schema": {"type": "integer", "minimum": 0, "maximum": 23}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Available observation windows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "windows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "windowId": {"type": "string"},
+                          "dome": {"type": "string"},
+                          "minutes": {"type": "integer"},
+                          "available": {"type": "boolean"},
+                          "observer": {"type": "string"}
+                        },
+                        "required": ["windowId", "dome", "minutes", "available", "observer"]
+                      }
+                    }
+                  },
+                  "required": ["windows"]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -50,6 +50,14 @@
       "example": "orders, summary"
     },
     {
+      "key": "SQL_QUERY_TABLES",
+      "label": "自定义 SQL 可查询的普通表（可选，逗号分隔，留空关闭）",
+      "secret": false,
+      "required": false,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63}$",
+      "example": "orders,products"
+    },
+    {
       "key": "VERIFY_TABLE",
       "label": "只读测试表（可选）",
       "secret": false,
@@ -58,8 +66,32 @@
       "example": "orders"
     },
     {
+      "key": "DATA_INSERT_SCOPE",
+      "label": "允许新增记录的表（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
+    },
+    {
+      "key": "DATA_UPDATE_SCOPE",
+      "label": "允许修改记录的表（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
+    },
+    {
+      "key": "DATA_DELETE_SCOPE",
+      "label": "允许删除记录的表（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
+    },
+    {
       "key": "DATA_WRITE_SCOPE",
-      "label": "允许增删改记录的表（可选，逗号分隔）",
+      "label": "兼容旧配置 · 允许增删改记录的表（可选，逗号分隔）",
       "secret": false,
       "required": false,
       "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
@@ -182,6 +214,40 @@
           "table"
         ],
         "maxProperties": 50
+      },
+      "readOnly": true
+    },
+    {
+      "name": "query_sql",
+      "description": "只读查询单独授权的 SQLite 普通表。仅一条 SELECT 或 WITH … SELECT，可连接、分组和聚合。业务值用 ? 占位并按顺序传入 params，禁止写入、脚本和系统表。返回 columns、rows 和 truncated，默认 20 行，最多 100 行。",
+      "method": "GET",
+      "path": "/query",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sql": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "一条只读查询，使用 ? 绑定参数。"
+          },
+          "params": {
+            "type": "array",
+            "items": {
+              "type": ["string", "number", "boolean", "null"]
+            },
+            "maxItems": 32,
+            "description": "按占位符顺序提供标量值。"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        },
+        "required": ["sql"]
       },
       "readOnly": true
     },

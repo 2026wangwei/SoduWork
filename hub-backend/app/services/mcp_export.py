@@ -179,6 +179,8 @@ def _one(raw: dict, secrets: set[str]) -> tuple[str, dict, list[str]]:
                   "env": _template_env(template, normal, secrets)}
         if result["env"].get("READ_TABLES"):
             warnings.append("已保留可读表和视图名称，请核对目标数据库中的读取范围")
+        if normal["env"].get("SQL_QUERY_TABLES"):
+            warnings.append("自定义 SQL 授权未导出，请在目标设备重新选择可查询的普通表")
         warnings.append("本地连接使用可信模板；目标设备仍需安装依赖并确认工作目录权限")
     return name.strip(), {**result, **controls, "enabled": False}, warnings
 

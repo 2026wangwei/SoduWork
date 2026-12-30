@@ -6,11 +6,12 @@ const writes = require('../main/conversation/connector-write.cjs');
 
 const args = { title: 'Read this', body: 'Approved message', owner: 'example', repo: 'demo' };
 
-async function proposal(t, { confirmation = 1, answer = 'approve', failure, provider = 'github', tool = 'create_issue', input = args } = {}) {
+async function proposal(t, { confirmation = 1, answer = 'approve', failure, provider = 'github', tool = 'create_issue',
+  text, input = args } = {}) {
   const device = identity();
   const events = [];
   const lease = await writes.create({
-    ticket: 'initial-capability', url: device.hub + '/api/v1/mcp', confirmation,
+    ticket: 'initial-capability', url: device.hub + '/api/v1/mcp', confirmation, turn: { text },
     choice: { provider, writeTool: tool, server: 'Team', revision: 'e'.repeat(64) },
     authorize: async () => {
       if (failure === 'revoked' && events.length === 2) throw Error('revoked');
@@ -86,6 +87,37 @@ test('database changes require a signed preview and clearly identify destructive
   assert.equal((await approved.invoke()).isError, false);
   assert.deepEqual(approved.events[1].body.arguments, change.input);
   assert.equal((await approved.invoke()).isError, true);
+});
+
+test('a parameterized write pins one exact user proposal before preview, proof and dispatch', async t => {
+  const tool = 'database_change';
+  const provider = 'postgres';
+  const text = '请在 PostgreSQL 执行自定义 SQL：UPDATE Sales.Orders SET title = ?, amount = ?\n' +
+    'WHERE tenant = ? AND id = ?; 参数：["Ａ区",12.50,"E",37]';
+  const input = { operation: 'update', table: 'orders', schema: 'sales',
+    where: { id: 37, tenant: 'E' }, values: { amount: 12.5, title: 'Ａ区' } };
+  for (const extra of [{ operation: 'delete' }, { table: 'other' }, { schema: 'public' },
+    { where: { id: 37 } }, { where: { id: '37', tenant: 'E' } }, { values: { amount: 12.5, title: 'A区' } },
+    { where: { id: 38, tenant: 'E' } }, { sql: 'DELETE FROM orders' }, { params: [37] }]) {
+    const { invoke, events } = await proposal(t, { provider, tool, text, input: { ...input, ...extra } });
+    assert.equal((await invoke()).isError, true);
+    assert.deepEqual(events, []);
+  }
+  await assert.rejects(proposal(t, { text, tool, input, provider: 'mysql' }));
+  await assert.rejects(proposal(t, { text, tool: 'insert_row', input, provider }));
+  const cancelled = await proposal(t, { text, tool, provider, input, answer: 'cancel' });
+  assert.equal((await cancelled.invoke()).isError, true);
+  assert.equal(cancelled.events.length, 1);
+  const { invoke, events } = await proposal(t, { text, tool, provider, input });
+  assert.equal((await invoke()).isError, false);
+  assert.equal((await invoke()).isError, true);
+  assert.equal(events.length, 3);
+  assert.match(events[0].preview.preview, /预计直接影响 1 行.*\n\nUPDATE "sales"\."orders"/);
+  assert.match(events[0].preview.preview, /Ａ区/);
+  assert.equal(events[0].preview.previewFormat, 'sql');
+  assert.deepEqual(events[1].body.arguments, input);
+  assert.deepEqual(events[2].body.params.arguments.arguments, input);
+  assert.doesNotMatch(JSON.stringify(events.slice(1)), /UPDATE|参数|预计直接影响/);
 });
 
 test('SQL previews never replace the original proof or execution arguments', async t => {

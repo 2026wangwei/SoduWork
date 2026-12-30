@@ -1,0 +1,580 @@
+{
+  "version": 1,
+  "providers": {
+    "airtable": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "list_bases": "query",
+        "get_base_schema": "query",
+        "list_records": "query",
+        "create_record": "edit"
+      }
+    },
+    "aliyun-ecs": {
+      "domain": "engineering",
+      "access": "http",
+      "tools": {
+        "describe_regions": "query",
+        "describe_instances": "query",
+        "describe_images": "query"
+      }
+    },
+    "asana": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "get_current_user": "query",
+        "list_workspaces": "query",
+        "list_tasks": "query",
+        "create_task": "edit"
+      }
+    },
+    "aws-ec2": {
+      "domain": "engineering",
+      "access": "http",
+      "tools": {
+        "describe_regions": "query",
+        "describe_instances": "query",
+        "describe_images": "query"
+      }
+    },
+    "azure": {
+      "domain": "engineering",
+      "access": "rest",
+      "tools": {
+        "list_locations": "query",
+        "list_virtual_machines": "query",
+        "get_virtual_machine": "query"
+      }
+    },
+    "canva": {
+      "domain": "web",
+      "access": "rest",
+      "tools": {
+        "get_user_profile": "query",
+        "list_designs": "query",
+        "get_design": "query"
+      }
+    },
+    "clickhouse": {
+      "domain": "data",
+      "access": "http",
+      "tools": {
+        "ping": "query",
+        "list_tables": "query",
+        "describe_table": "query",
+        "read_rows": "query",
+        "database_change": "manage"
+      }
+    },
+    "clickup": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "get_authorized_user": "query",
+        "list_workspaces": "query",
+        "list_tasks": "query",
+        "create_task": "edit"
+      }
+    },
+    "confluence": {
+      "domain": "knowledge",
+      "access": "rest",
+      "tools": {
+        "get_current_user": "query",
+        "list_spaces": "query",
+        "search_content_cql": "query",
+        "create_page": "edit"
+      }
+    },
+    "discord": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "get_current_user": "query",
+        "list_guild_channels": "query",
+        "list_channel_messages": "query",
+        "create_message": "deliver"
+      }
+    },
+    "dropbox": {
+      "domain": "knowledge",
+      "access": "http",
+      "tools": {
+        "get_current_account": "query",
+        "list_folder": "query",
+        "list_folder_continue": "query",
+        "create_folder": "edit"
+      }
+    },
+    "elasticsearch": {
+      "domain": "data",
+      "access": "rest",
+      "tools": {
+        "ping": "query",
+        "list_indices": "query",
+        "search_documents": "query",
+        "get_document": "query",
+        "database_change": "manage"
+      }
+    },
+    "elevenlabs": {
+      "domain": "services",
+      "access": "rest",
+      "tools": {
+        "get_user": "query",
+        "list_voices": "query",
+        "text_to_speech": "perform"
+      }
+    },
+    "excel-online": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "list_worksheets": "query",
+        "get_used_range": "query",
+        "add_table_row": "edit"
+      }
+    },
+    "figma": {
+      "domain": "web",
+      "access": "rest",
+      "tools": {
+        "get_me": "query",
+        "get_file": "query",
+        "list_project_files": "query",
+        "create_comment": "edit"
+      }
+    },
+    "ga4": {
+      "domain": "data",
+      "access": "rest",
+      "tools": {
+        "get_metadata": "query",
+        "run_report": "analyze"
+      }
+    },
+    "github": {
+      "domain": "engineering",
+      "access": "rest",
+      "tools": {
+        "get_authenticated_user": "query",
+        "get_repository": "query",
+        "list_repository_issues": "query",
+        "create_issue": "edit"
+      }
+    },
+    "gitlab": {
+      "domain": "engineering",
+      "access": "rest",
+      "tools": {
+        "list_projects": "query",
+        "get_project": "query",
+        "list_project_issues": "query",
+        "create_project_issue": "edit"
+      }
+    },
+    "gmail": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "list_labels": "query",
+        "list_messages": "query",
+        "get_message": "query",
+        "send_message": "deliver"
+      }
+    },
+    "google-ads": {
+      "domain": "data",
+      "access": "rest",
+      "tools": {
+        "list_accessible_customers": "query",
+        "search_stream": "query"
+      }
+    },
+    "google-calendar": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "list_calendars": "query",
+        "list_events": "query",
+        "create_event": "edit"
+      }
+    },
+    "google-cloud": {
+      "domain": "engineering",
+      "access": "rest",
+      "tools": {
+        "list_zones": "query",
+        "list_instances": "query",
+        "get_instance": "query"
+      }
+    },
+    "google-drive": {
+      "domain": "knowledge",
+      "access": "rest",
+      "tools": {
+        "list_files": "query",
+        "get_file_metadata": "query",
+        "upload_file": "deliver"
+      }
+    },
+    "google-meet": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "get_space": "query",
+        "create_space": "edit"
+      }
+    },
+    "google-sheets": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "get_spreadsheet": "query",
+        "get_values": "query",
+        "append_rows": "edit"
+      }
+    },
+    "huawei-cloud": {
+      "domain": "engineering",
+      "access": "rest",
+      "tools": {
+        "get_api_versions": "query",
+        "list_servers": "query",
+        "get_server": "query"
+      }
+    },
+    "hubspot": {
+      "domain": "business",
+      "access": "rest",
+      "tools": {
+        "list_contacts": "query",
+        "get_contact": "query",
+        "list_companies": "query",
+        "create_contact": "edit"
+      }
+    },
+    "intercom": {
+      "domain": "business",
+      "access": "rest",
+      "tools": {
+        "get_current_admin": "query",
+        "list_contacts": "query",
+        "list_conversations": "query",
+        "create_contact": "edit"
+      }
+    },
+    "jira": {
+      "domain": "engineering",
+      "access": "rest",
+      "tools": {
+        "get_myself": "query",
+        "search_issues_jql": "query",
+        "get_issue": "query",
+        "create_issue": "edit"
+      }
+    },
+    "kling": {
+      "domain": "services",
+      "access": "rest",
+      "tools": {
+        "get_video_task": "query",
+        "create_text_to_video": "perform"
+      }
+    },
+    "linear": {
+      "domain": "engineering",
+      "access": "graphql_mcp",
+      "tools": {
+        "get_viewer": "query",
+        "list_teams": "query",
+        "list_issues": "query",
+        "create_issue": "edit"
+      }
+    },
+    "mailchimp": {
+      "domain": "business",
+      "access": "rest",
+      "tools": {
+        "get_account_root": "query",
+        "list_audiences": "query",
+        "add_list_member": "edit"
+      }
+    },
+    "microsoft-teams": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "list_joined_teams": "query",
+        "list_team_channels": "query",
+        "list_channel_messages": "query",
+        "send_channel_message": "deliver"
+      }
+    },
+    "miro": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "list_boards": "query",
+        "get_board": "query",
+        "list_board_items": "query",
+        "create_sticky_note": "edit"
+      }
+    },
+    "mongodb": {
+      "domain": "data",
+      "access": "driver",
+      "tools": {
+        "ping": "query",
+        "list_collections": "query",
+        "find_documents": "query",
+        "insert_document": "edit",
+        "database_change": "manage"
+      }
+    },
+    "mysql": {
+      "domain": "data",
+      "access": "driver",
+      "tools": {
+        "list_tables": "query",
+        "describe_table": "query",
+        "read_rows": "query",
+        "query_sql": "query",
+        "insert_row": "edit",
+        "database_change": "manage"
+      }
+    },
+    "notion": {
+      "domain": "knowledge",
+      "access": "rest",
+      "tools": {
+        "search_workspace": "query",
+        "query_data_source": "query",
+        "get_database": "query",
+        "get_page": "query",
+        "create_comment": "edit"
+      }
+    },
+    "onedrive": {
+      "domain": "knowledge",
+      "access": "rest",
+      "tools": {
+        "get_drive": "query",
+        "list_children": "query",
+        "get_item": "query",
+        "upload_small_file": "deliver"
+      }
+    },
+    "outlook": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "list_mail_folders": "query",
+        "list_messages": "query",
+        "get_message": "query",
+        "send_mail": "deliver"
+      }
+    },
+    "postgres": {
+      "domain": "data",
+      "access": "driver",
+      "tools": {
+        "list_tables": "query",
+        "describe_table": "query",
+        "read_rows": "query",
+        "query_sql": "query",
+        "insert_row": "edit",
+        "database_change": "manage"
+      }
+    },
+    "redis": {
+      "domain": "data",
+      "access": "driver",
+      "tools": {
+        "ping": "query",
+        "scan_keys": "query",
+        "get_type": "query",
+        "get_value": "query",
+        "create_text": "edit",
+        "database_change": "manage"
+      }
+    },
+    "runway": {
+      "domain": "services",
+      "access": "rest",
+      "tools": {
+        "get_organization": "query",
+        "get_task": "query",
+        "create_image_to_video": "perform"
+      }
+    },
+    "s3": {
+      "domain": "knowledge",
+      "access": "rest",
+      "tools": {
+        "list_buckets": "query",
+        "list_objects": "query",
+        "get_object": "query",
+        "put_object": "deliver"
+      }
+    },
+    "salesforce": {
+      "domain": "business",
+      "access": "rest",
+      "tools": {
+        "get_user_info": "query",
+        "query_soql": "query",
+        "create_record": "edit"
+      }
+    },
+    "sharepoint": {
+      "domain": "knowledge",
+      "access": "rest",
+      "tools": {
+        "search_sites": "query",
+        "list_site_drives": "query",
+        "list_drive_root_children": "query"
+      }
+    },
+    "shopify": {
+      "domain": "business",
+      "access": "graphql",
+      "tools": {
+        "get_shop": "query",
+        "list_products": "query",
+        "get_product": "query",
+        "create_product": "edit"
+      }
+    },
+    "slack": {
+      "domain": "office",
+      "access": "http",
+      "tools": {
+        "auth_test": "query",
+        "conversations_list": "query",
+        "users_list": "query",
+        "conversations_history": "query",
+        "post_message": "deliver"
+      }
+    },
+    "sqlite": {
+      "domain": "data",
+      "access": "driver",
+      "tools": {
+        "list_tables": "query",
+        "describe_table": "query",
+        "read_rows": "query",
+        "query_sql": "query",
+        "insert_row": "edit",
+        "database_change": "manage"
+      }
+    },
+    "stripe": {
+      "domain": "business",
+      "access": "rest",
+      "tools": {
+        "get_balance": "query",
+        "get_account": "query",
+        "list_customers": "query",
+        "create_customer": "edit"
+      }
+    },
+    "telegram": {
+      "domain": "office",
+      "access": "http",
+      "tools": {
+        "get_me": "query",
+        "get_chat": "query",
+        "get_updates": "perform",
+        "send_message": "deliver"
+      }
+    },
+    "tencent-cloud": {
+      "domain": "engineering",
+      "access": "http",
+      "tools": {
+        "describe_regions": "query",
+        "describe_instances": "query",
+        "describe_images": "query"
+      }
+    },
+    "tencent-meeting": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "get_user_info": "query",
+        "list_user_meetings": "query",
+        "create_meeting": "edit"
+      }
+    },
+    "trello": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "get_member_me": "query",
+        "list_my_boards": "query",
+        "list_board_cards": "query",
+        "create_card": "edit"
+      }
+    },
+    "volcengine-ark": {
+      "domain": "services",
+      "access": "rest",
+      "tools": {
+        "get_video_task": "query",
+        "generate_image": "perform",
+        "create_video_task": "perform"
+      }
+    },
+    "volcengine-ecs": {
+      "domain": "engineering",
+      "access": "http",
+      "tools": {
+        "describe_instances": "query",
+        "describe_images": "query",
+        "describe_instance_types": "query"
+      }
+    },
+    "yuque": {
+      "domain": "knowledge",
+      "access": "rest",
+      "tools": {
+        "get_current_user": "query",
+        "list_user_repos": "query",
+        "list_repo_docs": "query",
+        "create_doc": "edit"
+      }
+    },
+    "zendesk": {
+      "domain": "business",
+      "access": "rest",
+      "tools": {
+        "get_current_user": "query",
+        "list_tickets": "query",
+        "get_ticket": "query",
+        "create_ticket": "edit"
+      }
+    },
+    "zoho-crm": {
+      "domain": "business",
+      "access": "rest",
+      "tools": {
+        "get_current_user": "query",
+        "list_records": "query",
+        "create_record": "edit"
+      }
+    },
+    "zoom": {
+      "domain": "office",
+      "access": "rest",
+      "tools": {
+        "get_me": "query",
+        "list_meetings": "query",
+        "get_meeting": "query",
+        "create_meeting": "edit"
+      }
+    }
+  }
+}

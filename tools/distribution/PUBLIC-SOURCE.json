@@ -51,6 +51,7 @@
     "installed-client-smoke.cjs",
     "installed-client-secure-storage.cjs",
     "installed-client-timing.cjs",
+    "installed-connector-read.cjs",
     "macos-signature.cjs",
     "merge-macos.cjs",
     "publish-client.cjs",

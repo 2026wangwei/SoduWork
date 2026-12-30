@@ -132,7 +132,11 @@
       return target || input;
     };
     const currentProjectId = () => typeof o.projectId === 'function' ? o.projectId() : '';
-    const currentInputText = () => String((typeof o.inputText === 'function' ? o.inputText() : input.value) || '');
+    function currentInputText() {
+      // Inferred fields and the edit sheet can be opened before Send.
+      const text = String((typeof o.inputText === 'function' ? o.inputText() : input.value) || '');
+      return eventRoot?.CreationCredentials?.publicText?.(text) ?? text;
+    }
     const currentInputContext = () => {
       const value = typeof o.inputContext === 'function' ? o.inputContext() : o.inputContext;
       return value && typeof value === 'object' ? value : {};

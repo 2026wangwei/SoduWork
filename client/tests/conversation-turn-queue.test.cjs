@@ -55,7 +55,8 @@ test('queue edits use the original automation or creator selection when checking
   }
   const ordinary = queue.add({ text: 'Original', options: { inputPreparation: { userText: 'Original' } } });
   assert.equal(queue.edit(ordinary.id, text), true);
-  assert.equal(ordinary.text, text);
+  assert.equal(ordinary.text, '[敏感信息已隐藏]');
+  assert.doesNotMatch(JSON.stringify(queue.view()), /synthetic-only/);
   assert.equal(ordinary.options.inputPreparation, undefined);
 });
 

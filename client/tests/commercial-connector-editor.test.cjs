@@ -101,6 +101,180 @@ test('invalid Redis settings block probes, while an empty port restores the visi
  f.change('field:REDIS_USER','');await f.click('#capMcpSave');assert.equal(f.saved[0].env.REDIS_TLS,'false');assert.equal(f.saved[0].env.REDIS_PORT,'6379');
 });
 
+test('the SQLite editor keeps split grants separate from legacy and copied scopes', async () => {
+  const provider = require('../../skills/mcp-studio/references/connectors.json').find(item => item.id === 'sqlite');
+  const options = { database: provider.id, template: { connectionFields: provider.fields, tools: provider.tools,
+    providerId: provider.id } };
+  const f = setup(null, options);
+  for (const field of ['DATA_WRITE_SCOPE', 'SQLITE_INSERT_TABLES']) assert.equal(f.nodes.has('field:' + field), false);
+  f.change('field:SQLITE_PATH', '/tmp/fixture.db');
+  f.change('#capMcpEnabledTools', 'read_rows');
+  f.change('field:ALLOW_WRITES', true, 'change');
+  f.change('field:DATA_INSERT_SCOPE', 'orders', 'change');
+  f.change('field:DATA_UPDATE_SCOPE', 'orders', 'change');
+  await f.click('#capMcpSave');
+  const [saved] = f.saved;
+  assert.deepEqual(Array.from(saved.enabledTools), ['read_rows', 'database_change']);
+  assert.equal(saved.env.DATA_INSERT_SCOPE, 'orders');
+  assert.equal(saved.env.DATA_UPDATE_SCOPE, 'orders');
+  assert.equal(Object.hasOwn(saved.env, 'DATA_DELETE_SCOPE'), false);
+  const copy = setup({ ...saved, storage: 'hub' }, options);
+  assert.equal(copy.nodes.get('field:DATA_UPDATE_SCOPE').value, '');
+  assert.equal(copy.nodes.get('field:ALLOW_WRITES').checked, false);
+  const old = setup({ ...saved, env: { SQLITE_PATH: '/tmp/fixture.db', ALLOW_WRITES: 'true', DATA_WRITE_SCOPE: 'orders' } }, options);
+  assert.equal(old.nodes.get('field:DATA_WRITE_SCOPE').value, 'orders');
+  old.change('field:DATA_UPDATE_SCOPE', 'orders', 'change');
+  await old.click('#capMcpSave');
+  assert.equal(old.calls.preflight, 0);
+  assert.equal(old.calls.save, 0);
+  assert.match(old.nodes.get('#capMcpProbe').innerHTML, /旧版写入范围/);
+  old.change('field:DATA_WRITE_SCOPE', '', 'change');
+  await old.click('#capMcpSave');
+  assert.equal(old.saved[0].env.DATA_UPDATE_SCOPE, 'orders');
+  assert.ok(!old.saved[0].env.DATA_WRITE_SCOPE);
+});
+
+test('SQLite file changes clear SQL, legacy and split write grants while keeping restrictions', async () => {
+  const provider = require('../../skills/mcp-studio/references/connectors.json').find(item => item.id === 'sqlite');
+  const options = { database: provider.id, template: { connectionFields: provider.fields, tools: provider.tools,
+    providerId: provider.id } };
+  for (const grants of [{ DATA_DELETE_SCOPE: '*', SCHEMA_WRITE_SCOPE: '*' },
+    { DATA_WRITE_SCOPE: '*', SQLITE_INSERT_TABLES: '*' }]) {
+    const row = { id: 'db', name: 'Reports', type: 'stdio', templateKey: 'connector-sqlite',
+      enabledTools: ['read_rows', 'database_change', 'query_sql'],
+      env: { SQLITE_PATH: '/source.db', READ_TABLES: 'orders', SQL_QUERY_TABLES: 'orders', ALLOW_WRITES: 'true', ...grants } };
+    const edit = setup(row, options);
+    edit.change('field:SQLITE_PATH', '/target.db');
+    await edit.click('#capMcpSave');
+    const [saved] = edit.saved;
+    assert.equal(saved.env.SQLITE_PATH, '/target.db');
+    assert.equal(saved.env.READ_TABLES, 'orders');
+    assert.equal(saved.env.ALLOW_WRITES, 'false');
+    assert.deepEqual([...saved.enabledTools], ['read_rows']);
+    for (const key of ['SQL_QUERY_TABLES', ...Object.keys(grants)]) assert.ok(!saved.env[key], key);
+  }
+});
+
+test('SQLite editor synchronizes optional SQL access and drops it when copying or changing files', async () => {
+  const provider = require('../../skills/mcp-studio/references/connectors.json').find(item => item.id === 'sqlite');
+  const options = { database: provider.id, template: { connectionFields: provider.fields, tools: provider.tools,
+    providerId: provider.id } };
+  const f = setup(null, options);
+  f.change('field:SQLITE_PATH', '/fixture.db');
+  f.change('#capMcpEnabledTools', 'read_rows');
+  f.change('field:READ_TABLES', 'items,products');
+  for (const bad of ['*', 'sqlite_schema', 'other']) {
+    f.change('field:SQL_QUERY_TABLES', bad);
+    await f.click('#capMcpSave');
+    assert.equal(f.calls.preflight, 0);
+    assert.match(f.nodes.get('#capMcpProbe').innerHTML, /读取范围/);
+  }
+  f.change('field:SQL_QUERY_TABLES', 'items');
+  f.change('#capMcpDisabledTools', 'query_sql');
+  await f.click('#capMcpSave');
+  assert.equal(f.calls.preflight, 0);
+  f.change('#capMcpDisabledTools', '');
+  await f.click('#capMcpSave');
+  const [saved] = f.saved;
+  assert.deepEqual(Array.from(saved.enabledTools), ['read_rows', 'query_sql']);
+  assert.equal(saved.env.SQL_QUERY_TABLES, 'items');
+  assert.equal(saved.env.ALLOW_WRITES, 'false');
+  const edited = setup(saved, options);
+  edited.change('#capMcpName', 'Other name');
+  await edited.click('#capMcpSave');
+  assert.equal(edited.saved[0].env.SQL_QUERY_TABLES, 'items');
+  const migrated = setup({ ...saved, env: { SQLITE_PATH: '/new.db', READ_TABLES: 'items' } }, options);
+  migrated.change('#capMcpName', 'Imported');
+  await migrated.click('#capMcpSave');
+  assert.deepEqual([...migrated.saved[0].enabledTools], ['read_rows']);
+  assert.equal(migrated.saved[0].env.SQL_QUERY_TABLES, undefined);
+  const stale = setup(saved, { ...options, template: { ...options.template,
+    connectionFields: provider.fields.filter(field => field.key !== 'SQL_QUERY_TABLES'),
+    tools: provider.tools.filter(tool => tool.name !== 'query_sql') } });
+  assert.match(stale.notice, /更新 Hub/);
+  assert.equal(stale.calls.save, 0);
+  for (const action of ['copy', 'path', 'off']) {
+    const next = setup(action === 'copy' ? { ...saved, storage: 'hub' } : saved, options);
+    if (action === 'path') next.change('field:SQLITE_PATH', '/other.db');
+    if (action === 'off') next.change('field:SQL_QUERY_TABLES', '');
+    assert.equal(next.nodes.get('field:SQL_QUERY_TABLES').value, '');
+    await next.click('#capMcpSave');
+    assert.deepEqual(Array.from(next.saved[0].enabledTools), ['read_rows']);
+    assert.equal(Object.hasOwn(next.saved[0].env, 'SQL_QUERY_TABLES'), false);
+  }
+  const only = setup({ ...saved, enabledTools: ['query_sql'] }, options);
+  only.change('field:SQL_QUERY_TABLES', '');
+  await only.click('#capMcpSave');
+  assert.equal(only.calls.preflight, 0);
+  assert.match(only.nodes.get('#capMcpProbe').innerHTML, /query_sql/);
+});
+
+for (const [database, prefix] of [['mysql', 'MYSQL'], ['postgres', 'PG']]) {
+  const provider = require('../../skills/mcp-studio/references/connectors.json').find(item => item.id === database);
+  const options = { database, template: { connectionFields: provider.fields, tools: provider.tools, providerId: database } };
+  const env = { [prefix + '_HOST']: 'db.invalid', [prefix + '_DATABASE']: 'store', [prefix + '_USER']: 'reader',
+    [prefix + '_PASSWORD']: '••••', ALLOW_WRITES: 'false', SQL_QUERY_TABLES: 'items',
+    READ_TABLES: database === 'postgres' ? 'public.items' : 'items' };
+  const row = { id: 'db', name: 'Reports', type: 'stdio', templateKey: 'connector-' + database,
+    enabledTools: ['read_rows', 'query_sql'], env };
+
+  test(database + ' editor requires separate read-only SQL access and enforces its scope and tool filter', async () => {
+    const f = setup(row, options);
+    assert.match(f.html, /只读账号/);
+    f.change('field:ALLOW_WRITES', true, 'change');
+    await f.click('#capMcpSave');
+    assert.match(f.nodes.get('#capMcpProbe').innerHTML, /独立的只读数据库账号/);
+    f.change('field:ALLOW_WRITES', false, 'change');
+    for (const name of ['*', 'outside', database === 'postgres' ? 'finance.items' : 'public.items']) {
+      f.change('field:SQL_QUERY_TABLES', name);
+      await f.click('#capMcpSave');
+      assert.match(f.nodes.get('#capMcpProbe').innerHTML, /读取范围/);
+    }
+    f.change('field:SQL_QUERY_TABLES', 'items');
+    f.change('#capMcpDisabledTools', 'query_sql');
+    await f.click('#capMcpSave');
+    assert.equal(f.calls.preflight, 0);
+    f.change('#capMcpDisabledTools', '');
+    f.change('#capMcpName', 'Renamed');
+    await f.click('#capMcpSave');
+    assert.equal(f.saved[0].env.SQL_QUERY_TABLES, 'items');
+    assert.deepEqual([...f.saved[0].enabledTools], row.enabledTools);
+    const stale = setup(row, { database, template: { tools: provider.tools.filter(tool => tool.name !== 'query_sql') } });
+    assert.match(stale.notice, /更新 Hub/);
+    const only = setup({ ...row, enabledTools: ['query_sql'] }, options);
+    only.change('field:SQL_QUERY_TABLES', '');
+    await only.click('#capMcpSave');
+    assert.equal(only.calls.preflight, 0);
+    assert.match(only.nodes.get('#capMcpProbe').innerHTML, /query_sql/);
+    if (database === 'mysql') {
+      const system = setup({ ...row, env: { ...env, MYSQL_DATABASE: 'sys' } }, options);
+      await system.click('#capMcpSave');
+      assert.equal(system.calls.preflight, 0);
+      assert.match(system.nodes.get('#capMcpProbe').innerHTML, /系统数据库/);
+    }
+  });
+
+  test(database + ' editor clears SQL on revoke, copy, import or target changes and keeps ordinary read limits', async () => {
+    for (const [action, value] of Object.entries({ HOST: 'new.invalid', PORT: '4444', USER: 'other', DATABASE: 'other',
+      off: '', copy: '', import: '' })) {
+      let initial = row;
+      if (action === 'copy') initial = { ...row, storage: 'hub' };
+      if (action === 'import') initial = { ...row, env: { ...env, SQL_QUERY_TABLES: undefined } };
+      const f = setup(initial, options);
+      if (action === 'off') f.change('field:SQL_QUERY_TABLES', '');
+      if (value) f.change('field:' + prefix + '_' + action, value);
+      if (action === 'copy' || value) f.change('field:' + prefix + '_PASSWORD', 'new-pass');
+      assert.equal(f.nodes.get('field:SQL_QUERY_TABLES').value, '');
+      await f.click('#capMcpSave');
+      const [saved] = f.saved;
+      assert.deepEqual([...saved.enabledTools], ['read_rows']);
+      assert.equal(saved.env.READ_TABLES, env.READ_TABLES);
+      assert.equal(saved.env.ALLOW_WRITES, 'false');
+      assert.equal(Object.hasOwn(saved.env, 'SQL_QUERY_TABLES'), false);
+    }
+  });
+}
+
 test('one connection action validates and enables, while writes stay off',async()=>{
  const f=setup();assert.match(f.html,/type="password"/);assert.equal(f.nodes.has('#capMcpEnabled'),false);assert.equal(f.nodes.has('#capMcpApprove'),false);assert.equal(f.nodes.get('field:ALLOW_WRITES').checked,false);
  f.nodes.get('field:TENANT').value='company';f.nodes.get('field:TOKEN').value='private-token';

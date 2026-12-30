@@ -41,7 +41,8 @@ if (typeof electron === 'string') {
       // Older Hubs supplied fields but no setup declaration or loopback TLS override.
       const pg = fixtureData.capabilityCatalog.mcpTemplates.find(item => item.key === 'connector-postgres');
       delete pg.setup;
-      pg.connectionFields = pg.connectionFields.filter(field => field.key !== 'LOCAL_TLS');
+      pg.connectionFields = pg.connectionFields.filter(field =>
+        field.key !== 'LOCAL_TLS' && !/^DATA_(INSERT|UPDATE|DELETE)_SCOPE$/.test(field.key));
       account.personal.push(legacy.connection);
       if (legacy.seed) {
         localStorage.setItem('soduwork.creator.v1:' + SoduWorkAPI.taskStorageKey('ops'), JSON.stringify([
@@ -69,35 +70,43 @@ if (typeof electron === 'string') {
     window.mailTest = {
       calls,
       remembered: [],
+      surveyRequest: () => '设置问卷管理员账号：demo，密码：' + credential + '。',
+      unboundPassword: () => '配置 MySQL，密码=' + credential,
       leaked: except => JSON.stringify([submitted, fixtureCalls, document.body.innerText, localStorage, sessionStorage,
         [...document.querySelectorAll('input,textarea')].filter(input => input !== except).map(input => input.value)]).includes(credential),
+      queryLeaked: () => /private_items|private_labels/.test(JSON.stringify([submitted, fixtureCalls, localStorage,
+        sessionStorage, document.body.innerText, [...document.querySelectorAll('input,textarea')].map(input => input.value)])),
       mysqlPaste() {
         requestedKey = 'MYSQL_PASSWORD';
         return ['连接「MySQL」', '192.0.2.17:3317', 'username: sample_paste_user', 'password: ' + credential].join('\n');
       },
-      mysqlPrefilled() {
-        const input = document.querySelector('[data-creation-dialogue] [data-creation-field=MYSQL_PASSWORD]');
-        this.lastField = input;
-        return input?.type === 'password' && input.autocomplete === 'new-password' &&
-          input.value === credential && !input.hasAttribute('value') && !this.leaked(input);
-      },
-      fill() {
-        const input = document.querySelector('[data-creation-dialogue] input[type=password]');
-        if (!input || input.autocomplete !== 'new-password' || input.value) throw Error('Expected a blank, masked field');
-        requestedKey = input.dataset.creationField;
-        this.lastField = input;
-        input.value = credential;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        return requestedKey;
+      credential(key) {
+        requestedKey = key;
+        return credential;
       },
     };
     // Bypass the generic fixture recorder, which otherwise records every API argument.
     const matchesJdbc = env => env.PG_HOST === 'ledger.example.invalid' && env.PG_PORT === '55432' &&
       env.PG_DATABASE === 'reporting_sample' && env.PG_USER === 'report_reader';
+    function schemaGrant(scope) {
+      if (!scope) return 'none';
+      return scope === 'private_drafts' ? 'explicit' : 'unexpected';
+    }
     const record = (op, spec) => calls.push({ op, target: spec.approvedTarget, id: spec.id,
-      ...(spec.templateKey === 'connector-postgres' && { matchesJdbc: matchesJdbc(spec.env) }),
+      ...(spec.templateKey === 'connector-postgres' && {
+        matchesJdbc: matchesJdbc(spec.env),
+        scopedSql: spec.env.SQL_QUERY_TABLES === 'private_items,finance.private_labels',
+      }),
+      ...(spec.templateKey === 'connector-sqlite' && {
+        scopedSql: spec.env.SQL_QUERY_TABLES === 'private_items,private_labels' &&
+          spec.env.SQLITE_PATH === '/tmp/private_query_fixture.db',
+      }),
       ...(spec.templateKey === 'connector-mysql' && {
-        scoped: spec.env.DATA_WRITE_SCOPE === 'private_orders' && spec.env.SCHEMA_WRITE_SCOPE === 'private_drafts',
+        scopedSql: spec.env.SQL_QUERY_TABLES === 'private_items,private_labels',
+        hasSqlGrant: Object.hasOwn(spec.env, 'SQL_QUERY_TABLES'),
+        scoped: spec.env.DATA_INSERT_SCOPE === 'private_orders' && spec.env.DATA_UPDATE_SCOPE === 'private_orders' &&
+          !spec.env.DATA_DELETE_SCOPE && !spec.env.DATA_WRITE_SCOPE && !spec.env.MYSQL_INSERT_TABLES,
+        schema: schemaGrant(spec.env.SCHEMA_WRITE_SCOPE),
         matchesPaste: spec.env.MYSQL_HOST === '192.0.2.17' && spec.env.MYSQL_PORT === '3317' &&
           spec.env.MYSQL_USER === 'sample_paste_user' && spec.env.MYSQL_DATABASE === 'paste_fixture_db',
       }),
@@ -203,6 +212,9 @@ if (typeof electron === 'string') {
               spec.enabledTools.join() !== 'list_entries') throw Error('Unexpected catalog adapter request');
           return { ok: true, connectionState: 'verified', authenticationTested: true, target: spec.approvedTarget };
         }
+        if (spec.templateKey === 'connector-sqlite')
+          return { ok: true, connectionState: 'configured', authenticationTested: false,
+            verificationScope: 'file', connectivityTested: true, target: spec.approvedTarget };
         if (['connector-redis', 'connector-mysql'].includes(spec.templateKey))
           return { ok: true, connectionState: 'verified', authenticationTested: true, target: spec.approvedTarget };
         if (spec.templateKey === 'connector-mongodb') {
@@ -532,6 +544,28 @@ if (typeof electron === 'string') {
     }
     assert.deepEqual(await js('fixtureErrors'), []);
   }
+  async function privateMessageFlow() {
+    for (const [index, [input, button]] of [['#cpInput', '#cpGo'], ['#nchatInput', '#nchatSend']].entries()) {
+      await type(input, await js('mailTest.surveyRequest()'));
+      assert.equal(await js('mailTest.leaked(document.querySelector(' + JSON.stringify(input) + '))'), false);
+      await click(button);
+      await until('submitted.length === ' + (index + 1) + ' && NativeChat.sessionInfo()?.sessionId === "thread"');
+      await until('document.querySelectorAll("#nchatList .nmsg.user").length === submitted.length');
+      assert.equal(await js('submitted.at(-1).text'), '设置问卷管理员[敏感信息已隐藏]，[敏感信息已隐藏]。');
+      assert.equal(await js('mailTest.leaked()'), false);
+    }
+    // An explicit private paste can also start setup from plain chat.
+    await say(await js('mailTest.mysqlPaste()'), /数据库|库名/);
+    assert.equal(await js('submitted.length'), 2);
+    assert.deepEqual(await js('mailTest.calls'), []);
+    assert.deepEqual(await js('fixtureErrors'), []);
+  }
+  async function unboundPasswordFlow() {
+    await say(await js('mailTest.unboundPassword()'), /主机|地址/, '#cpInput');
+    assert.equal(await js('submitted.length'), 0);
+    assert.deepEqual(await js('mailTest.calls'), []);
+    assert.deepEqual(await js('fixtureErrors'), []);
+  }
   function starterContent() {
     return js(`Array.from(document.querySelectorAll('#composePanel .cp-hero, #composePanel .cp-hero-note, #cpRecs .appsx-card'))
       .filter(el => el.checkVisibility()).map(el => el.innerText)`);
@@ -592,15 +626,31 @@ if (typeof electron === 'string') {
     await until('document.getElementById("cpInput").value === "普通草稿"');
     assert.ok(await js('document.getElementById("cpAtts").innerText.includes("original.txt")'));
   }
-  async function fillCredential(expected, submit = true) {
-    await until('document.querySelector("[data-creation-dialogue] input[type=password]")?.checkVisibility()');
-    assert.equal(await js('document.querySelector("#nchatInput").readOnly'), true);
-    assert.equal(await js('mailTest.fill()'), expected);
-    if (submit) {
-      await click('[data-creation-dialogue] [data-creation-choice=next]');
-      await until('mailTest.lastField.value === "" && !mailTest.lastField.isConnected');
-    }
+  const setupRoot = 'document.querySelector("[data-creation-dialogue][data-setup-state]")';
+  const setupText = setupRoot + '?.lastElementChild?.querySelector(".ntext")';
+  const credential = key => js('mailTest.credential(' + JSON.stringify(key) + ')');
+  async function prompt(expected, state = 'waiting') {
+    await until(setupRoot + '?.dataset.setupState === "' + state + '" && ' + setupText + '?.checkVisibility()');
+    assert.equal(await js('!!document.querySelector("[data-creation-dialogue] .nask-ui, [data-creation-field], dialog.ask-user-question[open]")'), false);
+    assert.equal(await js('mailTest.leaked()'), false);
+    const text = await js(setupText + '.innerText');
+    if (expected) assert.match(text, expected);
+    return text;
   }
+  async function say(answer, expected, input = '#nchatInput', state = 'waiting', restored = '') {
+    const before = await js('submitted.length');
+    const box = 'document.querySelector(' + JSON.stringify(input) + ')';
+    await until(box + '?.checkVisibility() && !' + box + '.readOnly');
+    assert.equal(await js(box + '.value.length'), 0);
+    await type(input, answer);
+    assert.equal(await js('mailTest.leaked(' + box + ')'), false);
+    await click(input === '#cpInput' ? '#cpGo' : '#nchatSend');
+    await until(box + '?.value === ' + JSON.stringify(restored));
+    assert.equal(await js('submitted.length'), before, 'local setup must not create model turns');
+    if (state) return prompt(expected, state);
+  }
+  const finishSetup = (answer, input) => say(answer, null, input, 'finished');
+  const enable = () => finishSetup('确认启用');
   async function pickerConnectorFlow() {
     const before = await js('submitted.length');
     await click('.ws-new-chat [data-view="create"]');
@@ -610,65 +660,37 @@ if (typeof electron === 'string') {
     await click('#cpMorePlugins [data-more-plugin="local:mcp-studio"]');
     await expectChip('.cp-box', 'connector');
     await js('document.querySelector("#cpInput").select()');
-    await type('#cpInput', '连接 https://catalog.invalid/api/mcp，#Projects');
-    await click('#cpGo');
-    await until('submitted.length === ' + (before + 1));
-    assert.equal(await js('submitted.at(-1).text'), '连接「MCP」 #Projects');
-    assert.equal(await js('submitted.at(-1).plugins[0].pluginId'), 'local:mcp-studio');
-    await until('document.querySelector("[data-creation-field=endpoint]")?.value === "https://catalog.invalid/api/mcp"');
-    assert.doesNotMatch(await js('JSON.stringify([submitted.at(-1),localStorage,sessionStorage])'), /catalog[.]invalid/);
-    assert.equal(await js('document.getElementById("nchatInput").value'), '');
+    await js('document.querySelector("#cpInput").value = ""; void 0');
+    await say('连接 https://catalog.invalid/api/mcp，#Projects', /catalog|权限|继续/, '#cpInput');
+    assert.doesNotMatch(await js('JSON.stringify([submitted,localStorage,sessionStorage])'), /catalog[.]invalid/);
     await capture('picker-connector');
-    const cancel = '[data-creation-dialogue=connector] [data-creation-choice=cancel]';
-    await click(cancel);
-    if (await js('!!document.querySelector(".nbox .nplugin-chip button")'))
-      await click('.nbox .nplugin-chip button');
+    await finishSetup('取消', '#cpInput');
+    await js('WorkspaceHost.open("create", {chatId:"thread"}); void 0');
     await click('#nchatMore');
     await click('#nchatMorePlugins [data-more-plugin="local:mcp-studio"]');
     await expectChip('.nbox', 'connector');
-    await type('#nchatInput', 'https://second.invalid/mcp, #Other');
-    await click('#nchatSend');
-    await until('submitted.length === ' + (before + 2));
-    assert.equal(await js('submitted.at(-1).text'), '连接「MCP」 #Other');
-    await until('document.querySelector("[data-creation-field=endpoint]")?.value === "https://second.invalid/mcp"');
-    assert.doesNotMatch(await js('JSON.stringify([submitted.at(-1),localStorage,sessionStorage])'), /second[.]invalid/);
-    await click(cancel);
+    await say('https://second.invalid/mcp, #Other', /second|权限|继续/);
+    assert.doesNotMatch(await js('JSON.stringify([submitted,localStorage,sessionStorage])'), /second[.]invalid/);
+    await finishSetup('取消');
+    assert.equal(await js('submitted.length'), before);
   }
   async function pastedMySqlFlow() {
     const count = await js('submitted.length');
-    const pick = id => click('[data-creation-dialogue=connector] [data-creation-choice="' + id + '"]');
     await js('mailTest.calls.length = fixtureData.myMcpServers.personal.length = 0; WorkspaceHost.open("skills", {}); void 0');
     await click('[data-cap-tab="connections"]');
     await click('#capAddButton');
-    // Cancel the first attempt, then paste again in the same thread and confirm locally.
-    const composers = [['.cp-box', '#cpInput', '#cpGo'], ['.nbox', '#nchatInput', '#nchatSend']];
-    for (const [i, [host, input, send]] of composers.entries()) {
-      await expectChip(host, 'connector');
-      await type(input, await js('mailTest.mysqlPaste()'));
-      assert.equal(await js('mailTest.leaked(document.querySelector(' + JSON.stringify(input) + '))'), false);
-      await click(send);
-      await until('submitted.length === ' + (count + i + 1));
-      assert.equal(await js('submitted.at(-1).text'), '连接「MySQL」');
-      assert.equal(await js('submitted.at(-1).plugins[0].pluginId'), creators.connector.pluginId);
-      await pick('read');
-      await until('document.querySelector("[data-creation-field=MYSQL_DATABASE]")?.checkVisibility()');
-      assert.equal(await js('mailTest.leaked()'), false);
-      assert.deepEqual(await js('Array.from(document.querySelectorAll("[data-creation-dialogue=connector] [data-creation-field]"), el => el.dataset.creationField)'),
-        ['MYSQL_DATABASE']);
-      await type('[data-creation-field=MYSQL_DATABASE]', 'paste_fixture_db');
-      await pick('next');
-      await pick('tls-on');
-      await until('document.querySelector("[data-creation-field=MYSQL_PASSWORD]")?.checkVisibility()');
-      assert.equal(await js('mailTest.mysqlPrefilled()'), true);
-      assert.equal(await js('document.querySelector("#nchatInput").readOnly'), true);
+    await expectChip('.cp-box', 'connector');
+    for (const input of ['#cpInput', '#nchatInput']) {
+      if (input === '#nchatInput') await js('WorkspaceHost.open("create", {chatId:"thread"}); void 0');
+      const missing = await say(await js('mailTest.mysqlPaste()'), /库名|数据库/, input);
+      assert.doesNotMatch(missing, /用户名|密码|主机地址|sample_paste_user|192[.]0[.]2[.]17/);
       assert.deepEqual(await js('mailTest.calls'), []);
-      await pick(i === 0 ? 'cancel' : 'next');
-      await until('mailTest.lastField.value === "" && !mailTest.lastField.isConnected');
-      assert.equal(await js('mailTest.leaked()'), false);
+      if (input === '#cpInput') {
+        await say('取消', null, input, 'finished', '普通草稿');
+        assert.ok(await js('document.getElementById("cpAtts").innerText.includes("original.txt")'));
+      }
+      else await finishSetup('库名=paste_fixture_db 只读 开启TLS 保存', input);
     }
-    await pick('probe');
-    await pick('save');
-    await until('mailTest.calls.some(row => row.op === "save")');
     const calls = await js('mailTest.calls');
     assert.deepEqual(calls.map(row => row.op), ['preflight', 'probe', 'save']);
     for (const call of calls) {
@@ -676,70 +698,77 @@ if (typeof electron === 'string') {
       assert.ok(call.correctValue && call.matchesPaste && call.disableTls === 'false' && call.writes === 'false');
     }
     await until('!document.querySelector(".nbox .nplugin-chip")');
-    assert.equal(await js('submitted.length'), count + 2);
+    assert.equal(await js('submitted.length'), count);
     assert.equal(await js('mailTest.leaked()'), false);
     assert.doesNotMatch(await js('JSON.stringify([submitted, fixtureCalls, localStorage, sessionStorage, document.body.innerText])'),
       /192[.]0[.]2[.]17|sample_paste_user|paste_fixture_db/);
   }
   async function firstConnectorFlow() {
     const count = await js('submitted.length');
-    const pick = id => click('[data-creation-dialogue=connector] [data-creation-choice="' + id + '"]');
     await js('fixtureData.myMcpServers.personal.length = 0; WorkspaceHost.open("skills", {}); void 0');
     await click('[data-cap-tab="connections"]');
+    await until('document.querySelector("#capAddButton")');
+    assert.equal(await js('document.querySelectorAll("[data-connector-browser]").length'), 0);
     await click('#capAddButton');
     await expectChip('.cp-box', 'connector');
-    await type('#cpInput', '连接 PostgreSQL jdbc:postgresql://first-db.invalid:5432/first_schema?user=first_reader #财务');
-    await click('#cpGo');
-    await until('submitted.length === ' + (count + 1));
-    assert.equal(await js('submitted.at(-1).text'), '连接「PostgreSQL」 #财务');
-    await pick('read');
-    await pick('tls-on');
-    await until('document.querySelector("[data-creation-field=PG_PASSWORD]")?.checkVisibility()');
-    assert.equal(await js('document.getElementById("nchatInput").value'), '');
+    await say('连接 PostgreSQL #财务 jdbc:postgresql://first-db.invalid:5432/first_schema?user=first_reader 只读 开启TLS',
+      /密码/, '#cpInput');
+    assert.equal(await js('submitted.length'), count);
     assert.doesNotMatch(await js('JSON.stringify([submitted, fixtureCalls, localStorage, sessionStorage, document.body.innerText])'),
       /first-db[.]invalid|first_reader|first_schema/);
-    await pick('cancel');
+    await say('取消', null, '#cpInput', 'finished', '普通草稿');
+    // Native keyboard activation should start only a local setup. A directory
+    // click must not test, save, or overwrite the unrelated ordinary draft.
+    const before = await js('mailTest.calls.length');
+    // Use the workspace bootstrap, without injecting optional renderer scripts.
+    await js('soduWorkAPI.connectorBrowserEnabled = true; soduWorkAPI.runtimeForm = () => "local-code"; void 0');
+    await js('WorkspaceHost.open("skills", {}); void 0');
+    await click('[data-cap-tab="connections"]');
+    const selector = '[data-template="connector-mysql"]';
+    const card = 'document.querySelector(' + JSON.stringify(selector) + ')';
+    await until(card);
+    assert.equal(await js('document.querySelectorAll("[data-connector-browser]").length'), 1);
+    await js('delete soduWorkAPI.connectorBrowserEnabled; delete soduWorkAPI.runtimeForm; void 0');
+    if (!await js(card + '.checkVisibility()')) await click('[data-library-expand][aria-expanded="false"]');
+    await until(card + '.checkVisibility() && !' + card + '.disabled');
+    await js(card + '.scrollIntoView({block:"center"});' + card + '.focus()');
+    win.webContents.debugger.attach();
+    try {
+      for (const type of ['keyDown', 'keyUp']) {
+        await win.webContents.debugger.sendCommand('Input.dispatchKeyEvent', {
+          type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+          ...(type === 'keyDown' ? { text: '\r' } : {}),
+        });
+      }
+    } finally { win.webContents.debugger.detach(); }
+    await prompt(/MySQL/);
+    await until('document.activeElement === document.getElementById("cpInput")');
+    assert.equal(await js('submitted.length'), count);
+    assert.equal(await js('mailTest.calls.length'), before);
+    await capture('template-automatic-setup');
+    await say('取消', null, '#cpInput', 'finished', '普通草稿');
+    assert.ok(await js('document.getElementById("cpAtts").innerText.includes("original.txt")'));
   }
   async function gmailFlow() {
-    const choice = key => '[data-creation-dialogue] [data-creation-choice="' + key + '"]';
+    const count = await js('submitted.length');
     await click('#nchatMore');
     await click('#nchatMorePop [data-create-kind="connector"]');
-    await type('#nchatInput', '连接「Gmail」');
+    await say('连接「Gmail」', /只读/);
+    await say('只读', /凭据|令牌|Token/i);
+    await type('#nchatInput', await credential('GOOGLE_ACCESS_TOKEN'));
+    assert.equal(await js('mailTest.leaked(document.querySelector("#nchatInput"))'), false);
+    await js('document.querySelector("#nchatInput").select()');
+    await type('#nchatInput', '取消');
     await click('#nchatSend');
-    await until('submitted.length === 6');
-    assert.equal(await js('submitted.at(-1).plugins[0].pluginId'), 'local:mcp-studio');
-    await click(choice('read'));
-    await fillCredential('GOOGLE_ACCESS_TOKEN', false);
-    await click(choice('cancel'));
-    await until('mailTest.lastField.value === "" && !mailTest.lastField.isConnected');
+    await prompt(null, 'finished');
     assert.deepEqual(await js('mailTest.calls'), []);
-    assert.equal(await js('document.querySelector("#nchatInput").readOnly'), false);
-    assert.equal(await js('mailTest.leaked()'), false);
     assert.equal(await js('fixtureData.myMcpServers.personal.length'), 0);
-    await js('mailTest.calls.length = 0');
-    await type('#nchatInput', '连接「Gmail」');
-    await click('#nchatSend');
-    await until('submitted.length === 7');
-    assert.equal(await js('submitted.at(-1).plugins[0].pluginId'), 'local:mcp-studio');
-    await until('document.querySelector("[data-creation-choice=read]")?.checkVisibility()');
+    await say('连接「Gmail」', /只读/);
     await capture('gmail-permissions');
-    await click(choice('read'));
-    await until('document.querySelector("[data-creation-field=GOOGLE_ACCESS_TOKEN]")?.checkVisibility()');
+    await say('只读', /凭据|令牌|Token/i);
     assert.deepEqual(await js('mailTest.calls'), []);
-    await capture('gmail-card');
-    await click(choice('next'));
-    await until('document.querySelector("[data-creation-dialogue] [role=status]")?.checkVisibility()');
-    await fillCredential('GOOGLE_ACCESS_TOKEN');
-    assert.equal(await js('document.querySelectorAll("[data-creation-dialogue] .nmsg").length'), 0);
-    assert.equal(await js('document.querySelector("#nchatInput").value'), '');
-    assert.equal(await js('submitted.length'), 7, 'local replies stay out of model prompts');
-    assert.equal(await js('mailTest.leaked()'), false);
-    await click(choice('probe'));
-    await until('document.querySelector("[data-creation-choice=save]")?.checkVisibility()');
-    assert.deepEqual(await js('mailTest.calls.map(row => row.op)'), ['preflight', 'probe']);
-    await capture('gmail-confirm');
-    await click(choice('save'));
-    await until('mailTest.calls.some(row => row.op === "save")');
+    await capture('gmail-credential');
+    await finishSetup(await credential('GOOGLE_ACCESS_TOKEN'));
     await capture('gmail-saved');
     const calls = await js('mailTest.calls');
     assert.deepEqual(calls.map(row => row.op), ['preflight', 'probe', 'save']);
@@ -751,11 +780,18 @@ if (typeof electron === 'string') {
       assert.deepEqual(row.tools, ['list_labels', 'list_messages', 'get_message']);
     }
     assert.equal(await js('mailTest.leaked()'), false);
-    assert.equal(await js('submitted.length'), 7);
+    assert.equal(await js('submitted.length'), count);
     assert.equal(await js('fixtureData.myMcpServers.personal[0].enabled'), true);
+    await js('mailTest.calls.length = 0');
+    await finishSetup('只测试 Gmail，只读，令牌=' + await credential('GOOGLE_ACCESS_TOKEN'));
+    assert.match(await prompt(null, 'finished'), /未保存/);
+    assert.deepEqual(await js('mailTest.calls.map(row => row.op)'), ['preflight', 'probe']);
+    assert.equal(await js('fixtureData.myMcpServers.personal.length'), 1);
+    assert.equal(await js('mailTest.leaked()'), false);
+    assert.equal(await js('submitted.length'), count);
   }
   async function packageFlow(kind) {
-    const skill = kind === 'skill', count = skill ? 9 : 8;
+    const skill = kind === 'skill', count = await js('submitted.length') + 1;
     const choice = id => '[data-creation-dialogue="' + kind + '"] [data-creation-choice="' + id + '"]';
     const publish = ready => js('packageTest.publish("' + kind + '",' + ready + ')');
     const calls = () => js('packageTest.operations.filter(op => op.startsWith("' + kind + '-"))');
@@ -826,10 +862,9 @@ if (typeof electron === 'string') {
       await click('#nchatSend');
       await click(choice('save'));
       await until(dialog + '?.innerText.includes("偏好已保存")');
-      await click(choice('connect'));
-      await click(choice('read'));
-      await click(choice('probe'));
-      await click(choice('save'));
+      await say('继续连接', /只读|继续核对/);
+      await say('1', /启用|保存/);
+      await enable();
       await until(dialog + '?.innerText.includes("已保存并启用")');
       assert.equal(await js('fixtureData.myMcpServers.personal.at(-1).name'), 'Orders');
     }
@@ -841,25 +876,15 @@ if (typeof electron === 'string') {
     await capture(kind + '-installed');
   }
   async function customConnectorFlow() {
-    const choice = id => '[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]';
+    const count = await js('mailTest.calls.length = 0; submitted.length');
     await click('#nchatMore');
     await click('#nchatMorePop [data-create-kind="connector"]');
-    await type('#nchatInput', '接入这个服务 https://orders.invalid/mcp');
-    await click('#nchatSend');
-    await until('submitted.length === 10');
-    assert.equal(await js('submitted.at(-1).text'), '连接「MCP」');
-    assert.doesNotMatch(await js('JSON.stringify([submitted,localStorage,sessionStorage])'), /orders\.invalid/);
-    await js('mailTest.calls.length = 0');
-    await until('document.querySelector("[data-creation-field=endpoint]")?.value === "https://orders.invalid/mcp"');
-    await type('[data-creation-field=headers]', 'X-API-Key');
-    await click(choice('next'));
-    await until('document.querySelector("[data-creation-dialogue=connector]")?.innerText.includes("orders.invalid")');
+    await say('连接 MCP', /地址|HTTPS/);
+    await say('endpoint=https://orders.invalid/mcp headers=X-API-Key', /继续核对|只读/);
     assert.deepEqual(await js('mailTest.calls'), []);
-    await click(choice('read'));
-    await fillCredential('X-API-Key');
-    await click(choice('probe'));
-    await click(choice('save'));
-    await until('mailTest.calls.some(call => call.op === "save")');
+    await say('1', /密钥|凭据|X-API-Key/);
+    await say(await credential('X-API-Key'), /启用|保存/);
+    await enable();
     for (const call of await js('mailTest.calls')) {
       assert.equal(call.target, 'https://orders.invalid/mcp');
       assert.equal(call.correctValue, true);
@@ -867,57 +892,28 @@ if (typeof electron === 'string') {
     assert.equal(await js('mailTest.leaked()'), false);
     assert.doesNotMatch(await js('JSON.stringify([submitted,localStorage,sessionStorage])'), /orders\.invalid/);
     assert.deepEqual(await js('mailTest.calls.map(call => call.op)'), ['preflight', 'probe', 'save']);
-    assert.equal(await js('submitted.length'), 10);
+    assert.equal(await js('submitted.length'), count);
     await capture('custom-connection');
   }
   async function databaseFlow() {
-    const choice = id => '[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]';
-    const send = async value => { await type('#nchatInput', value); await click('#nchatSend'); };
-    const guide = 'document.querySelector("[data-creation-dialogue=connector]")';
-    await js('mailTest.calls.length = 0');
+    const count = await js('mailTest.calls.length = 0; submitted.length');
     await click('#nchatMore');
     await click('#nchatMorePop [data-create-kind="connector"]');
-    await send('连接华东生产的 PostgreSQL 数据库，用于订单');
-    await until('submitted.length === 11');
-    await click(choice('read'));
-    await type('[data-creation-field=PG_HOST]', 'db.example.invalid');
-    await type('[data-creation-field=PG_DATABASE]', 'sample_orders');
-    await type('[data-creation-field=PG_USER]', 'reader');
-    await click(choice('next'));
-    await click(choice('tls-on'));
-    await fillCredential('PG_PASSWORD');
-    await click(choice('probe'));
-    await until(guide + '?.innerText.includes("没有收到数据库实测结果")');
-    assert.equal(await js(guide + '.querySelector("[data-creation-choice=save]")'), null);
-    await click(choice('retry'));
-    await until(guide + '?.innerText.includes("数据库认证失败")');
+    const missing = await say('连接 PostgreSQL #华东 #生产 #订单 只读 开启TLS', /主机|地址/);
+    assert.match(missing, /库名|数据库/);
+    assert.match(missing, /用户|账号/);
+    const key = await credential('PG_PASSWORD');
+    await say('主机=db.example.invalid 库名=sample_orders 账号=reader 密码=' + key + ' 只测试，不保存', /没有收到数据库实测结果|未验证/);
+    await say('重试', /认证失败/);
     assert.equal(await js('mailTest.leaked() || mailTest.calls.some(row => row.op === "save")'), false);
-    await click(choice('change-details'));
-    await until('document.activeElement?.dataset.creationField === "PG_HOST"');
-    const database = '[data-creation-field=PG_DATABASE]';
-    await js('mailTest.correction = document.querySelector(' + JSON.stringify(database) + ')');
-    assert.equal(await js('mailTest.correction.value === "sample_orders" && !mailTest.correction.hasAttribute("value")'), true);
-    assert.equal(await js(guide + '.querySelector("input[type=password]")'), null);
-    await js('mailTest.correction.select()');
-    await type(database, 'sample_corrected');
-    await click(choice('next'));
-    assert.equal(await js('mailTest.correction.value'), '');
-    assert.equal(await js('mailTest.calls.filter(row => row.op === "probe").length'), 2);
-    assert.equal(await js(guide + '.querySelector("[data-creation-choice=save]")'), null);
-    await click(choice('probe'));
-    await until(guide + '?.innerText.includes("数据库连接和账号验证通过")');
-    await until(guide + '?.innerText.includes("#华东 #生产 #订单")');
-    await click(choice('tags'));
-    await until('document.activeElement?.dataset.creationField === "tags"');
-    await send('华东，生产，财务，华东');
-    await until(guide + '?.innerText.includes("#华东 #生产 #财务")');
+    await finishSetup('库名改成sample_corrected 密码=' + key + ' 保存');
+    assert.equal(await js('mailTest.calls.filter(row => row.op === "probe").length'), 3);
     await capture('database-confirm');
-    await click(choice('save'));
     await until('fixtureData.myMcpServers.personal.at(-1).templateKey === "connector-postgres"');
-    assert.deepEqual(await js('fixtureData.myMcpServers.personal.at(-1).tags'), ['华东', '生产', '财务']);
+    assert.deepEqual(await js('fixtureData.myMcpServers.personal.at(-1).tags'), ['华东', '生产', '订单']);
     assert.equal(await js('mailTest.calls.at(-1).disableTls'), 'false');
     assert.equal(await js('mailTest.calls.filter(row => row.op === "save").length'), 1);
-    assert.equal(await js('submitted.length'), 11);
+    assert.equal(await js('submitted.length'), count);
     assert.equal(await js('mailTest.leaked()'), false);
     assert.doesNotMatch(await js('JSON.stringify([submitted,localStorage,sessionStorage,document.body.innerText])'),
       /sample_orders|sample_corrected|db\.example\.invalid/);
@@ -941,181 +937,83 @@ if (typeof electron === 'string') {
     assert.equal(await js('mailTest.leaked()'), false);
   }
   async function jdbcFlow() {
-    const count = await js('submitted.length');
-    const guide = 'document.querySelector("[data-creation-dialogue=connector]")';
-    const choice = id => '[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]';
     // Isolate first-time setup from the preceding connection's account-reuse prompt.
-    await js('mailTest.calls.length = mailTest.remembered.length = 0; fixtureData.myMcpServers.personal.pop(); void 0');
+    const count = await js('mailTest.calls.length = mailTest.remembered.length = 0; fixtureData.myMcpServers.personal.pop(); submitted.length');
     await click('#nchatMore');
     await click('#nchatMorePop [data-create-kind="connector"]');
-    await type('#nchatInput', '连接「MySQL」\n' +
-      'jdbc:postgresql://ledger.example.invalid:55432/reporting_sample?currentSchema=public\n用户名：report_reader');
-    await click('#nchatSend');
-    await until(guide + '?.querySelector("[data-creation-choice=use-address]")?.checkVisibility()');
-    assert.match(await js(guide + '.querySelector("[data-creation-choice=use-address]").innerText'), /PostgreSQL/i);
-    assert.match(await js(guide + '.querySelector("[data-creation-choice=use-requested]").innerText'), /MySQL/i);
-    assert.equal(await js(guide + '.querySelector("[data-creation-choice=read], [data-creation-field]")'), null);
-    assert.equal(await js('submitted.at(-1).text'), '连接「MySQL」');
+    const conflict = await say('连接「MySQL」\n' +
+      'jdbc:postgresql://ledger.example.invalid:55432/reporting_sample?currentSchema=public\n用户名：report_reader', /PostgreSQL/i);
+    assert.match(conflict, /MySQL/i);
     assert.doesNotMatch(await js('JSON.stringify([submitted, fixtureCalls, localStorage, sessionStorage, document.body.innerText])'),
       /ledger[.]example[.]invalid|reporting_sample|report_reader/);
     await capture('jdbc-conflict');
-    await click(choice('use-address'));
-    await click(choice('read'));
-    await until(guide + '?.querySelector("[data-creation-choice=tls-on]")?.checkVisibility()');
-    assert.ok(await js(guide + '.querySelector("[data-creation-choice=tls-off]")?.checkVisibility()'));
-    assert.equal(await js(guide + '.querySelector("input[type=password], [data-creation-field]")'), null);
-    await capture('jdbc-tls-choice');
-    await click(choice('tls-on'));
-    await until(guide + '?.querySelector("[data-creation-field=PG_PASSWORD]")?.checkVisibility()');
-    assert.equal(await js(guide + '.querySelector("input[type=text]")'), null);
-    assert.doesNotMatch(await js(guide + '.innerText'), /ledger\.example\.invalid|reporting_sample|report_reader/);
+    const extra = await say('PostgreSQL', /密码|TLS|额外参数/);
+    if (extra.includes('忽略额外参数')) await say('忽略额外参数', /密码/);
     assert.deepEqual(await js('mailTest.calls'), []);
     await capture('jdbc-credentials');
-    await fillCredential('PG_PASSWORD');
-    await click(choice('probe'));
-    await until(guide + '?.querySelector("[data-creation-choice=change-tls]")?.checkVisibility()');
-    assert.equal(await js(guide + '.querySelector("[data-creation-choice=save]")'), null);
-    assert.equal(await js('mailTest.leaked()'), false);
-    await capture('jdbc-tls-failed');
-    await click(choice('change-tls'));
-    await click(choice('tls-off'));
-    await until(guide + '?.querySelector("[data-creation-choice=probe]")?.checkVisibility()');
+    const key = await credential('PG_PASSWORD');
+    await say('密码=' + key + ' 只读 开启TLS 自定义SQL表=private_items,finance.private_labels 只测试，不保存', /TLS|连接失败|未通过/);
     assert.deepEqual(await js('mailTest.calls.map(call => call.op)'), ['preflight', 'probe']);
-    assert.equal(await js('mailTest.leaked()'), false);
-    await capture('jdbc-tls-changed');
-    await click(choice('probe'));
+    assert.equal(await js('mailTest.leaked() || mailTest.queryLeaked()'), false);
     assert.deepEqual(await js('mailTest.remembered'), []);
-    await click(choice('save'));
-    await until('mailTest.calls.some(row => row.op === "save")');
+    await capture('jdbc-tls-failed');
+    await finishSetup('关闭TLS 保存');
     const calls = await js('mailTest.calls');
     assert.deepEqual(calls.map(call => call.op), ['preflight', 'probe', 'preflight', 'probe', 'save']);
     assert.deepEqual(calls.map(call => call.disableTls), ['false', 'false', 'true', 'true', 'true']);
     for (const call of calls) {
       assert.equal(call.target, 'connector-postgres');
-      assert.equal(call.id, calls[0].id);
-      assert.ok(call.matchesJdbc && call.correctValue);
+      // A corrected draft gets a fresh preparation. Only its own probe can authorize the save.
+      assert.equal(call.id, call.disableTls === 'true' ? calls[2].id : calls[0].id);
+      assert.ok(call.matchesJdbc && call.correctValue && call.scopedSql);
       assert.equal(call.writes, 'false');
-      assert.deepEqual(call.tools, ['list_tables', 'describe_table', 'read_rows']);
+      assert.deepEqual(call.tools, ['list_tables', 'describe_table', 'read_rows', 'query_sql']);
     }
     const saved = await js('fixtureData.myMcpServers.personal.at(-1)');
     assert.equal(saved.templateKey, 'connector-postgres');
     assert.equal(saved.enabled, true);
-    assert.equal(saved.id, calls[0].id);
-    assert.equal(await js('submitted.length'), count + 1);
+    assert.equal(saved.id, calls[2].id);
+    assert.equal(await js('submitted.length'), count);
     assert.equal(await js('mailTest.leaked()'), false);
     await databaseFollowUp(saved.id);
+    assert.equal(await js('mailTest.queryLeaked()'), false);
   }
   async function mongoFlow() {
     const count = await js('submitted.length');
-    const choice = id => '[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]';
-    const choose = id => click(choice(id));
-    const field = key => '[data-creation-dialogue="connector"] [data-creation-field="' + key + '"]';
-    const host = 'document.querySelector(' + JSON.stringify(field('MONGO_HOST')) + ')';
     await js('mailTest.calls.length = 0');
-    await click('#nchatMore');
-    await click('#nchatMorePop [data-create-kind="connector"]');
-    await type('#nchatInput', '连接「MongoDB」');
-    await click('#nchatSend');
-    await choose('read');
-    await until(host + '?.checkVisibility() && document.activeElement === ' + host);
-    assert.match(await js(host + '.placeholder'), /:27017/);
-    const authDb = 'document.querySelector(' + JSON.stringify(field('MONGO_AUTH_DB')) + ')';
-    assert.equal(await js(authDb + ' === null'), true);
-    // Exercise the real focus style even though the test window stays hidden.
+    await say('连接 MongoDB 只读 开启TLS', /主机|地址/);
+    await until('document.activeElement === document.getElementById("nchatInput")');
+    // The inline prompt must fit the ordinary chat layout at both device scales.
     win.webContents.debugger.attach();
     try {
-      await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
       for (const deviceScaleFactor of [1, 2]) {
         await win.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride',
           { width: 1280 + deviceScaleFactor, height: 840, deviceScaleFactor, mobile: false });
         await until('devicePixelRatio === ' + deviceScaleFactor);
-        const width = await js('((card) => { const edge = getComputedStyle(card, "::before");' +
-          'return (parseFloat(getComputedStyle(card).borderWidth) + parseFloat(edge.borderWidth) * ' +
-          '(edge.transform === "none" ? 1 : new DOMMatrix(edge.transform).a)) * devicePixelRatio;' +
-          '})(' + host + '.closest(".nask-ui"))');
-        assert.equal(width, 1, 'Connector guide border at ' + deviceScaleFactor + 'x');
-      }
-      await win.webContents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');
-      await capture('mongodb-host');
-      const skins = await js('SkinRegistry.getSelectableSkins().map(item => item.id)');
-      assert.equal(skins.length, 7);
-      for (const id of [...skins, 'soduwork-logo']) {
-        await js('applySkin(' + JSON.stringify(id) + ');void 0');
-        await js(`Promise.all(document.querySelector('[data-creation-dialogue]').getAnimations({ subtree:true })
-          .filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {}))).then(() => true)`);
-        const style = await js(`(() => {
-          const card = document.querySelector('[data-creation-dialogue]');
-          const button = card.querySelector('[data-creation-choice=next]');
-          const input = card.querySelector('[data-creation-field=MONGO_HOST]');
-          input.focus();
-          const probe = document.createElement('span');
-          probe.style.cssText = 'background:var(--action-primary,var(--accent)); color:var(--accent)';
-          card.append(probe);
-          const actual = getComputedStyle(button), expected = getComputedStyle(probe);
-          const result = {
-            fill: actual.backgroundImage, expected: expected.backgroundImage,
-            focus: getComputedStyle(input).outlineColor, accent: expected.color,
-            overflow: card.scrollWidth - card.clientWidth,
-          };
-          probe.remove();
-          return result;
-        })()`);
-        assert.equal(style.focus, style.accent, id);
-        assert.equal(style.fill, style.expected, id);
-        assert.ok(style.overflow < 2, id);
-        if (id === 'box-biz') {
-          assert.match(style.fill, /linear-gradient/);
-          await capture('mongodb-gradient');
+        const skins = await js('SkinRegistry.getSelectableSkins().map(item => item.id)');
+        for (const id of [...skins, 'soduwork-logo']) {
+          await js('applySkin(' + JSON.stringify(id) + ');void 0');
+          assert.ok(await js('(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1 && ' +
+            'getComputedStyle(el).color !== getComputedStyle(el).backgroundColor)(' + setupText + ')'), id);
         }
       }
-      const color = style => js('getComputedStyle(' + host + ').' + style);
-      const light = await color('backgroundColor');
-      await js(host + '.style.cssText = "--bg-0:rgb(19, 24, 30);--ink:rgb(244, 245, 246);--accent:rgb(139, 143, 246)"');
-      await until('getComputedStyle(' + host + ').backgroundColor === "rgb(19, 24, 30)"');
-      assert.equal(await color('color'), 'rgb(244, 245, 246)');
-      assert.equal(await color('outlineColor'), 'rgb(139, 143, 246)');
-      await js(host + '.removeAttribute("style")');
-      await until('getComputedStyle(' + host + ').backgroundColor === ' + JSON.stringify(light));
-    } finally { win.webContents.debugger.detach(); }
-    await type(field('MONGO_HOST'), 'mongo.example.invalid:65536');
-    await choose('next');
-    assert.equal(await js(host + '.value'), 'mongo.example.invalid:65536');
-    await until('document.querySelector("[data-creation-dialogue=connector] [role=status]")?.innerText.includes("65535")');
-    await js(host + '.select()');
-    await type(field('MONGO_HOST'), 'mongo.example.invalid:27018');
-    await choose('next');
-    await until('document.activeElement?.dataset.creationField === "MONGO_DATABASE"');
-    await type(field('MONGO_DATABASE'), 'mydb');
-    const enter = composing => js('document.activeElement.dispatchEvent(new KeyboardEvent("keydown", ' +
-      '{ key: "Enter", bubbles: true, cancelable: true, isComposing: ' + composing + ' }))');
-    await enter(true);
-    assert.equal(await js('document.activeElement.dataset.creationField'), 'MONGO_DATABASE');
-    await enter(false);
-    await until('document.activeElement?.dataset.creationField === "MONGO_USER"');
-    await type(field('MONGO_USER'), 'reader');
-    await choose('next');
-    await choose('tls-on');
-    await fillCredential('MONGO_PASSWORD');
-    async function replaceAuthDb(value) {
-      await js(authDb + '.select()');
-      await type(field('MONGO_AUTH_DB'), value);
-      await choose('next');
+      await capture('mongodb-host');
+    } finally {
+      await win.webContents.debugger.sendCommand('Emulation.clearDeviceMetricsOverride');
+      win.webContents.debugger.detach();
     }
-    assert.equal(await js('document.querySelector(' + JSON.stringify(choice('change-auth-db')) + ') === null'), true);
-    await choose('probe');
-    await until('document.querySelector("[data-creation-dialogue=connector]")?.innerText.includes("数据库认证失败")');
-    await choose('change-auth-db');
-    await until(authDb + '?.value === "admin"');
-    await replaceAuthDb('invalid/name');
-    assert.equal(await js(authDb + '.value'), 'invalid/name');
-    await replaceAuthDb('mydb');
-    assert.equal(await js('mailTest.calls.some(row => row.op === "save")'), false);
-    for (const id of ['probe', 'save']) await choose(id);
+    await say('主机=mongo.example.invalid:65536', /65535|端口/);
+    assert.deepEqual(await js('mailTest.calls'), []);
+    const key = await credential('MONGO_PASSWORD');
+    await say('主机=mongo.example.invalid:27018 库名=mydb 账号=reader 认证库=admin 密码=' + key + ' 测试', /认证失败/);
+    await say('认证库改成invalid/name', /核对连接信息的格式/);
+    assert.deepEqual(await js('mailTest.calls.map(row => row.op)'), ['preflight', 'probe']);
+    await finishSetup('认证库改成mydb 密码=' + key + ' 保存');
     await until('fixtureData.myMcpServers.personal.at(-1).templateKey === "connector-mongodb"');
     assert.equal(await js('mailTest.calls.at(-1).disableTls'), 'false');
     assert.equal(await js('mailTest.calls.filter(row => row.op === "save").length'), 1);
     assert.equal(await js('mailTest.leaked()'), false);
-    assert.equal(await js('submitted.length'), count + 1);
+    assert.equal(await js('submitted.length'), count);
     assert.doesNotMatch(await js('JSON.stringify([submitted,localStorage,sessionStorage,document.body.innerText])'),
       /mongo\.example\.invalid|mydb/);
   }
@@ -1125,48 +1023,89 @@ if (typeof electron === 'string') {
       ['redis', 'redis://reader@cache.example.invalid:6380/2', 'tls-off', 'redisTls'],
     ]) {
       await js('mailTest.calls.length = 0');
-      await click('#nchatMore');
-      await click('#nchatMorePop [data-create-kind="connector"]');
-      await type('#nchatInput', '连接「' + provider + '」\n' + address);
-      await click('#nchatSend');
-      const select = id => click('[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]');
-      await select('read');
-      await select(choice);
-      await fillCredential(provider.toUpperCase() + '_PASSWORD');
-      for (const id of ['probe', 'save']) await select(id);
-      await until('mailTest.calls.some(row => row.op === "save")');
+      const extra = await say('连接「' + provider + '」\n' + address, /密码|只读/);
+      if (extra.includes('忽略额外参数')) await say('忽略额外参数', /密码|只读/);
+      const scopes = provider === 'mysql' ? '自定义SQL表=private_items,private_labels ' : '';
+      const secret = await credential(provider.toUpperCase() + '_PASSWORD');
+      await finishSetup('密码=' + secret + ' 只读 ' + (choice === 'tls-on' ? '开启TLS ' : '关闭TLS ') + scopes + '保存');
       const calls = await js('mailTest.calls');
       assert.deepEqual(calls.map(call => call.op), ['preflight', 'probe', 'save']);
       for (const call of calls) {
         assert.equal(call.target, 'connector-' + provider);
         assert.ok(call.correctValue && call[key] === 'false' && call.writes === 'false');
+        if (provider === 'mysql') {
+          assert.ok(call.scopedSql);
+          assert.deepEqual(call.tools, ['list_tables', 'describe_table', 'read_rows', 'query_sql']);
+        }
       }
-      assert.equal(await js('mailTest.leaked()'), false);
+      assert.equal(await js('mailTest.leaked() || mailTest.queryLeaked()'), false);
     }
   }
-  async function databaseWriteFlow() {
+  async function databaseQueryFlow() {
     await js('mailTest.calls.length = mailTest.remembered.length = 0');
-    await click('#nchatMore');
-    await click('#nchatMorePop [data-create-kind="connector"]');
-    await type('#nchatInput', '连接「MySQL」 #开发库\njdbc:mysql://demo.example.invalid/store?user=writer');
-    await click('#nchatSend');
-    const select = id => click('[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]');
-    await select('write');
-    await select('limited-resources');
-    await select('next');
-    await until('document.querySelector("[data-creation-dialogue=connector]")?.innerText.includes("请填写至少一个授权范围")');
-    await type('[data-creation-field=DATA_WRITE_SCOPE]', 'private_orders');
-    await type('[data-creation-field=SCHEMA_WRITE_SCOPE]', 'private_drafts');
-    await select('next');
-    await select('tls-on');
-    await fillCredential('MYSQL_PASSWORD');
-    for (const id of ['probe', 'save']) await select(id);
-    await until('mailTest.calls.some(row => row.op === "save")');
+    await say('连接 SQLite #订单分析 只读', /路径|文件/);
+    await say('自定义SQL表=*', /范围|明确|表名/);
+    assert.deepEqual(await js('mailTest.calls'), []);
+    await capture('sqlite-query-tables');
+    await finishSetup('只读 文件路径=/tmp/private_query_fixture.db 自定义SQL表=private_items,private_labels 保存');
+    assert.equal(await js('mailTest.queryLeaked()'), false);
+    const calls = await js('mailTest.calls');
+    assert.deepEqual(calls.map(call => call.op), ['preflight', 'probe', 'save']);
+    for (const call of calls) {
+      assert.equal(call.target, 'connector-sqlite');
+      assert.ok(call.scopedSql && call.writes === 'false');
+      assert.ok(call.tools.includes('query_sql') && !call.tools.includes('database_change'));
+    }
+    assert.doesNotMatch(await js('JSON.stringify(submitted)'), /private_items|private_labels|private_query_fixture/);
+    await databaseFollowUp(calls.at(-1).id);
+
+    // Removing a scope while the file path is still missing must affect both the test and save.
+    await js('mailTest.calls.length = mailTest.remembered.length = 0');
+    await say('新增 SQLite #待办 只读', /路径|文件/);
+    await say('自定义SQL表=private_items,private_labels', /路径|文件/);
+    await say('关闭自定义 SQL', /路径|文件/);
+    await say('修改标签为 华东，生产，财务，华东', /路径|文件/);
+    assert.deepEqual(await js('mailTest.calls'), []);
+    await finishSetup('文件路径=/tmp/private_query_fixture.db 保存');
+    const restricted = await js('mailTest.calls');
+    assert.deepEqual(restricted.map(call => call.op), ['preflight', 'probe', 'save']);
+    for (const call of restricted) {
+      assert.equal(call.target, 'connector-sqlite');
+      assert.equal(call.scopedSql, false);
+      assert.equal(call.writes, 'false');
+      assert.ok(!call.tools.includes('query_sql') && !call.tools.includes('database_change'));
+    }
+    assert.deepEqual(await js('fixtureData.myMcpServers.personal.at(-1).tags'), ['华东', '生产', '财务']);
+    assert.equal(await js('mailTest.queryLeaked()'), false);
+    await databaseFollowUp(restricted.at(-1).id);
+  }
+  async function databaseWriteFlow(mode) {
+    const custom = mode === 'custom';
+    await js('mailTest.calls.length = mailTest.remembered.length = 0');
+    const count = await js('submitted.length');
+    await say('新增 MySQL #开发库\njdbc:mysql://demo.example.invalid/store?user=writer', /密码|只读/);
+    if (mode === 'cancel') {
+      await say('写入范围=private_draft 读写', /密码/);
+      await finishSetup('取消');
+      assert.equal(await js('submitted.length'), count);
+      assert.deepEqual(await js('mailTest.calls'), []);
+      return;
+    }
+    if (!custom) {
+      await say('写入范围=* 读写', /范围|明确/);
+      await capture('database-write-scope');
+      assert.deepEqual(await js('mailTest.calls'), []);
+    }
+    const access = custom ? '自定义权限 新增范围=private_orders 修改范围=private_orders 结构范围=private_drafts'
+      : '读写 写入范围=private_orders';
+    await finishSetup('密码=' + await credential('MYSQL_PASSWORD') + ' ' + access + ' 开启TLS 保存');
     const calls = await js('mailTest.calls');
     assert.deepEqual(calls.map(call => call.op), ['preflight', 'probe', 'save']);
     for (const call of calls) {
       assert.equal(call.target, 'connector-mysql');
       assert.ok(call.correctValue && call.writes === 'true' && call.scoped);
+      assert.ok(!call.hasSqlGrant && !call.tools.includes('query_sql'));
+      assert.equal(call.schema, custom ? 'explicit' : 'none');
       assert.ok(call.tools.includes('database_change') && !call.tools.includes('insert_row'));
     }
     assert.doesNotMatch(await js('JSON.stringify(submitted)'), /private_orders|private_drafts|demo[.]example[.]invalid/);
@@ -1175,64 +1114,45 @@ if (typeof electron === 'string') {
   }
   async function catalogDatabaseFlow() {
     const count = await js('submitted.length');
-    const choose = id => click('[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]');
     const request = '连接 SampleDB sampledb://viewer@ledger.invalid:4700/reports #财务';
     await js('mailTest.calls.length = 0');
-    await type('#nchatInput', request);
-    await click('#nchatSend');
-    await until('submitted.length === ' + (count + 1));
-    assert.equal(await js('submitted.at(-1).plugins[0]?.pluginId'), creators.connector.pluginId);
-    for (const id of ['read', 'tls-on']) await choose(id);
-    await fillCredential('SAMPLE_PASS', false);
-    // Unloading the creator must wipe the private fields and invalidate its button.
-    assert.equal(await js(`(() => {
-      const oldButton = document.querySelector('[data-creation-choice=next]');
-      const registry = SoduWorkCreatorRegistry, old = registry.get('connector');
-      if (!registry.remove(old) || SoduWorkCreation.intent(${JSON.stringify(request)}) ||
-          SoduWorkCreation.intent('创建技能') !== 'skill' || oldButton.isConnected) return false;
-      registry.register(old);
-      oldButton.click();
-      return !registry.remove(old);
-    })()`), true);
-    await until('mailTest.lastField.value === "" && !mailTest.lastField.isConnected');
+    await say(request, /SAMPLE_PASS/);
+    await type('#nchatInput', await credential('SAMPLE_PASS'));
+    // Unloading the creator must wipe unsubmitted input and invalidate the prompt.
+    const unloaded = await js("(() => {" +
+      "const registry = SoduWorkCreatorRegistry, old = registry.get('connector'), prompt = " + setupRoot + ";" +
+      "if (!registry.remove(old) || SoduWorkCreation.intent(" + JSON.stringify(request) + ") || " +
+      "SoduWorkCreation.intent('创建技能') !== 'skill' || prompt.isConnected) return false;" +
+      "registry.register(old); return !registry.remove(old); })()");
+    assert.ok(unloaded);
     assert.equal(await js('mailTest.leaked()'), false);
     assert.deepEqual(await js('mailTest.calls'), []);
-    await type('#nchatInput', request);
-    await click('#nchatSend');
-    for (const id of ['read', 'tls-on']) await choose(id);
-    await fillCredential('SAMPLE_PASS');
-    for (const id of ['probe', 'save']) await choose(id);
+    await say(request, /SAMPLE_PASS/);
+    await finishSetup('密码=' + await credential('SAMPLE_PASS') + ' 只读 开启TLS 保存');
     await until('fixtureData.myMcpServers.personal.at(-1)?.templateKey === "connector-sampledb"');
     assert.deepEqual(await js('fixtureData.myMcpServers.personal.at(-1).tags'), ['财务']);
     assert.deepEqual(await js('mailTest.calls.map(row => row.op)'), ['preflight', 'probe', 'save']);
-    assert.equal(await js('submitted.length'), count + 2);
+    assert.equal(await js('submitted.length'), count);
     assert.equal(await js('mailTest.leaked()'), false);
   }
   async function managedConnectorFlow() {
-    const count = await js('submitted.length');
-    await js('mailTest.calls.length = 0');
+    const count = await js('mailTest.calls.length = 0; submitted.length');
     await click('#nchatMore');
     await click('#nchatMorePop [data-create-kind="connector"]');
-    await type('#nchatInput', '连接库存服务 #研发');
-    await click('#nchatSend');
-    const choose = id => click('[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]');
-    await choose('read');
-    await fillCredential('PERSONAL_API_KEY');
-    await choose('probe');
-    await until('document.querySelector("[data-creation-dialogue=connector]")?.innerText.includes("尚未验证账号身份")');
+    await say('连接库存服务 #研发', /继续连接|只读/);
+    await say('继续连接', /凭据|密钥|PERSONAL_API_KEY/);
+    await say(await credential('PERSONAL_API_KEY'), /尚未验证账号身份/);
     await capture('managed-connection');
-    await choose('save');
+    await enable();
     await until('fixtureData.myMcpServers.personal.at(-1).oauth?.connectionId === "inventory-reference"');
     assert.deepEqual(await js('fixtureData.myMcpServers.personal.at(-1).tags'), ['研发']);
-    assert.equal(await js('submitted.length'), count + 1);
-    assert.equal(await js('submitted.at(-1).plugins[0].pluginId'), 'local:mcp-studio');
+    assert.equal(await js('submitted.length'), count);
     assert.deepEqual(await js('mailTest.calls.map(item => item.op)'), ['authorize', 'preflight', 'probe', 'save']);
     assert.equal(await js('mailTest.leaked()'), false);
   }
   async function customLoginFlow() {
     const count = await js('submitted.length');
-    const guide = 'document.querySelector("[data-creation-dialogue=connector] .nask-ui")';
-    const choose = id => click('[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]');
+    const guide = setupRoot;
     const html = '<p>https://projects.invalid/mcp requires OAuth login.</p>' +
       '<pre>X-MCP-Key: &lt;系统客户端密钥&gt;\nAuthorization: Bearer &lt;最终用户 Keycloak JWT&gt;</pre>';
     const [checked] = await require('../main/pi-session/creation-inputs.cjs').prepare([
@@ -1256,17 +1176,12 @@ if (typeof electron === 'string') {
     assert.deepEqual(await js('mailTest.calls'), []);
     await capture('custom-login-unavailable');
     await js('packageTest.publishProjectPolicy()');
-    await choose('retry');
-    await until(guide + '?.innerText.includes("list_projects")');
-    await choose('read');
-    await until(guide + '?.innerText.includes("projects.read")');
+    await say('重试', /list_projects/);
+    await say('继续连接', /projects.read/);
     assert.equal(await js(guide + '.querySelector("input[type=password]")'), null);
     assert.deepEqual(await js('mailTest.calls'), []);
     await capture('custom-login-confirm');
-    await choose('oauth');
-    await choose('probe');
-    await until(guide + '?.innerText.includes("身份验证通过")');
-    await choose('save');
+    await finishSetup('登录');
     await until('fixtureData.myMcpServers.personal.at(-1).oauth?.connectionId === "project-grant"');
     assert.deepEqual(await js('mailTest.calls.map(item => item.op)'), ['authorize', 'browser', 'preflight', 'probe', 'save']);
     assert.equal(await js('fixtureData.myMcpServers.personal.at(-1).templateKey'), 'managed:projects');
@@ -1304,22 +1219,16 @@ if (typeof electron === 'string') {
     }
   }
   async function privateRegistrationFlow() {
-    const choose = id => click('[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]');
     await js('mailTest.personal = true; mailTest.calls.length = 0');
     await click('#nchatMore');
     await click('#nchatMorePop [data-create-kind="connector"]');
-    await type('#nchatInput', '连接 https://intranet.invalid/api/mcp， #研发');
-    await click('#nchatSend');
-    await until('document.querySelector("[data-creation-field=endpoint]")?.value === "https://intranet.invalid/api/mcp"');
-    await choose('next');
-    await until('document.querySelector("[data-creation-choice=oauth]")?.textContent.includes("注册公开客户端并登录")');
+    await say('连接 https://intranet.invalid/api/mcp， #研发', /注册公开客户端并登录/);
     assert.deepEqual(await js('mailTest.calls.map(item => item.op)'), ['discover']);
     const login = '.connector-login-actions .sw-btn-primary';
     assert.equal(await js('document.querySelector("' + login + '").textContent'), '注册公开客户端并登录');
     await click('.connector-login-actions .sw-btn:not(.sw-btn-primary)');
-    await until('document.querySelector("[data-creation-field=issuer]")?.value === "https://login.invalid"');
-    await type('[data-creation-field=header]', 'X-MCP-Key');
-    await choose('next');
+    await prompt(/网页|授权|密钥/);
+    await say('header=X-MCP-Key', /注册公开客户端并登录/);
     await until('document.querySelector(".connector-login-preview")?.textContent.includes("X-MCP-Key")');
     await js("applySkin('box-biz'); void 0");
     await until('getComputedStyle(document.querySelector("' + login + '")).backgroundImage.includes("linear-gradient")');
@@ -1333,42 +1242,28 @@ if (typeof electron === 'string') {
     } finally { win.webContents.debugger.detach(); }
     await js("applySkin('soduwork-logo'); void 0");
     await click(login);
-    await fillCredential('GATEWAY_KEY');
-    await until('document.querySelector("[data-creation-dialogue=connector]")?.textContent.includes("自动注册未完成")');
-    await choose('settings');
-    await until('document.querySelector("[data-creation-field=issuer]")?.value === "https://login.invalid"');
+    await prompt(/凭据|密钥|GATEWAY_KEY/);
+    await say(await credential('GATEWAY_KEY'), /自动注册未完成/);
+    await say('授权设置', /回调地址/);
     assert.ok(await js('document.querySelector("[data-creation-dialogue=connector]").textContent.includes("https://hub.invalid/callback")'));
     assert.deepEqual(await js('mailTest.calls.map(item => item.op)'), ['discover', 'discover', 'registration-denied']);
     assert.equal(await js('mailTest.leaked()'), false);
     assert.doesNotMatch(await js('JSON.stringify([submitted,localStorage,sessionStorage])'), /intranet\.invalid|provider-denied-fixture/);
-    await choose('cancel');
+    await finishSetup('取消');
     await js('mailTest.personal = false');
   }
   async function personalLoginFlow() {
-    const choose = id => click('[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]');
     const before = await js('mailTest.personal = true; mailTest.privateBlocked = true; mailTest.calls.length = 0; submitted.length');
     await click('#nchatMore');
     await click('#nchatMorePop [data-create-kind="connector"]');
-    await type('#nchatInput', '连接 https://catalog.invalid/mcp， #研发');
-    await click('#nchatSend');
-    await until('submitted.length === ' + (before + 1));
-    assert.equal(await js('submitted.at(-1).text'), '连接「MCP」 #研发');
-    await until('document.querySelector("[data-creation-field=endpoint]")?.value === "https://catalog.invalid/mcp"');
-    await choose('next');
-    await until('document.querySelector("[data-creation-dialogue=connector]")?.textContent.includes("内网连接尚未获准")');
-    assert.doesNotMatch(await js('document.querySelector("[data-creation-dialogue=connector]").textContent'),
-      /raw-error-fixture|授权设置|不使用网页登录/);
-    await choose('retry');
-    await choose('login');
-    await type('[data-creation-field=website]', 'https://catalog.invalid/login');
-    await choose('next');
-    await until('document.querySelector("[data-creation-field=issuer]")?.value === "https://login.invalid"');
-    await type('[data-creation-field=clientId]', 'project-reader');
-    await type('[data-creation-field=header]', 'X-MCP-Key');
-    await choose('next');
-    await until('document.querySelector("[data-creation-choice=scope-0]")?.textContent.includes("projects.read")');
+    const denial = await say('连接 https://catalog.invalid/mcp， #研发', /内网连接尚未获准/);
+    assert.doesNotMatch(denial, /raw-error-fixture|授权设置|不使用网页登录/);
+    await say('重试', /网页登录/);
+    await say('网页登录', /登录页|HTTPS/);
+    await say('https://catalog.invalid/login', /客户端|Client ID/);
+    await say('clientId=project-reader header=X-MCP-Key', /projects.read/);
     assert.equal(await js('document.querySelector(".connector-login-preview")'), null);
-    await choose('scope-0');
+    await say('projects.read', /登录并继续/);
     await until('document.querySelector(".connector-login-preview")?.textContent.includes("catalog.invalid")');
     assert.doesNotMatch(await js('document.querySelector(".connector-login-preview").textContent'), /projects\.write/);
     const action = '.connector-login-actions .sw-btn-primary';
@@ -1376,28 +1271,26 @@ if (typeof electron === 'string') {
     assert.doesNotMatch(await js('document.querySelector(".connector-login-preview").textContent'), /预览原网站/);
     await js('window.oldLogin = document.querySelector("' + action + '"); void 0');
     await click('.connector-login-actions .sw-btn:not(.sw-btn-primary)');
-    await until('document.querySelector("[data-creation-field=issuer]")?.value === "https://login.invalid"');
-    assert.equal(await js('document.querySelector("[data-creation-choice=website]")'), null);
-    await choose('next');
+    const settings = await prompt(/网页|授权|密钥/);
+    assert.doesNotMatch(settings, /原网站登录页/);
+    await say('clientId=project-reader header=X-MCP-Key', /登录并继续/);
     await until('document.querySelector("' + action + '")?.checkVisibility()');
     await js('oldLogin.click(); delete window.oldLogin');
-    assert.ok(await js('document.querySelector("[data-creation-choice=oauth]")?.checkVisibility()'));
+    await prompt(/登录并继续/);
     await capture('personal-login-preview');
-    await choose('oauth');
-    await fillCredential('GATEWAY_KEY');
-    await choose('probe');
-    await choose('save');
+    await click(action);
+    await prompt(/凭据|密钥|GATEWAY_KEY/);
+    await finishSetup(await credential('GATEWAY_KEY'));
     await until('fixtureData.myMcpServers.personal.at(-1).oauth?.connectionId === "personal-grant"');
     assert.deepEqual(await js('mailTest.calls.map(item => item.op)'),
       ['discover', 'discover', 'discover', 'discover', 'discover', 'discover', 'authorize', 'browser', 'review', 'preflight', 'probe', 'save']);
     assert.equal(await js('mailTest.leaked() || !!document.querySelector(".connector-login-preview")'), false);
     assert.doesNotMatch(await js('JSON.stringify([submitted,localStorage,sessionStorage])'),
       /catalog\.invalid|self-attempt|personal-grant|project-reader|projects\.write/);
-    assert.equal(await js('submitted.length'), before + 1);
+    assert.equal(await js('submitted.length'), before);
     await js('mailTest.personal = false');
   }
   async function managedRenewalFlow() {
-    const choice = id => '[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]';
     const before = await js('submitted.length');
     const original = await js('fixtureData.myMcpServers.personal.at(-1)');
     const fire = (id, renewing = true, row = original) => js('connectorWait.fire(' + JSON.stringify({ requestId: id, method: 'connector',
@@ -1405,24 +1298,24 @@ if (typeof electron === 'string') {
       label: row.name, reconnectId: row.id, tags: row.tags, provider: row.templateKey }) + ')');
     await js('connectorWait.listen(); mailTest.calls.length = 0');
     await fire('personal-key', false, await js('fixtureData.myMcpServers.personal.at(-2)'));
-    await until('document.querySelector("[data-creation-choice=read]")');
-    assert.equal(await js('document.querySelector("[data-creation-choice=oauth]")'), null);
-    await click(choice('cancel'));
+    const first = await prompt(/继续连接|只读/);
+    assert.doesNotMatch(first, /登录并继续/);
+    await say('取消', null, '#nchatInput', null);
     await until('connectorWait.answers[0]?.action === "pause"');
     await js('connectorWait.answers.length = 0');
     await fire('preflight', false);
-    await until('document.querySelector("[data-creation-choice=oauth]")');
-    await click(choice('cancel'));
+    await prompt(/登录并继续/);
+    await say('取消', null, '#nchatInput', null);
     await until('connectorWait.answers[0]?.action === "pause"');
     await fire('cancel-renewal');
-    await until('document.querySelector("[data-creation-choice=oauth]")');
-    await click(choice('cancel'));
+    await prompt(/登录并继续/);
+    await say('取消', null, '#nchatInput', null);
     await until('connectorWait.answers[1]?.action === "cancel"');
     assert.deepEqual(await js('mailTest.calls'), []);
     await fire('renew');
-    await until('document.querySelector("[data-creation-dialogue=connector]")?.innerText.includes("继续这次只读查询")');
+    await prompt(/继续这次只读查询/);
     await capture('managed-renewal');
-    await click(choice('oauth'));
+    await say('登录', null, '#nchatInput', null);
     await until('connectorWait.answers[2]?.action === "connected"');
     assert.equal(await js('connectorWait.answers[2].id'), original.id);
     assert.deepEqual(await js('mailTest.calls.map(item => item.op)'), ['authorize', 'browser', 'preflight', 'probe', 'save']);
@@ -1437,7 +1330,7 @@ if (typeof electron === 'string') {
   async function ordinaryReadFlow() {
     const choice = id => '[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]';
     const before = await js('submitted.length');
-    await js('connectorWait.google()');
+    await js('connectorWait.google(); window.SoduWorkCreationFlags = {connector:false}; void 0');
     const fire = request => js('connectorWait.fire(' + JSON.stringify({ method: 'connector',
       expiresAt: Date.now() + 150000, ...request }) + ')');
     const select = { kind: 'select', title: '这次使用哪个连接？', options: [
@@ -1457,11 +1350,15 @@ if (typeof electron === 'string') {
     await fire({ ...select, requestId: 'c' });
     await click(choice('use-1'));
     await until('connectorWait.answers[2]?.key === "1"');
+    await js('delete window.SoduWorkCreationFlags');
     await fire({ kind: 'setup', requestId: 'd', provider: 'google-drive', setup: true, tags: ['工作'],
       title: '连接 Google Drive 后继续' });
-    await click(choice('oauth'));
+    await prompt(/登录并继续/);
+    await type('#nchatInput', '登录');
+    await click('#nchatSend');
     await until('connectorWait.answers[3]?.action === "connected"');
     assert.equal(await js('connectorWait.answers[3].id === fixtureData.myMcpServers.personal.at(-1).id'), true);
+    await js('window.studioFixture = SoduWorkCreatorRegistry.get("connector"); SoduWorkCreatorRegistry.remove(studioFixture)');
     const confirm = { kind: 'confirm', title: '确认发送邮件？', label: 'Gmail · 工作',
       preview: '收件人　customer@example.test\n主题　报价单\n\n<em>原样文本</em>' };
     await fire({ ...confirm, requestId: 'e' });
@@ -1479,13 +1376,17 @@ if (typeof electron === 'string') {
     const update = values => sqlPreview('mysql', 'database_change', {
       operation: 'update', table: 'orders', where: { id: 42 }, values,
     });
-    const sql = update({ del_flag: 0 });
+    const { sqlWrite } = require('../main/conversation/connector-intent.cjs');
+    const parsed = sqlWrite('MySQL 执行 UPDATE orders SET del_flag = ? WHERE id = ? 参数 [0,42]');
+    const sql = sqlPreview(parsed.provider, 'database_change', parsed.change);
     assert.equal(sql, "UPDATE `orders`\nSET `del_flag` = 0\nWHERE `id` = 42;");
     const change = { kind: 'confirm', title: '确认修改记录？', label: 'MySQL · 测试', previewFormat: 'sql' };
-    const warning = '请核对目标，注意触发器和外键级联。';
+    const warning = '预计直接影响 1 行，执行时将核对行数。请核对目标，注意触发器和外键级联。';
     await fire({ ...change, requestId: 'g', preview: warning + '\n\n' + sql });
     const statement = 'document.querySelector(".connector-sql pre.connector-preview")';
     await until(statement + '?.checkVisibility()');
+    assert.equal(await js('!!' + statement + '.closest(".ask-panel.connector-sql-confirm")'), true);
+    assert.deepEqual(await js('Array.from(document.querySelectorAll(".connector-sql-confirm .ask-actions .sw-btn"), el => el.dataset.creationChoice)'), ['cancel', 'approve']);
     assert.equal(await js('document.querySelector(".connector-target").textContent'), change.label);
     assert.equal(await js('document.querySelector(".connector-warning").textContent'), warning);
     assert.equal(await js(statement + '.textContent'), sql);
@@ -1516,22 +1417,27 @@ if (typeof electron === 'string') {
     } finally { win.webContents.debugger.detach(); }
     await click(choice('cancel'));
     await until('connectorWait.answers[7]?.action === "cancel"');
+    await fire({ kind: 'retry', retry: true, requestId: 'r', title: '连接暂不可用', label: 'Orders' });
+    await click(choice('retry'));
+    await until('connectorWait.answers[8]?.action === "retry"');
+    await js('SoduWorkCreatorRegistry.register(studioFixture); delete window.studioFixture; void 0');
     await fire({ kind: 'setup', requestId: 'i', provider: 'gmail', setup: true, tags: ['工作'],
       title: '连接 Gmail 后继续' });
-    await click(choice('oauth'));
-    await until('connectorWait.answers[8]?.action === "connected"');
+    await prompt(/登录并继续/);
+    await type('#nchatInput', '登录');
+    await click('#nchatSend');
+    await until('connectorWait.answers[9]?.action === "connected"');
     assert.equal(await js('fixtureData.myMcpServers.personal.at(-1).oauth.provider'), 'gmail');
     await js('connectorWait.fire(null)');
     await until('!document.querySelector("[data-creation-dialogue]")');
     assert.equal(await js('submitted.length'), before);
     assert.equal(await js('document.querySelector("#nchatInput").value'), '保留这条草稿');
-    assert.deepEqual(await js('connectorWait.answers.map(row => row.requestId)'), ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']);
+    assert.deepEqual(await js('connectorWait.answers.map(row => row.requestId)'), ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'r', 'i']);
     await js('connectorWait.restoreDatabase(); void 0');
     assert.doesNotMatch(await js('JSON.stringify([submitted, localStorage, sessionStorage, connectorWait.answers, document.body.innerText])'),
       /"connectionId":"binding"|customer@example|<em>待核对|del_flag/);
   }
   async function qrFlow() {
-    const choice = id => '[data-creation-dialogue="connector"] [data-creation-choice="' + id + '"]';
     await js(`(() => {
       let draft, serial = 0;
       window.qrTest = { discarded: [], status: 'pending' };
@@ -1563,13 +1469,13 @@ if (typeof electron === 'string') {
       await js('qrTest.status = "pending"');
       await click('#nchatMore');
       await click('#nchatMorePop [data-create-kind="connector"]');
-      await type('#nchatInput', '连接' + name + ' #财务');
-      await click('#nchatSend');
-      await click(choice('qr'));
+      await say('连接' + name + ' #财务', /扫码/);
+      await say(name + '扫码', null, '#nchatInput', null);
       await click('#capPlatformClose');
       await until('qrTest.discarded.at(-1) === ' + JSON.stringify(provider));
-      await click(choice('retry'));
-      await click(choice('qr'));
+      await prompt(/重试/);
+      await say('重试', /扫码/);
+      await say(name + '扫码', null, '#nchatInput', null);
       await until('document.querySelector("#capPlatformState")?.dataset.state === "needs_auth"');
       await js('qrTest.status = "other"');
       await click('#capPlatformCheck');
@@ -1580,11 +1486,10 @@ if (typeof electron === 'string') {
       await until('document.querySelector("#capPlatformState").dataset.state === "connected"');
       await click('#capPlatformClose');
       await until('!document.querySelector(".nbox .nplugin-chip")');
-      assert.equal(await js('submitted.length'), count + 1);
-      assert.equal(await js('submitted.at(-1).plugins[0].pluginId'), 'local:mcp-studio');
+      assert.equal(await js('submitted.length'), count);
       await type('#nchatInput', '用' + name + '查看今天的日程');
       await click('#nchatSend');
-      await until('submitted.length === ' + (count + 2));
+      await until('submitted.length === ' + (count + 1));
       assert.equal(await js('submitted.at(-1).clearPluginSelection && !submitted.at(-1).plugins.length'), true);
     }
     assert.deepEqual(await js('qrTest.discarded'), ['feishu', 'wecom']);
@@ -1608,10 +1513,8 @@ if (typeof electron === 'string') {
     await submit('整理上一条消息', []);
     assert.ok(await js('hookTest.matches > 0'));
     // The next creator must still match, and the old Hub's connection must remain reusable.
-    await submit('连接「PostgreSQL」', [creators.connector.pluginId]);
-    await click('[data-creation-choice="read"]');
-    await until('document.querySelector("[data-creation-choice=reuse-0]")?.innerText.includes("周报库")');
-    await click('[data-creation-choice="reuse-0"]');
+    await say('连接「PostgreSQL」', /周报库/);
+    await finishSetup('1');
     await until('document.querySelector("[data-creation-dialogue]")?.innerText.includes("已复用连接")');
     assert.deepEqual(await js('mailTest.calls.map(item => [item.op, item.id])'), [['probe', 'legacy-pg']]);
     await js(`(() => {
@@ -1619,7 +1522,7 @@ if (typeof electron === 'string') {
       registry.remove(connector);
       registry.register({ ...connector, plan() { hookTest.plans++; throw Error('private-hook-diagnostic'); } });
     })()`);
-    await submit('连接「Gmail」', [creators.connector.pluginId]);
+    await submit('参照这个文件帮我创建项目连接器', [creators.connector.pluginId]);
     await until('hookTest.notices.some(text => text.includes("创建助手不可用"))');
     assert.equal(await js('hookTest.plans'), 1);
     assert.equal(await js('!!document.querySelector("[data-creation-choice]")'), false);
@@ -1849,7 +1752,7 @@ if (typeof electron === 'string') {
   app.whenReady().then(async () => {
     fs.mkdirSync(out, { recursive: true });
     const plugins = require('../main/personal-plugins').catalog(app);
-    const connectors = require('../../skills/mcp-studio/references/connectors.json').filter(item => ['gmail', 'postgres', 'mysql', 'mongodb', 'redis', 'google-drive'].includes(item.id));
+    const connectors = require('../../skills/mcp-studio/references/connectors.json').filter(item => ['gmail', 'postgres', 'mysql', 'mongodb', 'redis', 'sqlite', 'google-drive'].includes(item.id));
     // This provider and its field names are absent from the shipped desktop catalog.
     connectors.push({ id: 'sampledb', name: 'SampleDB', category: '数据库',
       setup: { kind: 'database', parser: 'sampledb', schemes: ['sampledb'], host: 'SAMPLE_ENDPOINT',
@@ -1977,6 +1880,10 @@ if (typeof electron === 'string') {
     }
     await longTextFlow();
     await openStarter();
+    await privateMessageFlow();
+    await openStarter();
+    await unboundPasswordFlow();
+    await openStarter();
     const welcome = await starterContent();
     assert.equal(welcome.length, 3, 'the ordinary starter shows its title, subtitle and recommendation');
     await capture('new-chat');
@@ -2030,21 +1937,19 @@ if (typeof electron === 'string') {
     await click('#nchatMore');
     await click('#nchatMorePop [data-create-kind="connector"]');
     await expectChip('.nbox', 'connector');
-    await type('#nchatInput', '连接测试订单服务');
-    await click('#nchatSend');
-    await until('submitted.length === 4');
-    assert.deepEqual(await js('submitted[3].plugins.map(row => row.pluginId)'), [creators.connector.pluginId]);
     await click('#nchatMore');
     await until('document.querySelectorAll("#nchatMorePop [data-creation-platform]").length === 3');
     await click('#nchatMore');
-    await click('.nbox .nplugin-chip button');
+    await say('连接测试订单服务', null, '#nchatInput', null);
+    await until('document.querySelector("[data-creation-dialogue=connector] .ntext")?.innerText.includes("没有找到匹配的连接")');
+    assert.equal(await js('submitted.length'), 3);
     await click('#nchatMore');
     await click('#nchatMorePop [data-create-kind="plugin"]');
     await expectChip('.nbox', 'plugin');
     await type('#nchatInput', '生成销售周报');
     await click('#nchatSend');
-    await until('submitted.length === 5');
-    assert.deepEqual(await js('submitted[4].plugins.map(row => row.pluginId)'), [creators.plugin.pluginId]);
+    await until('submitted.length === 4');
+    assert.deepEqual(await js('submitted[3].plugins.map(row => row.pluginId)'), [creators.plugin.pluginId]);
     await expectSentCreator('plugin');
     await gmailFlow();
     await packageFlow('plugin');
@@ -2054,7 +1959,10 @@ if (typeof electron === 'string') {
     await jdbcFlow();
     await mongoFlow();
     await databaseTlsFlow();
-    await databaseWriteFlow();
+    await databaseWriteFlow('cancel');
+    await databaseWriteFlow('write');
+    await databaseWriteFlow('custom');
+    await databaseQueryFlow();
     await catalogDatabaseFlow();
     await managedConnectorFlow();
     await customLoginFlow();

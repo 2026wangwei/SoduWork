@@ -1,0 +1,18 @@
+{
+  "version": 2,
+  "bindings": [{
+    "definition": "977c8b102a3e9b2a3a16a657758f693da515fe9aebeafacfeb73060020912f7a",
+    "slot": "sky",
+    "target": "https://archive.invalid/mcp",
+    "tool": "list_observations",
+    "mcp": {
+      "protocolVersion": "2026-07-28",
+      "toolDigest": "177bbbac650da0202d1d0c783a58d5805f8a27e2be6936e4d1c5150d2d23f5ad",
+      "mirrors": [{ "path": ["limit"], "type": "integer", "suffix": "Limit" }]
+    },
+    "fields": ["status", "station"],
+    "resources": [71, 91],
+    "reviewer": "fixture-review",
+    "expiresAt": 1893456000000
+  }]
+}

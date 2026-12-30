@@ -75,6 +75,64 @@ function fixture({ fresh = false, attachments, send, files: initialFiles } = {})
   return { ctx, input, bridge, requests, notices, added, plugins, switchTo, paints: () => paints };
 }
 
+test('a direct starter projects matching copies before rendering and never transforms a protected turn', async () => {
+  const credentials = require('../core/creation-credentials');
+  const text = '整理需求，密码=synthetic-only';
+  const pending = deferred(), f = fixture({ files: [], send: () => pending.promise });
+  f.ctx.global.CreationCredentials = credentials;
+  const options = { homeDraft: { text }, inputPreparation: { userText: text } };
+  const sent = f.ctx._sendCore(text, options);
+  await flush();
+  assert.equal(f.ctx._pending, credentials.publicText(text));
+  assert.equal(f.requests[0][3].inputPreparation.userText, f.ctx._pending);
+  assert.doesNotMatch(JSON.stringify([f.requests, [...f.ctx._submissionDrafts.values()]]), /synthetic-only/);
+  pending.resolve({ ok: true });
+  assert.equal(await sent, true);
+  assert.equal(options.homeDraft.text, text);
+  assert.equal(await f.ctx._sendCore(text, { taskId: 'task' }), false);
+  assert.equal(await f.ctx._sendCore('different body', options), false);
+  assert.equal(await f.ctx._sendCore(text, { plugins: [{ pluginId: 'local:app-developer' }] }), false);
+  assert.equal(f.requests.length, 1);
+});
+
+test('plugin inference, optimistic state and retries receive the same public chat text', async () => {
+  const f = fixture({ files: [] });
+  const credentials = require('../core/creation-credentials');
+  f.ctx.global.CreationCredentials = credentials;
+  f.ctx.global.SoduWorkCreation = { prepare: () => undefined, submission: (_state, text) => credentials.publicText(text),
+    current: () => null, intent: () => null, selected: () => false };
+  const text = '请整理信息，密码=synthetic-only';
+  f.input.value = text;
+  f.ctx._pluginMention.selected = () => [{ pluginId: 'local:report' }];
+  let inferred;
+  f.ctx._pluginMention.resolve = async (_ref, _project, message, options) => {
+    inferred = options.inputText;
+    return { items: [{ pluginId: 'local:report', inputValues: { brief: inferred } }], text: message };
+  };
+  assert.equal(await f.ctx._sendCore(), true);
+  assert.equal(inferred, credentials.publicText(text));
+  assert.doesNotMatch(JSON.stringify([inferred, f.requests, f.ctx._pending, [...f.ctx._submissionDrafts.values()]]), /synthetic-only/);
+});
+
+test('reselecting files for an older private draft cannot write the original back into browser storage', () => {
+  const f = fixture({ files: [] });
+  f.ctx.global.CreationCredentials = require('../core/creation-credentials');
+  const firstSendRetry = { intentId: 'first-a', attemptId: 'attempt-a' };
+  const text = 'password=synthetic-only';
+  let saved = JSON.stringify([{ key: 'archive-a', text, firstSendRetry }, { key: 'archive-b', text: 'keep me' }]);
+  f.ctx.global.localStorage = { getItem: () => saved, setItem: (_k, v) => { saved = v; }, removeItem: () => { saved = ''; } };
+  f.ctx._draftStorageLoaded = false;
+  assert.equal(f.ctx._conversationDraftText('archive-a'), text);
+  f.ctx._flushConversationDrafts();
+  assert.doesNotMatch(saved, /synthetic-only/);
+  assert.match(saved, /keep me/);
+  const row = { ...firstSendRetry, sessionId: 'archive-a', status: 'failed', canAttachFailed: true, text: 'earlier', canRestoreText: false };
+  assert.equal(f.ctx.restoreFirstSendForEdit(row, true, { reselect: true }), true);
+  f.ctx._flushConversationDrafts();
+  assert.equal(f.ctx._conversationDraftText('archive-a'), text);
+  assert.doesNotMatch(saved, /synthetic-only/);
+});
+
 test('sidebar activity follows the admitted conversation across navigation, never a refusal or owner change', async () => {
   for (const outcome of ['accepted', 'queued', 'refused', 'signed-out']) {
     const receipt = deferred(), recorded = [];

@@ -131,6 +131,8 @@ def _normalise(name: str, raw: dict, kind: str) -> dict:
 
     env = {str(k)[:64]: str(v)[:16384]
            for k, v in list(_mapping(raw.get("env")).items())[:20]}
+    if type_ == "stdio" and command == "soduwork-connector" and env.get("SQL_QUERY_TABLES"):
+        errors.append("不能从文件导入自定义 SQL 授权，请清空 SQL_QUERY_TABLES 后在目标设备重新授权")
     headers_source = _mapping(raw.get("headers")) or _mapping(raw.get("http_headers"))
     headers = {str(k)[:64]: str(v)[:16384]
                for k, v in list(headers_source.items())[:10]}
@@ -198,6 +200,11 @@ def _normalise(name: str, raw: dict, kind: str) -> dict:
         # Import is discovery, never authorization.
         "enabled": False,
     }
+    if command == "soduwork-connector":
+        try:
+            mcp_servers.require_catalog_admission(row)
+        except ValueError as exc:
+            errors.append(str(exc))
     if command == "soduwork-api":
         from . import connector_api
         try:

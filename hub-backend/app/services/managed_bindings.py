@@ -4,15 +4,16 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..models import User
 from . import connector_oauth_registry as registry
 from . import managed_oauth as protocol
-from . import mcp_company_write
+from . import mcp_company_write, mcp_read_schema
 
 PREFIX = "managed:"
 _ID = r"[a-z0-9][a-z0-9_.-]{0,63}"
@@ -37,29 +38,48 @@ class Authority(Policy):
     discovery: Literal["none", "mcp", "oidc", "auto"] = "none"
 
 
-class Read(Policy):
+_Parameter = TypeVar("_Parameter", bound=str)
+
+
+class _Read(Policy, Generic[_Parameter]):
     name: str = Field(pattern=r"^[a-zA-Z0-9_.-]{1,128}$")
     readOnly: bool
     description: str = Field(default="", max_length=500)
     path: str = ""
-    parameters: dict[str, Literal["string", "integer", "boolean"]] = Field(default_factory=dict)
+    parameters: dict[str, _Parameter] = Field(default_factory=dict)
     required: list[str] = Field(default_factory=list)
     fixed: dict[str, str | int | bool] = Field(default_factory=dict)
     scope: Literal["resource", "self"]
     schemaDigest: str = Field(default="", pattern=r"^([a-f0-9]{64})?$")
 
-    def arguments(self, values, account):
+    @property
+    def extended(self):
+        return any(t in ("number", "numberOrString") for t in self.parameters.values())
+
+    def arguments(self, values, account, *, linked=False):
         if not isinstance(values, dict) or values.keys() - self.parameters.keys():
             raise ValueError("操作包含未获准参数")
         if set(self.required) - values.keys():
             raise ValueError("操作缺少必填参数")
         types = {"string": str, "integer": int, "boolean": bool}
         for name, value in values.items():
-            if type(value) is not types[self.parameters[name]] or len(str(value)) > 4096:
+            kind = self.parameters[name]
+            valid = type(value) is types.get(kind)
+            if linked and kind in ("number", "numberOrString"):
+                valid = mcp_read_schema.safe_number(value) or (kind == "numberOrString" and type(value) is str)
+            if not valid or len(str(value)) > 4096:
                 raise ValueError("操作参数格式无效")
         if self.scope == "self" and not account:
             raise ValueError("请先核实当前账号身份")
         return {**values, **{k: account if v == "$subject" else v for k, v in self.fixed.items()}}
+
+
+class Read(_Read[Literal["string", "integer", "boolean"]]):
+    """Personal OAuth and legacy deployments use the original parameter types."""
+
+
+class DeploymentRead(_Read[Literal["string", "integer", "boolean", "number", "numberOrString"]]):
+    """Only reviewed deployment bindings may enable linked numeric parameters."""
 
 
 class Binding(Policy):
@@ -74,6 +94,7 @@ class Binding(Policy):
     flow: Literal["authorizationCodePkce", "clientCredentials", "personalKey", "organizationKey"]
     issuerRef: str = ""
     clientId: str = ""
+    clientRegistration: Literal["registered", "metadata"] = "registered"
     clientSecretRef: str = ""
     tokenAuth: Literal["none", "client_secret_basic", "client_secret_post"] = "none"
     scopes: list[str] = Field(default_factory=list)
@@ -83,7 +104,8 @@ class Binding(Policy):
     personalHeader: str = ""
     organizationHeader: str = ""
     organizationKeyRef: str = ""
-    tools: list[Read] = Field(min_length=1, max_length=100)
+    tools: Sequence[Read | DeploymentRead] = Field(min_length=1, max_length=100)
+    readMapping: str = Field(default="", max_length=800_000, repr=False)
 
     @property
     def actor(self):
@@ -97,8 +119,20 @@ class Binding(Policy):
     def names(self):
         return [tool.name for tool in self.tools]
 
-    def check(self):
+    def snapshot(self, *, exclude):
+        # Existing grants and sealed read mappings predate the registration option.
+        if self.clientRegistration == "registered":
+            exclude = exclude | {"clientRegistration"}
+        return self.model_dump(exclude=exclude)
+
+    def check(self, *, for_sealing=False):
         endpoint = protocol._url(self.url)
+        if self.clientRegistration == "metadata":
+            if (self.flow != USER or self.transport != "mcpHttp" or self.clientId
+                    or self.clientSecretRef or self.tokenAuth != "none"):
+                raise ValueError(_INVALID)
+        elif self.issuerRef and not self.clientId:
+            raise ValueError(_INVALID)
         if (not self.label.strip() or not self.environment.strip()
                 or not (self.userIds or self.orgIds)
                 or any(not value.strip() or value == "*" for value in self.userIds + self.orgIds)
@@ -107,7 +141,6 @@ class Binding(Policy):
                 or bool(self.organizationHeader) != bool(self.organizationKeyRef)
                 or (self.flow == "organizationKey" and not self.organizationKeyRef)
                 or (self.flow in (USER, SERVICE)) != bool(self.issuerRef)
-                or (self.issuerRef and not self.clientId)
                 or (not self.issuerRef and (self.scopes or self.clientId or self.clientSecretRef or self.tokenAuth != "none"))
                 or bool(self.identityUrl) != bool(self.identityPath)):
             raise ValueError(_INVALID)
@@ -129,6 +162,9 @@ class Binding(Policy):
                 raise ValueError(_INVALID)
             used.add(name.lower())
         for tool in self.tools:
+            if tool.extended and (
+                    self.transport != "mcpHttp" or len(self.tools) < 2 or not (self.readMapping or for_sealing)):
+                raise ValueError(_INVALID)
             keys = [k.lower() for k in [*tool.parameters, *tool.fixed]]
             if (not tool.readOnly or len(keys) != len(set(keys))
                     or len(tool.required) != len(set(tool.required)) or set(tool.required) - tool.parameters.keys()
@@ -146,9 +182,16 @@ class Binding(Policy):
 
 
 class Deployment(Policy):
-    schemaVersion: Literal[1]
+    schemaVersion: Literal[1, 2]
     authorizationServers: dict[str, Authority] = Field(default_factory=dict)
     bindings: list[Binding] = Field(max_length=200)
+
+    def client_metadata(self, binding):
+        authority = self.authorizationServers.get(binding.issuerRef)
+        if (self.schemaVersion != 2 or binding.clientRegistration != "metadata"
+                or not authority or authority.discovery != "mcp"):
+            raise ValueError(_INVALID)
+        return protocol.managed_client_metadata()
 
 
 def managed(provider):
@@ -206,7 +249,9 @@ def deployment():
         if len(raw) > 1048576:
             raise ValueError()
         data = Deployment.model_validate(json.loads(raw, object_pairs_hook=protocol._unique))
-        if (len({b.id for b in data.bindings}) != len(data.bindings)
+        if ((data.schemaVersion == 1 and any(t.extended for b in data.bindings for t in b.tools))
+                or any("readMapping" in b.model_fields_set and (data.schemaVersion != 2 or not b.readMapping)
+                       for b in data.bindings) or len({b.id for b in data.bindings}) != len(data.bindings)
                 or any(re.fullmatch(r"self-[a-f0-9]{32}", b.id) for b in data.bindings)):
             raise ValueError()
         return data
@@ -214,8 +259,24 @@ def deployment():
         raise ValueError(_INVALID) from None
 
 
+def published_client_metadata():
+    data = deployment()
+    for binding in data.bindings:
+        if binding.clientRegistration == "metadata":
+            try:
+                binding.check()
+                return data.client_metadata(binding)
+            except ValueError:
+                # One incomplete policy cannot disable other issuers sharing this document.
+                continue
+    raise ValueError(_INVALID)
+
+
 def application(data, binding):
     binding.check()
+    if binding.readMapping:
+        from . import connector_read_policy
+        connector_read_policy.unseal(data, binding)
     if binding.organizationKeyRef:
         value = secret(binding.organizationKeyRef)
         if binding.organizationHeader.lower() == "authorization" and not protocol._BEARER.fullmatch(value):
@@ -227,6 +288,8 @@ def application(data, binding):
         authority = data.authorizationServers.get(binding.issuerRef)
         if not authority:
             raise ValueError(_INVALID)
+        if binding.clientRegistration == "metadata":
+            app.update(clientRegistration="metadata", clientId=data.client_metadata(binding)["client_id"])
         app.update(authority.model_dump(), tokenAuth=binding.tokenAuth)
         if binding.identitySource == "oidc":
             app["identitySource"] = "oidc"
@@ -250,7 +313,11 @@ async def _resolve(binding, app):
     if binding.issuerRef:
         app = await protocol.resolve_endpoints(app)
     # Hash policy and secret references, never the rotating secret material.
-    app["revision"] = mcp_company_write.revision([binding.model_dump(exclude={"label", "identitySource"}),
+    # Keep all unmodified v1 grants on their original revision.
+    excluded = {"label", "identitySource"}
+    if not binding.readMapping:
+        excluded.add("readMapping")
+    app["revision"] = mcp_company_write.revision([binding.snapshot(exclude=excluded),
                                                  {k: v for k, v in app.items() if k != "clientSecret"}])
     return app
 
@@ -280,7 +347,7 @@ async def lookup(session, client, provider, revision):
     raise ValueError(_STALE)
 
 
-async def catalog(session, client, *, summary=False, provider=None):
+async def catalog(session, client, *, summary=False, provider=None, include_identity=False):
     from . import personal_oauth
     try:
         data = deployment()
@@ -305,6 +372,12 @@ async def catalog(session, client, *, summary=False, provider=None):
             return None
         if summary:
             # Opening an ordinary conversation must not contact any identity provider.
+            if include_identity:
+                # The desktop displays the published policy, independently of account health or grants.
+                if binding.actor == "service":
+                    info["identityMode"] = "organization_service"
+                else:
+                    info["identityMode"] = "organization_and_user" if binding.organizationHeader else "organization_user"
             return info
         try:
             async with asyncio.timeout(6), limit:
@@ -325,7 +398,12 @@ async def catalog(session, client, *, summary=False, provider=None):
 
     items = [item for item in await asyncio.gather(*(entry(b) for b in bindings)) if item]
     if personal:
-        items.extend(await personal_oauth.catalog(session, client, summary, provider, data))
+        profiles = await personal_oauth.catalog(session, client, summary, provider, data)
+        if summary and include_identity:
+            # A gateway key supplied by this user is still a personal connection.
+            for profile in profiles:
+                profile["identityMode"] = "personal"
+        items.extend(profiles)
     return items
 
 

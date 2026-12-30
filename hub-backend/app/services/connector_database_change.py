@@ -1,9 +1,9 @@
-"""Bounded operations for interactive database grants, never arbitrary SQL."""
+"""Structured database operations shared by all callers."""
 from __future__ import annotations
 
 import math
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager, suppress
 from datetime import date
 from decimal import Decimal
 
@@ -11,16 +11,13 @@ from .connector_database_extra import (
     InputError,
     _identifier,
     _sqlite_connection,
-    write_scope,
 )
-from .connector_insert_schema import INSERT_LIST, check_postgres_scope, insert_tables
 
-SQL = {"postgres", "mysql", "sqlite", "clickhouse"}
+TRANSACTIONAL = frozenset({"sqlite", "mysql", "postgres"})
+SQL = TRANSACTIONAL | {"clickhouse"}
 TARGET = {"redis": "key", "mongodb": "collection", "elasticsearch": "index",
           **dict.fromkeys(SQL, "table")}
 TOOL = "database_change"
-DATA = "DATA_WRITE_SCOPE"
-STRUCTURE = "SCHEMA_WRITE_SCOPE"
 TYPES = {
     "postgres": {"integer": "BIGINT", "text": "TEXT", "real": "DOUBLE PRECISION", "date": "DATE"},
     "mysql": {"integer": "BIGINT", "text": "VARCHAR(255)", "real": "DOUBLE", "date": "DATE"},
@@ -28,25 +25,6 @@ TYPES = {
     "clickhouse": {"integer": "Int64", "text": "String", "real": "Float64", "date": "Date"},
     "elasticsearch": {"integer": "long", "text": "text", "real": "double", "date": "date"},
 }
-
-
-def _insert_scope(kind, env):
-    field = {"redis": "REDIS_INSERT_PREFIXES", "mongodb": "MONGO_INSERT_COLLECTIONS"}.get(kind)
-    return write_scope(kind, field, env) if field else set()
-
-
-def enabled(kind, env):
-    return kind in TARGET and bool(write_scope(kind, DATA, env) or write_scope(kind, STRUCTURE, env)
-                                  or _insert_scope(kind, env))
-
-
-def advertised(kind, env, operations):
-    """Only advertise actions with an active grant. Never publish private target lists."""
-    data = bool(write_scope(kind, DATA, env))
-    structure = bool(write_scope(kind, STRUCTURE, env))
-    insert = data or bool(_insert_scope(kind, env)) or bool(insert_tables(kind, env))
-    allowed = {"insert": insert, "update": data, "delete": data}
-    return [op for op in operations if allowed.get(op, structure)]
 
 
 def scalar(value):
@@ -98,16 +76,8 @@ def predicate(args, quote, placeholder, *, exact_key=None):
     return " WHERE " + " AND ".join(parts), tuple(params)
 
 
-def validate_proposal(spec, args):
-    from .connector_database_extra import _arguments
-    kind = spec["args"][0]
-    if kind not in TARGET or spec.get("_databasePreview") is not True:
-        raise InputError("请在对话中选择已授权的数据库连接")
-    authorize(kind, spec["env"], _arguments(kind, TOOL, args))
-
-
-def authorize(kind, env, args):
-    """Called at approval and again by the executing Runner after schema validation."""
+def validate_change(kind, args):
+    """Validate the operation shape independently of user or deployment policy."""
     op = args["operation"]
     key = TARGET[kind]
     target = args[key]
@@ -118,21 +88,7 @@ def authorize(kind, env, args):
         _identifier(target)
     if kind == "sqlite" and target.lower().startswith("sqlite_"):
         raise InputError("不能修改系统表")
-    data = op in ("insert", "update", "delete")
-    scope = write_scope(kind, DATA if data else STRUCTURE, env)
-    if kind == "postgres" and "*" not in scope:
-        scope = {s if "." in s else "public." + s for s in scope}
-    if kind == "postgres":
-        target = schema + "." + target
-    if op == "insert":
-        scope |= _insert_scope(kind, env)
-    if op == "insert" and kind in INSERT_LIST:
-        scope |= insert_tables(kind, env)
-    if kind == "postgres":
-        check_postgres_scope(target, scope)
-    allowed = "*" in scope or (target.startswith(tuple(scope)) if kind == "redis" else target in scope)
-    if not allowed:
-        raise InputError("目标不在本次操作的授权范围内，请核对记录和结构权限")
+    data = op in {"insert", "update", "delete"}
     required = {"operation", key}
     if "schema" in args and kind == "postgres":
         required.add("schema")
@@ -218,12 +174,30 @@ def _sqlite_guard(conn, table, operation):
     conn.set_authorizer(only_target)
 
 
-def mysql_write_transaction(cur, table, timeout, *, create=False):
-    cur.execute("SET SESSION lock_wait_timeout = %s", (timeout,))
-    cur.execute("SET SESSION innodb_lock_wait_timeout = %s", (timeout,))
-    if create:
-        return
-    cur.execute("START TRANSACTION READ WRITE")
+def _begin(kind, cur, timeout, *, create=False):
+    if kind == "sqlite":
+        cur.execute("BEGIN IMMEDIATE")
+    elif kind == "postgres":
+        # With autocommit disabled pg8000 starts a transaction on the first statement.
+        cur.execute("SET LOCAL search_path TO pg_catalog")
+        cur.execute(f"SET LOCAL statement_timeout = {int(timeout) * 1000}")
+    elif kind == "mysql":
+        cur.execute("SET SESSION lock_wait_timeout = %s", (timeout,))
+        cur.execute("SET SESSION innodb_lock_wait_timeout = %s", (timeout,))
+        if not create:
+            # MySQL implicitly commits the previous transaction on another START.
+            cur.execute("START TRANSACTION READ WRITE")
+    else:
+        raise InputError("此数据库不支持显式事务")
+
+
+def begin_sql(kind, conn, timeout):
+    """Start one caller-owned transaction on a fresh driver connection."""
+    with closing(conn.cursor()) as cur:
+        _begin(kind, cur, timeout)
+
+
+def mysql_lock_table(cur, table):
     # Acquire a transaction-duration metadata lock without reading rows
     # or requiring SELECT from a column-only INSERT account.
     cur.execute(f"SHOW COLUMNS FROM `{table}` WHERE FALSE")
@@ -246,11 +220,33 @@ def mysql_primary_key(cur, table):
     return dict(rows) if all(name and kind for name, kind in rows) else {}
 
 
-def _lock(kind, cur, target, args, timeout):
+def _postgres_foreign_keys(cur, relation, args):
+    # Internal foreign-key triggers are not counted in the statement's rowcount.
+    # Restrict updates only if a changed column belongs to the referenced key.
+    op = args["operation"]
+    if op not in ("update", "delete"):
+        return
+    params = (relation,)
+    # NO ACTION ('a') and RESTRICT ('r') can block a write but cannot mutate child rows.
+    condition = "k.confdeltype NOT IN ('a', 'r')"
+    if op == "update":
+        columns = tuple(args["values"])
+        marks = ", ".join(["%s"] * len(columns))
+        condition = ("k.confupdtype NOT IN ('a', 'r') AND EXISTS (SELECT FROM pg_attribute a "
+                     "WHERE a.attrelid=k.confrelid AND a.attnum=ANY(k.confkey) "
+                     f"AND a.attname IN ({marks}))")
+        params += columns
+    cur.execute("SELECT EXISTS (SELECT FROM pg_constraint k WHERE k.contype='f' "
+                "AND k.confrelid=%s AND " + condition + ")", params)
+    result = cur.fetchone()
+    if not result or result[0] is not False:
+        raise InputError("外键可能级联修改其他记录，已取消本次变更")
+
+
+def _lock(kind, cur, target, args):
     table = args["table"]
     create = args["operation"] == "create_table"
     if kind == "sqlite":
-        cur.execute("BEGIN IMMEDIATE")
         if create:
             return
         cur.execute("SELECT type FROM pragma_table_list WHERE schema='main' AND name=?", (table,))
@@ -268,8 +264,6 @@ def _lock(kind, cur, target, args, timeout):
             _sqlite_guard(cur.connection, table, args["operation"])
         return {name for name, pk in columns.items() if pk}
     elif kind == "postgres":
-        cur.execute("SET LOCAL search_path TO pg_catalog")
-        cur.execute(f"SET LOCAL statement_timeout = {int(timeout) * 1000}")
         if create:
             return
         cur.execute(f"LOCK TABLE ONLY {target} IN ROW EXCLUSIVE MODE")
@@ -282,11 +276,14 @@ def _lock(kind, cur, target, args, timeout):
         row = cur.fetchone()
         if not row:
             raise InputError("仅支持不含自定义触发器、继承或重写规则的普通表")
+        _postgres_foreign_keys(cur, row[0], args)
         cur.execute("SELECT a.attname FROM pg_constraint k JOIN pg_attribute a "
                     "ON a.attrelid=k.conrelid AND a.attnum=ANY(k.conkey) "
                     "WHERE k.contype='p' AND k.conrelid=%s", (row[0],))
     else:
-        mysql_write_transaction(cur, table, timeout, create=create)
+        if create:
+            return
+        mysql_lock_table(cur, table)
         if "where" not in args:
             return
         keys = mysql_primary_key(cur, table)
@@ -304,10 +301,10 @@ def _lock(kind, cur, target, args, timeout):
     return {row[0] for row in cur.fetchall()}
 
 
-def readback(allowed, check):
-    """Compare only after a confirmed mutation. Never replace its receipt with a read error."""
-    if not allowed:
-        return {"readback": "not_authorized"}
+def readback(requested, check):
+    """Compare only on caller request. Never replace a write receipt with a read error."""
+    if not requested:
+        return {"readback": "not_requested"}
     try:
         match = check()
     except Exception:
@@ -335,18 +332,33 @@ def _sql_value_matches(stored, expected):
     return same_value(stored, expected)
 
 
-def _sql_change(kind, env, args, timeout, *, allow_read):
-    from .connector_database import connect
+@contextmanager
+def write_connection(kind, env, timeout):
+    """Keep rollback explicit even when a driver would roll back on close."""
+    from .connector_database_io import connect
 
+    manager = (_sqlite_connection(env, timeout, writable=True) if kind == "sqlite"
+               else closing(connect(kind, env, timeout)))
+    with manager as conn:
+        try:
+            yield conn
+        except BaseException:
+            # A lost connection can also fail rollback. Preserve the original
+            # failure, especially an uncertain commit, and never retry the write.
+            with suppress(Exception):
+                conn.rollback()
+            raise
+
+
+def _run_statement(kind, conn, cur, args):
+    """Apply one change and retain the exact key predicate for optional post-commit verification."""
     op = args["operation"]
     quote = chr(96) if kind == "mysql" else '"'
     marker = "?" if kind == "sqlite" else "%s"
     prefix = {"sqlite": "main.", "postgres": '"' + args.get("schema", "public") + '".', "mysql": ""}[kind]
     target = prefix + quote + args["table"] + quote
-    manager = (_sqlite_connection(env, timeout, writable=True) if kind == "sqlite"
-               else closing(connect(kind, env, timeout)))
-    with manager as conn, closing(conn.cursor()) as cur:
-        keys = _lock(kind, cur, target, args, timeout)
+    try:
+        keys = _lock(kind, cur, target, args)
         if op in ("update", "delete"):
             if not keys or keys != set(args["where"]):
                 raise InputError("仅支持按完整主键修改或删除一行")
@@ -362,19 +374,52 @@ def _sql_change(kind, env, args, timeout, *, allow_read):
                 params = (*values.values(), *params)
             else:
                 query = f"DELETE FROM {target}"
+            before = conn.total_changes if kind == "sqlite" else 0
             cur.execute(query + clause, params)
-            if cur.rowcount != 1 or kind == "sqlite" and conn.total_changes != 1:
+            if cur.rowcount != 1 or kind == "sqlite" and conn.total_changes - before != 1:
                 raise InputError("未能精确变更一行，已取消")
             if kind == "mysql":
                 cur.execute("SHOW COUNT(*) WARNINGS")
                 if cur.fetchone()[0]:
                     raise InputError("数据库返回转换警告，已取消")
+            return quote, target, clause, key_params
+        # Never chain DDL with data writes. MySQL may commit DDL implicitly.
+        cur.execute(ddl(kind, target, args))
+    finally:
+        if kind == "sqlite":
+            conn.set_authorizer(None)
+
+
+def execute_pending(kind, conn, args, timeout):
+    """Apply validated DML without starting, finishing or reading back a transaction."""
+    op = args["operation"]
+    if kind not in TRANSACTIONAL or op not in {"insert", "update", "delete"}:
+        raise InputError("显式事务仅支持新增、修改和删除记录")
+    result = {"pending": True, "operation": op, "table": args["table"]}
+    if op == "insert":
+        if kind == "mysql":
+            from .connector_mysql_insert import mysql_insert
+            with closing(conn.cursor()) as cur:
+                identifier = mysql_insert(cur, args)
         else:
-            # Never chain DDL with data writes. MySQL may commit DDL implicitly.
-            cur.execute(ddl(kind, target, args))
+            from .connector_sql_insert import postgres_insert, sqlite_insert
+            identifier = sqlite_insert(conn, args) if kind == "sqlite" else postgres_insert(conn, args, timeout)
+        result.update(inserted=1, insertId=identifier)
+    else:
+        with closing(conn.cursor()) as cur:
+            _run_statement(kind, conn, cur, args)
+    return result
+
+
+def _sql_change(kind, env, args, timeout, *, allow_read):
+    op = args["operation"]
+    with write_connection(kind, env, timeout) as conn, closing(conn.cursor()) as cur:
+        _begin(kind, cur, timeout, create=op == "create_table")
+        verification = _run_statement(kind, conn, cur, args)
         conn.commit()
-        if op not in ("update", "delete"):
+        if verification is None:
             return {}
+        quote, target, clause, key_params = verification
 
         def check():
             if kind == "postgres":
@@ -398,18 +443,17 @@ def _sql_change(kind, env, args, timeout, *, allow_read):
         return readback(allow_read, check)
 
 
-def execute(kind, env, args, timeout, *, allow_read=False):
+def execute(kind, env, args, timeout, *, allow_read=False, autocommit=False):
     from . import connector_document_change
-    from .connector_database import _insert_row
+    from .connector_database_io import insert_row
 
-    authorize(kind, env, args)
+    validate_change(kind, args)
     op = args["operation"]
-    detail = {}
-    if kind in INSERT_LIST:
+    if kind in TRANSACTIONAL:
+        if autocommit is not True:
+            raise InputError("调用方未选择单次提交")
         if op == "insert":
-            key = INSERT_LIST[kind]
-            scoped = {**env, key: ",".join(filter(None, [env.get(key), env.get(DATA)]))}
-            return _insert_row(kind, scoped, args, timeout)
+            return insert_row(kind, env, args, timeout)
         detail = _sql_change(kind, env, args, timeout, allow_read=allow_read)
     else:
         detail = connector_document_change.execute(kind, env, args, timeout, allow_read=allow_read) or {}

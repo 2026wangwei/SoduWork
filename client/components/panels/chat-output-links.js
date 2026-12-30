@@ -1021,6 +1021,8 @@
       message.dataset.deliveryTurn === file.turnId && message.dataset.deliveryFinal === 'true');
     if (!owner) return;
     const draft = file.connectorDraft;
+    const declaration = draft.type === 'declaration';
+    if (declaration && global.soduWorkAPI?.connectorImportEnabled !== true) return;
     const el = (tag, cls) => { const node = root.ownerDocument.createElement(tag); node.className = cls; return node; };
     const translate = text => global.SoduWorkI18n?.translateText?.(text) || text;
     const card = el('div', 'nplugin-draft');
@@ -1029,6 +1031,24 @@
     const mark = el('span', 'nplugin-draft-icon'); mark.setAttribute('aria-hidden', 'true');
     mark.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 3v5m8-5v5M6 8h12v4a6 6 0 0 1-6 6v3m-6-9V8m6 10a6 6 0 0 1-6-6"/></svg>';
     const copy = el('div', 'nplugin-draft-copy'), label = el('b', ''), hint = el('span', '');
+    // Do not deserialize a declaration or start a review while rendering history.
+    if (declaration) {
+      label.textContent = translate('连接器声明');
+      hint.textContent = translate('安装到本机，默认停用');
+      copy.append(label, hint);
+      const review = el('button', 'sw-btn sw-btn-primary');
+      review.type = 'button';
+      review.dataset.checkConnectorDefinition = file.artifactId;
+      review.dataset.connectorDraftRef = ref;
+      review.dataset.connectorDraftRevision = file.versionHash;
+      review.textContent = translate('检查并安装');
+      const status = el('p', 'nplugin-verification-note');
+      status.setAttribute('role', 'status');
+      status.textContent = translate('先在本机检查，再由你确认安装。');
+      card.append(mark, copy, review, status);
+      owner.appendChild(card);
+      return;
+    }
     label.setAttribute('data-user-content', '');
     label.textContent = [...new Set([draft.name, draft.target])].join(' · ');
     const summary = [translate(draft.type === 'template' ? '内置连接器' : draft.type === 'api' ? '接口连接器' : '远程 MCP')];

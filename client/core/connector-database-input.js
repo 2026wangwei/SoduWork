@@ -65,6 +65,13 @@
     return (adapter, templateKey) => adapter.read(text, templateKey);
   }
 
+  // Legacy pastes tolerate unrecognized prose. A catalog lookup must never
+  // turn an explicit test-only request into an automatic save.
+  function testOnly(text) {
+    return /^(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?(?:只|仅|先)?(?:测试|验证)(?!通过后保存|后保存|并保存)/.test(text.trimStart()) ||
+      /(?:^|[\s，,。;；、])(?:(?:只|仅|先)?(?:测试|验证)(?:一下)?(?:连接|连通性)?|(?:不要|不用|不需要|不|暂不|先不)保存(?:连接)?|test only)(?=$|[\s，,。;；、!！])/i.test(text);
+  }
+
   function extract(text, templateKey, providers, schemes) {
     if (!publicInput(text)) return;
     const addresses = [...text.matchAll(uri)];
@@ -139,13 +146,14 @@
     // Keep hostnames, database names, query strings and usernames out of suggested tags.
     const explicit = labelsApi?.safe(labelsApi.setupHashtags(text)) || [];
     const tags = explicit.length ? explicit : named ? labelsApi.suggest(first, named) : [];
-    return { provider, requested: requested || provider, values, ignored, uri: !!address, tags };
+    return { provider, requested: requested || provider, values, ignored, uri: !!address, tags,
+      ...(testOnly(text) && { intent: 'test' }) };
   }
 
   const fieldLabel = /^([\w\u4e00-\u9fff]+)\s*[:：=]\s*/;
   // Only break at another assignment. Keep punctuation, spaces and hashes
   // in the password, and leave unknown or duplicate fields for rejection.
-  function mongoFields(line) {
+  function privateFields(line) {
     if (!fieldLabel.test(line) || /^(?:url\s*[:：=]\s*|(?:jdbc:)?[a-z][\w.+-]*:\/\/)/i.test(line)) return [line];
     return line.replace(/(^|[,，;；、]\s*|(?<!\s)\s+)([\w\u4e00-\u9fff]+\s*[:：=]\s*)/g,
       (_, separator, label) => (separator ? '\n' : '') + label).split('\n').map(field => field.trim());
@@ -156,7 +164,10 @@
   function privatePaste(text, templateKey) {
     if (typeof text !== 'string' || text.length > 50000) return;
     const lines = text.trim().split(/\r\n?|\n/).map(line => line.trim()).filter(Boolean);
-    const command = lines[0]?.match(/^(?:连接|接入|连上|connect(?: to)?)\s*(?:「([a-z]+)」|([a-z]+))(?=\s|$|[,，;；、：]|:(?!\/\/))(.*)$/i);
+    const prefix = /^(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(?:连接|接入|连上|添加|新增|创建|新建|配置|设置)|connect\b(?: to\b)?)\s*/i;
+    const first = lines[0]?.replace(prefix, '');
+    const command = first !== lines[0] && first.match(/^(?:「([a-z]+)」|([a-z]+))(?:连接器|数据库)?(?=\s|$|[,，;；、：]|:(?!\/\/))(.*)$/i);
+    if (!command && first !== lines[0] && /^(?:jdbc:)?[a-z][\w.+-]*:\/\//i.test(first)) lines[0] = first;
     const tagsApi = global.SoduWorkConnectorTags;
     const selected = String(templateKey || '').replace(/^connector-/, '');
     let provider = selected;
@@ -166,9 +177,9 @@
       provider = tagsApi.service(command[1] || command[2]);
       if (!names[provider] || selected && selected !== provider) return;
       lines.shift();
-      const suffix = (provider === 'mongodb' ? command[3].replace(/^[,，;；、：:]/, '') : command[3]).trim();
+      const suffix = command[3].trim().replace(/^[,，;；、：:]/, '').trim();
       if (/^(?:jdbc:)?[a-z][\w.+-]*:\/\//i.test(suffix)) lines.unshift(suffix);
-      else if (compactPattern.test(suffix) || provider === 'mongodb' && fieldLabel.test(suffix)) lines.unshift(suffix);
+      else if (compactPattern.test(suffix) || fieldLabel.test(suffix)) lines.unshift(suffix);
       else if (suffix) {
         tags = tagsApi.safe(tagsApi.hashtags(suffix));
         if (tagsApi.format(tags) !== suffix) return;
@@ -176,11 +187,13 @@
     }
     let password, address;
     const fields = new Map();
-    for (const line of provider === 'mongodb' ? lines.flatMap(mongoFields) : lines) {
-      const secret = /^(?:password|passwd|pwd|密码)\s*[:：=]\s*(.+)$/i.exec(line);
-      if (secret) {
-        if (password) return;
-        password = secret[1];
+    const config = names[provider] && global.SoduWorkConnectorConfig.setup({ key: 'connector-' + provider });
+    for (const line of lines.flatMap(privateFields)) {
+      const label = fieldLabel.exec(line);
+      const field = label?.[1].toUpperCase();
+      if (field && (/^(?:password|passwd|pwd|密码|口令)$/i.test(field) || field === config?.auth.password)) {
+        if (password || label[0].length === line.length) return;
+        password = line.slice(label[0].length);
         continue;
       }
       const url = /^(?:url\s*[:：=]\s*|(?:连接|接入|连上|connect(?: to)?)\s+)?((?:jdbc:)?[a-z][\w.+-]*:\/\/)([^\s?#]+)(?:\?([^\s#]+))?$/i.exec(line);
@@ -213,7 +226,7 @@
         if (password || address || compact[6] && provider !== 'mongodb') return;
         if (fields.size && !(fields.size === 1 && fields.has('authDb') && !compact[6])) return;
         // A second destination must not be mistaken for part of an opaque password.
-        if (provider === 'mongodb' && /@[\w.-]+(?::\d+|[\/?;,，；、])/.test(compact[2])) return;
+        if (/@[\w.-]+(?::\d+|[\/?;,，；、])/.test(compact[2])) return;
         password = compact[2];
         fields.set('user', compact[1]);
         fields.set('host', compact[3] === '[::1]' ? '::1' : compact[3]);
@@ -223,8 +236,8 @@
         continue;
       }
       if (global.CreationCredentials.sensitiveSubmission(line)) return;
-      const label = fieldLabel.exec(line);
-      const role = label && Object.keys(labels).find(key => new RegExp('^' + labels[key].source + '$', 'i').test(label[1]));
+      const role = label && Object.keys(labels).find(key =>
+        field === config?.[key] || new RegExp('^' + labels[key].source + '$', 'i').test(label[1]));
       const key = role || 'host';
       const pair = /^([\w.@-]+)(?::(\d+))?$/.exec(role ? line.slice(label[0].length) : line);
       if (!pair || fields.has(key) || address && ['host', 'port'].includes(key) ||
@@ -244,21 +257,35 @@
     // to the catalog default unless explicitly supplied. Only a URI implies SRV.
     if (!address && input.provider === 'mongodb' && setup.srv) input.values[setup.srv] = 'false';
     input.tags = tags;
+    if (testOnly(text)) input.intent = 'test';
     Object.freeze(input.values);
-    // Recheck the reviewed template and the actual destination at the point
-    // of use. A changed host, rejected field or different driver needs fresh input.
-    input.takePassword = (plan, values, key) => {
-      if (plan.database !== input.provider || plan.setup.host !== setup.host || plan.setup.port !== setup.port ||
-          key !== setup.auth.password || key !== plan.setup.auth?.password ||
-          Object.entries(input.values).some(([field, value]) => values[field] !== value)) return;
-      const authDb = setup.authDb;
-      if (authDb && !input.values[authDb] && values[authDb] &&
-          values[authDb] !== plan.fields?.find(field => field.key === authDb)?.default) return;
+    input.takePassword = passwordReader(input.provider, setup, input.values, password);
+    if (!input.takePassword) return;
+    return Object.freeze(input);
+  }
+
+  // Shared by structured pastes and local follow-up turns. Snapshot just the
+  // destination, never the mutable draft or any previously entered secrets.
+  function passwordReader(provider, setup, source, password) {
+    const endpoint = setup.tls?.mode === 'scheme' ? setup.tls.key : setup.host;
+    // Redis ACLs also permit a password for the default login.
+    if (!endpoint || !source[endpoint] || !setup.auth.password || !password || /[\x00\r\n]/.test(password) ||
+        setup.user && setup.auth.mode !== 'acl' && !source[setup.user]) return;
+    const parts = ['host', 'port', 'database', 'user', 'srv', 'authDb'];
+    const target = parts.filter(part => setup[part]).map(part => [setup[part], source[setup[part]]]);
+    if (!setup.host) target.push([endpoint, source[endpoint]]);
+    return (plan, values, key) => {
+      if (plan.database !== provider || parts.some(part => plan.setup[part] !== setup[part]) ||
+          (!setup.host && plan.setup.tls?.key !== endpoint) ||
+          key !== setup.auth.password || key !== plan.setup.auth?.password) return;
+      for (const [field, value] of target) {
+        if (value ? values[field] !== value : values[field] &&
+            values[field] !== plan.fields?.find(item => item.key === field)?.default) return;
+      }
       const result = password;
       password = undefined;
       return result;
     };
-    return Object.freeze(input);
   }
-  global.SoduWorkDatabaseInput = Object.freeze({ read, names, catalog, deferred, privatePaste });
+  global.SoduWorkDatabaseInput = Object.freeze({ read, names, catalog, deferred, privatePaste, passwordReader });
 })(window);

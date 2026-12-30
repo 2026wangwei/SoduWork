@@ -70,13 +70,7 @@ def metadata(route=""):
         raise ValueError(_CLIENT)
     suffix = "/client/" + route + ".json" if route else "/client.json"
     return {"client_id": registry.callback_url().rsplit("/", 1)[0] + suffix,
-            **_registration(callback)}
-
-
-def _registration(callback):
-    return {"client_name": "SoduWork", "redirect_uris": [callback],
-            "token_endpoint_auth_method": "none", "response_types": ["code"],
-            "grant_types": ["authorization_code", "refresh_token"]}
+            **protocol.public_registration(callback)}
 
 
 async def _document(*urls, route=None):
@@ -295,7 +289,7 @@ async def discover(session, client, body):
 
 async def _register(pins):
     app = pins["application"]
-    request = _registration(app["redirectUri"])
+    request = protocol.public_registration(app["redirectUri"])
     try:
         value = await protocol._request(pins["registration"], public=True, registration=request,
                                         route=protocol.personal_route(app))

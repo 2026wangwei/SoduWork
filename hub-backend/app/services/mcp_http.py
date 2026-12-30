@@ -171,6 +171,13 @@ def _response_chunks(response, deadline: float, *, max_bytes: int = _MAX_RESPONS
             sock.settimeout(remaining if idle_timeout is None else min(remaining, idle_timeout))
         chunk = reader(min(65536, max_bytes + 1 - total))
         if not chunk:
+            # HTTPResponse.read1 may silently reach EOF before Content-Length.
+            # A valid JSON prefix or an apparently empty 400 is not a full reply.
+            headers = getattr(response, "headers", {})
+            length = headers.get("Content-Length")
+            if (not headers.get("Transfer-Encoding") and length is not None
+                    and (not re.fullmatch(r"[0-9]+", str(length).strip()) or total != int(length))):
+                raise ValueError("MCP 连接提前结束，未获得完整结果")
             return
         total += len(chunk)
         if total > max_bytes:
@@ -195,18 +202,18 @@ def _matching_reply(message, request_id):
         if not isinstance(error, dict) or type(error.get("code")) is not int:
             raise ValueError("MCP 返回的协议错误格式不合法")
         # Remote error bodies may echo request credentials; do not log them.
-        raise ValueError(f"MCP 服务返回协议错误（{error['code']}）")
+        raise ProtocolError(error["code"])
     if not isinstance(message["result"], dict):
         raise ValueError("MCP 返回的结果必须是 JSON 对象")
     return message["result"]
 
 
-def _read_reply(response, request_id, deadline: float):
+def _read_reply(response, request_id, deadline: float, *, decode=json.loads, max_bytes=_MAX_RESPONSE_BYTES):
     content_type = str(response.headers.get("Content-Type", "")).split(";")[0].strip().lower()
     if content_type == "application/json":
-        raw = b"".join(_response_chunks(response, deadline))
+        raw = b"".join(_response_chunks(response, deadline, max_bytes=max_bytes))
         try:
-            message = json.loads(raw)
+            message = decode(raw)
         except (ValueError, UnicodeError):
             raise ValueError("MCP 返回的不是合法 JSON") from None
         result = _matching_reply(message, request_id)
@@ -215,7 +222,7 @@ def _read_reply(response, request_id, deadline: float):
     elif content_type == "text/event-stream":
         pending, data_lines, skip_lf = b"", [], False
         at_start = True
-        for chunk in _response_chunks(response, deadline):
+        for chunk in _response_chunks(response, deadline, max_bytes=max_bytes):
             if skip_lf:
                 chunk = chunk[1:] if chunk.startswith(b"\n") else chunk
                 skip_lf = False
@@ -248,7 +255,7 @@ def _read_reply(response, request_id, deadline: float):
                         data_lines = []
                         continue
                     try:
-                        message = json.loads(b"\n".join(data_lines))
+                        message = decode(b"\n".join(data_lines))
                     except (ValueError, UnicodeError):
                         raise ValueError("MCP SSE 返回的不是合法 JSON") from None
                     data_lines = []
@@ -265,6 +272,14 @@ def _read_reply(response, request_id, deadline: float):
     else:
         raise ValueError("MCP 返回不支持的内容类型，需要 JSON 或 SSE")
     raise ValueError("MCP 连接结束，但没有返回请求的完整对应结果")
+
+
+class ProtocolError(ValueError):
+    """Keep only the numeric code. Remote error text and data can contain secrets."""
+
+    def __init__(self, code: int):
+        self.code = code
+        super().__init__(f"MCP 服务返回协议错误（{code}）")
 
 
 class _ExpiredSession(ValueError):
@@ -329,6 +344,21 @@ class HttpSession:
             headers["MCP-Session-Id"] = self.session_id
         return headers
 
+    def _request(self, payload):
+        return urllib.request.Request(
+            self.url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=self._request_headers(), method="POST")
+
+    def _dispatch_timeout(self, method):
+        return min(120, max(3, float(self.timeout)))
+
+    def _reply(self, response, request_id, deadline):
+        return _read_reply(response, request_id, deadline)
+
+    def _bad_request(self, response, request_id, deadline):
+        # Legacy clients do not inspect error bodies.
+        raise ValueError("MCP 调用被拒绝（HTTP 400）") from None
+
     def _post(self, method: str, params: dict | None = None, *, notification: bool = False):
         self._next_id += 1
         request_id = None if notification else self._next_id
@@ -337,10 +367,8 @@ class HttpSession:
             payload["params"] = params
         if request_id is not None:
             payload["id"] = request_id
-        req = urllib.request.Request(
-            self.url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers=self._request_headers(), method="POST")
-        timeout = min(120, max(3, float(self.timeout)))
+        req = self._request(payload)
+        timeout = self._dispatch_timeout(method)
         deadline = time.monotonic() + timeout
         try:
             with self._transport.open(req, timeout=timeout) as resp:
@@ -355,10 +383,14 @@ class HttpSession:
                     if sid and (len(sid) > 512 or not all(0x21 <= ord(c) <= 0x7e for c in sid)):
                         raise ValueError("MCP 会话标识格式不合法")
                     self.session_id = sid
-                return _read_reply(resp, request_id, deadline)
+                return self._reply(resp, request_id, deadline)
         except urllib.error.HTTPError as exc:
             code = int(exc.code)
-            exc.close()
+            try:
+                if code == 400:
+                    self._bad_request(exc, request_id, deadline)
+            finally:
+                exc.close()
             if 300 <= code < 400:
                 raise ValueError("MCP 地址发生重定向，出于凭据安全已拒绝；请填写最终端点") from None
             if code == 404 and self.session_id and method != "initialize":

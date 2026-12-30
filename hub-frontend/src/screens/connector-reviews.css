@@ -1,0 +1,103 @@
+.crev-page, .crev-modal .modal-body {
+  min-width: 0; line-height: 1.55; color: var(--ink); overflow-wrap: anywhere;
+  font-size: var(--font-min-readable, 14.5px);
+}
+.crev-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; container-type: inline-size; }
+.crev-page h2, .crev-modal h3 { font-size: 1.1em; margin: 0; }
+.crev-page p, .crev-modal p { margin: 0; color: var(--ink-2); }
+.crev-bar, .crev-line, .crev-tabs, .crev-identity { display: flex; align-items: center; min-width: 0; gap: 10px; flex-wrap: wrap; }
+.crev-bar { justify-content: space-between; }
+.crev-filters { max-width: 100%; }
+.crev-filters .select-menu.f-sel { width: 164px; max-width: 100%; }
+.crev-filters .filter-input { width: min(100%, 288px); }
+.crev-page > header .crev-line { margin-inline-start: auto; }
+/* Use the Hub segmented control and selection motion even before the capability route loads. */
+.crev-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; font: inherit; }
+.crev-tabs span { padding: 1px 7px; border-radius: 8px; font-variant-numeric: tabular-nums; background: var(--surface-1); }
+.crev-tabs [aria-pressed=true] span { background: var(--accent-soft); }
+.crev-surface { border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius-lg, 14px); box-shadow: var(--shadow-sm); }
+.crev-toolbar { padding: 17px 20px; border-bottom: 1px solid var(--line); }
+.crev-toolbar h2 { margin-bottom: 3px; }
+.crev-empty { display: grid; justify-items: center; text-align: center; gap: 8px; padding: 54px 20px; }
+.crev-empty svg, .crev-identity svg { flex: none; width: 40px; height: 40px; padding: 10px; color: var(--accent); background: var(--accent-soft); border-radius: 11px; }
+.crev-empty svg { width: 50px; height: 50px; padding: 12px; margin-bottom: 5px; }
+.crev-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(115px, .56fr) minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 17px 20px; }
+.crev-row + .crev-row, .crev-tool + .crev-tool, .crev-block + .crev-block { border-top: 1px solid var(--line); }
+.crev-row:last-child { border-radius: 0 0 var(--radius-lg, 14px) var(--radius-lg, 14px); }
+.crev-row:is(:hover, :focus-within) { background: var(--surface-1); }
+.crev-identity { flex-wrap: nowrap; gap: 12px; }
+.crev-identity b { font-size: 1.05em; }
+.crev-row p, .crev-modal time, .crev-modal p.crev-terms { color: var(--ink-3); }
+.crev-status { display: inline-flex; align-items: center; gap: 7px; justify-self: start; color: var(--ink-2); background: var(--surface-2); border-radius: 8px; padding: 3px 10px; font-weight: 550; }
+.crev-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+.crev-pending { color: var(--warn); background: var(--warn-soft); }
+.crev-approved { color: var(--accent); background: var(--accent-soft); }
+.crev-published { color: var(--ok); background: var(--ok-soft); }
+.crev-revoked, .crev-rejected { color: var(--crit); background: var(--crit-soft); }
+@container (max-width: 740px) {
+  .crev-row { grid-template-columns: minmax(0, 1fr) auto; padding: 14px; gap: 10px; }
+  .crev-row :is(.crev-status, .btn) { justify-self: end; }
+  .crev-toolbar { padding: 14px; }
+  .crev-filters { width: 100%; }
+  .crev-filters .filter-input { flex: 1 1 210px; }
+}
+@container (max-width: 520px) {
+  .crev-page .crev-bar .crev-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 100%; }
+  .crev-identity svg { display: none; }
+  .crev-filters .select-menu.f-sel { width: 100%; }
+  .crev-identity p, .crev-byline { overflow-wrap: anywhere; }
+  .crev-row { grid-template-columns: minmax(0, 1fr) minmax(0, auto); }
+}
+.crev-modal .modal-body { display: flex; flex-direction: column; gap: 14px; }
+.crev-modal code { font-family: var(--mono); white-space: normal; }
+.crev-modal pre { background: var(--surface-1); padding: 12px; white-space: pre-wrap; margin-bottom: 0; }
+.crev-modal summary { cursor: pointer; color: var(--accent); }
+.crev-id { display: grid; gap: 8px; border-bottom: 1px solid var(--line); padding-bottom: 14px; }
+.crev-id strong { font: 650 1.22em/1.4 var(--display); }
+.crev-digest[open] { width: 100%; }
+.crev-digest > code { display: block; margin-top: 6px; user-select: all; }
+.crev-event { padding: 13px 10px 0 22px; margin-left: 6px; border-left: 1px solid var(--line); }
+.crev-event .crev-line { position: relative; }
+.crev-event .crev-line::before { content: ""; position: absolute; left: -26px; top: .5em; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.crev-event time { margin-inline-start: auto; }
+.crev-modal p.crev-note { border-inline-start: 3px solid var(--accent); background: var(--surface-1); padding: 8px 12px; }
+.crev-scope, .crev-block > .crev-replay {
+  background: var(--surface-1); margin: 0; padding: 12px 14px; border-radius: var(--radius-sm);
+}
+.crev-scope { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.crev-scope > div { flex: 1 1 135px; }
+.crev-scope dt { color: var(--ink-3); }
+.crev-scope dd { margin: 2px 0 0; font-weight: 550; }
+.crev-scope > :last-child { flex: 2 1 300px; }
+.crev-replay { min-width: 0; }
+.crev-replay code { user-select: all; }
+.crev-modal .crev-line code { color: var(--ink-2); padding: 2px 6px; background: var(--surface-2); border-radius: 5px; }
+.crev-modal :is(.crev-block, .crev-target) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.crev-block + .crev-block { padding-top: 14px; }
+.crev-tools { container-type: inline-size; padding: 0 14px; background: var(--surface-1); border-radius: var(--radius-sm); }
+.crev-tool { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); padding: 13px 0; }
+.crev-tool .crev-line { align-content: start; gap: 6px; }
+.crev-tool p { margin-top: 3px; }
+@container (min-width: 580px) {
+  .crev-tool { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 22px; }
+}
+.crev-modal :is(.crev-positive, .crev-warning, .crev-error) { font-weight: 600; }
+.crev-modal .crev-positive { color: var(--ok); }
+.crev-modal .crev-warning { color: var(--warn); }
+.crev-modal .crev-error { color: var(--crit); }
+.crev-modal .crev-choice {
+  display: flex; align-items: flex-start; gap: 10px; margin: 6px 0; padding: 12px;
+  border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
+}
+.crev-choice input { flex-shrink: 0; margin-top: 5px; accent-color: var(--accent); }
+.crev-choice:has(input:checked) { background: var(--accent-soft); border-color: var(--accent); }
+.crev-choice.crev-takeover { border-color: var(--warn); background: var(--warn-soft); }
+.crev-target { color: var(--ink-2); }
+.crev-target b { color: var(--ink); }
+.crev-modal textarea.f-in { display: block; width: 100%; margin-top: 6px; min-height: 78px; }
+/* In dark dialogs the light accent pairs with the shell's dark on-accent text. */
+[data-theme="dark"] .modal.crev-modal .btn-primary:not(:disabled, :hover) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}

@@ -35,9 +35,13 @@ function transport(service, identity, byName) {
   const expiresAt = Date.now() + 15 * 60 * 1000;
   const servers = [...byName.keys()];
   let used = false;
-  async function dispatch(actor, body, signal, approved = false) {
+  function check(actor, signal) {
     signal.throwIfAborted();
-    if (Date.now() >= expiresAt || connectionScope(actor) !== owner || body.jsonrpc !== '2.0') throw Error(changed);
+    if (Date.now() >= expiresAt || connectionScope(actor) !== owner) throw Error(changed);
+  }
+  async function dispatch(actor, body, signal, approved = false) {
+    check(actor, signal);
+    if (body.jsonrpc !== '2.0') throw Error(changed);
     const { method, params, id } = body;
     const reply = result => ({ jsonrpc: '2.0', id, result });
     if (method === 'notifications/initialized') return null;
@@ -63,15 +67,26 @@ function transport(service, identity, byName) {
     if (text.length > 200000) throw Error('连接器结果过长，请缩小范围');
     return reply({ isError: false, content: [{ type: 'text', text }] });
   }
-  return { servers, ticket: crypto.randomBytes(32).toString('hex'), dispatch };
+  // Only the trusted confirmation host can ask for a preflight. The local
+  // MCP surface remains list/call only and never returns private scope names.
+  async function validateChange(actor, args, signal) {
+    check(actor, signal);
+    const selected = byName.get(servers[0]);
+    if (used || servers.length !== 1 || !selected?.operationId || selected.choice.mode !== 'confirm' ||
+        selected.writeTool !== 'database_change') throw Error(changed);
+    const result = await service.invoke(actor, selected.choice, { action: 'validate-change', arguments: args }, signal);
+    check(actor, signal);
+    if (used || result?.valid !== true) throw Error(changed);
+  }
+  return { servers, ticket: crypto.randomBytes(32).toString('hex'), dispatch, validateChange };
 }
 
 function grant(service, identity, row, choice, operationId) {
-  const { servers, ticket, dispatch } = capability(service, identity, [{ row, choice, operationId }]);
+  const { servers, ticket, dispatch, validateChange } = capability(service, identity, [{ row, choice, operationId }]);
   const selection = { id: choice.id, kind: 'personal', name: row.name, revision: row.readRevision, mode: choice.mode,
     ...(operationId ? { operationId, writeTool: row.writeTool } : {}) };
   return { mcpGrant: { servers, ticket, connectorSelection: selection,
-    ...(operationId ? { writeConfirmation: 1 } : {}) }, dispatch };
+    ...(operationId ? { writeConfirmation: 1 } : {}) }, dispatch, validateChange };
 }
 
 async function plugin(service, identity, rows, authorize) {

@@ -1,0 +1,144 @@
+{
+  "deployment": {
+    "schemaVersion": 2,
+    "authorizationServers": {
+      "company": {
+        "issuer": "https://accounts.example/realms/staff",
+        "discovery": "oidc"
+      }
+    },
+    "bindings": [
+      {
+        "id": "demo-extended",
+        "label": "Extended PPM fixture",
+        "version": 1,
+        "environment": "test",
+        "userIds": [
+          "alice"
+        ],
+        "transport": "mcpHttp",
+        "url": "https://ppm.example.invalid/api/mcp",
+        "flow": "authorizationCodePkce",
+        "issuerRef": "company",
+        "clientId": "public-app",
+        "scopes": [
+          "openid"
+        ],
+        "identitySource": "oidc",
+        "organizationHeader": "X-MCP-Key",
+        "organizationKeyRef": "DEMO",
+        "tools": [
+          {
+            "name": "product_list",
+            "scope": "resource",
+            "readOnly": true,
+            "parameters": {},
+            "required": [],
+            "schemaDigest": "efddc7bd8bbcef73a14eb1ace1ffdaec81e518ef1e13c1e9271d0b8acb694a49"
+          },
+          {
+            "name": "bug_list",
+            "scope": "resource",
+            "readOnly": true,
+            "parameters": {
+              "productId": "number",
+              "status": "string"
+            },
+            "required": [
+              "productId"
+            ],
+            "schemaDigest": "07fc1db1e875783f49efef4c213274bd0da37e90c8657c9c9c47c2ce9b083ba6"
+          },
+          {
+            "name": "bug_detail",
+            "scope": "resource",
+            "readOnly": true,
+            "parameters": {
+              "bug": "numberOrString"
+            },
+            "required": [
+              "bug"
+            ],
+            "schemaDigest": "9627dd4198709176a1b70277e6ab490f901950b1e3c2c842fbfe55f5d7630a42"
+          },
+          {
+            "name": "todo_list",
+            "scope": "resource",
+            "readOnly": true,
+            "parameters": {
+              "productId": "number"
+            },
+            "required": [
+              "productId"
+            ],
+            "schemaDigest": "6f02b7c598abd70095ac52f8bced789bde9462ffa91977774a36e63bebec74ad"
+          }
+        ]
+      }
+    ]
+  },
+  "review": {
+    "provider": "managed:demo-extended",
+    "slot": "ppm",
+    "reviewer": "fixture-review",
+    "stableSubject": true,
+    "expiresAt": 1893456000000,
+    "definition": "a75bbb11ab3163721644135ff59a87ed50f58a6cb4c5ba655682846d37657b67",
+    "wire": "auto",
+    "fields": [
+      "name",
+      "status",
+      "unresolvedBugCount"
+    ],
+    "related": {
+      "bug_list": {
+        "fields": [
+          "code",
+          "title",
+          "severity",
+          "status"
+        ],
+        "outputDigest": "ac7c43a17dddad4c6a3b7f4d38e136f13065ccff2cfa71b90985017ba7add83e"
+      },
+      "bug_detail": {
+        "fields": [
+          "code",
+          "title",
+          "status",
+          "severity",
+          "priority"
+        ],
+        "outputDigest": "8df008d88cabef92bd22aa2dc2a19fc3773109b022b7f7f0341873f5a82f6a37"
+      },
+      "todo_list": {
+        "fields": [
+          "target",
+          "status"
+        ],
+        "outputDigest": "5e68381dfb17549925b499029e08821547659e537c3bab214f87d983fc3974a9"
+      }
+    },
+    "subjects": [
+      {
+        "owner": "alice",
+        "account": "fixture-subject",
+        "resources": [
+          9,
+          71
+        ],
+        "relatedResources": {
+          "bug_list": [
+            903
+          ],
+          "bug_detail": [
+            903
+          ],
+          "todo_list": [
+            310
+          ]
+        }
+      }
+    ],
+    "outputDigest": "7adf067cc39e3cc0d8e052d34a20e2af54cbabaa84491adbe96ae7d66be3bbca"
+  }
+}

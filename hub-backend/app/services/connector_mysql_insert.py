@@ -1,6 +1,5 @@
 """Single-row inserts validated against the current MySQL table definition."""
 import json
-from contextlib import suppress
 
 from .connector_database_extra import InputError
 from .connector_insert_schema import Column, validated_values
@@ -27,31 +26,40 @@ def insert_parameters(columns, values):
     return validated_values(schema, values)
 
 
-def insert_row(config, args, timeout):
-    from .connector_database import connect
-    from .connector_database_change import mysql_write_transaction
+def mysql_insert(cursor, args):
+    from .connector_database_change import mysql_lock_table
 
     table, values = args["table"], args["values"]
-    connection = None
+    mysql_lock_table(cursor, table)
+    cursor.execute("SELECT " + COLUMN_FIELDS + " FROM information_schema.columns "
+                   "WHERE table_schema=CAST(DATABASE() AS BINARY) AND table_name=CAST(%s AS BINARY) "
+                   "ORDER BY ordinal_position", (table,))
+    params = insert_parameters(cursor.fetchall(), values)
+    # Only validated metadata names are interpolated. PyMySQL uses % formatting.
+    fields = ", ".join("`" + name.replace("`", "``").replace("%", "%%") + "`" for name in params)
+    placeholders = ", ".join(["%s"] * len(params))
+    cursor.execute(f"INSERT INTO `{table}` ({fields}) VALUES ({placeholders})", tuple(params.values()))
+    if cursor.rowcount != 1:
+        raise InputError("数据库未确认恰好新增一行")
+    identifier = cursor.lastrowid or None
+    cursor.execute("SHOW COUNT(*) WARNINGS")
+    if cursor.fetchone()[0]:
+        raise InputError("数据库对字段值发出警告，已取消新增，请检查长度、精度或字符集")
+    return identifier
+
+
+def insert_row(config, args, timeout):
+    from .connector_database_change import _begin, write_connection
+
     committing = False
     try:
-        connection = connect("mysql", config, timeout)
-        with connection.cursor() as cursor:
-            mysql_write_transaction(cursor, table, timeout)
-            cursor.execute("SELECT " + COLUMN_FIELDS + " FROM information_schema.columns "
-                           "WHERE table_schema=CAST(DATABASE() AS BINARY) AND table_name=CAST(%s AS BINARY) "
-                           "ORDER BY ordinal_position", (table,))
-            params = insert_parameters(cursor.fetchall(), values)
-            # Only validated metadata names are interpolated. PyMySQL uses % formatting.
-            fields = ", ".join("`" + name.replace("`", "``").replace("%", "%%") + "`" for name in params)
-            placeholders = ", ".join(["%s"] * len(params))
-            cursor.execute(f"INSERT INTO `{table}` ({fields}) VALUES ({placeholders})", tuple(params.values()))
-            result = {"table": table, "inserted": cursor.rowcount, "insertId": cursor.lastrowid or None}
-            cursor.execute("SHOW COUNT(*) WARNINGS")
-            if cursor.fetchone()[0]:
-                raise InputError("数据库对字段值发出警告，已取消新增，请检查长度、精度或字符集")
-        committing = True
-        connection.commit()
+        with write_connection("mysql", config, timeout) as connection:
+            with connection.cursor() as cursor:
+                _begin("mysql", cursor, timeout)
+                identifier = mysql_insert(cursor, args)
+            committing = True
+            connection.commit()
+        result = {"table": args["table"], "inserted": 1, "insertId": identifier}
         return json.dumps({"content": [{"type": "text", "text": json.dumps(result)}], "isError": False})
     except InputError:
         raise
@@ -62,9 +70,3 @@ def insert_row(config, args, timeout):
         if code in (1062, 1452, 3819):
             raise InputError("新增失败：记录不符合唯一键、外键或 CHECK 约束") from None
         raise InputError("新增失败，请检查目标表、数据库连接及账号的 INSERT 权限") from None
-    finally:
-        if connection is not None:
-            with suppress(Exception):
-                connection.rollback()
-            with suppress(Exception):
-                connection.close()

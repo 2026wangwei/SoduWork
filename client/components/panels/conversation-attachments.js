@@ -694,9 +694,17 @@
     function inputChanged() {
       if (typeof global.Event === 'function') input?.dispatchEvent?.(new global.Event('input', { bubbles: true }));
     }
+    function privateInput(text) {
+      return global.ConnectorSecretFile?.marked(text) || global.CreationCredentials?.sensitiveSubmission?.(text) ||
+        global.CreationCredentials?.configuration?.(text);
+    }
     function foldInput(value = input?.value || '') {
+      if (input?.dataset?.localSetup === 'true') return false;
       if (destroyed || !input || composing || expandedText || o.captureLongText === false || !overTextThreshold(value)) return false;
       const previous = rows.filter(row => inputTexts.has(row.file)), text = submissionText(value);
+      // Keep the original in the editor for local setup. A generated TXT would
+      // send its own unprojected copy alongside the public message.
+      if (privateInput(text)) return false;
       const file = new File([text], previous[0]?.name || '输入文本-' + Date.now() + '.txt', { type: 'text/plain' });
       const ordinary = rows.filter(row => !inputTexts.has(row.file));
       if (ordinary.length >= MAX_FILES || ordinary.reduce((sum, row) => sum + row.size, file.size) > MAX_BYTES) {
@@ -747,7 +755,11 @@
 
     async function refs(api, { unreadable } = {}) {
       const out = [];
+      // A later edit may complete a credential split across the folded text
+      // and the textarea. Only the user-authored attachments remain eligible.
+      const omitInput = rows.some(row => inputTexts.has(row.file)) && privateInput(submissionText(input?.value));
       for (const row of rows.slice()) {
+        if (omitInput && inputTexts.has(row.file)) continue;
         if (row.nativePath) {
           out.push({ name: row.name, size: row.size, type: row.type, path: row.nativePath });
           continue;
@@ -887,11 +899,17 @@
       const value = String(input.value || ''), start = input.selectionStart ?? value.length, end = input.selectionEnd ?? start;
       if (text && foldInput(value.slice(0, start) + text + value.slice(end))) event.preventDefault();
     });
+    function updateFold() {
+      // Editing after a fold can turn an innocuous prefix into part of a
+      // secret. Restore it before route selection or failed-send capture.
+      if (input.value && rows.some(row => inputTexts.has(row.file)) && privateInput(submissionText(input.value))) restoreText();
+      else foldInput();
+    }
     input?.addEventListener('compositionstart', () => { composing = true; });
-    input?.addEventListener('compositionend', () => { composing = false; foldInput(); });
+    input?.addEventListener('compositionend', () => { composing = false; updateFold(); });
     input?.addEventListener('input', event => {
       if (!input.value) expandedText = false;
-      if (!event.isComposing) foldInput();
+      if (!event.isComposing && !composing) updateFold();
       syncHint();
     });
     if (host) {

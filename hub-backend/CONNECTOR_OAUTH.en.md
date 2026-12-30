@@ -53,6 +53,10 @@ Hub account sign-in and connector authorization are independent. Personal sign-i
 
 ## Managed enterprise connections
 
+Managed reads support [single-stage Hub review](../docs/superpowers/plans/connector-platform/hub-review.md). For new deployments set `SODUWORK_CONNECTOR_CATALOG_REQUIRED=1` on all Hub workers.
+
+Experimental [single-tool and linked reads](../docs/superpowers/plans/connector-platform/bindings.md) for ordinary Pi chat require an encrypted `readMapping` in v2 policy. Use a dedicated provider. Resealing the mapping changes the authorization revision and requires a fresh sign-in. For withdrawal, revoke user access or retire the entire dedicated deployment. Removing the mapping alone can restore the previous managed path for legacy types. Extended number and union parameters require a sealed mapping.
+
 Use one Hub per enterprise trust boundary. Administrators publish approved remote MCP services and fixed HTTPS GET operations. Employees choose a service, environment and account in the existing connector setup conversation. This feature is off by default. Existing personal connections and native QR sign-in remain independent.
 
 ### Create an HTTP MCP connection from documentation
@@ -65,11 +69,20 @@ One matching policy leads directly to permission review. With multiple matches, 
 
 ### Publish and verify
 
-1. Upgrade the Hub, desktop and Runner together. Configure the same `AUTH_SECRET`, `CONNECTOR_OAUTH_KEY` and fixed HTTPS `HUB_PUBLIC_URL` on all Hub nodes. Register the full callback ending in `/api/v1/mcp-servers/oauth/callback`. Exclude callback query parameters and authorization request bodies from logs.
+1. Upgrade the Hub, desktop and Runner together. Configure the same `AUTH_SECRET`, `CONNECTOR_OAUTH_KEY` and fixed HTTPS `HUB_PUBLIC_URL` on all Hub nodes. For a pre-registered client, register the full callback ending in `/api/v1/mcp-servers/oauth/callback`. Exclude callback query parameters and authorization request bodies from logs.
 2. Copy the [example](managed-bindings.example.json) to a read-only Hub directory outside the repository. Replace hosts, client IDs, Hub user or organization IDs, identity fields, tools and resource limits. Point `CONNECTOR_BINDINGS_FILE` at this JSON file. Publish reviewed operations only. The file limit is 1 MiB.
 3. Set `CONNECTOR_BINDING_SECRETS_DIR` to the absolute path of a separate mount readable only by the Hub service account. Store one single-line file per reference, such as `WORK_GATEWAY` or `REPORTS_CLIENT`. Use uppercase letters, digits and underscores for names, starting with a letter. Values use printable non-space ASCII. Isolate the mount from Runners and user tasks. Keep secrets out of policies, chats and plugins.
 4. From `hub-backend`, run `python -m app.services.managed_bindings` in the Hub Python environment. This checks local configuration and references only. Restart after changing environment variables. Replace the policy and same-name secret files atomically across nodes.
 5. With an allowed test account, ask to connect to Work items with a test tag in an ordinary chat. Verify the actor and environment, sign in and read your own items. Check that an unrelated account cannot see the service. Change the policy version and verify that the old conversation cannot call it. Withdraw one binding to pause that service independently.
+
+### Optional managed Client ID Metadata Documents
+
+The default remains a registered `clientId`. Enable this mode only after administrative review and verification of issuer support for [MCP client registration](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration) and the [OAuth Client ID Metadata Document draft](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03). This mode applies to managed MCP user accounts. Personal MCP sign-in keeps its existing flow.
+
+- Use `schemaVersion: 2`. Set the binding's `clientRegistration` to `metadata`, `transport` to `mcpHttp`, `flow` to `authorizationCodePkce` and `tokenAuth` to `none`. Remove `clientId` and `clientSecretRef`. Explicitly set `discovery: "mcp"` on the authorization server selected by `issuerRef`.
+- The client ID uses the trusted HTTPS `HUB_PUBLIC_URL` with path `/api/v1/mcp-servers/oauth/managed-client.json`. The issuer must be able to read this public JSON directly. Verify HTTP 200, exact equality between `client_id` and the full request URL, and a single entry in `redirect_uris` pointing to the same Hub's `/api/v1/mcp-servers/oauth/callback`. Without an eligible configuration the route returns 404. The document contains no users, tool names, resources or secrets.
+- Protected resource metadata must match the service and approved issuer. This implementation requires explicit `client_id_metadata_document_supported: true` and `authorization_response_iss_parameter_supported: true`. Supported authentication methods, challenge methods and response types must include `none`, `S256` and `code` respectively. Sign-in, code exchange and refresh repeat the checks. Loss of support or changed endpoints stop the flow. No automatic dynamic registration or client switching occurs.
+- Existing registered grants retain their revisions. After changing registration mode or the Hub address in metadata mode, reseal any `readMapping`. Publish, sign in and authorize again. To roll back, restore the full reviewed registration policy and recheck access. Organization gateway keys and user grants remain separate.
 
 ### Keycloak and other OIDC providers
 

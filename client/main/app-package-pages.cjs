@@ -46,6 +46,7 @@ async function prepare(deps, raw) {
   const pluginId = String(raw?.pluginId || ''), contributionId = String(raw?.contributionId || '');
   if (!pluginId || !contributionId) throw Error('包内应用缺少安装与入口标识');
   const origin = contract.origin(pluginId), scope = ownerScope(deps.app, pluginId, origin);
+  let pin;
   const read = async (action = 'metadata', pathname) => {
     if (ownerScope(deps.app, pluginId, origin) !== scope) throw Error('应用账号已变化，请重新打开即用');
     // Remote reads still authenticate on every request; only inert validation and
@@ -68,6 +69,7 @@ async function prepare(deps, raw) {
         fetchImpl:deps.fetchImpl, sourceIds:[sourcePluginId], action:'use' });
     }
     if (ownerScope(deps.app, pluginId, origin) !== scope) throw Error('应用账号已变化，请重新打开即用');
+    if (pin && !pin.current()) throw Error('即用安装或设置已变化，请重新打开');
     return result;
   };
   const initial = await read();
@@ -76,7 +78,13 @@ async function prepare(deps, raw) {
   if (!pluginId.startsWith('local:') && initial.definition.jiyong)
     require('./app-settings-store.cjs').saveHosted({pluginId,origin},initial.definition);
   // Keep Windows IndexedDB backing-store paths below legacy path limits.
-  const partition = 'persist:sw-app-' + scope.slice(0, 32);
+  const reader = require('./work-preview-app-reader.cjs');
+  if (initial.definition.readerFingerprint && pluginId.startsWith('local:') && !deps.offlinePackagePreflight && reader.enabled()) {
+    try { pin = reader.capture(deps.app, pluginId, initial); }
+    catch { /* Offline and unavailable settings must never confer a reader. */ }
+  }
+  // Discard prior storage, service workers and other entries of the same app.
+  const partition = pin ? 'sw-reader-' + pin.principal.digest : 'persist:sw-app-' + scope.slice(0, 32);
   const session = (deps.session || require('electron').session).fromPartition(partition);
   let pages = configured.get(session);
   if (!pages) {
@@ -96,6 +104,8 @@ async function prepare(deps, raw) {
           return await media.serve(request, row.source.mediaUrls || [], origin, installed.assertActive,
             deps.packageMediaTransport);
         }
+        if (page.reader && /^\/(?:shared-media|_app-files|_app-sources)\//.test(target.pathname))
+          return new Response(null, { status: 403 });
         if (target.pathname.startsWith('/shared-media/')) {
           const pathname = decodeURIComponent(target.pathname.slice(1));
           const { definition } = await page();
@@ -121,7 +131,9 @@ async function prepare(deps, raw) {
         return new Response(request.method === 'HEAD' ? null : bytes, { headers: {
           'Content-Type': (MIME[path.extname(name).toLowerCase()] || 'application/octet-stream') + (/[.](?:html?|css|m?js|json|txt)$/i.test(name) ? '; charset=utf-8' : ''),
           'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': media.policy(file.mediaUrls),
+          'Content-Security-Policy': page.reader
+            ? "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'"
+            : media.policy(file.mediaUrls),
         } });
       } catch (_) { return new Response('', { status: 403 }); }
     });
@@ -130,9 +142,10 @@ async function prepare(deps, raw) {
   read.mediaVersion = initial.definition.versionId || initial.definition.checksum;
   read.declaredMedia = new Set(initial.row.source.mediaUrls || []);
   read.assertActive = () => { if (ownerScope(deps.app, pluginId, origin) !== scope) throw Error('应用账号已变化'); };
+  read.reader = !!pin;
   pages.set(origin, read);
   return { url: origin + '/' + initial.row.source.entry, partition, revision: initial.revision,
-    assertActive: read.assertActive,
+    assertActive: read.assertActive, ...(pin ? { readerPin: pin } : {}),
     bridge: { appId: 'plugin:' + pluginId, contributionId, origin, version: 1,
       capabilities: initial.row.source.bridge?.capabilities || [] } };
 }

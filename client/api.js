@@ -350,10 +350,13 @@
   }
   function apiUrl(path) { return base() + '/api/v1' + path; }
   async function localConnector(action, input = {}) {
+    return localConnectorRequest(window.soduWorkAPI?.personalConnector, action, input);
+  }
+  async function localConnectorRequest(invoke, action, input) {
     const before = taskStorageKey('ops');
     if (!_clientUser?.id) throw staleTaskScope();
-    if (typeof window.soduWorkAPI?.personalConnector !== 'function') throw Error('本机连接器不可用，请更新或重启桌面客户端');
-    const value = await window.soduWorkAPI.personalConnector(action, input, {
+    if (typeof invoke !== 'function') throw Error('本机连接器不可用，请更新或重启桌面客户端');
+    const value = await invoke(action, input, {
       clientId: device(), hub: base(), uid: _clientUser?.id || '',
     });
     if (before !== taskStorageKey('ops')) throw staleTaskScope();
@@ -2796,6 +2799,9 @@
     async importMyMcp(file) { return localImport('import', file); },
     async probeCompanyMcp(id) {
       return jfetch('/mcp-servers/company/' + encodeURIComponent(id) + '/probe', {method:'POST', taskScope:taskStorageKey('ops'), signal:_abortSignal(150000)});
+    },
+    connectorDefinitions(action, input = {}) {
+      return localConnectorRequest(window.soduWorkAPI?.connectorDefinitions, action, input);
     },
     async myMcpServers() { return localDirectory(); },
     async updateConnectorTags(id, tags, originalTags, company = false) {

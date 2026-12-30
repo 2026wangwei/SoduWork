@@ -1,0 +1,45 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "soduwork.jira.assigned",
+  "version": "1.0.0",
+  "driver": "builtin.local/1",
+  "authNeeds": ["localAccount"],
+  "capabilities": { "issues.assigned": ["search_issues_jql", "get_issue"] },
+  "tools": [
+    {
+      "name": "search_issues_jql",
+      "purpose": "List Jira issues assigned to the connected user by position and status category, most recently updated first. Pass next as cursor to continue.",
+      "terms": ["Jira", "分配给我", "事项状态", "assigned issues"],
+      "access": "read",
+      "inputs": {},
+      "output": {
+        "items": "issues",
+        "key": "key",
+        "fields": {
+          "key": { "type": "string", "required": true },
+          "position": { "type": "integer", "required": true },
+          "statusCategory": { "type": "string", "required": true }
+        },
+        "expose": ["position", "statusCategory"],
+        "links": [{ "tool": "get_issue", "parameter": "issue_id_or_key" }]
+      }
+    },
+    {
+      "name": "get_issue",
+      "purpose": "Read the status category and last update date of a Jira issue selected by its row reference.",
+      "terms": ["Jira", "状态类别", "更新日期", "issue status"],
+      "access": "read",
+      "inputs": { "issue_id_or_key": { "type": "string", "required": true, "fromRef": true } },
+      "output": {
+        "fields": {
+          "key": { "type": "string", "required": true },
+          "statusCategory": { "type": "string", "required": true },
+          "updatedDate": { "type": "string", "required": true }
+        },
+        "expose": ["statusCategory", "updatedDate"],
+        "checks": [{ "scope": "root", "field": "key", "op": "equals", "input": "issue_id_or_key" }]
+      }
+    }
+  ]
+}

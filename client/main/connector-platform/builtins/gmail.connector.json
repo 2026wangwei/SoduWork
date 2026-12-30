@@ -1,0 +1,44 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "soduwork.gmail.inbox",
+  "version": "1.0.0",
+  "driver": "builtin.oauth/1",
+  "authNeeds": ["userOAuth"],
+  "capabilities": { "mail.inbox": ["list_messages", "get_message"] },
+  "tools": [
+    {
+      "name": "list_messages",
+      "purpose": "List up to ten inbox messages by position on each page. Pass next as cursor to continue.",
+      "terms": ["Gmail", "收件箱", "邮件列表", "inbox"],
+      "access": "read",
+      "inputs": {},
+      "output": {
+        "items": "messages",
+        "key": "id",
+        "fields": {
+          "id": { "type": "string", "required": true },
+          "position": { "type": "integer", "required": true }
+        },
+        "expose": ["position"],
+        "links": [{ "tool": "get_message", "parameter": "message_id" }]
+      }
+    },
+    {
+      "name": "get_message",
+      "purpose": "Read the subject and date of an inbox message selected by its row reference.",
+      "terms": ["Gmail", "邮件主题", "邮件日期", "subject"],
+      "access": "read",
+      "inputs": { "message_id": { "type": "string", "required": true, "fromRef": true } },
+      "output": {
+        "fields": {
+          "id": { "type": "string", "required": true },
+          "subject": { "type": "string", "required": false },
+          "date": { "type": "string", "required": false }
+        },
+        "expose": ["subject", "date"],
+        "checks": [{ "scope": "root", "field": "id", "op": "equals", "input": "message_id" }]
+      }
+    }
+  ]
+}

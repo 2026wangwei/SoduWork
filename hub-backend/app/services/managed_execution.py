@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from dataclasses import replace
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -11,9 +12,11 @@ from . import (
     audit,
     connector_health,
     connector_model_policy,
+    connector_read_policy,
     conversation_reads,
     mcp_company_write,
     mcp_http,
+    mcp_read_http,
     mcp_servers,
 )
 from . import connector_oauth as oauth
@@ -26,34 +29,50 @@ def definition(tool):
     # Only the reviewed input projection reaches the model, never server-provided instructions.
     return {"name": tool.name, "description": tool.description, "annotations": {"readOnlyHint": True},
             "inputSchema": {"type": "object", "additionalProperties": False, "required": list(tool.required),
-                            "properties": {name: {"type": kind} for name, kind in tool.parameters.items()}}}
+                            "properties": {name: ({"anyOf": [{"type": "number"}, {"type": "string"}]}
+                                                  if kind == "numberOrString" else {"type": kind})
+                                           for name, kind in tool.parameters.items()}}}
+
+
+def reviewed_spec(binding, app, pinned):
+    return {"type": "http", "managedInstance": pinned["id"], "managedRevision": pinned["revision"],
+            "policyRevision": app["revision"], "managedTools": [definition(t) for t in binding.tools],
+            "allowedTools": binding.names, "enabledTools": binding.names, "disabledTools": []}
 
 
 async def plan(session, client, row, pinned):
     _, _, binding, app = await grants.validate(session, client, row)
-    spec = {"type": "http", "managedInstance": pinned["id"], "managedRevision": pinned["revision"],
-            "policyRevision": app["revision"], "managedTools": [definition(t) for t in binding.tools],
-            "allowedTools": binding.names, "enabledTools": binding.names, "disabledTools": []}
-    return {"servers": {row["name"]: spec}, "connectorSelection": pinned}
+    if binding.readMapping:
+        raise ValueError("该连接仅允许在授权对话中读取受审字段")
+    return {"servers": {row["name"]: reviewed_spec(binding, app, pinned)}, "connectorSelection": pinned}
+
+
+def _denied(exc):
+    if exc.status == 401:
+        raise oauth.Unauthorized("远程服务拒绝当前凭据") from None
+    if exc.status == 403:
+        raise oauth.AuthorizationUnavailable("远程服务拒绝访问，请检查业务权限") from None
+    raise oauth.AuthorizationExpired("远程服务拒绝访问，请检查账号和业务权限") from None
 
 
 async def _mcp_read(request, *args, **kwargs):
     try:
         return await asyncio.to_thread(request, *args, **kwargs)
     except mcp_http.AuthorizationRejected as exc:
-        if exc.status == 401:
-            raise oauth.Unauthorized("远程服务拒绝当前凭据") from None
-        if exc.status == 403:
-            raise oauth.AuthorizationUnavailable("远程服务拒绝访问，请检查业务权限") from None
-        raise oauth.AuthorizationExpired("远程服务拒绝访问，请检查账号和业务权限") from None
+        _denied(exc)
 
 
-async def remote_catalog(binding, credentials, timeout):
+async def _addresses(binding):
     from .connector_api_oauth import addresses
     from .personal_oauth import PersonalBinding
     protocol._url(binding.url)
-    pinned_ips = (await protocol.public_addresses(binding.url, route=binding.route) if isinstance(binding, PersonalBinding)
-                  else tuple(await addresses(binding.url)))
+    if isinstance(binding, PersonalBinding):
+        return await protocol.public_addresses(binding.url, route=binding.route)
+    return tuple(await addresses(binding.url))
+
+
+async def remote_catalog(binding, credentials, timeout):
+    pinned_ips = await _addresses(binding)
     try:
         tools = await _mcp_read(mcp_http.list_tools, {"url": binding.url, "headers": credentials},
                                 timeout, pinned_ips=pinned_ips)
@@ -114,9 +133,45 @@ async def _read(session, client, item, operation, *, probe=False):
                 await grants.reject(session, client, item, rejected, probe=probe)
 
 
+def _mapping(binding, owner, record):
+    data = policies.deployment()
+    if not connector_read_policy.enabled() or binding not in data.bindings:
+        raise ValueError("该受管读取策略不可用")
+    mapping = connector_read_policy.unseal(data, binding)
+    if not any(s.owner == owner and s.account == record["account"] for s in mapping.subjects):
+        raise ValueError("此账号未获该受管读取授权")
+    return mapping
+
+
+def _mapped_review(binding, mapping, name, negotiated):
+    # Pin the entire approved set on discovery and on each subsequent read.
+    # Only the selected operation ever receives arguments or a business call.
+    reviews = {}
+    for index, tool in enumerate(binding.tools):
+        scope = mapping if index == 0 else mapping.related[tool.name]
+        reviews[tool.name] = mcp_read_http.Review(
+            binding.url, tool.name, tool.schemaDigest, scope.outputDigest,
+            modern_only=mapping.wire == "modern", retry_version=negotiated,
+            allow_legacy_text=mapping.allowLegacyText,
+            parameters=tool.parameters if len(binding.tools) > 1 else None, required=tuple(tool.required))
+    selected = reviews.pop(name)
+    return replace(selected, related=tuple(reviews.values()))
+
+
 async def probe(session, client, item):
+    negotiated = ""
+
     async def check(binding, record, credentials):
-        if binding.transport == "mcpHttp":
+        nonlocal negotiated
+        if binding.readMapping:
+            mapping = _mapping(binding, client.user_ref, record)
+            review = _mapped_review(binding, mapping, binding.names[0], negotiated)
+            try:
+                await mcp_read_http.probe(review, credentials, pinned_ips=await _addresses(binding), timeout=10)
+            except mcp_http.AuthorizationRejected as exc:
+                negotiated = getattr(exc, "negotiated", "")
+                _denied(exc)
+        elif binding.transport == "mcpHttp":
             await reviewed_catalog(binding, credentials, 10)
         return binding, record
 
@@ -156,7 +211,8 @@ async def _audit(session, client, binding, record, tool, outcome):
         await tx.commit()
 
 
-async def call(session, client, plan_spec, name, arguments, timeout):
+async def call(session, client, plan_spec, name, arguments, timeout, *,
+               wire="legacy", output_digest="", allow_legacy_text=True, recheck=None, dispatch_guard=None):
     # Reload the instance rather than relying on a previous tools/list, selection or ticket.
     current = await oauth.active_owner(session, oauth.owner(client))
     rows = [{**r, "_personal": True} for r in mcp_servers.personal_load(current)
@@ -166,21 +222,25 @@ async def call(session, client, plan_spec, name, arguments, timeout):
     item = rows[0]
     _, prior, binding, app = await grants.validate(session, current, item)
     tool = next((t for t in binding.tools if t.name == name), None)
-    if (not tool or not tool.readOnly or not connector_model_policy.allowed(plan_spec, name)
+    if ((binding.readMapping and (wire == "legacy" or not callable(dispatch_guard)))
+            or not tool or not tool.readOnly or not connector_model_policy.allowed(plan_spec, name)
             or plan_spec["policyRevision"] != app["revision"]):
         raise ValueError("操作未获批准")
     try:
-        values = tool.arguments(arguments, prior["account"])
+        linked = bool(binding.readMapping) and len(binding.tools) > 1
+        values = tool.arguments(arguments, prior["account"], linked=linked)
     except ValueError as exc:
         from .plugin_mcp_limits import LocalRejection
         raise LocalRejection(str(exc)) from None
 
     secrets = {prior[field] for field in ("accessToken", "refreshToken") if prior.get(field)}
     deadline = None
+    negotiated = ""
 
     async def execute(approved, record, credentials):
-        nonlocal deadline
-        if record["account"] != prior["account"] or app["revision"] != record["bindingRevision"]:
+        nonlocal deadline, negotiated
+        if (record["account"] != prior["account"] or app["revision"] != record["bindingRevision"]
+                or (linked and approved != binding)):
             raise ValueError("账号或授权已变化，请重新确认")
         secrets.update(v.removeprefix("Bearer ") for v in credentials.values())
         if record.get("refreshToken"):
@@ -192,7 +252,30 @@ async def call(session, client, plan_spec, name, arguments, timeout):
         if now >= deadline:
             raise TimeoutError()
         async with asyncio.timeout_at(deadline):
-            return await _run(approved, tool, values, credentials, deadline - now)
+            if wire == "legacy":
+                return await _run(approved, tool, values, credentials, deadline - now)
+            # Only a sealed linked-tool review may carry arguments. Other
+            # reviewed paths retain their original zero-argument boundary.
+            if (wire not in ("auto", "modern") or not recheck or approved.transport != "mcpHttp"
+                    or not tool.schemaDigest or tool.fixed or (not linked and (tool.parameters or values))):
+                raise ValueError()
+            if approved.readMapping:
+                mapping = _mapping(approved, current.user_ref, record)
+                review = _mapped_review(approved, mapping, name, negotiated)
+                if (mapping.wire != wire or review.output_digest != output_digest
+                        or mapping.allowLegacyText != allow_legacy_text):
+                    raise ValueError()
+            else:
+                review = mcp_read_http.Review(approved.url, name, tool.schemaDigest, output_digest,
+                                              modern_only=wire == "modern", retry_version=negotiated,
+                                              allow_legacy_text=allow_legacy_text)
+            try:
+                return await mcp_read_http.read(review, credentials, values, pinned_ips=await _addresses(approved),
+                                                timeout=deadline - asyncio.get_running_loop().time(), recheck=recheck,
+                                                dispatch_guard=dispatch_guard)
+            except mcp_http.AuthorizationRejected as exc:
+                negotiated = getattr(exc, "negotiated", "")
+                _denied(exc)
 
     await _audit(session, current, binding, prior, tool, "started")
     try:
@@ -202,11 +285,13 @@ async def call(session, client, plan_spec, name, arguments, timeout):
         rendered = json.dumps(result, ensure_ascii=False, allow_nan=False)
         if any(json.dumps(v, ensure_ascii=False)[1:-1] in rendered for v in secrets):
             raise ValueError()
-    except (grants.ReauthorizationRequired, oauth.AuthorizationUnavailable):
+    except (grants.ReauthorizationRequired, oauth.AuthorizationUnavailable, mcp_read_http.ReadError):
         await _audit(session, current, binding, prior, tool, "failed")
         raise
-    except (OSError, ValueError, TimeoutError, TypeError, RecursionError):
+    except (OSError, ValueError, TimeoutError, TypeError, RecursionError) as exc:
         await _audit(session, current, binding, prior, tool, "failed")
+        if binding.readMapping and isinstance(exc, (TimeoutError, oauth.AccountChanged)):
+            raise
         raise ValueError("受管查询失败，请核对连接状态与操作权限") from None
     await _audit(session, current, binding, prior, tool, "completed")
     return result

@@ -149,7 +149,7 @@ test('blank compose passes the actual chosen adapter and independent engineering
   };
   c.window = c; c.global = c;
   const source = read('panels-compose');
-  const start = source.indexOf('  async function makeDraft()');
+  const start = source.indexOf('  async function makeDraft(');
   const end = source.indexOf('  function _openCreatedTask', start);
   assert(start >= 0 && end > start);
   vm.createContext(c); vm.runInContext(read('compose-directory-preferences'), c);

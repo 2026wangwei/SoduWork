@@ -86,11 +86,21 @@ function create(root) {
     }
   }
   function edit(owner, id, version, draft) {
-    if (typeof draft !== 'string' || Buffer.byteLength(draft) > 256 * 1024 ||
+    if (typeof draft !== 'string') fail();
+    // A legacy fork has its own SQLite journal. Even direct clients must
+    // clear a previous draft instead of persisting private edits.
+    const credentials = require('../../core/creation-credentials');
+    const blocked = require('../../core/connector-secret-file').marked(draft) ||
+      credentials.sensitiveSubmission(draft) || credentials.configuration(draft) || credentials.contains(draft) ||
+      require('./local-fork-recall.cjs').sensitive(draft);
+    if (blocked) draft = '';
+    if (Buffer.byteLength(draft) > 256 * 1024 ||
         !sql(`UPDATE forks SET draft=?,version=version+1,updated=?
           WHERE owner=? AND id=? AND version=? AND source IS NOT NULL AND intent IS NULL`)
           .run(draft, Date.now(), owner, id, version).changes) fail();
-    return get(owner, id);
+    const saved = get(owner, id);
+    if (blocked) saved.private = true;
+    return saved;
   }
   function reserve(owner, id, intent) {
     if (!intent || !sql(`UPDATE forks SET intent=? WHERE owner=? AND id=? AND source IS NOT NULL

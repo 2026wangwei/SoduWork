@@ -290,6 +290,18 @@ async def client_from_proxy_ticket(session: AsyncSession, token: str) -> Client:
     return client
 
 
+async def principal_from_read_ticket(session: AsyncSession, token: str) -> tuple[Client, dict]:
+    """A read capability has a separate audience and never enters an MCP gateway."""
+    claims = verify_claims(token, token_type="connector-read")
+    if not claims:
+        raise DeviceAuthError("连接器读取授权已失效", 401)
+    row = await _binding(session, claims["cid"])
+    if not row:
+        raise DeviceAuthError("连接器读取授权已失效", 401)
+    _assert_active_binding_loaded(row[0], row[1], claims)
+    return row[0], claims
+
+
 async def principal_from_mcp_ticket(session: AsyncSession, token: str) -> tuple[Client, dict]:
     """Accept either the ordinary SoduWork-tool ticket or a per-turn plugin ticket."""
     token_type = "device-mcp"

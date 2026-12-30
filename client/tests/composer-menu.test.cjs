@@ -223,8 +223,13 @@ test('pending plugin send is fenced to its original view, account and execution 
  assert.match(preparation,/await _pluginSelectTask;\s*await global\.ComposeRuntime\?\.ready\?\.\(\);\s*if \(!current\(\)\) return false/);
  let dismissals=0;
  const view={_composeViewSeq:1,_submittingView:null,_pluginMention:{dismissQuestions(){dismissals++;}}};
+ const context = {};
+ const released = [];
+ view.context = context;
+ view.global = { SoduWorkCreationDialogue: { reset(ctx) { released.push(ctx); } } };
  const advance=source.slice(source.indexOf('  function advanceStarterView()'),source.indexOf('  function _leaveStarterForHistory()'));
  vm.runInNewContext(advance+'\nadvanceStarterView();',view);
+ assert.deepEqual(released, [context], 'leaving a starter discards the local setup session');
  assert.equal(view._composeViewSeq,2,'leaving a starter invalidates its pending submission');
  assert.equal(dismissals,1,'leaving a starter clears the pending questions');
 });

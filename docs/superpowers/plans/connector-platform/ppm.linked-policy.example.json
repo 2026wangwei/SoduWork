@@ -1,0 +1,119 @@
+{
+  "deployment": {
+    "schemaVersion": 2,
+    "authorizationServers": {
+      "company": {
+        "issuer": "https://accounts.example/realms/staff",
+        "discovery": "oidc"
+      }
+    },
+    "bindings": [
+      {
+        "id": "demo-issues",
+        "label": "PPM issue fixture",
+        "version": 1,
+        "environment": "test",
+        "userIds": [
+          "alice"
+        ],
+        "transport": "mcpHttp",
+        "url": "https://ppm.example.invalid/api/mcp",
+        "flow": "authorizationCodePkce",
+        "issuerRef": "company",
+        "clientId": "public-app",
+        "scopes": [
+          "openid"
+        ],
+        "identitySource": "oidc",
+        "organizationHeader": "X-MCP-Key",
+        "organizationKeyRef": "DEMO",
+        "tools": [
+          {
+            "name": "product_list",
+            "scope": "resource",
+            "readOnly": true,
+            "parameters": {},
+            "required": [],
+            "schemaDigest": "efddc7bd8bbcef73a14eb1ace1ffdaec81e518ef1e13c1e9271d0b8acb694a49"
+          },
+          {
+            "name": "bug_list",
+            "scope": "resource",
+            "readOnly": true,
+            "parameters": {
+              "productId": "number",
+              "status": "string"
+            },
+            "required": [
+              "productId"
+            ],
+            "schemaDigest": "07fc1db1e875783f49efef4c213274bd0da37e90c8657c9c9c47c2ce9b083ba6"
+          },
+          {
+            "name": "bug_detail",
+            "scope": "resource",
+            "readOnly": true,
+            "parameters": {
+              "bug": "numberOrString"
+            },
+            "required": [
+              "bug"
+            ],
+            "schemaDigest": "9627dd4198709176a1b70277e6ab490f901950b1e3c2c842fbfe55f5d7630a42"
+          }
+        ]
+      }
+    ]
+  },
+  "review": {
+    "provider": "managed:demo-issues",
+    "slot": "ppm",
+    "reviewer": "fixture-review",
+    "stableSubject": true,
+    "expiresAt": 1893456000000,
+    "definition": "15a5b147dcded8b4255f98a3a9ee03a1621d48fd5dece21f65eb6fe726c25035",
+    "wire": "auto",
+    "fields": [
+      "name",
+      "status",
+      "unresolvedBugCount"
+    ],
+    "related": {
+      "bug_list": {
+        "fields": [
+          "code",
+          "title",
+          "severity",
+          "status"
+        ]
+      },
+      "bug_detail": {
+        "fields": [
+          "code",
+          "title",
+          "status",
+          "severity",
+          "priority"
+        ]
+      }
+    },
+    "subjects": [
+      {
+        "owner": "alice",
+        "account": "fixture-subject",
+        "resources": [
+          9,
+          71
+        ],
+        "relatedResources": {
+          "bug_list": [
+            903
+          ],
+          "bug_detail": [
+            903
+          ]
+        }
+      }
+    ]
+  }
+}

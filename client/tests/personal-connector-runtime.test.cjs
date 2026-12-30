@@ -12,6 +12,26 @@ const grants = require('../main/pi-session/plugin-grant');
 const files = require('../../skills/mcp-tools/scripts/lease-file.cjs');
 const connectors = require('../main/conversation-connectors.cjs');
 
+test('a database preflight rejects a different owner or an approval lease expiring during validation', async t => {
+  const { grant } = require('../main/personal-connectors/lease.cjs');
+  const actor = identity(), other = identity('two'), signal = new AbortController().signal;
+  let time = Date.now(), calls = 0;
+  t.mock.method(Date, 'now', () => time);
+  const row = { name: 'Records', id: 'local-1', readRevision: 'v1', enabled: true, approved: true, writeTool: 'database_change' };
+  const choice = { kind: 'personal', id: row.id, server: row.name, revision: row.readRevision,
+    mode: 'confirm', writeTool: row.writeTool };
+  const lease = grant({ async invoke() {
+    calls++;
+    time += 15 * 60 * 1000;
+    return { valid: true };
+  } }, actor, row, choice, 'a'.repeat(64));
+  await assert.rejects(lease.validateChange(other, {}, signal));
+  assert.equal(calls, 0);
+  await assert.rejects(lease.validateChange(actor, {}, signal));
+  await assert.rejects(lease.validateChange(actor, {}, signal));
+  assert.equal(calls, 1);
+});
+
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-personal-'));
   const app = { getPath: () => root };
@@ -37,6 +57,49 @@ if (process.env.SODUWORK_TEST_PYTHON) {
   runtime.connectorRuntime = app => ({ ...spec(app), bin: process.env.SODUWORK_TEST_PYTHON });
 }
 const needsRunner = { skip: !backendAvailable() };
+
+test('unavailable or broken key protection cannot persist a configuration or replace a working snapshot', async t => {
+  const f = fixture(t);
+  const { vault, locked } = require('../main/personal-connectors/vault.cjs');
+  const owner = require('../main/platform-connections/runtime.cjs').connectionScope(f.state.current);
+  const folder = path.join(f.root, 'platform-connections', 'personal');
+  const file = path.join(folder, owner + '.bin');
+  const store = vault(f);
+  const state = store.read(owner);
+  state.entries.push({ name: 'Fixture account', env: { PG_PASSWORD: 'synthetic-value', PG_HOST: 'fixture.invalid' } });
+  const fail = () => { throw Error('private-keystore-detail'); };
+  for (const broken of [
+    { isEncryptionAvailable: fail },
+    { getSelectedStorageBackend: fail },
+    { getSelectedStorageBackend: () => 'basic_text' },
+    ...process.platform === 'linux' ? [
+      { getSelectedStorageBackend: () => 'unknown' },
+      { getSelectedStorageBackend: () => 'gnome_libsecret',
+        encryptString: value => Buffer.from('v10' + value), decryptString: bytes => bytes.subarray(3).toString() },
+    ] : [],
+    { encryptString: fail },
+    { encryptString: () => Buffer.alloc(0) },
+    { encryptString: value => Buffer.from(value), decryptString: bytes => bytes.toString() },
+    { encryptString: value => Buffer.from(value, 'base64'), decryptString: bytes => bytes.toString('base64') },
+    { decryptString: fail },
+    { decryptString: () => Buffer.alloc(32).toString('base64') },
+  ]) {
+    const failing = vault({ ...f, safeStorage: { ...f.safeStorage, ...broken } });
+    await assert.rejects(failing.save(owner, state), { message: locked });
+    assert.equal(state.generation, '');
+    assert.ok(!fs.existsSync(folder));
+  }
+  await store.save(owner, state);
+  const original = fs.readFileSync(file, 'utf8');
+  assert.deepEqual(Object.keys(JSON.parse(original)).sort(), ['data', 'iv', 'key', 'tag', 'version']);
+  assert.doesNotMatch(original, /Fixture account|PG_PASSWORD|synthetic-value|fixture\.invalid/);
+  assert.throws(() => vault({ ...f, safeStorage: { isEncryptionAvailable: fail } }).read(owner), { message: locked });
+  const broken = vault({ ...f, safeStorage: { ...f.safeStorage, encryptString: () => Buffer.from('unusable') } });
+  await assert.rejects(broken.update(owner, draft => { draft.entries = []; }), { message: locked });
+  assert.deepEqual(fs.readdirSync(folder), [owner + '.bin']);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.deepEqual(vault(f).read(owner), state);
+});
 
 test('desktop account vault survives restart, masks credentials and isolates changes', needsRunner, async t => {
   const f = fixture(t);
@@ -73,14 +136,13 @@ test('desktop account vault survives restart, masks credentials and isolates cha
   await assert.rejects(f.manage('list'), /存储/);
 });
 
-test('a real Runner reads SQLite through the turn lease and durably fences a confirmed write', needsRunner, async t => {
-  const f = fixture(t);
+async function databaseTurns(t, f, approve = () => true) {
   const { server } = f;
   const probe = await f.manage('probe', { server });
   assert.equal(probe.verificationScope, 'file');
   await f.manage('save', { server });
   const [row] = local.localRows(identity());
-  assert.equal(row.writeTool, 'database_change');
+  assert.equal(row.writeTool, server.env.ALLOW_WRITES === 'true' ? 'database_change' : '');
   assert.ok(!JSON.stringify(row).includes(f.root));
   const requests = [], approvals = [];
   const resolve = connectors.resolver({ app: f.app, identity: identity(), identityOf: f.identityOf,
@@ -94,7 +156,7 @@ test('a real Runner reads SQLite through the turn lease and durably fences a con
     interact: async question => {
       if (question.kind === 'select') return { action: 'select', key: '0' };
       approvals.push(question);
-      return { action: 'approve' };
+      return { action: approve(question) ? 'approve' : 'cancel' };
     } });
   async function turn(text, submissionId) {
     const a = await resolve({ text, submissionId });
@@ -111,10 +173,141 @@ test('a real Runner reads SQLite through the turn lease and durably fences a con
       return (await response.json()).result;
     };
   }
+  return { turn, approvals, requests };
+}
+
+test('a personal SQLite lease supports scoped SQL without granting writes or leaking the connection', needsRunner, async t => {
+  const f = fixture(t);
+  f.server.env = { SQLITE_PATH: f.server.env.SQLITE_PATH, SQL_QUERY_TABLES: 'items,labels', ALLOW_WRITES: 'false' };
+  f.db.exec("CREATE TABLE labels(item_id INTEGER, title TEXT); INSERT INTO labels VALUES(41,'region'); CREATE TABLE hidden(id INTEGER)");
+  const { turn, approvals } = await databaseTurns(t, f);
+  const query = await turn('使用 #订单 的 SQLite 数据库自定义 SQL 查询订单统计', 'report');
+  const list = await query();
+  assert.equal(list.isError, false, list.content[0].text);
+  const tool = JSON.parse(list.content[0].text).tools.find(item => item.name === 'query_sql');
+  assert.equal(tool.annotations.readOnlyHint, true);
+  assert.doesNotMatch(list.content[0].text, /items,labels|records\.sqlite|database_change/);
+  const sql = 'WITH active AS (SELECT id FROM items WHERE title = ?)\n' +
+    'SELECT l.title, COUNT(*) AS amount FROM active a JOIN labels l ON l.item_id = a.id GROUP BY l.title';
+  const result = await query('query_sql', { sql, params: ['pending'] });
+  assert.equal(result.isError, false, result.content[0].text);
+  assert.deepEqual(JSON.parse(result.content[0].text).result,
+    { columns: ['title', 'amount'], rows: [['region', 1]], truncated: false });
+  for (const sql of ['SELECT COUNT(*) FROM hidden', 'DELETE FROM items']) {
+    const denied = await query('query_sql', { sql });
+    assert.equal(denied.isError, true);
+    assert.ok(!denied.content[0].text.includes(f.root));
+  }
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM items').get().count, 1);
+  assert.deepEqual(approvals, []);
+  const [prior] = local.localRows(identity());
+  const [original] = (await f.manage('list')).personal;
+  const server = { ...f.server, env: { ...f.server.env } };
+  delete server.env.SQL_QUERY_TABLES;
+  await f.manage('save', { server, original });
+  const previous = { kind: 'personal', mode: 'read', id: prior.id, server: prior.name, revision: prior.readRevision };
+  await assert.rejects(f.service.invoke(identity(), previous, { action: 'call', tool: 'query_sql',
+    arguments: { sql, params: ['pending'] } }));
+  const [fresh] = local.localRows(identity());
+  assert.notEqual(fresh.readRevision, prior.readRevision);
+  const tools = await f.service.invoke(identity(), { ...previous, revision: fresh.readRevision }, { action: 'list' });
+  assert.ok(tools.tools.some(item => item.name === 'read_rows'));
+  assert.ok(!tools.tools.some(item => item.name === 'query_sql'));
+});
+
+test('a real SQLite lease advertises only granted changes and rejects other operations before confirmation', needsRunner, async t => {
+  const f = fixture(t);
+  delete f.server.env.DATA_WRITE_SCOPE;
+  Object.assign(f.server.env, { DATA_INSERT_SCOPE: 'items', DATA_UPDATE_SCOPE: 'items' });
+  f.db.exec('CREATE TABLE other(id INTEGER PRIMARY KEY, title TEXT)');
+  const { turn, approvals } = await databaseTurns(t, f);
+  const insert = await turn('在 #订单 的 SQLite 数据库 items 表新增一条记录', 'add');
+  const list = await insert();
+  assert.equal(list.isError, false, list.content[0].text);
+  const { tools } = JSON.parse(list.content[0].text);
+  const change = tools.find(tool => tool.name === 'database_change');
+  assert.deepEqual(change.inputSchema.properties.operation.enum, ['insert', 'update']);
+  assert.ok(!tools.some(tool => tool.name === 'insert_row'));
+  const args = { operation: 'insert', table: 'items', values: { title: 'added' } };
+  const added = await insert('database_change', args);
+  assert.equal(added.isError, false, added.content[0].text);
+  const update = await turn('将 #订单 的 SQLite 数据库 items 表的记录修改为 done', 'edit');
+  const edited = await update('database_change', {
+    operation: 'update', table: 'items', where: { id: 42 }, values: { title: 'done' },
+  });
+  assert.equal(edited.isError, false, edited.content[0].text);
+  assert.equal(approvals.length, 2);
+  for (const [id, proposal] of [
+    ['remove', { operation: 'delete', table: 'items', where: { id: 42 } }],
+    ['ddl', { operation: 'drop_table', table: 'items' }],
+    ['outside', { ...args, table: 'other' }],
+  ]) {
+    const call = await turn('修改 #订单 的 SQLite 数据库 items 表记录', id);
+    const result = await call('database_change', proposal);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /未执行/);
+    assert.equal(approvals.length, 2);
+  }
+  assert.equal(f.db.prepare('SELECT title FROM items WHERE id=42').get().title, 'done');
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM other').get().n, 0);
+});
+
+test('explicit SQLite DML goes through the real lease, preflight, approval and transaction', needsRunner, async t => {
+  const f = fixture(t);
+  f.db.exec('CREATE UNIQUE INDEX unique_title ON items(title)');
+  delete f.server.env.DATA_WRITE_SCOPE;
+  Object.assign(f.server.env, { DATA_INSERT_SCOPE: 'items', DATA_UPDATE_SCOPE: 'items', DATA_DELETE_SCOPE: 'items' });
+  let approve = false;
+  const { turn, approvals } = await databaseTurns(t, f, () => approve);
+  const inspect = () => f.db.prepare('SELECT title FROM items ORDER BY id').all().map(row => row.title);
+  const statement = 'SQLite 执行 INSERT INTO items (title) VALUES (?) 参数 ["Ａ区"]';
+  const change = { operation: 'insert', table: 'items', values: { title: 'Ａ区' } };
+  const tool = 'database_change';
+  const cancel = await turn(statement, 'skip');
+  assert.equal((await cancel(tool, change)).isError, true);
+  assert.equal(approvals.length, 1);
+  assert.deepEqual(inspect(), ['pending']);
+  approve = true;
+  assert.equal((await cancel(tool, change)).isError, true);
+  const add = await turn(statement, 'insert');
+  assert.equal((await add(tool, { ...change, values: { ...change.values, title: 'A区' } })).isError, true);
+  assert.equal((await add('insert_row', { table: 'items', values: change.values })).isError, true);
+  assert.equal((await add('read_rows', { table: 'items' })).isError, true);
+  assert.equal(approvals.length, 1);
+  const inserted = await add(tool, change);
+  assert.equal(inserted.isError, false, inserted.content[0].text);
+  assert.deepEqual(inspect(), ['pending', 'Ａ区']);
+  assert.equal((await add(tool, change)).isError, true);
+  assert.equal(approvals.length, 2);
+  const update = async title => {
+    const call = await turn('SQLite 执行 UPDATE items SET title=? WHERE id=? 参数 ' + JSON.stringify([title, 42]), 'edit-' + title);
+    return call(tool, { operation: 'update', table: 'items', values: { title }, where: { id: 42 } });
+  };
+  assert.equal((await update('pending')).isError, true);
+  assert.deepEqual(inspect(), ['pending', 'Ａ区']);
+  assert.equal((await update('final')).isError, false);
+  assert.deepEqual(inspect(), ['pending', 'final']);
+  const offScope = await turn('SQLite 执行 DELETE FROM other WHERE id=? 参数 [42]', 'denied');
+  assert.equal((await offScope(tool, { operation: 'delete', table: 'other', where: { id: 42 } })).isError, true);
+  assert.equal(approvals.length, 4);
+  const remove = await turn('SQLite 执行 DELETE FROM items WHERE id=? 参数 [42]', 'remove');
+  assert.equal((await remove(tool, { operation: 'delete', table: 'items', where: { id: 42 } })).isError, false);
+  assert.deepEqual(inspect(), ['pending']);
+  assert.equal(approvals.length, 5);
+  for (const question of approvals) {
+    assert.equal(question.previewFormat, 'sql');
+    assert.match(question.preview, /直接影响 1 行/);
+    assert.doesNotMatch(question.preview, /records\.sqlite|SQLITE_PATH|参数 \[/);
+  }
+});
+
+test('a real Runner reads SQLite through the turn lease and durably fences a confirmed write', needsRunner, async t => {
+  const f = fixture(t);
+  const { turn, requests, approvals } = await databaseTurns(t, f);
   const read = await turn('查询 #订单 的 SQLite 数据库 items 表前十条记录', 'first');
   const list = await read();
   assert.equal(list.isError, false);
-  assert.doesNotMatch(list.content[0].text, /database_change/);
+  assert.doesNotMatch(list.content[0].text, /database_change|query_sql/);
   const update = { operation: 'update', table: 'items', values: { title: 'done' }, where: { id: 41 } };
   assert.equal((await read('database_change', update)).isError, true);
   const found = await read('read_rows', { table: 'items', limit: 1 });
@@ -168,6 +361,16 @@ test('masked credentials require the same MySQL target and a single transport', 
       MYSQL_USER: 'sample', MYSQL_PASSWORD: 'synthetic-value' } };
   const [row] = (await f.manage('save', { server })).personal;
   assert.equal(row.env.MYSQL_PASSWORD, '••••');
+  const folder = path.join(f.root, 'platform-connections', 'personal');
+  const [file] = fs.readdirSync(folder);
+  const record = fs.readFileSync(path.join(folder, file), 'utf8');
+  assert.doesNotMatch(record, /MYSQL_|db\.invalid|Orders|sample|synthetic-value/);
+  const restarted = f.start();
+  assert.deepEqual(restarted.list(identity()), [row]);
+  const [summary] = restarted.list(identity(), true);
+  for (const key of ['MYSQL_HOST', 'MYSQL_DATABASE', 'MYSQL_USER', 'MYSQL_PASSWORD'])
+    assert.equal(summary.env[key], '••••');
+  assert.doesNotMatch(JSON.stringify(summary), /db\.invalid|sample|synthetic-value/);
   const updated = { ...row, name: 'Orders 2' };
   await f.manage('preflight', { server: updated });
   await assert.rejects(f.manage('preflight', { server: { ...updated,

@@ -28,6 +28,7 @@ const Projects = lazy(() => import('./screens/Projects.jsx'))
 const Repositories = lazy(() => import('./screens/Repositories.jsx'))
 const ModelCatalog = lazy(() => import('./screens/ModelCatalog.jsx'))
 const PluginCenter = lazy(() => import('./screens/PluginCenter.jsx'))
+const ConnectorReviews = lazy(() => import('./screens/ConnectorReviews.jsx'))
 const Capabilities = lazy(() => import('./screens/Skills.jsx'))
 const OperationsCenter = lazy(() => import('./screens/OperationsCenter.jsx'))
 const OperationsInsights = lazy(() => import('./screens/OperationsInsights.jsx'))
@@ -86,6 +87,7 @@ const NAV = localeMap(() => ([
   { id: 'models', label: '模型目录', sub: '模型服务与企业模型配置', icon: 'key', Comp: ModelCatalog, group: '能力配置', perm: 'integration.manage' },
   { id: 'plugins', label: '插件与应用', sub: '企业能力、工作流与运行治理', icon: 'plug', Comp: PluginCenter, group: '能力配置', perm: 'plugin.manage' },
   { id: 'capabilities', label: '能力目录', sub: '统一治理 Skill、连接器与企业开放策略', icon: 'layers', Comp: Capabilities, group: '能力配置', perm: 'integration.manage' },
+  { id: 'connector-reviews', label: '连接器管理', sub: '审核受管只读连接器，管理版本与企业发布', icon: 'sitemap', Comp: ConnectorReviews, group: '能力配置', perm: 'integration.manage' },
   { id: 'integrations', label: '系统集成', sub: '外部业务系统、代码平台与消息通道', icon: 'link', Comp: IntegrationsHub, group: '能力配置', perm: 'integration.manage' },
   { id: 'orgs', label: '组织架构', sub: '部门层级与管理作用域', icon: 'tree', Comp: Orgs, group: '组织治理', perm: 'org.manage' },
   { id: 'org-memory', label: '\u7ec4\u7ec7\u8bb0\u5fc6', sub: '\u7ef4\u62a4\u4f01\u4e1a\u5171\u4eab\u7684\u89c4\u5219\u3001\u65b9\u6cd5\u4e0e\u4ea4\u4ed8\u7ecf\u9a8c\u6458\u8981', icon: 'memory', Comp: OrgMemory, group: '\u7ec4\u7ec7\u6cbb\u7406', perm: 'org.manage' },

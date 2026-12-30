@@ -99,6 +99,7 @@ function attach({ owner, item, createView, loadTarget, safeWebUrl, openExternal,
     wc.on('close', event => { event.preventDefault(); close(page.id); });
     wc.on('render-process-gone', publish);
     wc.setWindowOpenHandler(details => {
+      if (item.packagePartition?.startsWith('sw-reader-')) return { action: 'deny' };
       try { if (item.appBridge) appOwner.assertCurrent(page); } catch (_) { return { action: 'deny' }; }
       if (/^(?:mailto|tel):/i.test(details.url)) { void openExternal(details.url).catch(() => {}); return { action:'deny' }; }
       if (!safeWebUrl(details.url) || disposed || pages.size >= 32) return { action: 'deny' };

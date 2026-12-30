@@ -7,7 +7,7 @@ from urllib.parse import parse_qsl, urlsplit
 MAX_CONTRIBUTIONS = 12
 BRIDGE_CAPABILITIES = {
     "ai.generate", "context.read", "directory.read", "messages.read", "library.read", "conversation.open", "conversation.send",
-    "requirements.propose", "notifications.send", "composer.control", "mcp.connect", "settings.read", "settings.write",
+    "requirements.propose", "notifications.send", "composer.control", "mcp.connect", "connector.read", "settings.read", "settings.write",
     "automation.create", "data.read", "data.write",
 }
 SLOTS = {
@@ -71,6 +71,8 @@ def _external(value: dict, setup: dict | None) -> dict:
         raise ValueError("插件界面地址不能内嵌账号或密码")
     mode = _text(value.get("openMode"), 20)
     bridge = _bridge(value.get("bridge"))
+    if bridge and "connector.read" in bridge["capabilities"]:
+        raise ValueError("连接器读取仅支持包内即用页面")
     return {"type": "external", "url": template,
             "openMode": mode if mode in {"workspace", "external"} else "workspace",
             **({"bridge": bridge} if bridge is not None else {})}

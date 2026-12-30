@@ -67,6 +67,7 @@
       }
       const hint = join(message, preview?.redirectUri && t('回调地址') + ' ' + preview.redirectUri);
       return flow.form('网页登录', hint || t('填写内容不会进入对话。'), {
+        explicitEdit: true,
         fields,
         check(data) {
           if (data.issuer && !address(data.issuer))

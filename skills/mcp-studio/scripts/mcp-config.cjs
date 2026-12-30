@@ -36,6 +36,7 @@ function normalize(doc) {
       if (row.command === 'soduwork-connector') {
         const entry = args.length === 1 && catalog().find(x => x.id === args[0]);
         if (!entry) throw Error('没有此内置连接器或启动参数不正确');
+        if (entry.quality?.status === 'disabled') throw Error('此连接器已停止新增，已有连接可继续管理');
         fields = entry.fields; tools = entry.tools;
       } else review.push(name);
       Object.assign(spec, { command: row.command, args, env: checks.credentials(row.env ?? {}, 'env', fields) });
@@ -74,6 +75,7 @@ function fromTemplate(id, out) {
   const name = portableName(entry.name, entry.id);
   const { servers, report } = normalize({ mcpServers: { [name]: { command: 'soduwork-connector', args: [id] } } });
   report.limitations = entry.limitations;
+  report.quality = entry.quality;
   return checks.write(out, servers, report);
 }
 function bundle(input, metadata, out) {

@@ -1,0 +1,12 @@
+{
+  "id": "astronomy.skywatch",
+  "version": "1.1.0",
+  "tool": "find_sky_windows",
+  "capability": "observatory.viewing",
+  "purpose": "Find observing windows at a telescope dome after a specified UTC hour.",
+  "terms": ["观测时段", "天文台", "telescope windows"],
+  "authNeeds": ["personalKey"],
+  "key": "windowId",
+  "expose": ["dome", "minutes", "available"],
+  "maxItemsFrom": "take"
+}

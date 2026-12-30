@@ -11,7 +11,7 @@ import sqlite3
 import ssl
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -59,24 +59,6 @@ def _identifier(value):
     return value
 
 
-def read_tables(kind, values, *, schema="public", table=None):
-    """Return the exact per-schema read scope. Only unconfigured connections return None."""
-    raw = values.get("READ_TABLES")
-    if not raw:
-        return None
-    allowed = set()
-    for item in raw.split(","):
-        namespace, _, name = item.strip().rpartition(".")
-        if kind == "postgres" and (namespace or "public") != schema:
-            continue
-        if namespace and kind != "postgres":
-            raise InputError("此数据库只允许指定当前库中的表或视图")
-        allowed.add(_identifier(name))
-    if not allowed or (table is not None and table not in allowed):
-        raise InputError("此连接未授权读取该表、视图或 schema")
-    return tuple(sorted(allowed))
-
-
 def _text(value, maximum, empty=False):
     if (not isinstance(value, str) or (not empty and not value) or len(value) > maximum
             or re.search(r"[\x00-\x1f\x7f]", value)):
@@ -105,35 +87,8 @@ def _url(value):
     return parts
 
 
-def _write_scope(key, values, *, validate=False):
-    if values.get("ALLOW_WRITES") != "true":
-        return set()
-    raw = values.get(key, "").strip()
-    if "*" in raw and raw != "*":
-        if validate:
-            raise InputError("全部资源请单独填写 *，不能和指定名称混用")
-        return set()
-    return {item.strip() for item in raw.split(",") if item.strip()}
-
-
-def write_scope(kind, key, values):
-    """Return the explicitly configured resource scope."""
-    return _write_scope(key, values)
-
-
-def _redis_scope(values):
-    return write_scope("redis", "REDIS_INSERT_PREFIXES", values)
-
-
-def _mongo_scope(values):
-    return write_scope("mongodb", "MONGO_INSERT_COLLECTIONS", values)
-
-
 def _validate_redis(values):
     _number(int(values["REDIS_PORT"]), 1, 65535)
-    for item in _write_scope("REDIS_INSERT_PREFIXES", values, validate=True):
-        if item != "*" and (len(item) > 256 or any(char in item for char in "*?[]")):
-            raise InputError("可新增的键前缀请填写字面前缀，例如 handoff:")
     _number(int(values["REDIS_DB"]), 0, 15)
     if values["REDIS_USER"] and not values["REDIS_PASSWORD"]:
         raise InputError("Redis ACL 用户名需要同时配置密码")
@@ -141,9 +96,6 @@ def _validate_redis(values):
 
 def _validate_mongo(values):
     _number(int(values["MONGO_PORT"]), 1, 65535)
-    for item in _write_scope("MONGO_INSERT_COLLECTIONS", values, validate=True):
-        if item != "*":
-            _identifier(item)
     if bool(values["MONGO_USER"]) != bool(values["MONGO_PASSWORD"]):
         raise InputError("MongoDB 用户名和密码需要同时配置")
     if values["MONGO_SRV"] == "true" and (values["MONGO_HOST"].lower() in LOCAL_HOSTS
@@ -162,11 +114,11 @@ def _validate_es(values):
 def _arguments(kind, name, args, *, tools=None):
     if tools is None:
         # A Hub can validate its first approval before the Runner has loaded any drivers.
-        from .connector_database import definition
+        from .connector_database_drivers import definition
         tools = definition(kind)["tools"]
     tool = next((t for t in tools if t["name"] == name), None)
     if not tool and any(t["name"] == "database_change" for t in tools):
-        raise InputError("未知工具，操作未执行。请查看已授权工具清单，增删改和表结构操作需要单独授权与确认")
+        raise InputError("未知工具，操作未执行。请检查工具清单")
     if not tool or not isinstance(args, dict):
         raise InputError("数据库工具或参数无效")
     schema = tool["inputSchema"]
@@ -192,6 +144,9 @@ def _arguments(kind, name, args, *, tools=None):
                 raise InputError("保留时间须为正整数秒，并在允许范围内")
             _number(value, rule.get("minimum", 0), rule.get("maximum", 100))
         elif kind_ == "string":
+            if name == "query_sql" and key == "sql" and isinstance(value, str):
+                # Allow formatted queries. Validate a copy and preserve the original for SQLite.
+                value = re.sub(r"[\r\n\t]", " ", value)
             if name == "create_text" and key == "text":
                 if not isinstance(value, str) or not value:
                     raise InputError("请填写要保存的文本")
@@ -217,11 +172,16 @@ def _sqlite_connection(values, timeout, *, writable=False):
         conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
         conn.execute("PRAGMA foreign_keys=ON" if writable else "PRAGMA query_only=ON")
         conn.execute("PRAGMA trusted_schema=OFF")
-        deadline = time.monotonic() + timeout
-        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+        sqlite_deadline(conn, timeout)
         yield conn
     finally:
         conn.close()
+
+
+def sqlite_deadline(conn, timeout):
+    # A caller-owned transaction can span several bounded operations.
+    deadline = time.monotonic() + timeout
+    conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
 
 
 def page_identity(columns, keys):
@@ -231,10 +191,10 @@ def page_identity(columns, keys):
     return {}
 
 
-def _sqlite(values, name, args, timeout, *, include_keys=False):
+def _sqlite(values, name, args, timeout, *, include_keys=False, table_filter=None, transaction=None):
     target_name = values.get("VERIFY_TABLE") if name == "ping" else args.get("table")
-    allowed = read_tables("sqlite", values, table=target_name or None)
-    with _sqlite_connection(values, timeout) as conn:
+    allowed = table_filter
+    with (nullcontext(transaction) if transaction is not None else _sqlite_connection(values, timeout)) as conn:
         if include_keys:
             conn.execute("BEGIN")
         if allowed and target_name:
@@ -322,9 +282,6 @@ def _redis_connection(values, timeout):
 
 
 def _redis(values, name, args, timeout, *, allow_read=False):
-    scope = _redis_scope(values)
-    if name == "create_text" and "*" not in scope and not args["key"].startswith(tuple(scope)):
-        raise InputError("此连接未授权向该键前缀新增文本")
     with _redis_connection(values, timeout) as conn:
         if name == "create_text":
             from .connector_document_insert import create_text
@@ -434,9 +391,6 @@ def mongo_id_options(key):
 
 def _mongo(values, name, args, timeout, *, allow_read=False):
     from bson import ObjectId, json_util
-    scope = _mongo_scope(values)
-    if name == "insert_document" and "*" not in scope and args["collection"] not in scope:
-        raise InputError("此连接未授权向该集合新增文档")
     with _mongo_connection(values, timeout) as client:
         db = client[values["MONGO_DATABASE"]]
         if name == "insert_document":
@@ -534,9 +488,8 @@ def _http(values, url_key, method, path, body, headers, timeout, allow_not_found
         conn.close()
 
 
-def _clickhouse(values, name, args, timeout):
-    target_name = values.get("VERIFY_TABLE") if name == "verify" else args.get("table")
-    allowed = read_tables("clickhouse", values, table=target_name or None)
+def _clickhouse(values, name, args, timeout, *, table_filter=None):
+    allowed = table_filter
     settings = dict(readonly=1, max_result_rows=100, result_overflow_mode="throw", max_result_bytes=MAX_BYTES,
                     max_execution_time=timeout, timeout_overflow_mode="throw", wait_end_of_query=1,
                     database=values["CH_DATABASE"])
@@ -662,13 +615,13 @@ def _auth_error(exc):
     return type(exc).__module__.startswith("pymongo.") and getattr(exc, "code", None) in {13, 18}
 
 
-def _sqlite_probe(values, timeout):
-    _sqlite(values, "ping", {}, timeout)
+def _sqlite_probe(values, timeout, *, table_filter=None):
+    _sqlite(values, "ping", {}, timeout, table_filter=table_filter)
     return False, "table_read" if values.get("VERIFY_TABLE") else "file"
 
 
-def _clickhouse_probe(values, timeout):
-    _clickhouse(values, "verify", {}, timeout)
+def _clickhouse_probe(values, timeout, *, table_filter=None):
+    _clickhouse(values, "verify", {}, timeout, table_filter=table_filter)
     return True, "table_read" if values.get("VERIFY_TABLE") else "database"
 
 
@@ -689,13 +642,12 @@ def _es_probe(values, timeout):
 
 def install_drivers(sqlite_insert):
     from .connector_database_drivers import Driver, _install
-    from .connector_insert_schema import insert_tables
 
     _install("sqlite", Driver(_sqlite_probe, _sqlite, write_tool="insert_row",
-                              write_scope=lambda values: insert_tables("sqlite", values), write_result=sqlite_insert))
+                              write_result=sqlite_insert))
     _install("redis", Driver(_redis_probe, _redis, _validate_redis,
-                             write_tool="create_text", write_scope=_redis_scope))
+                             write_tool="create_text"))
     _install("mongodb", Driver(_mongo_probe, _mongo, _validate_mongo,
-                               write_tool="insert_document", write_scope=_mongo_scope))
+                               write_tool="insert_document"))
     _install("clickhouse", Driver(_clickhouse_probe, _clickhouse, lambda values: _url(values["CH_URL"])))
     _install("elasticsearch", Driver(_es_probe, _es, _validate_es))

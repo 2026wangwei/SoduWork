@@ -1,6 +1,7 @@
 'use strict';
 
 // State remains owned by the session; accessors keep async transitions live.
+const recipients = require('./connector-recipient.cjs');
 const sessionHelpers = require('./session-helpers');
 const modelErrors = require('./model-errors');
 const drawingDelivery = require('./drawing-delivery.cjs');
@@ -23,7 +24,7 @@ function create(ctx) {
   return {
     async send(text, turnAttachments, sendOptions) {
       const turn = sendOptions || {};
-      let deliveryResult = null, selection, started = false;
+      let deliveryResult = null, selection, unbindRecipient, started = false;
       try {
         const queuedTurn = turn.fromQueue ? ctx.turnQueue.active() : null;
         const interrupted = () => Boolean(queuedTurn?.stopRequested);
@@ -139,8 +140,18 @@ function create(ctx) {
         selection = await pluginTurn.authorize(ctx.opts, turn, effectivePluginIds, {
           allowUnavailableApp: !turn.taskId && !ctx.handle.taskRef && !turn.goalMode &&
             !ctx.goalEnabled && !ctx.goalVisible && !(turnAttachments || []).length,
-        });
+        }, selectedSkills.recipient);
         if (!selection.ok) return selection;
+        const recipient = selection.recipient;
+        if (recipient && (!recipients.explicit(queuedTurn?.options, recipient) ||
+            ctx.turnQueue.active() !== queuedTurn || ctx.turnQueue.state().paused ||
+            ctx.handle.taskRef || ctx.handle.taskIds?.length || ctx.handle.appPluginId || ctx.goalVisible ||
+            ctx.goalEnabled || !['standard', 'full'].includes(ctx.accessPolicy?.mode) || ctx.accessChanges.pending() ||
+            ctx.liveAccess.changing() || ctx.opts.ephemeral || ctx.handle.detached ||
+            !recipients.compatible(ctx.activePluginIds, recipient)))
+          return recipients.failure();
+        if (recipient && !require('./connector-reader.cjs').supportsRecipient(ctx))
+          return recipients.failure('UNSUPPORTED');
         const continuing = Boolean(turn.continuing);
         if (interrupted() || ctx.closed) return { ok: true, cancelled: true, manualStop: true };
         const internal = Boolean(turn.internal);
@@ -221,6 +232,7 @@ function create(ctx) {
         let restoreTools = () => {};
         let releaseImageTool = () => {};
         let releaseSetupTool = () => {};
+        let releaseReader;
         let releaseReminder;
         let releaseSearch;
         let modelRequestError = null;
@@ -228,17 +240,20 @@ function create(ctx) {
         try {
           const turnCancelled = () => interrupted() || ctx.closed || ctx.goalCancelled;
           const stopped = () => turnCancelled() || Boolean(ctx.run.stopReason);
+          if (recipient && !stopped()) unbindRecipient = recipients.bind(queuedTurn, recipient);
+          if (ctx.opts.resolveAgentReader && (recipient || turn.interactiveConnectors) && !stopped())
+            await require('../agent-runtime/process-context').current()?.synchronize(ctx.handle);
           const prepared = await selection.activate(stopped, rawText);
           if (stopped()) return { ok: true, cancelled: true, manualStop: true };
           if (!prepared.ok || prepared.cancelled) return prepared;
           // Activation can still reject a fixed binding. Only accepted selections
           // may be inherited by later messages or goal recovery.
-          if (turn.clearPluginSelection !== true && requestedPluginIds.length) ctx.persistPluginSelection(effectivePluginIds);
+          if (!recipient && turn.clearPluginSelection !== true && requestedPluginIds.length) ctx.persistPluginSelection(effectivePluginIds);
           if (runAsGoal) {
             ctx.goalPluginIds = effectivePluginIds.slice();
             ctx.goalPluginProjectId = String(turn.projectId || '').slice(0, 36);
           }
-          restoreSkills = skillTurn.installPi(ctx.piSession, ctx.resources, selectedSkills, creating);
+          restoreSkills = skillTurn.installPi(ctx.piSession, ctx.resources, selectedSkills, creating || Boolean(recipient));
           ctx.turnReadScope = ctx.resourceReads.combine(ctx.resourceReads.create(prepared.readRoots), selectedSkills.readScope);
           if (runAsGoal && !continuing && profile.kind !== 'conversation') {
             ctx._beginGoalTurn();
@@ -284,7 +299,7 @@ function create(ctx) {
           checkingImageInput = false;
           const chatTurn = !turn.controlled && !turn.internal && !turn.taskId && !ctx.handle.taskRef &&
             !ctx.handle.taskIds?.length && !runAsGoal && !ctx.goalVisible && turn.source !== 'automation';
-          const ordinaryChat = !effectivePluginIds.length && chatTurn;
+          const ordinaryChat = !recipient && !effectivePluginIds.length && chatTurn;
           if (ordinaryChat && ctx.opts.recallPersonal && !files.length && !selectedSkills.skills.length) {
             await require('../conversation/local-fork-recall.cjs').stage(ctx.piSession, inputPrepText,
               ctx.opts.recallPersonal, ctx.acc.state.messages);
@@ -293,11 +308,17 @@ function create(ctx) {
           releaseImageTool = require('./image-generation-tool.cjs').prepare(ctx, ordinaryChat,
             turn.submissionId || ctx.desktopControlScope);
           releaseSetupTool = require('./agent-setup-tool.cjs').prepare(ctx.piSession, ordinaryChat);
-          ctx.questions?.prepare(chatTurn && turn.interactiveQuestions === true && !ctx.opts.ephemeral &&
+          ctx.questions?.prepare(!recipient && chatTurn && turn.interactiveQuestions === true && !ctx.opts.ephemeral &&
             !ctx.opts.appContext && !ctx.handle.appPluginId && !turn.taskExecution && !turn.acceptanceReportPath &&
             ctx.prep.model?.capabilityProfile?.toolCalling?.state !== 'unsupported');
+          releaseReader = require('./connector-reader.cjs').prepare(ctx, prepared.reader,
+            (recipient ? chatTurn : ordinaryChat && turn.interactiveConnectors === true && !selectedSkills.skills.length) &&
+            !ctx.opts.appContext && !ctx.handle.appPluginId && !ctx.opts.readOnly && !turn.taskExecution &&
+            !turn.acceptanceReportPath && ctx.prep.model?.capabilityProfile?.toolCalling?.state !== 'unsupported', stopped, recipient);
+          if (!releaseReader) return { ok: false, notSent: true, failureKind: 'connector-reader', retrySafe: false,
+            code: 'UNSUPPORTED', reason: '当前会话无法安全启用只读连接器，请在普通对话中重试。' };
           restoreTools = require('./model-tools.cjs').prepare(ctx.piSession, ctx.prep.model,
-            Boolean(effectivePluginIds.length || selectedSkills.skills.length ||
+            Boolean(prepared.reader || effectivePluginIds.length || selectedSkills.skills.length ||
               runAsGoal && profile.kind !== 'conversation'));
           const nativeImages = Boolean(ctx.prep.model?.imageRouting === 'native' &&
             ctx.prep.model?.input?.includes('image'));
@@ -372,7 +393,7 @@ function create(ctx) {
             },
           });
           if (!samePermissions() || !pluginGate.canStart()) return { ok: true, cancelled: true, manualStop: true };
-          if (ordinaryChat && !files.length && !selectedSkills.names.length && !turn.modelRecovery &&
+          if (ordinaryChat && !prepared.reader && !files.length && !selectedSkills.names.length && !turn.modelRecovery &&
               !ctx.opts.appContext && !ctx.handle.appPluginId && !ctx.opts.ephemeral) {
             releaseSearch = require('./fresh-answer.cjs').prepare(ctx, inputPrepText);
           }
@@ -724,15 +745,19 @@ function create(ctx) {
           finally { pluginGate?.dispose(); }
           if (ctx.opts.recallPersonal) require('../conversation/local-fork-recall.cjs').release(ctx.piSession);
           runControl.finishTurn(ctx.run);
-          releaseSearch?.();
-          releaseReminder?.();
-          releaseImageTool();
-          releaseSetupTool();
-          ctx.questions?.end();
-          try { restoreTools(); } finally { restoreSkills(); }
+          try {
+            try { releaseSearch?.(); } finally { releaseReader?.(); }
+            releaseReminder?.();
+            releaseImageTool();
+            releaseSetupTool();
+            ctx.questions?.end();
+          } finally {
+            try { restoreTools(); } finally { restoreSkills(); }
+          }
         }
       } finally {
         // Preflight can fail after issuing a grant, before a Pi turn exists.
+        unbindRecipient?.();
         selection?.cleanup?.();
         if (started) {
           ctx.turnReadScope = undefined;
