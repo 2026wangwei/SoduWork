@@ -913,12 +913,13 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         handle.verifyRecoverySend.keepBackgroundProof = retired.some(source => source.backgroundCommands);
         if (retired.length) handle.bindSwitchedBackgroundProof = historyRecovery => {
           const sources = tools.savedSources(historyRecovery);
-          if (!sources.some(source => source.backgroundCommands)) return;
-          // A switch freezes the outgoing journal at its latest revision. A
-          // newly authenticated command can also outlive the one-time guard.
+          const background = sources.some(source => source.backgroundCommands);
+          if (!background && !sources.some(source => source.stoppedTurn)) return;
+          // A switch can freeze another stopped turn after the initial
+          // guard was consumed. Only background commands need a lasting guard.
           retired = sources;
           if (!handle.verifyRecoverySend) handle.verifyRecoverySend = verify;
-          handle.verifyRecoverySend.keepBackgroundProof = true;
+          handle.verifyRecoverySend.keepBackgroundProof = background;
         };
       }
       if (automationContext) automationAccess.assertCurrent(automationContext, identity);

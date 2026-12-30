@@ -11,6 +11,8 @@ import urllib.error
 from urllib.parse import urlsplit
 import urllib.request
 
+FREE_ROUTER = "openrouter/free"
+
 
 class ModelUnavailable(ValueError):
     def __init__(self, reason, http_status=None):
@@ -34,9 +36,10 @@ def is_openrouter(endpoint):
         return False
 
 
-def safe_model():
-    value = os.environ.get("RELEASE_NOTES_MODEL", "")
-    if "://" in value or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", value):
+def safe_model(value=None):
+    if value is None:
+        value = os.environ.get("RELEASE_NOTES_MODEL", "")
+    if not isinstance(value, str) or "://" in value or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}", value):
         return "unconfigured-or-invalid"
     for name, secret in os.environ.items():
         if re.search("KEY|TOKEN|SECRET|PASSWORD", name) and len(secret) >= 4 and secret in value:
@@ -96,10 +99,8 @@ def classify_http(error):
     return ModelUnavailable(reason, error.code)
 
 
-def ensure_free_openrouter(model, endpoint, opener):
-    if not is_openrouter(endpoint):
-        return
-    if model != "openrouter/free" and not model.endswith(":free"):
+def openrouter_catalog(model, endpoint, opener):
+    if model != FREE_ROUTER and not model.endswith(":free"):
         raise ModelUnavailable("model_not_free")
     # This public lookup deliberately carries no Authorization header.
     catalog_url = "https://" + urlsplit(endpoint).hostname + "/api/v1/models"
@@ -111,6 +112,15 @@ def ensure_free_openrouter(model, endpoint, opener):
         rows = json.loads(raw)["data"]
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise ValueError("Invalid catalog")
+        return rows
+    except urllib.error.HTTPError as error:
+        raise ModelUnavailable("catalog_unavailable", error.code) from error
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ModelUnavailable("catalog_unavailable") from error
+
+
+def ensure_free_openrouter(model, rows):
+    try:
         matches = [row for row in rows if row.get("id") == model]
         if not matches and model.endswith(":free"):
             matches = [row for row in rows if str(row.get("id", "")).endswith(":free")
@@ -133,11 +143,39 @@ def ensure_free_openrouter(model, endpoint, opener):
                 raise ModelUnavailable("model_not_free")
     except ModelUnavailable:
         raise
-    except urllib.error.HTTPError as error:
-        raise ModelUnavailable("catalog_unavailable", error.code) from error
-    except (OSError, ValueError, KeyError, TypeError, InvalidOperation) as error:
+    except (ValueError, KeyError, TypeError, InvalidOperation) as error:
         raise ModelUnavailable("catalog_unavailable") from error
-    log_event("free_model_verified", provider="openrouter")
+    log_event("free_model_verified", provider="openrouter", requested_model=safe_model(model))
+
+
+def open_model_request(opener, endpoint, key, body, timeout):
+    model = body["model"]
+    rows = openrouter_catalog(model, endpoint, opener) if is_openrouter(endpoint) else None
+    if rows is not None:
+        body = {**body, "provider": {"max_price": {"prompt": 0, "completion": 0, "request": 0}}}
+
+    def send(name):
+        if rows is not None:
+            ensure_free_openrouter(name, rows)
+        request = urllib.request.Request(
+            endpoint, data=json.dumps({**body, "model": name}).encode(),
+            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        log_event("request", provider="openrouter" if rows is not None else "configured-service",
+                  requested_model=safe_model(name), timeout_seconds=timeout, max_tokens=body["max_tokens"])
+        try:
+            return opener.open(request, timeout=timeout)
+        except urllib.error.HTTPError as error:
+            with error:
+                raise classify_http(error) from error
+
+    try:
+        return send(model)
+    except ModelUnavailable as error:
+        # Only a missing free model can switch routes. Verify both against the same catalog.
+        if rows is None or model == FREE_ROUTER or error.reason != "model_unavailable":
+            raise
+        log_event("fallback", requested_model=FREE_ROUTER, reason=error.reason, http_status=error.http_status)
+    return send(FREE_ROUTER)
 
 
 def report_result(record, elapsed, failure=None, stage="generation"):
@@ -197,7 +235,7 @@ def report_result(record, elapsed, failure=None, stage="generation"):
     if summary:
         try:
             with Path(summary).open("a", encoding="utf-8") as stream:
-                stream.write(f"\n### Release notes\n\nModel: `{safe_model()}` · {elapsed:.2f} seconds\n\n{message}\n")
+                stream.write(f"\n### Release notes\n\nConfigured model: `{safe_model()}` · {elapsed:.2f} seconds\n\n{message}\n")
         except OSError as error:
             log_event("summary_unavailable", **exception_diagnostic(error))
             print("::warning title=Release notes summary unavailable::Could not append the job summary.", flush=True)

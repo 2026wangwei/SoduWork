@@ -189,6 +189,10 @@ def export_package_notes(ctx, folder, output):
         with open(summary, "a", encoding="utf-8") as stream:
             print(f"## SoduWork {ctx['version']} release notes\n", file=stream)
             print(body or "Release notes are unavailable for this version.", file=stream)
+    if not body:
+        require(not os.environ.get("SODUWORK_UPGRADE_FROM"),
+                "Publishing requires localized release notes. Supply reviewed notes in a new build.")
+        print("::warning title=Release notes unavailable::Build only. Supply reviewed notes before deployment.")
 
 
 def bundle_notes(ctx, folder, root=ROOT):

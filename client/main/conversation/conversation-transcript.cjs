@@ -10,6 +10,24 @@ function ordinaryPiReply(message) {
     !message.taskId && !message.taskOutputKey && Array.isArray(message.blocks);
 }
 
+// A restored prefix keeps the entire reply for history and transfer. Only
+// its local display index reuses the verified 1.15.0 stream window.
+function harnessDisplayReply(message, text, window) {
+  if (message?.sourceAgent?.agentId !== 'codex-harness' || message.role !== 'assistant' ||
+      message.taskId || message.taskOutputKey || message.blocks?.length !== 1 ||
+      message.blocks[0]?.kind !== 'text' || typeof text !== 'string' || text.length <= 50000 ||
+      !Number.isSafeInteger(window?.end) || window.end < 50000 || window.end > text.length) return null;
+  const { end, gap } = window;
+  let raw = text.slice(end - 50000, end);
+  if (gap) {
+    const { from, to } = gap;
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) ||
+        from < 50000 || from >= to || to > end || end - to >= 50000) return null;
+    raw = text.slice(from - 50000 + (end - to), from) + text.slice(to, end);
+  }
+  return require('../agent-runtime/assistant-text.cjs').cleanStream(raw, true);
+}
+
 // Pi trims each displayed text block and merges explicitly marked automatic
 // continuations from the same agent. Native reasoning and tool positions stay intact.
 function piDisplayReply(messages, start, limit = messages.length, earliest = start) {
@@ -110,6 +128,8 @@ function conversationTranscriptEntries(messages, { includeNativeSource = false, 
       text = message.blocks.filter(block => block?.kind === 'text' && typeof block.text === 'string')
         .map(block => block.text).join('\n');
     }
+    if (message.harnessDisplayWindow && index < prefixLength)
+      text = harnessDisplayReply(message, text, message.harnessDisplayWindow) ?? text;
     const range = piDisplayRanges?.[rangeIndex];
     if (Array.isArray(range) && range[0] === index) {
       rangeIndex++;
@@ -304,4 +324,5 @@ function create(db, exact, transaction) {
   return { saveConversationTranscript, conversationTranscript, conversationTranscriptDigest, reconcileNativeTail };
 }
 
-module.exports = { conversationTranscriptEntries, conversationTranscriptMessages, presentation, entriesDigest, piDisplayReply, recoveryTail, create };
+module.exports = { conversationTranscriptEntries, conversationTranscriptMessages, presentation, entriesDigest, piDisplayReply,
+  harnessDisplayReply, recoveryTail, create };

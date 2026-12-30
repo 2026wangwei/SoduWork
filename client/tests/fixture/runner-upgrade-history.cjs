@@ -250,6 +250,41 @@ function registerOversized(fixture) {
 }
 
 function registerContinuation(fixture) {
+  test('cold Runner upgrade IPC: a stopped Harness tool stays unknown and only the new input is dispatched', async t => {
+    const cli = 'codex-harness', f = await setup(t, fixture, cli);
+    const taskId = 'chat-' + randomUUID(), ref = runnerRefForDispatch('chat:' + taskId + ':' + cli);
+    const run = f.add(cli, ref, 'Check the report', 'Checking', taskId);
+    const turn = { round: 1, admissionStartSeq: 0, admissionKey: 'dispatch:' + ref };
+    Object.assign(run, turn, { state: 'stopped', eventDestination: 'local', turnCorrelationVersion: 1,
+      canStop: false, detached: false, deviceTransfer: { schemaVersion: 1, quiescent: true } });
+    Object.assign(run.items[1], { delta: true, streamId: 'reply', done: false });
+    run.items.push({ seq: 3, kind: 'do', tool: 'Read', callId: 'missing', arguments: { path: 'report.txt' } },
+      { seq: 4, kind: 'turn-end', turnState: 'stopped' });
+    for (const event of run.items) Object.assign(event, turn);
+    const original = structuredClone(run.items);
+    await f.register(ref, cli);
+    const view = await f.openInstalled({ chatId: ref, historyIntent: 'view' });
+    assert.equal(view.ok, true, view.reason);
+    assert.equal(view.snapshot.execution.canContinueOnDevice, true, JSON.stringify(view.snapshot.historyRecovery));
+    assert.equal(view.snapshot.historyRecovery.reasonCode, 'HISTORY_RETIRED_TOOL_RECEIPT');
+    await f.bridge.get(view.ref).close();
+    const opened = await f.openInstalled({ chatId: ref, historyIntent: 'continue', adapterId: cli, modelName: 'fixture-model' });
+    assert.equal(opened.ok, true, opened.reason);
+    const handle = f.bridge.get(opened.ref);
+    assert.equal(handle.sessionId, ref);
+    assert.notEqual(handle.nativeSessionId, ref);
+    assert.deepEqual(f.writes, []);
+    f.queued.add(ref);
+    assert.equal((await f.send(handle, 'Do not send', f.event)).accepted, false);
+    assert.deepEqual(f.writes, []);
+    f.queued.delete(ref);
+    const sent = await f.send(handle, 'Continue', f.event);
+    assert.equal(sent.accepted, true, sent.reason);
+    assert.deepEqual(f.writes, [{ op: 'job.dispatch', ref: handle.nativeSessionId, cli, text: 'Continue' }]);
+    assert.deepEqual(run.items, original);
+    assert.deepEqual(texts(handle.snapshot()), ['Check the report', 'Checking', 'Continue', 'Reply to follow-up']);
+  });
+
   test('cold Runner upgrade IPC: unregistered journal cannot select an executable or disclose undiscovered history', async t => {
     const id = 'custom-no-longer-installed', f = await setup(t, fixture, id);
     const ref = randomUUID();

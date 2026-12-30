@@ -1,6 +1,6 @@
 'use strict';
 
-const { conversationTranscriptEntries, entriesDigest, piDisplayReply } = require('./conversation-transcript.cjs');
+const { conversationTranscriptEntries, entriesDigest, piDisplayReply, harnessDisplayReply } = require('./conversation-transcript.cjs');
 
 function assistantRun(messages, start) {
   const parts = [];
@@ -18,6 +18,30 @@ function legacyRunnerText(value) {
   return value.slice(start, end);
 }
 
+// Runner archives contain raw chunks. The 1.15.0 Harness renderer removes
+// the exact startup diagnostic and bounds the accumulated stream. Accept only
+// that same projection, never a search for arbitrary text in the archive.
+function harnessReply(message, item, harnessSources, finalReply) {
+  if (message?.sourceAgent?.agentId !== 'codex-harness' || message.taskId || message.taskOutputKey ||
+      message.blocks?.length !== 1 || message.blocks[0]?.kind !== 'text') return null;
+  const owner = item.id?.match(/^(.+?):\d+:\d+:(?:say|text):/);
+  const source = owner && harnessSources.get(owner[1]);
+  if (!source) return null;
+  if (item.text.length > 50000) {
+    const { current, prior } = source.boundedReplies?.[item.id] || {};
+    const text = harnessDisplayReply(message, item.text, current);
+    // Cancellation can close the final visible reply one delta before
+    // the stop receipt. Only accept the exact preceding stream boundary.
+    if (source.stoppedHarness && prior && finalReply?.role === 'assistant' && text !== finalReply.text &&
+        harnessDisplayReply(message, item.text, prior) === finalReply.text)
+      return { text: finalReply.text, window: prior };
+    return text === null ? null : { text, window: current };
+  }
+  const { cleanStream } = require('../agent-runtime/assistant-text.cjs');
+  const text = cleanStream(item.text, true);
+  return text !== item.text ? { text } : null;
+}
+
 // Native archives and the UI can split the same answer at different stream boundaries.
 function withTranscript(data, dialogue, recoveredInputs, piDisplayRanges) {
   if (!dialogue.length) return data;
@@ -28,9 +52,32 @@ function withTranscript(data, dialogue, recoveredInputs, piDisplayRanges) {
   const runnerIds = new Set(sources.filter(source =>
     typeof source?.id === 'string' && source.adapterId && source.adapterId !== 'pi')
     .map(source => source.id));
+  const harnessSources = new Map(sources.filter(source => source?.adapterId === 'codex-harness' && !source.dormant)
+    .map(source => [source.id, source]));
+  let projected;
+  const aligned = () => projected ? { ...data, snapshot: { ...data.snapshot, messages: projected } } : data;
   let matched = 0, index = 0, consumed = 0, comparedUntil = 0;
   while (index < visible.length) {
     const item = visible[index], wanted = dialogue[matched];
+    if (harnessSources.size && !consumed && item.role === 'assistant' && item.text !== wanted?.text &&
+        data.coverage.complete && !data.imported && !data.historyProtection && !data.nativeConflict) {
+      const message = native[item.sourceIndex];
+      const final = index === visible.length - 1 && matched === dialogue.length - 1;
+      const display = harnessReply(message, item, harnessSources, final ? wanted : null);
+      // A final chunk can reach the journal just after cancel closed the
+      // visible stream. Apply the same final-prefix rule after cleaning.
+      if (display && (!display.text || wanted?.role === 'assistant' && (wanted.text === display.text ||
+          !display.window && matched === dialogue.length - 1 && display.text.startsWith(wanted.text)))) {
+        const { text, window } = display;
+        // Preserve tool positions and keep the full long reply in the prefix.
+        projected ||= native.slice();
+        projected[item.sourceIndex] = window ? { ...message, harnessDisplayWindow: window } :
+          { ...message, text, blocks: [{ ...message.blocks[0], text }] };
+        if (text) matched++;
+        index++;
+        continue;
+      }
+    }
     // A whitespace-only final reply is absent from the displayed dialogue.
     // Preserve that omission when the next handle checkpoints its first send.
     if (!wanted && !piDisplayRanges) break;
@@ -80,10 +127,10 @@ function withTranscript(data, dialogue, recoveredInputs, piDisplayRanges) {
       consumed += item.text.length; index++; continue;
     }
     if (wanted.role === 'assistant' && matched === dialogue.length - 1 &&
-        (item.text.startsWith(wanted.text.slice(consumed)) || wanted.done === false && data?.coverage?.complete)) return data;
+        (item.text.startsWith(wanted.text.slice(consumed)) || wanted.done === false && data?.coverage?.complete)) return aligned();
     break;
   }
-  if (matched === dialogue.length) return data;
+  if (matched === dialogue.length) return aligned();
 
   const extra = dialogue.slice(matched).map(({ role, text }) => ({ role, text }));
   const conflict = index < visible.length;

@@ -333,6 +333,87 @@ class NotesTests(unittest.TestCase):
         opener.open.assert_called_once()
         self.assertNotIn('release_notes_usage', self.logged.getvalue())
 
+    def glm_result(self):
+        return {
+            'summary': {lang: data['summary'] for lang, data in self.record['locales'].items()},
+            'highlights': [{'section': 'fixes', 'commit': 'c1', **{
+                lang: data['sections'][0]['items'][0]['text'] for lang, data in self.record['locales'].items()}}],
+        }
+
+    def glm_request(self, result, changes):
+        response = {'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(result)}}]}
+        opener = unittest.mock.Mock()
+        opener.open.return_value = io.BytesIO(json.dumps(response).encode())
+        with patch.dict(os.environ, {'RELEASE_NOTES_API_KEY': 'fixture-model-key',
+                                     'RELEASE_NOTES_MODEL': 'glm-4.7-flash',
+                                     'RELEASE_NOTES_API_URL': 'https://open.bigmodel.cn/api/paas/v4/chat/completions'},
+                        clear=True), patch.object(notes.urllib.request, 'build_opener', return_value=opener):
+            generated = notes.model_notes(self.ctx, 'v1.2.2', changes)
+        opener.open.assert_called_once()
+        request = json.loads(opener.open.call_args.args[0].data)
+        self.assertIn('"highlights"', request['messages'][0]['content'])
+        return generated, json.loads(request['messages'][1]['content'])['commits']
+
+    def test_glm_binds_all_translations_to_one_title_and_preserves_the_evidence(self):
+        result = self.glm_result()
+        result['highlights'].append({'commit': 'c3', 'section': 'fixes',
+            'en-US': 'Fixes stalled macOS updates.', 'zh-CN': '修复 macOS 更新停滞的问题。',
+            'ja-JP': 'macOS の更新が止まる問題を修正しました。', 'ko-KR': 'macOS 업데이트 중단 문제를 해결했습니다.'})
+        changes = [{'commit': 'a' * 40, 'message': 'fix: restore messages when reopening chats'},
+                   {'commit': 'd' * 40, 'message': 'docs: update guide'},
+                   {'commit': 'c' * 40, 'message': 'Fix stalled macOS updates\nPrivate details',
+                    'files': ['client/main.js', 'client/tests/update.test.cjs']}]
+        generated, sent = self.glm_request(result, changes)
+        self.assertEqual(sent, [{'commit': 'c1', 'title': changes[0]['message']},
+                                {'commit': 'c3', 'title': 'Fix stalled macOS updates'}])
+        record = {**self.record, **generated, 'commits': [change['commit'] for change in changes]}
+        notes.validate(record, self.ctx)
+        self.assertEqual([s['commits'] for s in record['sources']], [['a' * 40], ['c' * 40]])
+        self.assertEqual(record['omitted'], [{'commit': 'd' * 40, 'reason': 'not-highlighted'}])
+        for lang in notes.LANGUAGES:
+            self.assertIn(result['highlights'][1][lang], notes.markdown(record, lang))
+
+    def test_glm_rejects_references_to_excluded_commits_even_if_they_exist(self):
+        result = self.glm_result()
+        result['highlights'][0]['commit'] = 'c2'
+        for title, files in [('docs: explain message recovery', []), ('Merge pull request #1', []),
+                             ('test(client): cover recovery', []), ('fix(ci): rerun tests', []),
+                             ('Restore messages', ['client/e2e/recovery.js']),
+                             ('Check Runner settings', ['hub-backend/smoke/smoke_runner_management.py'])]:
+            changes = [{'commit': 'a' * 40, 'message': 'fix: restore messages'},
+                       {'commit': 'c' * 40, 'message': title, 'files': files}]
+            with self.subTest(title=title), self.assertRaisesRegex(notes.provider.NotesValidationError,
+                                                                   'Unknown or duplicate source'):
+                self.glm_request(result, changes)
+
+    def test_glm_rejects_malformed_highlights_or_unrelated_sources(self):
+        result = self.glm_result()
+        row, = result['highlights']
+        missing = dict(row)
+        del missing['ko-KR']
+        compact = [{'commit': 'c1', 'title': 'fix: restore messages'}]
+        for rows in [[], [row] * 6, [row, row], [missing], [{**row, 'section': 'tests'}],
+                     [{**row, 'commit': 'c9'}], [{**row, 'commit': []}]]:
+            with self.subTest(rows=rows), self.assertRaises(notes.provider.NotesValidationError):
+                notes.glm_notes({**result, 'highlights': rows}, compact)
+        with self.assertRaises(notes.provider.NotesValidationError):
+            notes.glm_notes({'data': result}, compact)
+
+    def test_glm_scopes_every_translation_and_headline_to_the_cited_title(self):
+        result = self.glm_result()
+        compact = [{'commit': 'c1', 'title': 'fix: restore messages without closing other windows'},
+                   {'commit': 'c2', 'title': 'fix(windows): save history'}]
+        notes.glm_notes(result, compact)
+        for field in [result['summary'], result['highlights'][0]]:
+            for lang in notes.LANGUAGES:
+                with self.subTest(lang=lang), patch.dict(field, {lang: 'Windows ' + field[lang]}), \
+                        self.assertRaisesRegex(notes.provider.NotesValidationError, 'platform'):
+                    notes.glm_notes(result, compact)
+        self.assertEqual(notes.platform_scope('fix(windows): save history'), {'Windows'})
+        self.assertEqual(notes.platform_scope('修复在Windows上保存记录的问题。'), {'Windows'})
+        self.assertEqual(notes.platform_scope('fix(macOS): sign helper on Intel'), {'macOS', 'Intel'})
+        self.assertFalse(notes.platform_scope('fix: open separate windows, verify HMAC and WindowsApps'))
+
     def test_optional_usage_logs_only_valid_counters_without_changing_notes(self):
         result = {key: copy.deepcopy(self.record[key]) for key in ['locales', 'sources']}
         result['sources'][0]['commits'] = ['c1']
@@ -512,7 +593,7 @@ class NotesTests(unittest.TestCase):
         self.assertEqual(result['locales'], self.record['locales'])
         network.assert_not_called()
 
-    def openrouter_fixture(self, rows, model='fixture/model:free', response=None):
+    def openrouter_fixture(self, rows, model='fixture/model:free', response=None, first_error=None):
         env = {'RELEASE_NOTES_API_KEY': 'fixture-private-key', 'RELEASE_NOTES_MODEL': model,
                'RELEASE_NOTES_API_URL': 'https://openrouter.ai/api/v1/chat/completions',
                'GITHUB_STEP_SUMMARY': str(self.root / 'summary.md')}
@@ -521,9 +602,9 @@ class NotesTests(unittest.TestCase):
         if response is None:
             result = {key: copy.deepcopy(self.record[key]) for key in ['locales', 'sources']}
             result['sources'][0]['commits'] = ['c1']
-            response = io.BytesIO(json.dumps({'choices': [{'finish_reason': 'stop',
+            response = io.BytesIO(json.dumps({'model': 'fixture/selected:free', 'choices': [{'finish_reason': 'stop',
                 'message': {'content': json.dumps(result)}}]}).encode())
-        opener.open.side_effect = [catalog, response]
+        opener.open.side_effect = [catalog, first_error, response] if first_error else [catalog, response]
         return env, opener
 
     def test_openrouter_free_alias_verification_has_no_key_and_enforces_zero_price_routing(self):
@@ -546,6 +627,76 @@ class NotesTests(unittest.TestCase):
         self.assertIn('release_notes_free_model_verified', self.logged.getvalue())
         self.assertIn('"status": "generated"', self.logged.getvalue())
         self.assertNotIn('::warning', self.logged.getvalue())
+
+    def test_openrouter_missing_model_or_404_uses_verified_free_router_once(self):
+        pricing = {'prompt': '0', 'completion': '0'}
+        for listed in [False, True]:
+            with self.subTest(listed=listed):
+                rows = [{'id': 'openrouter/free', 'pricing': pricing}]
+                first_error = None
+                if listed:
+                    rows.append({'id': 'fixture/model:free', 'pricing': pricing})
+                    first_error = urllib.error.HTTPError('https://openrouter.ai/', 404, 'missing', {}, None)
+                env, opener = self.openrouter_fixture(rows, first_error=first_error)
+                with patch.dict(os.environ, env, clear=True), \
+                        patch.object(notes.urllib.request, 'build_opener', return_value=opener):
+                    record = self.generate_with_fixture_evidence(wraps=notes.model_notes)
+                self.assertEqual(record['locales'], self.record['locales'])
+                self.assertEqual(record['sources'], self.record['sources'])
+                catalog, *requests = [call.args[0] for call in opener.open.call_args_list]
+                self.assertIsNone(catalog.get_header('Authorization'))
+                self.assertEqual([json.loads(r.data)['model'] for r in requests],
+                                 (['fixture/model:free'] if listed else []) + ['openrouter/free'])
+                for request in requests:
+                    self.assertEqual(request.full_url, env['RELEASE_NOTES_API_URL'])
+                    self.assertEqual(request.get_header('Authorization'), 'Bearer fixture-private-key')
+                    self.assertEqual(json.loads(request.data)['provider']['max_price'],
+                                     {'prompt': 0, 'completion': 0, 'request': 0})
+                self.assertIn('"requested_model": "openrouter/free"', self.logged.getvalue())
+                self.assertIn('"actual_model": "fixture/selected:free"', self.logged.getvalue())
+                self.assertNotIn('fixture-private-key', self.logged.getvalue())
+                (self.root / notes.NAME).unlink()
+
+    def test_openrouter_fallback_never_bypasses_catalog_or_price_checks(self):
+        free = {'prompt': '0', 'completion': '0'}
+        priced = {**free, 'request': '0.01'}
+        for primary, router in [(None, priced), (None, {}), (None, {**free, 'overrides': [1]}),
+                                (priced, free), ({}, free)]:
+            with self.subTest(primary=primary, router=router):
+                rows = [{'id': 'openrouter/free', 'pricing': router}]
+                if primary is not None:
+                    rows.append({'id': 'fixture/model:free', 'pricing': primary})
+                env, opener = self.openrouter_fixture(rows)
+                with patch.dict(os.environ, env, clear=True), \
+                        patch.object(notes.urllib.request, 'build_opener', return_value=opener):
+                    self.assert_blank_record(self.generate_with_fixture_evidence(wraps=notes.model_notes))
+                self.assertEqual(opener.open.call_count, 1)
+                self.assertEqual(opener.open.call_args.args[0].get_method(), 'GET')
+                (self.root / notes.NAME).unlink()
+
+    def test_openrouter_router_failure_is_terminal(self):
+        rows = [{'id': 'openrouter/free', 'pricing': {'prompt': '0', 'completion': '0'}}]
+        for model in ['fixture/model:free', 'openrouter/free']:
+            with self.subTest(model=model):
+                error = urllib.error.HTTPError('https://openrouter.ai/', 404, 'missing', {}, None)
+                env, opener = self.openrouter_fixture(rows, model=model, response=error)
+                with patch.dict(os.environ, env, clear=True), \
+                        patch.object(notes.urllib.request, 'build_opener', return_value=opener):
+                    self.assert_blank_record(self.generate_with_fixture_evidence(wraps=notes.model_notes))
+                self.assertEqual(opener.open.call_count, 2)
+                (self.root / notes.NAME).unlink()
+
+    def test_other_provider_404_never_routes_to_openrouter(self):
+        url = 'https://service.example.test/v1/chat/completions'
+        env, opener = self.openrouter_fixture([])
+        env['RELEASE_NOTES_API_URL'] = url
+        opener.open.side_effect = urllib.error.HTTPError(url, 404, 'missing', {}, None)
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(notes.urllib.request, 'build_opener', return_value=opener):
+            self.assert_blank_record(self.generate_with_fixture_evidence(wraps=notes.model_notes))
+        opener.open.assert_called_once()
+        self.assertEqual(opener.open.call_args.args[0].full_url, url)
+        self.assertNotIn('release_notes_fallback', self.logged.getvalue())
 
     def test_openrouter_missing_paid_or_unknown_prices_never_send_inference(self):
         prices = [{'prompt': '0', 'completion': '0.01'}, {'prompt': '0'},
@@ -592,11 +743,13 @@ class NotesTests(unittest.TestCase):
             with self.subTest(status=status):
                 error = urllib.error.HTTPError('https://openrouter.ai/api/v1/chat/completions', status,
                     'fixture-private-error', {}, io.BytesIO(b'temporarily rate-limited upstream fixture-private-key'))
-                env, opener = self.openrouter_fixture(rows, response=error)
+                catalog = rows if status == 404 else [*rows, {**rows[0], 'id': 'openrouter/free'}]
+                env, opener = self.openrouter_fixture(catalog, response=error)
                 with error, patch.dict(os.environ, env, clear=True), \
                         patch.object(notes.urllib.request, 'build_opener', return_value=opener):
                     record = self.generate_with_fixture_evidence(wraps=notes.model_notes)
                 self.assert_blank_record(record)
+                self.assertEqual(opener.open.call_count, 2)
                 self.assertIn('"reason": "' + expected + '"', self.logged.getvalue())
                 (self.root / notes.NAME).unlink()
         output = self.logged.getvalue() + (self.root / 'summary.md').read_text()

@@ -68,7 +68,7 @@ app.whenReady().then(async () => {
   const rows = [['chat-a', reference], ['chat-b', 'deepseek-chat'], ['chat-first-offline', 'unseen-hub-id']].map(([id, name]) => {
     const archive = path.join(directory, id + '.jsonl');
     fs.writeFileSync(archive, [
-      { type: 'session', id },
+      { type: 'session', id, cwd: profile },
       { type: 'message', id: 'request', parentId: null, message: { role: 'user', content: 'Request ' + id } },
       { type: 'custom', id: 'permission', parentId: 'request', customType: 'soduwork.access.policy',
         data: require('../main/access-control/policy').create(id === 'chat-a' ? 'full' : 'readonly', profile) },
@@ -80,7 +80,18 @@ app.whenReady().then(async () => {
   });
   const runnerId = 'runner-opencode';
   const runnerIds = ['opencode', 'codex', 'codex-harness'].map(adapterId => 'runner-' + adapterId);
+  const stoppedId = 'stopped-codex-harness', resumedRef = 'resumed-harness';
+  const dialogue = [{ role: 'user', text: '整理新闻表格' }, { role: 'assistant', text: '已整理前五条新闻' }];
+  const warning = 'Warning: Model metadata for `glm-api-fixture` not found. ' +
+    'Defaulting to fallback metadata; this can degrade performance and cause issues.';
   require('../main/runner-runtime').rpc = async (method, input) => {
+    if (input.ref === stoppedId) {
+      assert.equal(method, 'job.session'); assert.equal(input.historyRead, true);
+      const items = [{ seq: 1, kind: 'user', text: dialogue[0].text },
+        { seq: 2, kind: 'say', text: warning + '\n\n' + dialogue[1].text, done: true }];
+      return { ok: true, data: { ok: true, ref: stoppedId, cli: 'codex-harness', status: 'stopped',
+        workDir: profile, ended: 123456, seq: items.length, items: items.filter(item => item.seq > input.since) } };
+    }
     assert.equal(method, 'job.session'); assert.ok(runnerIds.includes(input.ref)); assert.equal(input.historyRead, true);
     const events = [{ seq: 1, kind: 'user', text: 'Request for ' + input.ref }, { seq: 2, kind: 'say', text: 'Reply from ' + input.ref }];
     return { ok: true, data: { ref: input.ref, seq: events.length, items: events.filter(item => item.seq > input.since) } };
@@ -90,16 +101,42 @@ app.whenReady().then(async () => {
     require('../main/conversation/model-selection').preference(app, id).write(reference);
     rows.push({ ...rows[0], id, title: id, path: '', adapterId: id.slice('runner-'.length) });
   }
+  require('../main/conversation/model-selection').preference(app, stoppedId).write(reference);
+  rows.push({ ...rows[0], id: stoppedId, title: stoppedId, path: '', adapterId: 'codex-harness', state: 'stopped' });
   const session = { findBySessionId: () => null, historyEntry: require('../main/pi-session/session').historyEntry,
     archivedConversation: async (_app, id) => rows.find(row => row.id === id) };
   require('../main/conversation/requirement-context').cachedIdentity = () => actor;
   const store = require('../main/conversation/replica-store.cjs').create(path.join(profile, 'history.sqlite'));
   history = require('../main/conversation/shared-history.cjs').create({ app, session, store, identityOf: () => actor });
   await history.register(rows);
+  // The older desktop saved only visible text. The Runner still has the diagnostic prefix.
+  const stopped = store.get(stoppedId);
+  assert.ok(store.saveConversationTranscript(stoppedId, dialogue, {
+    expectedRevision: stopped.replicaRevision, expectedCatalogRevision: stopped.revision, expectedTransferId: '',
+  }).ok);
+  assert.deepEqual(store.conversationTranscript(stoppedId, { includeDraftState: true }), dialogue);
+  const sends = [];
   const replies = new Map(), releases = [], views = new Map(), writes = [], continuations = [];
   ipcMain.handle('pi-session-open', async (_event, options) => {
     if (options.historyIntent === 'continue') {
       continuations.push(options);
+      if (options.chatId === stoppedId) {
+        assert.equal(options.adapterId, 'codex-harness');
+        assert.equal(options.modelName, reference);
+        const { row, prefix } = await history.prepareContinuation(options.chatId, {
+          refresh: true, allowRetiredTools: true, allowUndispatchedTail: true, expectedPendingUserDigest: null,
+        });
+        assert.equal(row.id, stoppedId);
+        const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
+        assert.deepEqual(conversationTranscriptMessages(prefix.messages), dialogue);
+        const { modelSelection } = replies.get(stoppedId).snapshot;
+        const handle = { ref: resumedRef, sessionId: row.id, adapterId: row.adapterId, cwd: row.cwd,
+          close: () => views.delete(resumedRef),
+          snapshot: () => ({ ...prefix, status: 'idle', adapterId: row.adapterId, modelSelection,
+            accessPolicy: { mode: options.accessMode || 'standard' } }) };
+        views.set(resumedRef, handle);
+        return require('../main/pi-session/open-reply').openReply(app, handle);
+      }
       return { ok: false, reason: 'Fixture observed the selected continuation model' };
     }
     assert.equal(options.historyIntent, 'view');
@@ -112,7 +149,13 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('pi-session-release', async (_event, ref) => { releases.push(ref); await views.get(ref)?.close(); return { ok: true }; });
   ipcMain.handle('pi-session-snapshot', (_event, ref) => ({ ok: true, snapshot: views.get(ref)?.snapshot() }));
-  for (const name of ['pi-session-select-model', 'pi-session-send']) ipcMain.handle(name, () => { writes.push(name); return { ok: false }; });
+  for (const name of ['pi-session-select-model', 'pi-session-send']) ipcMain.handle(name, (_event, ref, text) => {
+    if (name === 'pi-session-send' && ref === resumedRef) {
+      sends.push({ id: views.get(ref).sessionId, text });
+      return { ok: true };
+    }
+    writes.push(name); return { ok: false };
+  });
   for (const [name, result] of Object.entries({ 'pi-session-open-application': { ok: true, handled: false },
     'pi-session-history': { ok: true, chats: rows }, 'pi-session-outputs': { ok: true, items: [] },
     'pi-session-runtimes': { ok: true, runtimes, availableRuntimes: runtimes },
@@ -247,15 +290,34 @@ app.whenReady().then(async () => {
   const savedAgain = await history.open('chat-b', { historyPreview: true, allowContinuation: true });
   assert.equal(savedAgain.snapshot().modelSelection.name, 'deepseek-chat');
   await savedAgain.close();
-  for (const id of ['runner-codex', 'runner-codex-harness']) {
+  for (const id of ['runner-codex', 'runner-codex-harness', stoppedId]) {
+    if (id === stoppedId) await setDirectory({ usable: [local, replacement, hub(hubLabel)] });
     assert.equal(await enter(id), true);
     assert.equal(await js('NativeChat.sessionInfo().sessionId'), id);
     await waitLabel('GLM 本地', 'Reopening Codex restores the saved model');
     assert.equal(await js('document.querySelector("#nchatRuntimeName").textContent'), id === 'runner-codex' ? 'Codex' : 'Codex Harness');
-    assert.ok((await js('document.querySelector("#nchatList").textContent')).includes('Reply from ' + id));
+    const transcript = await js('document.querySelector("#nchatList").textContent');
+    assert.ok(transcript.includes(id === stoppedId ? dialogue[1].text : 'Reply from ' + id));
+    assert.doesNotMatch(transcript, /model metadata|fallback metadata/i);
     const controls = ['#nchatMore', '[data-execution-menu]', '#nchatMode', '.nmodel-button', '#nchatRuntime', '#nchatSend'];
     assert.deepEqual(await js(`${JSON.stringify(controls)}.filter(key => !document.querySelector(key)?.checkVisibility())`), []);
   }
+  assert.deepEqual(sends, []);
+  await js(`window.forks = [];
+    window.submitHistoryContinuation = draft => { forks.push(draft); return true; };
+    document.querySelector("#nchatInput").focus();`);
+  await win.webContents.insertText('继续');
+  await until('!document.querySelector("#nchatSend").disabled', 'The stopped Harness chat accepts a follow-up');
+  for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Enter' });
+  await until(() => sends.length > 0, 'Enter sends the follow-up in the stopped Harness chat');
+  assert.deepEqual(continuations.slice(1).map(options => options.chatId), [stoppedId]);
+  assert.deepEqual(sends, [{ id: stoppedId, text: '继续' }]);
+  assert.deepEqual(await js('forks'), []);
+  assert.equal(await js('NativeChat.sessionInfo().sessionId'), stoppedId);
+  const resumedText = await js('document.querySelector("#nchatList").textContent');
+  assert.equal(resumedText.split(dialogue[1].text).length - 1, 1);
+  assert.doesNotMatch(resumedText, /model metadata|fallback metadata/i);
+  await setDirectory({ usable: [replacement, hub(hubLabel)] });
   models.save({ models: [] });
   assert.equal(await enter(runnerId), true);
   assert.equal(replies.get(runnerId).snapshot.modelSelection.model.unavailable, true);
@@ -269,6 +331,6 @@ app.whenReady().then(async () => {
     ['', '', replacement.name]);
   assert.deepEqual(writes, []);
   assert.deepEqual(await js('window.errors'), []);
-  console.log('PASS native Codex and Codex Harness history controls, saved model labels, stale catalogs, continuation and new-chat default.');
+  console.log('PASS native Codex and Codex Harness history controls, stopped Harness follow-up, saved model labels, stale catalogs, continuation and new-chat default.');
 }).catch(error => { console.error(error); process.exitCode = 1; })
   .finally(async () => { await history?.close(); win?.destroy(); app.exit(process.exitCode || 0); });

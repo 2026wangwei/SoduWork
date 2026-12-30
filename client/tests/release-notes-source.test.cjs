@@ -100,3 +100,40 @@ test('malformed data, failed authentication and invalid pagination never become 
   f.setIdentity(null);
   assert.equal((await invalid.list('en-US')).scope, '');
 });
+
+test('target previews cannot replace the full history cache when installing that version', async t => {
+  const f = setup(t, { request: async url => response(
+    new URL(url).searchParams.has('version') ? [row()] : [row(), row('1.0.0')]) });
+  const preview = createSource({ ...f.options, targetOnly: true });
+  assert.equal((await preview.list('en-US')).releases.length, 1);
+  assert.equal((await createSource(f.options).list('en-US')).releases.length, 2);
+});
+
+test('an update checked on a different Hub never requests notes using the active session', async t => {
+  const f = setup(t);
+  const app = { getPath: () => f.options.directory, getVersion: () => '1.0.0' };
+  let authenticated = false;
+  const service = require('../main/release-notes').register({
+    app, ipcMain: { handle() {} }, root: f.options.root, identityOf: () => ({ hub: 'https://current.example', clientId: 'A' }),
+    authenticatedIdentityOf: async () => { authenticated = true; return null; },
+  });
+  const previous = scopeOf({ hub: 'https://previous.example', clientId: 'A' }, 'stable');
+  assert.equal(await service.forVersion('2.0.0', 'zh-CN', 'stable', previous), null);
+  assert.equal(authenticated, false);
+});
+
+test('a rejected or unauthenticated target lookup cannot reuse a previous translation', async t => {
+  let status = 200;
+  const f = setup(t, { request: async () => status === 200 ? response([row()]) : { ok: false, status } });
+  const preview = createSource({ ...f.options, targetOnly: true });
+  const history = createSource(f.options);
+  await history.list('en-US');
+  for (const rejection of [401, 403, null]) {
+    status = 200;
+    assert.equal((await preview.list('en-US')).releases.length, 1);
+    if (rejection) status = rejection;
+    else f.setIdentity({ hub: 'https://hub.example', clientId: 'device' });
+    assert.deepEqual((await preview.list('en-US')).releases, []);
+  }
+  assert.equal((await history.list('en-US')).releases.length, 1);
+});

@@ -399,6 +399,8 @@ If the desktop exits while Pi is replying, the display transcript may contain a 
 
 If the last Pi record is still being written, the desktop retries the read twice. When the original execution cannot resume, the composer indicates that sending will start a separate chat. You can reopen the history to check for newer records before sending. A separate chat can use a limited excerpt of verified dialogue. It does not inherit the old execution permissions or task approvals. The original archive remains intact. Cloud sessions retain their own access controls.
 
+If you cancel a reply in a local Codex Harness chat, reopen the original chat after restarting or upgrading. The desktop checks the local Runner history. If the last turn stopped with a tool result missing, the desktop also checks that the Runner is idle and has no pending work. Once verified, you can send a new message in the same chat. The missing result stays unknown and the desktop does not repeat the tool call. If the Runner is still starting, reopen the chat when it is ready.
+
 For older Codex Harness chats, the desktop can verify a missing image-read result against the matching call in the local Codex archive. If that archive is later removed, the desktop can still use a previously verified receipt for the same session and unchanged Runner journal.
 
 For older Qwen chats, the desktop can also use the matching local Qwen receipt to confirm that a file write was cancelled before it started. Continuing the conversation preserves that cancellation.
