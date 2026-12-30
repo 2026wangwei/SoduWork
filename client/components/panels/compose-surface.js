@@ -327,7 +327,11 @@
     p.querySelector('#cpMoreFile').addEventListener('click', () => {
       ctx._closeMore(); p.querySelector('#cpFile').click();
     });
-    WorkComposer.bindScreenshot(p.querySelector('#cpScreenshot'), ctx._closeMore);
+    WorkComposer.bindScreenshot(p.querySelector('#cpScreenshot'), ctx._closeMore, () =>
+      p.dataset.stage === 'chat' ? null : {
+        scope: JSON.stringify([ctx.questionEpoch, starterKey(), global.SoduWorkAPI?.taskStorageKey?.('ops')]),
+        input, attachments: ctx._attachments,
+      });
     WorkComposer.bindCreation?.(p.querySelector('#cpMore'), p.querySelector('#cpMorePop'), ctx._closeMore,
       { onCreate: kind => global.SoduWorkCreation.start(ctx, kind) });
     p.querySelector('#cpIntentMenu')?.addEventListener('click', ctx._closeMore);

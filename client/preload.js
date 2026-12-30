@@ -619,6 +619,7 @@ const soduWorkBridge = {
   /* Forward capture options so the main-process service can hide only this
      requesting workspace window before acquiring display pixels. */
   startScreenshot: (options) => ipcRenderer.invoke('screenshot-start', options || {}),
+  warmScreenshot: () => ipcRenderer.invoke('screenshot-warm'),
 
   /*
    * Open or update native workspace and tool windows through openDeskWindow and onDeskOpen;

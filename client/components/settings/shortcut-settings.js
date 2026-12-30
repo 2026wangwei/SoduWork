@@ -121,9 +121,11 @@
     try {
       if (mode !== 'copy') {
         if (!host.soduWorkAPI?.startScreenshot) throw new Error('请重启客户端以使用区域截图');
-        const result = await host.soduWorkAPI.startScreenshot({ hideOwner: options?.hideOwner === true });
+        const request = { hideOwner: options?.hideOwner === true };
+        if (options?.attachToComposer === true) request.attachToComposer = true;
+        const result = await host.soduWorkAPI.startScreenshot(request);
         if (!result?.ok) throw new Error(result?.error || '截图未能启动，请重试');
-        if (!result.cancelled) notify(result.action === 'save' ? '截图已保存。' : '截图已复制，可在输入框粘贴。', 'success');
+        if (!result.cancelled && !result.png) notify(result.action === 'save' ? '截图已保存。' : '截图已复制，可在输入框粘贴。', 'success');
         return result;
       }
       if (!host.soduWorkAPI?.capturePage) throw new Error('当前客户端暂不支持窗口截图');

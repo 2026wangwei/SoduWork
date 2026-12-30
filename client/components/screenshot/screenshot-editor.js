@@ -2,7 +2,8 @@
   'use strict';
   const M = window.ScreenshotModel, P = window.ScreenshotPaint, api = window.screenshotAPI;
   const $ = (id) => document.getElementById(id);
-  const surface = $('captureSurface'), image = $('desktopImage'), canvas = $('annotationCanvas');
+  const surface = $('captureSurface'), canvas = $('annotationCanvas');
+  let image = $('desktopImage');
   const selectionElement = $('selection'), toolbar = $('toolbar'), textEditor = $('textEditor');
   const hint = $('captureHint'), status = $('editorStatus');
   const toolNames = { select: '移动选区', rect: '矩形', ellipse: '椭圆', arrow: '箭头', pen: '画笔', text: '文字', mosaic: '马赛克' };
@@ -10,10 +11,10 @@
   let ready = false, busy = false, drag = null, textDraft = null, composing = false;
   let tool = 'select', color = '#ed4747', pendingMark = null, frame = 0, statusTimer = 0;
   let toolbarPosition = null, toolbarDrag = null;
-  const scaleX = () => image.naturalWidth / window.innerWidth;
-  const scaleY = () => image.naturalHeight / window.innerHeight;
+  const scaleX = () => canvas.width / window.innerWidth;
+  const scaleY = () => canvas.height / window.innerHeight;
   const toView = (rect) => ({ x: rect.x / scaleX(), y: rect.y / scaleY(), width: rect.width / scaleX(), height: rect.height / scaleY() });
-  const point = (event) => ({ x: M.clamp(event.clientX * scaleX(), 0, image.naturalWidth), y: M.clamp(event.clientY * scaleY(), 0, image.naturalHeight) });
+  const point = (event) => ({ x: M.clamp(event.clientX * scaleX(), 0, canvas.width), y: M.clamp(event.clientY * scaleY(), 0, canvas.height) });
   const inside = (p, r) => r && p.x >= r.x && p.y >= r.y && p.x <= r.x + r.width && p.y <= r.y + r.height;
   function position(element, rect) {
     Object.assign(element.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` });
@@ -53,7 +54,7 @@
     position($('shadeBottom'), { x: 0, y: rect.y + rect.height, width: vw, height: vh - rect.y - rect.height });
     if (state.selection) {
       position(selectionElement, rect);
-      const bounds = M.cropBounds(state.selection, image.naturalWidth, image.naturalHeight);
+      const bounds = M.cropBounds(state.selection, canvas.width, canvas.height);
       $('selectionSize').textContent = `${bounds.width} × ${bounds.height}`;
       $('selectionSize').style.top = rect.y < 32 ? '6px' : '-30px';
     }
@@ -118,7 +119,7 @@
     commitText();
     if (handle && state.selection) drag = { type: 'resize', handle, start: p, before: history.current() };
     else if (!state.selection) {
-      drag = { type: 'selection', start: p, before }; state.selection = M.rectangle(p, p, image.naturalWidth, image.naturalHeight);
+      drag = { type: 'selection', start: p, before }; state.selection = M.rectangle(p, p, canvas.width, canvas.height);
       Promise.resolve().then(() => api.claim()).then((result) => {
         if (result?.ok === false) throw new Error(result.error || '请在已选择的显示器中完成截图。');
       }).catch((error) => {
@@ -140,10 +141,10 @@
   function pointerMove(event) {
     if (!drag) return;
     const p = point(event);
-    if (drag.type === 'selection') state.selection = M.rectangle(drag.start, p, image.naturalWidth, image.naturalHeight);
-    else if (drag.type === 'resize') state.selection = M.resize(drag.before.selection, drag.handle, p, image.naturalWidth, image.naturalHeight, 4 * Math.max(scaleX(), scaleY()));
+    if (drag.type === 'selection') state.selection = M.rectangle(drag.start, p, canvas.width, canvas.height);
+    else if (drag.type === 'resize') state.selection = M.resize(drag.before.selection, drag.handle, p, canvas.width, canvas.height, 4 * Math.max(scaleX(), scaleY()));
     else if (drag.type === 'move') {
-      state.selection = M.move(drag.before.selection, p.x - drag.start.x, p.y - drag.start.y, image.naturalWidth, image.naturalHeight);
+      state.selection = M.move(drag.before.selection, p.x - drag.start.x, p.y - drag.start.y, canvas.width, canvas.height);
       state.marks = M.translateMarks(drag.before.marks, state.selection.x - drag.before.selection.x, state.selection.y - drag.before.selection.y);
     } else if (pendingMark) {
       const r = state.selection;
@@ -232,17 +233,26 @@
     try {
       if (!api || typeof api.getCapture !== 'function') throw new Error('截图服务不可用，请关闭后重新截图。');
       const capture = await api.getCapture();
-      if (!capture || typeof capture.dataUrl !== 'string' || !capture.dataUrl.startsWith('data:image/png;base64,')) throw new Error('未获取到屏幕图像，请重试。');
+      if (!capture?.bitmapReady && !capture?.dataUrl?.startsWith('data:image/png;base64,')) throw new Error('未获取到屏幕图像，请重试。');
       if (!M.validImage(capture.width, capture.height)) throw new Error('屏幕图像尺寸超出支持范围。');
       const themeColor = typeof capture.theme === 'string' ? capture.theme : capture.theme?.accent;
       const fontScale = capture.theme?.tokens?.['--font-scale'];
       if (fontScale) document.documentElement.style.setProperty('--font-scale', fontScale);
       if (/^#[\da-f]{6}$/i.test(themeColor || '')) document.documentElement.style.setProperty('--accent', themeColor);
-      await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = () => reject(new Error('无法读取屏幕图像。')); image.src = capture.dataUrl; });
-      if (!M.validImage(image.naturalWidth, image.naturalHeight)) throw new Error('屏幕图像尺寸超出支持范围。');
-      canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+      if (capture.bitmapReady) {
+        image = $('desktopImage');
+        if (image?.tagName !== 'CANVAS' || image.width !== capture.width || image.height !== capture.height) {
+          throw new Error('无法读取屏幕图像。');
+        }
+        canvas.width = image.width; canvas.height = image.height;
+      } else {
+        await new Promise((resolve, reject) => { image.onload = resolve; image.onerror = () => reject(new Error('无法读取屏幕图像。')); image.src = capture.dataUrl; });
+        if (!M.validImage(image.naturalWidth, image.naturalHeight)) throw new Error('屏幕图像尺寸超出支持范围。');
+        canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+      }
       ready = true; setHint('拖动选择截图范围 · Esc 取消'); draw();
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      // Run after the first paint task, without waiting a second refresh interval.
+      await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
       if (typeof api.ready === 'function') await api.ready();
     } catch (error) { setHint('截图未能启动'); announce(error.message || String(error), true); }
   }

@@ -5,10 +5,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-function fixture(result = { ok: true }, claimResult = { ok: true }) {
+function fixture(result = { ok: true }, claimResult = { ok: true }, frame) {
   const elements = new Map(), handlers = new Map(), calls = [];
+  const rendering = { ready: 0 };
   const noop = () => {};
-  const ctx = new Proxy({}, { get: () => noop, set: () => true });
+  const ctx = new Proxy({
+    putImageData(image) { rendering.pixels = image.data; },
+    drawImage(...args) { rendering.draw = args; },
+  }, { get: (target, key) => target[key] || noop, set: () => true });
   let document;
   function element(id) {
     if (elements.has(id)) return elements.get(id);
@@ -19,6 +23,7 @@ function fixture(result = { ok: true }, claimResult = { ok: true }) {
       addEventListener(name, fn) { listeners.set(name, fn); },
       dispatch(name, event = {}) { return listeners.get(name)?.({ target: node, ...event }); },
       setAttribute: noop, replaceChildren: noop, append: noop, getContext: () => ctx,
+      replaceWith(other) { elements.set(id, other); },
       toDataURL: () => 'data:image/png;base64,YWJj', setPointerCapture: noop, hasPointerCapture: () => false,
       focus() { document.activeElement = node; }, blur() { document.activeElement = null; },
       closest(selector) { return selector.includes('textarea') && id === 'textEditor' ? node : null; },
@@ -28,16 +33,44 @@ function fixture(result = { ok: true }, claimResult = { ok: true }) {
   }
   document = {
     activeElement: null, body: element('body'), documentElement: { style: { setProperty: noop } },
-    getElementById: element, createElement: () => element(`created-${elements.size}`), createTextNode: (text) => text,
+    getElementById: element, createElement(tag) {
+      const node = element(`created-${elements.size}`);
+      node.tagName = tag.toUpperCase();
+      if (tag === 'canvas') { delete node.naturalWidth; delete node.naturalHeight; }
+      return node;
+    }, createTextNode: (text) => text,
     querySelectorAll: () => [], querySelector: (selector) => element(selector),
     addEventListener: (name, fn) => handlers.set(name, fn),
   };
   const sandbox = {
-    document, console, setTimeout: () => 1, clearTimeout: noop, requestAnimationFrame: (fn) => { fn(); return 0; },
+    document, console, setTimeout(fn, delay) { if (!delay) queueMicrotask(fn); return 1; },
+    clearTimeout: noop, requestAnimationFrame: (fn) => { fn(); return 0; },
     innerWidth: 800, innerHeight: 600, addEventListener: noop,
     screenshotAPI: { getCapture: async () => ({ dataUrl: 'data:image/png;base64,YWJj', width: 800, height: 600 }),
       claim: async () => claimResult, finish: async (args) => { calls.push(args); return result; }, cancel: async () => calls.push('cancel') },
   };
+  if (frame) {
+    const electron = {
+      ipcRenderer: { async invoke(channel) {
+        if (channel === 'screenshot-data') return frame;
+        if (channel === 'screenshot-ready') rendering.ready++;
+        return { ok: true };
+      } },
+      contextBridge: { exposeInMainWorld(name, api) {
+        sandbox[name] = { ...api, async getCapture() {
+          rendering.metadata = await api.getCapture();
+          return rendering.metadata;
+        } };
+      } },
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../main/screenshot-preload.cjs'), 'utf8'), {
+      document, require: () => electron,
+      ImageData: class { constructor(data, width, height) {
+        assert.equal(data.length, width * height * 4);
+        this.data = data;
+      } },
+    });
+  }
   sandbox.window = sandbox;
   const context = vm.createContext(sandbox);
   for (const file of ['screenshot-model.js', 'screenshot-paint.js', 'screenshot-editor.js']) vm.runInContext(fs.readFileSync(path.join(__dirname, '../components/screenshot', file), 'utf8'), context);
@@ -53,8 +86,54 @@ function fixture(result = { ok: true }, claimResult = { ok: true }) {
     element('strokeWidth').value = '4'; element('textSize').value = '22'; element('mosaicSize').value = '18';
     point('pointerdown', 50, 50); point('pointerup', 450, 350);
   }
-  return { context, elements, element, calls, key, click, point, load, state: () => sandbox.ScreenshotEditor.getState() };
+  return { context, elements, element, calls, key, click, point, load, rendering, state: () => sandbox.ScreenshotEditor.getState() };
 }
+
+test('isolated preload paints opaque BGRA once and exports a physical-resolution crop from the shared canvas', async () => {
+  const width = 1600, height = 1200;
+  const bgra = new Uint8Array(width * height * 4);
+  bgra.set([1, 2, 3, 0, 7, 8, 9, 128]);
+  bgra.set([12, 10, 8, 255], bgra.length - 4);
+  const f = fixture(undefined, undefined, { bgra, width, height, theme: { accent: '#7654aa' } });
+  await settle();
+  const { metadata, pixels } = f.rendering;
+  assert.equal(metadata.bitmapReady, true);
+  assert.equal(metadata.theme.accent, '#7654aa');
+  assert.equal('bgra' in metadata, false);
+  assert.equal(pixels.buffer, bgra.buffer);
+  assert.deepEqual(Array.from(pixels.slice(0, 8)), [3, 2, 1, 255, 9, 8, 7, 255]);
+  assert.deepEqual(Array.from(pixels.slice(-4)), [8, 10, 12, 255]);
+  assert.equal(f.rendering.ready, 1);
+  await f.load();
+  f.context.ScreenshotEditor.exportPng();
+  assert.equal(f.rendering.draw[0], f.element('desktopImage'));
+  assert.deepEqual(f.rendering.draw.slice(1), [100, 100, 800, 600, 0, 0, 800, 600]);
+});
+
+test('isolated preload handles unaligned views and rejects malformed dimensions before signaling ready', async () => {
+  const bytes = new Uint8Array([99, 21, 34, 55, 0, 99]);
+  const f = fixture(undefined, undefined, { bgra: bytes.subarray(1, 5), width: 1, height: 1 });
+  await settle();
+  assert.deepEqual(Array.from(f.rendering.pixels), [55, 34, 21, 255]);
+  assert.equal(f.rendering.ready, 1);
+  for (const [width, height] of [[1, 1], [0, 2], [0.5, 4], [32769, 1]]) {
+    const invalid = fixture(undefined, undefined, { bgra: new Uint8Array(8), width, height });
+    await settle();
+    assert.equal(invalid.state().ready, false);
+    assert.equal(invalid.rendering.ready, 0);
+    assert.equal(invalid.rendering.pixels, undefined);
+  }
+});
+
+test('PNG fallback keeps decoded image dimensions and waits for a painted frame', async () => {
+  const f = fixture(undefined, undefined, { width: 1600, height: 1200, dataUrl: 'data:image/png;base64,YWJj' });
+  assert.equal(f.rendering.ready, 0);
+  await settle();
+  assert.equal(f.rendering.ready, 1);
+  assert.equal(f.rendering.pixels, undefined);
+  assert.equal(f.element('annotationCanvas').width, 800);
+  assert.equal(f.element('annotationCanvas').height, 600);
+});
 
 test('Ctrl+S saves the selected image without completing a copy', async () => {
   const f = fixture(); await f.load(); f.key('s', { ctrlKey: true }); await settle();

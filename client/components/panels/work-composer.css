@@ -398,7 +398,7 @@ html[data-flow-visible] #cpTask .cp-box:focus-within::after{opacity:1}
   font:400 max(var(--font-min-readable,12px),var(--ui-font-14,14px))/22px var(--font-ui);cursor:pointer}
 .wc-candidate:is(.active,.is-active),.wc-more-row:hover:not(:disabled),.wc-more-plugin:hover:not(:disabled),
 .wc-screenshot-row:hover{background:var(--bg-2);color:var(--ink)}
-.wc-candidate:focus-visible,.cp-more-pop button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.wc-candidate:focus-visible,.cp-more-pop button:focus-visible,.wc-screenshot-hide:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 :is(.wc-candidate,.wc-more-row,.wc-more-plugin):disabled{color:var(--ink-4);cursor:not-allowed}
 .wc-candidate-icon,.wc-more-plugin>.wc-plugin-icon{display:grid;place-items:center;flex:none;width:18px;height:18px}
 .wc-candidate-icon,.wc-more-plugin>.wc-plugin-icon,.wc-more-row>svg{color:var(--ink-3)}
@@ -415,8 +415,8 @@ html[data-flow-visible] #cpTask .cp-box:focus-within::after{opacity:1}
   max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wc-screenshot-row{display:flex;align-items:center;min-width:0;border-radius:9px}
 .wc-screenshot-row>.wc-more-row{flex:1;min-width:0;width:auto}
-.wc-screenshot-hide{display:grid;place-items:center;flex:none;width:32px;height:28px;margin-right:2px;
-  border:0;border-radius:7px;background:transparent;color:var(--ink-3);cursor:pointer}
+.wc-screenshot-hide{display:grid;place-items:center;flex:none;width:44px;height:32px;margin-right:2px;
+  border:0;border-radius:16px;background:var(--bg-1);color:var(--ink-3);cursor:pointer}
 .wc-screenshot-hide:hover{background:var(--bg-3);color:var(--ink)}
 .wc-screenshot-hide>svg{width:16px;height:16px}
 .wc-more-section{margin-top:5px}

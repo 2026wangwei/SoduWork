@@ -566,6 +566,14 @@
     if (!popup.hasAttribute('aria-label')) popup.setAttribute('aria-label', '添加内容与插件');
     const items = () => Array.from(popup.querySelectorAll('button:not(:disabled)'))
       .filter(node => node.getClientRects().length);
+    // Only opening + prepares the hidden editor. Sampling the desktop still
+    // requires an explicit screenshot action after the menu has closed.
+    button.addEventListener('click', () => {
+      if (popup.hidden || !global.soduWorkAPI?.warmScreenshot) return;
+      global.requestAnimationFrame(() => {
+        if (!popup.hidden) void global.soduWorkAPI.warmScreenshot().catch(() => {});
+      });
+    });
     button.addEventListener('keydown', event => {
       if (event.key === 'Escape') { close(); return; }
       if (event.key !== 'ArrowDown') return;
@@ -593,12 +601,12 @@
 
   function screenshotRow(id) {
     return '<div class="wc-screenshot-row"><button type="button" class="wc-more-row" id="' + esc(id) + '">' + ICONS.screenshot +
-      '<span><b>截图与标注</b><i>框选屏幕，编辑后粘贴到对话</i></span></button>' +
+      '<span><b>截图与标注</b><i>框选屏幕，完成后添加到当前对话</i></span></button>' +
       '<button type="button" class="wc-screenshot-hide" data-screenshot-hide title="隐藏当前窗口后截图" aria-label="隐藏当前窗口后截图">' +
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.1 3.8M6.5 6.5A19 19 0 0 0 2 12s4 7 10 7a10 10 0 0 0 5.5-1.5"/></svg></button></div>';
   }
 
-  function bindScreenshot(button, close) {
+  function bindScreenshot(button, close, getTarget) {
     if (!button) return;
     const hideButton = button.parentElement?.querySelector('[data-screenshot-hide]');
     async function capture(hideOwner) {
@@ -606,11 +614,23 @@
       button.disabled = true;
       if (hideButton) hideButton.disabled = true;
       try {
+        // A panel can reuse the same DOM and attachment picker across conversations.
+        const target = getTarget?.();
         close();
         // Wait for the hidden menu to paint before the desktop frame is frozen.
         await new Promise(resolve => global.requestAnimationFrame(() => global.requestAnimationFrame(resolve)));
         if (!global.ShortcutSettings?.capture) throw new Error('截图功能尚未就绪，请稍后重试');
-        await global.ShortcutSettings.capture('edit', { hideOwner });
+        const result = await global.ShortcutSettings.capture('edit', { hideOwner, attachToComposer: !!target?.attachments });
+        if (!target?.attachments || !result?.ok || result.cancelled || result.action !== 'copy' || !result.png?.byteLength) return;
+        const current = getTarget();
+        if (!current || current.scope !== target.scope || current.attachments !== target.attachments ||
+            current.input !== target.input || !current.input?.isConnected || current.input.disabled || current.input.readOnly) {
+          global.petSay?.('截图已复制，原对话已切换或暂不支持添加附件。');
+          return;
+        }
+        const file = new File([result.png], 'image.png', { type: 'image/png' });
+        current.attachments.add([file], 'paste');
+        if (current.attachments.files().includes(file)) current.input.focus();
       } catch (error) { global.petSay?.(String(error?.message || error || '截图暂时不可用')); }
       finally { button.disabled = false; if (hideButton) hideButton.disabled = false; }
     }
@@ -766,7 +786,7 @@
       const input = next.querySelector('#nchatFile');
       closeMore(); if (input) input.click();
     });
-    bindScreenshot(next && next.querySelector('#nchatScreenshot'), closeMore);
+    bindScreenshot(next && next.querySelector('#nchatScreenshot'), closeMore, options?.screenshotTarget);
     next?.querySelector('[data-list-grants]')?.addEventListener('click', closeMore);
     const plugins = next && next.querySelector('#nchatPlugins');
     if (plugins) plugins.addEventListener('click', () => {
