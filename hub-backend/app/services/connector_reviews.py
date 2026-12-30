@@ -43,6 +43,19 @@ async def publication(session, connector_id, definition, provider, fingerprint):
     return None
 
 
+async def published_revisions(session, connector_ids):
+    """Load explicit releases in one query. Legacy execution never implies publication."""
+    if not connector_ids:
+        return {}
+    query = (select(Review.connector_id, Review.definition, Review.provider, Review.target_id,
+                    Review.id, Review.revision)
+             .where(Review.connector_id.in_(connector_ids), Review.driver == _MCP,
+                    Review.lane == "release", Review.status == "published"))
+    return {(row.connector_id, row.definition, row.provider, row.target_id):
+            hashlib.sha256(f"{row.id}:{row.revision}".encode()).hexdigest()
+            for row in await session.execute(query)}
+
+
 class Conflict(ValueError):
     """A reviewed snapshot or the permitted transition has changed."""
 

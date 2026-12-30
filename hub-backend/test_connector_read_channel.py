@@ -78,7 +78,7 @@ class ChannelFixture(ProjectionFixture):
 
     async def post(self, action, body, who="alice"):
         headers = {"Authorization": "Device " + self.tokens[who]}
-        if action == "open":
+        if action in {"open", "catalog", "declaration"}:
             headers["X-Device-Key"] = self.device_key
         reply = await self.http.post("/api/v1" + BASE + action, headers=headers, json=body)
         self.assertNotIn(self.device_key, reply.text)

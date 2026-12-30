@@ -4,7 +4,10 @@
 // side of the worker RPC. Only static failure codes can cross this boundary.
 const { isDeepStrictEqual } = require('node:util');
 const { fetchWithDeviceAuthRetry } = require('../device-auth-request');
-const { parse, contentProblem } = require('./declaration.cjs');
+const { parse, contentProblem, preflight } = require('./declaration.cjs');
+const { id, version } = require('./mcp-read.schema.json').properties;
+const idPattern = new RegExp(id.pattern), versionPattern = new RegExp(version.pattern);
+const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
 const statuses = new Set(['AUTH_POLICY_REQUIRED', 'AUTH_REQUIRED', 'SCOPE_DENIED', 'STALE_BINDING',
   'SCHEMA_CHANGED', 'RESULT_MISMATCH', 'REF_EXPIRED', 'REF_CONFLICT', 'REF_REQUIRED', 'INVALID_ARGUMENT', 'UNSUPPORTED', 'LIMIT_EXCEEDED', 'DISABLED', 'UNAVAILABLE']);
@@ -28,7 +31,8 @@ function create({ identity, request = fetchWithDeviceAuthRetry }) {
     try {
       const actor = identity();
       const origin = new URL(actor.hub);
-      if (!actor.session || (method === 'open' && !actor.secret) || origin.username || origin.password || origin.pathname !== '/' ||
+      const native = ['open', 'catalog', 'declaration'].includes(method);
+      if (!actor.session || (native && !actor.secret) || origin.username || origin.password || origin.pathname !== '/' ||
           origin.search || origin.hash || (origin.protocol !== 'https:' &&
             !(origin.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(origin.hostname))))
         throw failure('SCOPE_DENIED');
@@ -38,7 +42,7 @@ function create({ identity, request = fetchWithDeviceAuthRetry }) {
         // As with desktop peer enrollment, the session alone cannot issue
         // a lease. Send the device key solely to the trusted Hub's issuer.
         headers: { 'Content-Type': 'application/json', Accept: 'application/json',
-          ...(method === 'open' ? { 'X-Device-Key': actor.secret } : {}) }, body: JSON.stringify(body),
+          ...(native ? { 'X-Device-Key': actor.secret } : {}) }, body: JSON.stringify(body),
       });
       if (response.status !== 200 || !/^application\/json(?:;|$)/i.test(response.headers.get('content-type') || '')) {
         await response.body?.cancel?.().catch(() => {});
@@ -69,6 +73,31 @@ function create({ identity, request = fetchWithDeviceAuthRetry }) {
       if (typeof id === 'string' && /^managed:[a-z0-9][a-z0-9_.-]{0,63}$/.test(id)) error.provider = id;
     }
     throw error;
+  }
+
+  async function catalog(signal) {
+    const { items } = await send('catalog', {}, signal);
+    if (!Array.isArray(items) || items.length > 200) throw failure('RESULT_MISMATCH');
+    const seen = new Set();
+    return items.map(row => {
+      if (!text(row?.id) || row.id.length > id.maxLength || !idPattern.test(row.id) || contentProblem(row.id) ||
+          !text(row.version) || row.version.length > version.maxLength || !versionPattern.test(row.version) ||
+          seen.has(row.id) || !digest(row.definition) || !digest(row.revision)) throw failure('RESULT_MISMATCH');
+      seen.add(row.id);
+      return { id: row.id, version: row.version, definition: row.definition, revision: row.revision };
+    });
+  }
+
+  async function publication({ definition, revision }, signal) {
+    if (!digest(definition) || !digest(revision)) throw failure('INVALID_ARGUMENT');
+    const { declaration } = await send('declaration', { definition, revision }, signal);
+    if (!declaration || typeof declaration !== 'object') throw failure('RESULT_MISMATCH');
+    const bytes = Buffer.from(JSON.stringify(declaration));
+    const { report, spec } = preflight(bytes);
+    if (!report.valid || report.definition !== definition || spec.driver !== 'mcp.http/1' ||
+        spec.authNeeds.length !== 2 || !spec.authNeeds.includes('organizationHeader') ||
+        !spec.authNeeds.includes('userOAuth')) throw failure('RESULT_MISMATCH');
+    return { bytes, revision };
   }
 
   async function resolve({ definition, installationId, spec }, signal) {
@@ -179,7 +208,7 @@ function create({ identity, request = fetchWithDeviceAuthRetry }) {
     }
     return Object.freeze({ visible, turn });
   }
-  return { resolve, connect };
+  return { catalog, publication, resolve, connect };
 }
 
 module.exports = { create };

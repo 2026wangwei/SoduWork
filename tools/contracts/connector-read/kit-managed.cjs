@@ -128,24 +128,42 @@ function draft(entries, plan) {
     id: plan.id, version: plan.version, authNeeds: plan.authNeeds, capabilities: Object.fromEntries(capabilities), tools };
 }
 
-function pins(entries, spec) {
+// Check the parts of the managed profile that do not depend on a remote catalog.
+function profile(spec) {
   need(spec.driver === 'mcp.http/1' && managed(spec.authNeeds), 'AUTH_UNSUPPORTED');
   need(spec.tools.length <= 8, 'LIMIT_EXCEEDED');
-  return spec.tools.map(({ name, inputs, output }, i) => {
-    const { inputSchema, outputSchema } = selected(entries, name, i);
-    const { properties, required } = record(inputSchema, i, 'INPUT_UNSUPPORTED');
+  return spec.tools.map(({ inputs, output }, i) => {
     const names = Object.keys(inputs);
     const parent = names.find(k => inputs[k].fromRef);
     need(i === 0 ? !names.length && output.items : parent && inputs[parent].required, 'RELATION_UNSUPPORTED', i);
     need(new Set(names.map(k => k.toLowerCase())).size === names.length && names.every(identifier) &&
-      same(Object.keys(properties), names) && same(required, names.filter(k => inputs[k].required)) &&
-      names.every(k => inputType(properties[k], i) === inputs[k].type && (k === parent
-        ? inputs[k].type !== 'string' : inputs[k].selection && output.items)), 'INPUT_UNSUPPORTED', i);
+      names.every(k => k === parent ? inputs[k].type !== 'string' : inputs[k].selection && output.items),
+      'INPUT_UNSUPPORTED', i);
     const field = output.checks?.find(c => c.input === parent)?.field;
     need((output.items ? output.fields[output.key]?.type === 'integer' : !('key' in output || 'links' in output)) &&
       (!field || !output.expose.includes(field)) && (!field || output.items || output.fields[field]?.type === 'integer') &&
       Object.values(output.fields).every(f => f.required && isScalar(f.type)) &&
       new Set((output.checks || []).map(c => c.scope + '.' + c.field)).size === names.length, 'OUTPUT_UNSUPPORTED', i);
+    return { names, field };
+  });
+}
+
+function profileProblem(spec) {
+  try { profile(spec); }
+  catch (error) {
+    if (error instanceof Refusal) return { code: error.message, toolIndex: error.toolIndex };
+    throw error;
+  }
+}
+
+function pins(entries, spec) {
+  const tools = profile(spec);
+  return spec.tools.map(({ name, inputs, output }, i) => {
+    const { names, field } = tools[i];
+    const { inputSchema, outputSchema } = selected(entries, name, i);
+    const { properties, required } = record(inputSchema, i, 'INPUT_UNSUPPORTED');
+    need(same(Object.keys(properties), names) && same(required, names.filter(k => inputs[k].required)) &&
+      names.every(k => inputType(properties[k], i) === inputs[k].type), 'INPUT_UNSUPPORTED', i);
     if (outputSchema !== undefined) {
       const fields = rows(outputSchema, output.items, field, i);
       need(Object.keys(output.fields).every(k => equal(fields[k], output.fields[k])), 'OUTPUT_UNSUPPORTED', i);
@@ -260,4 +278,4 @@ function check(command, bytes, cases) {
   }
 }
 
-module.exports = { check };
+module.exports = { check, profileProblem };

@@ -76,6 +76,44 @@ class Reviews(GraphFixture):
     async def blocked(self):
         self.assertEqual((await self.post("resolve", self.base))["code"], "AUTH_POLICY_REQUIRED")
 
+    async def test_device_catalog_pins_the_current_release_and_never_uses_legacy_fallback(self):
+        with patch.dict(os.environ, SODUWORK_CONNECTOR_CATALOG_REQUIRED="0"):
+            self.assertEqual(await self.post("catalog", {}), {"ok": True, "items": []})
+        pending = await self.submit()
+        self.assertEqual((await self.post("catalog", {}))["items"], [])
+        published = await self.release(pending)
+        row, = (await self.post("catalog", {}))["items"]
+        self.assertEqual(set(row), {"id", "version", "definition", "revision"})
+        self.assertEqual(row["id"], self.declaration["id"])
+        self.assertEqual(row["definition"], self.base["definition"])
+        pin = {key: row[key] for key in ("definition", "revision")}
+        self.assertEqual(await self.post("declaration", pin), {"ok": True, "declaration": self.declaration})
+        self.assertEqual((await self.post("catalog", pin))["code"], "INVALID_ARGUMENT")
+        self.assertEqual((await self.post("declaration", row))["code"], "INVALID_ARGUMENT")
+        self.assertEqual((await self.post("declaration", dict(pin, revision="a" * 64)))["code"], "STALE_BINDING")
+        reply = await self.http.post("/api/v1/connector-reads/catalog", json={},
+                                     headers={"Authorization": "Device " + self.tokens["alice"]})
+        self.assertEqual(reply.status_code, 401)
+        offline = await self.decide(published, "offline", note="暂停")
+        self.assertEqual((await self.post("catalog", {}))["items"], [])
+        self.assertEqual((await self.post("declaration", pin))["code"], "STALE_BINDING")
+        target, = (await self.api("/" + published["id"]))["targets"]
+        await self.decide(offline, "publish", targetId=target["targetId"])
+        revised, = (await self.post("catalog", {}))["items"]
+        self.assertNotEqual(row["revision"], revised["revision"])
+        self.assertEqual((await self.post("declaration", pin))["code"], "STALE_BINDING")
+        self.publish_review()
+        self.assertEqual((await self.post("catalog", {}))["items"], [])
+        self.assertEqual(self.server.messages, [])
+
+    async def test_device_catalog_requires_the_current_account_to_be_a_mapping_subject(self):
+        self.review["subjects"][0]["owner"] = "bob"
+        self.publish_review()
+        await self.release(await self.submit())
+        self.assertEqual((await self.post("catalog", {}))["items"], [])
+        self.assertEqual((await self.post("declaration", {"definition": self.base["definition"],
+                                                         "revision": "a" * 64}))["code"], "STALE_BINDING")
+
     async def test_browser_metadata_only_publication_and_revocation(self):
         self.browser_fixture()
         for changed in ({"site": "unknown"}, {"fields": ["status", "id"]}, {"actions": ["submit"]},

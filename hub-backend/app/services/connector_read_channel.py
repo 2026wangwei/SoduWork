@@ -29,7 +29,7 @@ from .connector_review_report import valid_connector_id
 
 _BASE = {"definition", "installationId"}
 _TURN = {"sessionId", "turnId"}
-_FIELDS = {"resolve": _BASE,
+_FIELDS = {"catalog": set(), "declaration": {"definition", "revision"}, "resolve": _BASE,
            "open": _BASE | _TURN | {"instanceId", "revision", "policyRevision", "reviewRevision", "fields"},
            "call": _TURN | {"ticket", "tool"}, "result": _TURN | {"ticket", "resultRef"},
            "close": _TURN | {"ticket"}}
@@ -77,19 +77,45 @@ def _principal(client):
     return client.id, client.user_ref, int(client.auth_version or 1)
 
 
-def _published(data, user, definition):
+def _published(data, user, definition=None):
     for binding in data.bindings:
         if not binding.readMapping or not managed_bindings.permits(binding, user):
             continue
         try:
             mapping = connector_read_policy.unseal(data, binding)
-            if (mapping.definition != definition or not valid_connector_id(mapping.declaration.get("id"))
+            if ((definition is not None and mapping.definition != definition)
+                    or not valid_connector_id(mapping.declaration.get("id"))
                     or not any(s.owner == user.id for s in mapping.subjects)):
                 continue
             managed_bindings.application(data, binding)
         except ValueError:
             continue
         yield binding, mapping
+
+
+async def _catalog(session, client, body):
+    user = await managed_bindings.member(session, client)
+    data = managed_bindings.deployment()
+    candidates = {}
+    for binding, mapping in _published(data, user, body.get("definition")):
+        target = (mapping.declaration["id"], mapping.definition, binding.provider,
+                  hashlib.sha256(binding.readMapping.encode()).hexdigest())
+        candidates[target] = mapping
+    revisions = await connector_reviews.published_revisions(session, {target[0] for target in candidates})
+    items = []
+    for target, mapping in candidates.items():
+        revision = revisions.get(target)
+        if not revision or mapping.expiresAt <= time.time() * 1000:
+            continue
+        if body:
+            if revision == body["revision"]:
+                return {"ok": True, "declaration": mapping.declaration}
+            continue
+        items.append({"id": target[0], "version": mapping.declaration["version"],
+                      "definition": mapping.definition, "revision": revision})
+    if body:
+        raise ValueError("STALE_BINDING")
+    return {"ok": True, "items": sorted(items, key=lambda row: row["id"])}
 
 
 @dataclass(slots=True, repr=False)
@@ -257,6 +283,11 @@ class Channel:
             raise ValueError("UNSUPPORTED")
         if not _valid(action, body):
             raise ValueError("INVALID_ARGUMENT")
+        if action in ("catalog", "declaration"):
+            result = await _catalog(session, client, body)
+            if not connector_read_policy.enabled():
+                raise ValueError("UNSUPPORTED")
+            return result
         if action in ("resolve", "open"):
             candidates, providers = await _resolve(session, client, body)
             if not connector_read_policy.enabled():
