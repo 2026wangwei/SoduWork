@@ -7,10 +7,10 @@ from contextlib import ExitStack, suppress
 from threading import Lock, current_thread
 from weakref import WeakSet
 
-from . import connector_database_io as database
-from . import connector_database_drivers as drivers
 from . import connector_database_change as changes
+from . import connector_database_drivers as drivers
 from . import connector_database_extra as validation
+from . import connector_database_io as database
 from .connector_health_result import result as health_result
 
 __all__ = ["ConnectorError", "connect"]
@@ -62,9 +62,9 @@ def _denied(error):
             continue
         if isinstance(cause, PermissionError) or validation._auth_error(cause):
             return True
-        if isinstance(cause, sqlite3.Error):
-            if getattr(cause, "sqlite_errorcode", 0) & 255 in {sqlite3.SQLITE_PERM, sqlite3.SQLITE_READONLY}:
-                return True
+        if (isinstance(cause, sqlite3.Error)
+                and getattr(cause, "sqlite_errorcode", 0) & 255 in {sqlite3.SQLITE_PERM, sqlite3.SQLITE_READONLY}):
+            return True
         code = cause.args[0] if cause.args else None
         if isinstance(code, dict):
             code = code.get("C")
@@ -81,6 +81,35 @@ def _read(driver, kind, values, tool, args):
         return execute_direct(values, args, 30)
     from .connector_network_query import run_direct
     return run_direct(kind, values, args, 30, database.connect, database._verify_target)
+
+
+def _execution(kind, tool):
+    """Describe driver entry points without inferring the connected account's grants."""
+    transactional = kind in changes.TRANSACTIONAL
+    name = tool["name"]
+    if name == changes.TOOL:
+        operations = {}
+        for op in tool["inputSchema"]["properties"]["operation"]["enum"]:
+            required, optional = changes.change_fields(kind, op)
+            modes = ["autocommit"] if transactional else ["call"]
+            if transactional and op in changes.ROW_CHANGES:
+                modes.append("transaction")
+            operations[op] = {"modes": modes, "required": sorted(required), "optional": sorted(optional)}
+        return {"modes": ["autocommit", "transaction"] if transactional else ["call"],
+                "operations": operations}
+    if name == "query_sql":
+        if kind == "sqlite":
+            from . import connector_sqlite_query as compiler
+            features = {"grammar": "sqlite-select"}
+        else:
+            from . import connector_query_compiler as compiler
+            features = {"grammar": "bounded-select", "maxSources": compiler.MAX_SOURCES,
+                        "maxOutputs": compiler.MAX_OUTPUTS, "maxCtes": 1, "maxUnionBranches": 2,
+                        "windowFunctions": ["ROW_NUMBER"]}
+        return {"modes": ["call"], "query": {
+            "dialect": kind, "placeholder": "?", "maxSqlChars": compiler.MAX_SQL,
+            "maxParams": compiler.MAX_PARAMS, "maxRows": compiler.MAX_ROWS, **features}}
+    return {"modes": ["call", "transaction"] if transactional and name == "read_rows" else ["call"]}
 
 
 class _Transaction:
@@ -147,7 +176,7 @@ class _Transaction:
         self._check()
         try:
             args = self._db._prepare(tool, arguments)
-            if tool == changes.TOOL and args["operation"] in ("insert", "update", "delete"):
+            if tool == changes.TOOL and args["operation"] in changes.ROW_CHANGES:
                 data = changes.execute_pending(self._db._kind, self._conn, args, 30)
             elif tool == "read_rows":
                 data = database.read_pending(self._db._kind, self._conn, args, 30)
@@ -166,7 +195,7 @@ class _Transaction:
 
 
 class _Connection:
-    __slots__ = ("_kind", "_values", "_schema", "_transactions", "_lifecycle", "_opening")
+    __slots__ = ("_kind", "_lifecycle", "_opening", "_schema", "_transactions", "_values")
 
     def __init__(self, provider, env):
         if (type(provider) is not str or provider not in changes.TARGET or type(env) is not dict
@@ -229,9 +258,17 @@ class _Connection:
     def list_tools(self):
         """Return the driver's operations, independent of credentials and current privileges."""
         self._check()
-        return [{"name": t["name"], "description": t["description"],
-                 "inputSchema": json.loads(json.dumps(t["inputSchema"])),
-                 "annotations": {"readOnlyHint": t["readOnly"]}} for t in self._schema]
+        tools = []
+        for tool in self._schema:
+            execution = _execution(self.driver, tool)
+            description = tool["description"]
+            if tool["name"] == changes.TOOL:
+                description += changes.describe_changes(self.driver, execution["operations"])
+            tools.append({"name": tool["name"], "description": description,
+                          "inputSchema": json.loads(json.dumps(tool["inputSchema"])),
+                          "annotations": {"readOnlyHint": tool["readOnly"]},
+                          "execution": execution})
+        return tools
 
     def health(self):
         values = self._check()
@@ -269,7 +306,7 @@ class _Connection:
         if self._kind not in changes.TRANSACTIONAL:
             raise ConnectorError("INVALID_REQUEST")
         args = self._prepare(changes.TOOL, change)
-        if args["operation"] not in ("insert", "update", "delete"):
+        if args["operation"] not in changes.ROW_CHANGES:
             return self._invoke(changes.TOOL, args, autocommit=True)
         with self.begin() as tx:
             receipt = tx.call(changes.TOOL, args)

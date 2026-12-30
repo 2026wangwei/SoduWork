@@ -26,7 +26,7 @@ def compile_query(kind, args, tables):
     if not isinstance(tables, (set, frozenset)) or not tables:
         raise InputError(_DENIED)
     plan = compile_direct_query(kind, args)
-    if (not tables.issuperset(plan.columns) or any(_sensitive(name) for name in plan.labels)
+    if (not tables.issuperset(plan.columns) or any(_sensitive(name) for name in plan.projection_names)
             or any(_sensitive(name) for names in plan.columns.values() for name in names)):
         raise InputError(_DENIED)
     return plan

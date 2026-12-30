@@ -4,14 +4,14 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 import zipfile
+from pathlib import Path
+from unittest.mock import patch
 
 
 def setUpModule():
@@ -85,6 +85,44 @@ class Distribution(unittest.TestCase):
                     for target in targets:
                         self.assertTrue((package / f"{target}.py").is_file(), f"{file.name}: {target}")
 
+    def test_extracted_tools_match_the_reviewed_schemas_and_direct_descriptions(self):
+        used = set()
+        for provider, profile in builder.REGISTRY.items():
+            source = json.loads((builder.ROOT / "skills/mcp-tools/connectors/providers" /
+                                 f"{provider}.json").read_bytes())
+            package = json.loads((root / "soduwork_connector/providers" / f"{provider}.json").read_bytes())
+            schema = {tool["name"]: tool for tool in source["tools"]
+                      if tool["readOnly"] or tool["name"] == "database_change"}
+            self.assertEqual([t["name"] for t in package["tools"]], list(schema))
+            for tool in package["tools"]:
+                name = tool["name"]
+                used.add(name)
+                self.assertEqual(tool["inputSchema"], schema[name]["inputSchema"])
+                self.assertEqual(tool["readOnly"], schema[name]["readOnly"])
+                description = builder.DESCRIPTIONS[name]
+                if name == "database_change":
+                    description = description["explicit" if profile["transactions"] else "native"]
+                elif name == "query_sql":
+                    description = description["sqlite" if provider == "sqlite" else "network"]
+                self.assertIsInstance(description, str)
+                self.assertTrue(description.strip())
+                self.assertEqual(tool["description"], description)
+        self.assertEqual(set(builder.DESCRIPTIONS), used)
+
+    def test_host_copy_and_unrelated_fields_do_not_change_the_direct_manifest(self):
+        provider = "skills/mcp-tools/connectors/providers/postgres.json"
+        original = builder.driver_manifest("postgres")
+        source = json.loads(builder.read(provider))
+        source["fields"].append({"key": "NEW_HOST_SETTING", "required": True})
+        for tool in source["tools"]:
+            tool["description"] = "Host-only instructions"
+            tool["hostFlow"] = "approval"
+        with patch.object(builder, "read", return_value=json.dumps(source).encode()):
+            self.assertEqual(builder.driver_manifest("postgres"), original)
+        source["fields"] = [field for field in source["fields"] if field["key"] != "PG_HOST"]
+        with patch.object(builder, "read", return_value=json.dumps(source).encode()), self.assertRaises(ValueError):
+            builder.driver_manifest("postgres")
+
     def test_every_driver_exposes_the_protocol_not_a_permission_grant(self):
         settings = {
             "sqlite": {"SQLITE_PATH": "/unused.db"}, "redis": {"REDIS_HOST": "redis.invalid"},
@@ -108,12 +146,52 @@ class Distribution(unittest.TestCase):
                 change, = [item for item in tools if item["name"] == "database_change"]
                 actions = change["inputSchema"]["properties"]["operation"]["enum"]
                 self.assertTrue({"insert", "update", "delete"}.issubset(actions))
+                explicit = provider in {"mysql", "postgres", "sqlite"}
+                operations = change["execution"]["operations"]
+                self.assertEqual(set(operations), set(actions))
+                for name, operation in operations.items():
+                    expected = ["autocommit"] if explicit else ["call"]
+                    if explicit and name in {"insert", "update", "delete"}:
+                        expected.append("transaction")
+                    self.assertEqual(operation["modes"], expected)
+                    self.assertTrue(set(change["inputSchema"]["required"]) <= set(operation["required"]))
+                    self.assertTrue(set(operation["required"]).isdisjoint(operation["optional"]))
+                    self.assertTrue(set(operation["required"] + operation["optional"])
+                                    <= set(change["inputSchema"]["properties"]))
+                if provider == "redis":
+                    self.assertEqual(operations["insert"]["optional"], ["ttl_seconds"])
+                    self.assertEqual(operations["delete"]["required"], ["key", "operation"])
+                if provider == "postgres":
+                    self.assertEqual(operations["update"]["optional"], ["schema"])
+                    self.assertEqual(operations["update"]["required"], ["operation", "table", "values", "where"])
+                for tool in tools:
+                    if tool["name"] == "database_change":
+                        continue
+                    execution = tool["execution"]
+                    expected = ["call", "transaction"] if explicit and tool["name"] == "read_rows" else ["call"]
+                    self.assertEqual(execution["modes"], expected)
+                    if tool["name"] == "query_sql":
+                        sql = execution["query"]
+                        self.assertEqual(sql["dialect"], provider)
+                        self.assertEqual(sql["placeholder"], "?")
+                        properties = tool["inputSchema"]["properties"]
+                        self.assertEqual(sql["maxParams"], properties["params"]["maxItems"])
+                        self.assertEqual(sql["maxRows"], properties["limit"]["maximum"])
+                        self.assertEqual(sql["maxSqlChars"], properties["sql"]["maxLength"])
+                        if provider != "sqlite":
+                            self.assertEqual(sql["windowFunctions"], ["ROW_NUMBER"])
+                            self.assertEqual(sql["maxSources"], 4)
+                            self.assertEqual(sql["maxUnionBranches"], 2)
+                            self.assertEqual(sql["maxCtes"], 1)
                 actions.clear()
-                self.assertNotEqual(connection.list_tools(), tools)
+                operations["insert"]["modes"].clear()
+                original = next(t for t in connection.list_tools() if t["name"] == "database_change")
+                self.assertTrue(original["execution"]["operations"]["insert"]["modes"])
+                self.assertTrue(original["inputSchema"]["properties"]["operation"]["enum"])
                 self.assertNotIn("确认一项操作", change["description"])
                 self.assertEqual("db.autocommit" in change["description"], provider in {"mysql", "postgres", "sqlite"})
                 if provider not in {"mysql", "postgres", "sqlite"}:
-                    for choose in (connection.begin, lambda: connection.autocommit({})):
+                    for choose in (connection.begin, lambda db=connection: db.autocommit({})):
                         with self.assertRaises(sdk.ConnectorError) as error:
                             choose()
                         self.assertEqual(error.exception.code, "INVALID_REQUEST")

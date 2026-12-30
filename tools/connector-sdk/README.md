@@ -36,6 +36,8 @@ async function lookup(id) {
 | `await call(name, args)` | Invoke the chosen operation and receive its native result shape. Handle errors by `code`. Verify the target first for `OUTCOME_UNKNOWN` |
 | `await close()` | Release this connection. New requests fail with `CLOSED`. Uncommitted sessions end. Completed commits remain in effect |
 
+For database tools, read `execution` from `listTools()`. Consult `execution.operations[operation]` for `required`, `optional` and `modes` before including a change in a caller-owned transaction. Avoid interpreting localized descriptions or automatically changing commit modes. The `query_sql` tool exposes the SQL dialect, grammar and limits in `execution.query`. See [execution modes and a query example](../connector-runtime/README.md#discovering-execution-modes).
+
 - `writes = explicit` covers SQLite, PostgreSQL and MySQL. Use `await db.begin()`, then `tx.call('database_change', change)`, followed by explicit commit or rollback. Use `db.autocommit(change)` for independent changes. Use `query_sql` for read-only SQL.
 - `writes = native` covers Redis, MongoDB, ClickHouse and Elasticsearch. Use `db.call('database_change', change)` with each driver's native semantics. There is no shared multi-step rollback.
 - `writes = none` covers `rest.http/1` and `mcp.http/1`. The current scope is public HTTPS, personal bearer credentials and supported read declarations. Managed dual credentials and browser connectors are outside this package.

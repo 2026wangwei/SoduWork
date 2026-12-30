@@ -130,4 +130,4 @@ python3 -I -B -S tools/contracts/connector-read/builtin_quality.py --draft jira
 
 Omit arguments for the full JSON checklist. Match revisions and keep only tested tools in the evidence form. A human review is required before publication. Use `--markdown` to generate and review proposed changes. Select a first case for each new provider.
 
-任务清单摘要 / Checklist SHA-256  `fd5bbf30f53532ef01ad1457fab0223125676391bc98459a1a3911171afc7584`
+任务清单摘要 / Checklist SHA-256  `97bfe74365f89105b76842cfa57e839ad264eff10f44be8253efc362937f4f15`

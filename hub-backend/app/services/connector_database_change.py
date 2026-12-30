@@ -13,6 +13,7 @@ from .connector_database_extra import (
     _sqlite_connection,
 )
 
+ROW_CHANGES = frozenset({"insert", "update", "delete"})
 TRANSACTIONAL = frozenset({"sqlite", "mysql", "postgres"})
 SQL = TRANSACTIONAL | {"clickhouse"}
 TARGET = {"redis": "key", "mongodb": "collection", "elasticsearch": "index",
@@ -76,28 +77,16 @@ def predicate(args, quote, placeholder, *, exact_key=None):
     return " WHERE " + " AND ".join(parts), tuple(params)
 
 
-def validate_change(kind, args):
-    """Validate the operation shape independently of user or deployment policy."""
-    op = args["operation"]
-    key = TARGET[kind]
-    target = args[key]
-    schema = args.get("schema", "public")
-    if kind == "postgres":
-        _identifier(schema)
-    if kind in SQL or kind == "mongodb":
-        _identifier(target)
-    if kind == "sqlite" and target.lower().startswith("sqlite_"):
-        raise InputError("不能修改系统表")
-    data = op in {"insert", "update", "delete"}
-    required = {"operation", key}
-    if "schema" in args and kind == "postgres":
-        required.add("schema")
+def change_fields(kind, op):
+    """Use the same per-operation shape for validation and driver discovery."""
+    required = {"operation", TARGET[kind]}
+    optional = {"schema"} if kind == "postgres" else set()
     if kind == "redis":
         if op != "delete":
             required.add("text")
-        if op == "insert" and "ttl_seconds" in args:
-            required.add("ttl_seconds")
-    elif data:
+        if op == "insert":
+            optional.add("ttl_seconds")
+    elif op in ROW_CHANGES:
         if op != "delete":
             required.add("values")
         if kind == "elasticsearch":
@@ -110,7 +99,49 @@ def validate_change(kind, args):
         required.add("columns")
     elif op == "drop_column" or kind == "mongodb" and op in ("create_index", "drop_index"):
         required.add("column")
-    if set(args) != required:
+    return required, optional
+
+
+def describe_changes(kind, operations):
+    """Explain only the supplied operations. The caller chooses which to expose."""
+    inputs = {"insert": "提供 values", "update": "提供 where 和 values", "delete": "提供 where",
+              "create_table": "提供 columns 和 primary_key", "add_column": "提供单列 columns",
+              "drop_column": "提供 column", "drop_table": "仅指定目标表"}
+    notes = []
+    if kind == "redis":
+        inputs = {"insert": "提供 text 和可选 ttl_seconds（默认 86400）", "update": "提供 text 并保留过期时间",
+                  "delete": "仅指定 key"}
+        notes.append("仅支持字符串")
+    elif kind == "elasticsearch":
+        inputs = {"insert": "提供 id 和 values", "update": "提供 id 和 values", "delete": "仅提供 id",
+                  "create_index": "提供 columns", "add_column": "提供单列 columns", "drop_index": "仅指定索引"}
+    else:
+        if kind == "mongodb":
+            inputs.update(create_collection="仅指定集合", drop_collection="仅指定集合",
+                          create_index="提供 column", drop_index="提供 column")
+        if "update" in operations or "delete" in operations:
+            notes.append({"mongodb": 'where 只允许 _id 等值，ObjectId 用 {"_id":{"$oid":"..."}}',
+                          "clickhouse": "where 必须是完整排序键等值对象，影响全部匹配行，不能保证唯一"}
+                         .get(kind, "where 必须是完整主键等值对象"))
+    if {"create_table", "add_column", "create_index"}.intersection(operations) and kind != "mongodb":
+        notes.append("columns 将列名映射到 integer、text、real 或 date")
+    return "。".join([*(op + " " + inputs[op] for op in operations), *notes]) + "。"
+
+
+def validate_change(kind, args):
+    """Validate the operation shape independently of user or deployment policy."""
+    op = args["operation"]
+    key = TARGET[kind]
+    target = args[key]
+    schema = args.get("schema", "public")
+    if kind == "postgres":
+        _identifier(schema)
+    if kind in SQL or kind == "mongodb":
+        _identifier(target)
+    if kind == "sqlite" and target.lower().startswith("sqlite_"):
+        raise InputError("不能修改系统表")
+    required, optional = change_fields(kind, op)
+    if not required <= set(args) <= required | optional:
         raise InputError("此操作的参数不完整或包含多余字段")
     if "columns" in args:
         cols = fields(args["columns"])
@@ -160,7 +191,7 @@ def ddl(kind, target, args):
 
 def _sqlite_guard(conn, table, operation):
     # DROP TABLE can run implicit foreign-key actions. Keep those and any
-    # trigger writes from changing data outside the confirmed operation.
+    # trigger writes from changing data outside the requested operation.
     def only_target(action, resource, field, database, source):
         if action in {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE}:
             if source or database != "main":
@@ -393,7 +424,7 @@ def _run_statement(kind, conn, cur, args):
 def execute_pending(kind, conn, args, timeout):
     """Apply validated DML without starting, finishing or reading back a transaction."""
     op = args["operation"]
-    if kind not in TRANSACTIONAL or op not in {"insert", "update", "delete"}:
+    if kind not in TRANSACTIONAL or op not in ROW_CHANGES:
         raise InputError("显式事务仅支持新增、修改和删除记录")
     result = {"pending": True, "operation": op, "table": args["table"]}
     if op == "insert":

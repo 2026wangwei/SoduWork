@@ -8,6 +8,9 @@ import time
 
 from .connector_database_extra import InputError, _json, _number, _sqlite_connection
 
+MAX_SQL = 4096
+MAX_PARAMS = 32
+MAX_ROWS = 100
 _MAX_BYTES = 64 * 1024
 _MAX_STEPS = 500_000
 _STEP_INTERVAL = 500
@@ -32,11 +35,11 @@ def _inputs(args):
         raise InputError(_INVALID)
     sql = args.get("sql")
     params = args.get("params", [])
-    if (not isinstance(sql, str) or len(sql) > 4096
+    if (not isinstance(sql, str) or len(sql) > MAX_SQL
             or not re.match(r"\s*(select|with)\b", sql, re.ASCII | re.I)
             or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", sql)
             or any(token.lastgroup for token in _TOKENS.finditer(sql))
-            or not isinstance(params, list) or len(params) > 32):
+            or not isinstance(params, list) or len(params) > MAX_PARAMS):
         raise InputError(_INVALID)
     for value in params:
         if not (value is None or type(value) is bool
@@ -46,7 +49,7 @@ def _inputs(args):
             raise InputError(_INVALID)
     if len(_json(args).encode("utf-8")) > 32768:
         raise InputError(_INVALID)
-    return sql, params, _number(args.get("limit", 20), 1, 100)
+    return sql, params, _number(args.get("limit", 20), 1, MAX_ROWS)
 
 
 def _budget(conn, deadline):
@@ -67,7 +70,7 @@ def _budget(conn, deadline):
         (sqlite3.SQLITE_LIMIT_LENGTH, _MAX_BYTES),
         (sqlite3.SQLITE_LIMIT_SQL_LENGTH, 16384),
         (sqlite3.SQLITE_LIMIT_COLUMN, 64),
-        (sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 32),
+        (sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, MAX_PARAMS),
         (sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 48),
         (sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 8),
         (sqlite3.SQLITE_LIMIT_FUNCTION_ARG, 12),

@@ -36,6 +36,8 @@ async function lookup(id) {
 | `await call(name, args)` | 执行已选择的操作。保留各工具原有返回结构。按错误的 `code` 处理，`OUTCOME_UNKNOWN` 需要先核对目标系统 |
 | `await close()` | 释放当前连接。关闭后新请求返回 `CLOSED`。挂起事务会中止，已提交的操作不会撤销 |
 
+数据库适配器从 `listTools()` 读取 `execution`，用 `execution.operations[operation]` 中的 `required`、`optional`、`modes` 判断变更需要哪些参数、能否加入调用方事务。不要从描述文案推断，也不要自动切换提交方式。`query_sql` 通过 `execution.query` 提供 SQL 方言、语法类型和上限。详见[执行方式与查询示例](../connector-runtime/README.zh-CN.md#供调用方发现的执行方式)。
+
 - `writes = explicit` 适用于 SQLite、PostgreSQL、MySQL。用 `await db.begin()` 开启事务，逐项调用 `tx.call('database_change', change)`，显式提交或回滚。单项独立变更使用 `db.autocommit(change)`。只读 SQL 使用 `query_sql`。
 - `writes = native` 适用于 Redis、MongoDB、ClickHouse、Elasticsearch。按驱动使用 `db.call('database_change', change)`，不提供统一的多步回滚。
 - `writes = none` 适用于 `rest.http/1` 和 `mcp.http/1`。目前限公开 HTTPS、个人 Bearer 凭据和受支持的只读声明。受管双凭据和浏览器不在此包范围内。

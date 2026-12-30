@@ -53,7 +53,7 @@
     },
     "mysql": {
       "pilot": {
-        "revision": "1d3dca333b6eaafadbc2296b2f3161fb9a2a9977386006700f49aa1d2dc48ddf",
+        "revision": "edd70f236432ec1f96dacc4c979ba94494737fdf2e12362b402930d3f8950a32",
         "tools": [
           "list_tables"
         ]

@@ -12,11 +12,43 @@ export interface RuntimeOptions {
 
 export type Json = null | boolean | number | string | readonly Json[] | { readonly [key: string]: Json };
 
+export type ExecutionMode = 'call' | 'autocommit' | 'transaction';
+
+export interface ChangeOperation {
+  modes: ExecutionMode[];
+  required: string[];
+  optional: string[];
+}
+
+export type QueryCapabilities = {
+  placeholder: '?';
+  maxSqlChars: number;
+  maxParams: number;
+  maxRows: number;
+} & ({
+  grammar: 'sqlite-select';
+  dialect: 'sqlite';
+} | {
+  grammar: 'bounded-select';
+  dialect: 'mysql' | 'postgres';
+  maxSources: number;
+  maxOutputs: number;
+  maxCtes: number;
+  maxUnionBranches: number;
+  windowFunctions: string[];
+});
+
 export interface Tool {
   name: string;
   description: string;
   inputSchema: Record<string, Json>;
   annotations: { readOnlyHint: boolean };
+  /** For database_change use the modes of the selected operation. */
+  execution: {
+    modes: ExecutionMode[];
+    operations?: Record<string, ChangeOperation>;
+    query?: QueryCapabilities;
+  };
 }
 
 export interface Health {

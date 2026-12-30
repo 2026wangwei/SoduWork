@@ -73,6 +73,32 @@ class DirectNetworkQuery(unittest.TestCase):
                 with self.assertRaises(InputError):
                     compile_direct_query(kind, {**args, **extra})
 
+    def test_direct_union_checks_each_physical_source_and_bounds_the_combined_result(self):
+        args = {"sql": "SELECT id FROM orders WHERE amount > ? UNION ALL "
+                       "SELECT ref AS token FROM lines WHERE price > ? ORDER BY id", "params": [10, 20], "limit": 1}
+        for kind in ("postgres", "mysql"):
+            plan = compile_direct_query(kind, args)
+            prefix = "public." if kind == "postgres" else ""
+            self.assertEqual(plan.columns, {prefix + "lines": {"ref", "price"},
+                                            prefix + "orders": {"id", "amount"}})
+            # The host rejects the intermediate alias. Direct execution uses the account.
+            with self.assertRaises(InputError):
+                compile_query(kind, args, set(plan.columns))
+            db = Mock()
+            cursor = db.cursor.return_value
+            cursor.fetchone.side_effect = ([(True,), (42,), (43,)] if kind == "postgres"
+                                           else [(1, 2000, "utf8mb4"), (1,), None, (1,), (1,), None, (1,)])
+            integer = "int4" if kind == "postgres" else "int"
+            cursor.fetchmany.side_effect = [[("ref", integer), ("price", integer)],
+                                            [("id", integer), ("amount", integer)],
+                                            [(1, False), (2, False)]]
+            result = network.run_direct(kind, {}, args, 5, Mock(return_value=db), Mock())
+            self.assertEqual(result, {"columns": ["id"], "rows": [[1]], "truncated": True})
+            cursor.execute.assert_called_with(plan.bounded_sql, (10, 20))
+            cursor.fetchmany.assert_called_with(2)
+            db.rollback.assert_called_once()
+            db.commit.assert_not_called()
+
     def test_writer_sessions_use_read_only_transactions_and_native_access(self):
         for kind in ("postgres", "mysql"):
             db, verify = Mock(), Mock()

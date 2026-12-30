@@ -240,6 +240,25 @@
         auth.mode === 'alternative' && (env[auth.apiKey] && (user || password) || password && !user)) fail('fields', setup.user);
   }
 
+  // Tool selection receives no connection settings. Only MySQL needs a database name.
+  function databaseTools(provider, tools, policy, querySql, mysqlDatabase) {
+    const scoped = policy.ALLOW_WRITES === 'true' && Object.keys(policy).some(scopes.isChange);
+    const grants = scoped && scopes.grants(provider, policy);
+    if (grants?.mixed) fail('fields');
+    scopes.omitEmpty(policy);
+    const tables = policy.SQL_QUERY_TABLES;
+    if (querySql && tables && (!scopes.queryTarget(provider, mysqlDatabase) ||
+        !scopes.acceptsQueryTables(tables, policy.READ_TABLES, provider))) fail('fields', 'SQL_QUERY_TABLES');
+    const selected = tools.filter(tool => {
+      if (querySql && tool.name === 'query_sql') return !!tables;
+      if (!scoped || tool.readOnly) return true;
+      return tool.name === 'database_change' ? grants.change : grants.insert;
+    });
+    if (querySql && !selected.length) fail('fields', 'SQL_QUERY_TABLES');
+    if (scoped && !selected.some(tool => !tool.readOnly)) fail('fields');
+    return selected;
+  }
+
   // Public API operations may share a definition with a privileged write
   // operation. Request credentials only for the tools in the user's selection.
   function selectedAuthentication(definition, tools) {
@@ -663,30 +682,24 @@
       // the draft contains only writes and the user has not approved them.
       if (!remote && !system && !tools.length) fail('invalid');
       if (!values || typeof values !== 'object' || Object.keys(values).some(key => !fields.some(field => field.key === key))) fail('fields');
-      const pairs = fields.map(field => [field.key, fieldValue(field, Object.hasOwn(values, field.key) ? values[field.key] : undefined,
-        (binding || authorizing) && field.key === oauth?.tokenField, setup)]);
-      const filled = Object.fromEntries(pairs);
-      validateSetup(setup, filled);
-      if (writeSwitch) filled.ALLOW_WRITES = String(writes);
-      const scoped = database && writes && fields.some(field => scopes.isChange(field.key));
-      const grants = scoped && scopes.grants(database, filled);
-      if (grants?.mixed) fail('fields');
-      if (database) scopes.omitEmpty(filled);
-      if (querySql && filled.SQL_QUERY_TABLES && (!scopes.queryTarget(database, filled[setup.database]) ||
-          !scopes.acceptsQueryTables(filled.SQL_QUERY_TABLES, filled.READ_TABLES, database)))
-        fail('fields', 'SQL_QUERY_TABLES');
-      const selectedTools = tools.filter(tool => {
-        if (querySql && tool.name === 'query_sql') return !!filled.SQL_QUERY_TABLES;
-        if (!scoped || tool.readOnly) return true;
-        return tool.name === 'database_change' ? grants.change : grants.insert;
-      });
-      if (querySql && !selectedTools.length) fail('fields', 'SQL_QUERY_TABLES');
-      if (scoped && !selectedTools.some(tool => !tool.readOnly)) fail('fields');
+      const settings = [], limits = [];
+      for (const field of fields) {
+        const target = database && scopes.isPolicy(field.key) ? limits : settings;
+        target.push([field.key, fieldValue(field, Object.hasOwn(values, field.key) ? values[field.key] : undefined,
+          (binding || authorizing) && field.key === oauth?.tokenField, setup)]);
+      }
+      const connection = Object.fromEntries(settings), policy = Object.fromEntries(limits);
+      validateSetup(setup, connection);
+      if (writeSwitch) (database ? policy : connection).ALLOW_WRITES = String(writes);
+      const mysqlDatabase = database === 'mysql' ? connection[setup.database] : undefined;
+      const selectedTools = database ? databaseTools(database, tools, policy, querySql, mysqlDatabase) : tools;
+      // Preserve the existing transport and encrypted storage format.
+      const env = database ? { ...connection, ...policy } : connection;
       return {
         id, name, type: remote ? 'http' : 'stdio', templateKey: remote ? '' : approvedTarget,
         url: remote ? row.url : '', command: definition ? 'soduwork-api' : '', args: [],
         ...(definition ? { apiDefinition: definition } : {}), ...(binding && !authorizing ? { oauth: binding } : {}),
-        env: remote ? {} : filled, headers: remote ? filled : {}, keycloak: {},
+        env: remote ? {} : env, headers: remote ? connection : {}, keycloak: {},
         description: template?.description || definition?.description || '',
         startupTimeoutSeconds: row.startupTimeoutSeconds || 10, toolTimeoutSeconds: row.toolTimeoutSeconds || 60,
         enabledTools: remote ? row.enabledTools || [] : selectedTools.map(tool => tool.name), disabledTools: row.disabledTools || [],

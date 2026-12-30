@@ -165,8 +165,16 @@ test('explicit single-change commits support insert, update and delete', integra
   assert.equal((await db.health()).ok, true);
   const tools = await db.listTools();
   assert.ok(tools.some(tool => tool.name === 'read_rows'));
-  assert.ok(tools.some(tool => tool.name === 'query_sql'));
+  const sqlTool = tools.find(tool => tool.name === 'query_sql').execution;
+  assert.deepEqual(sqlTool.modes, ['call']);
+  assert.equal(sqlTool.query.grammar, 'sqlite-select');
+  assert.equal(sqlTool.query.placeholder, '?');
+  assert.deepEqual(tools.find(tool => tool.name === 'read_rows').execution.modes, ['call', 'transaction']);
   const change = tools.find(tool => tool.name === 'database_change');
+  assert.deepEqual(change.execution.operations.update, {
+    modes: ['autocommit', 'transaction'], required: ['operation', 'table', 'values', 'where'], optional: [],
+  });
+  assert.deepEqual(change.execution.operations.drop_table.modes, ['autocommit']);
   for (const name of ['insert', 'update', 'delete'])
     assert.ok(change.inputSchema.properties.operation.enum.includes(name));
   const ids = await db.call('read_rows', { table: 'orders', columns: ['id', 'tracking'] });

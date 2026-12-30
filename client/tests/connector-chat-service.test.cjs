@@ -18,14 +18,24 @@ function buildDraft(row) {
   const checked = studio.prepare(Buffer.from(JSON.stringify({ mcpServers: { Orders: { enabled: false, ...row } } })));
   return { ok: true, name: checked.summary.name, text: checked.text, authHint: checked.summary.authHint };
 }
-function fixture() {
+function fixture(observer) {
   const calls = [], connections = { personal: [], company: [], enabledCompany: [] };
   const state = { owner: 'alice', current: true, valid: true };
   const window = { crypto: webcrypto, soduWorkAPI: { openExternal: async url => { calls.push(['open', url]); } } };
   const sandbox = { window, URL, URLSearchParams, TextEncoder, setTimeout };
   for (const name of ['../../core/creation-credentials.js', '../../core/connector-brand.js', '../../core/connector-tags.js',
-    '../../core/connector-database-input.js', '../../core/connector-setup.js', 'connector-config.js', 'plugin-mcp-gate.js', 'connector-chat-service.js'])
+    '../../core/connector-database-input.js', '../../core/connector-setup.js', 'connector-config.js', 'plugin-mcp-gate.js', 'connector-chat-service.js']) {
+    if (observer && name === 'connector-chat-service.js') {
+      const config = window.SoduWorkConnectorConfig;
+      const scopes = config.databaseScopes;
+      const hooks = ['grants', 'omitEmpty', 'queryTarget', 'acceptsQueryTables'];
+      config.databaseScopes = { ...scopes, ...Object.fromEntries(hooks.map(method => [method, (...args) => {
+        observer(method, args);
+        return scopes[method](...args);
+      }])) };
+    }
     vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../components/panels', name), 'utf8'), sandbox);
+  }
   const api = {
     taskStorageKey: () => state.owner,
     hubBase: () => 'https://hub.example.com',
@@ -432,6 +442,49 @@ test('only explicit write consent grants a write tool and it cannot widen the au
   assert.equal(f.calls.at(-1)[1].enabledTools.includes('insert_row'), false);
   assert.equal(mysql.fields.find(field => field.key === 'MYSQL_PORT').default, '3306');
   await assert.rejects(mysql.probe({ MYSQL_HOST: 'localhost', MYSQL_PORT: '99999' }), { field: 'MYSQL_PORT' });
+});
+
+test('all database drivers keep credentials outside grant and SQL selection until transport', async () => {
+  const secret = 'private-fixture';
+  const settings = {
+    clickhouse: { CH_URL: 'https://db.invalid', CH_DATABASE: 'store', CH_USER: 'writer', CH_PASSWORD: secret },
+    elasticsearch: { ES_URL: 'https://db.invalid', ES_API_KEY: secret },
+    mongodb: { MONGO_HOST: 'db.invalid', MONGO_DATABASE: 'store', MONGO_USER: 'writer', MONGO_PASSWORD: secret },
+    mysql: { MYSQL_HOST: 'db.invalid', MYSQL_DATABASE: 'store', MYSQL_USER: 'writer', MYSQL_PASSWORD: secret },
+    postgres: { PG_HOST: 'db.invalid', PG_DATABASE: 'store', PG_USER: 'writer', PG_PASSWORD: secret },
+    redis: { REDIS_HOST: 'db.invalid', REDIS_PASSWORD: secret },
+    sqlite: { SQLITE_PATH: '/private-fixture.db' },
+  };
+  const drivers = require('../../tools/connector-runtime/drivers.json');
+  assert.deepEqual(Object.keys(settings).sort(), Object.keys(drivers).sort());
+  for (const [id, connection] of Object.entries(settings)) {
+    const seen = new Set();
+    const f = fixture((method, args) => {
+      seen.add(method);
+      assert.doesNotMatch(JSON.stringify(args), /private-fixture/);
+      if (method === 'queryTarget') assert.deepEqual(args, [id, id === 'mysql' ? 'store' : undefined]);
+      if (method === 'grants' || method === 'omitEmpty') {
+        const policy = args.at(-1);
+        assert.equal(drivers[id].fields.some(key => Object.hasOwn(policy, key)), false, id);
+        if (method === 'grants') assert.equal(policy.ALLOW_WRITES, 'true');
+      }
+    });
+    const key = 'connector-' + id;
+    const plan = await f.prepare(key, { allowWrites: true });
+    await plan.probe({ ...connection, DATA_UPDATE_SCOPE: 'orders' });
+    const spec = f.calls.at(-1)[1];
+    assert.ok(seen.has('grants') && seen.has('omitEmpty'), id);
+    assert.ok(spec.enabledTools.includes('database_change'), id);
+    assert.equal(spec.env.DATA_UPDATE_SCOPE, 'orders');
+    assert.equal(spec.env.ALLOW_WRITES, 'true');
+    for (const [name, value] of Object.entries(connection)) assert.equal(spec.env[name], value, name);
+    if (drivers[id].querySql) {
+      const sql = await f.prepare(key);
+      await sql.probe({ ...connection, READ_TABLES: 'orders', SQL_QUERY_TABLES: 'orders' });
+      assert.ok(seen.has('queryTarget') && seen.has('acceptsQueryTables'), id);
+      assert.ok(f.calls.at(-1)[1].enabledTools.includes('query_sql'));
+    }
+  }
 });
 
 test('split database scopes stay out of read-only setup and never enable legacy inserts', async () => {

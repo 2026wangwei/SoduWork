@@ -2,9 +2,9 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import tempfile
 import zipfile
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = "tools/connector-runtime"
@@ -37,6 +37,7 @@ def read(relative):
 
 REGISTRY = json.loads(read(f"{TOOLS}/drivers.json"))
 PROVIDERS = tuple(REGISTRY)
+DESCRIPTIONS = json.loads(read(f"{TOOLS}/tool-descriptions.json"))
 
 
 def driver_manifest(kind):
@@ -46,11 +47,9 @@ def driver_manifest(kind):
         raise ValueError(f"Unexpected database definition: {kind}")
     # Pin the connection field set. A new host option must never enter a
     # standalone package just because it escaped a list of historical names.
-    legacy = {"ALLOW_WRITES", "READ_TABLES", "SQL_QUERY_TABLES", "REDIS_INSERT_PREFIXES",
-              "MONGO_INSERT_COLLECTIONS"}
-    fields = [f for f in source["fields"] if f["key"] not in legacy
-              and not f["key"].endswith(("_SCOPE", "_INSERT_TABLES"))]
-    if [field["key"] for field in fields] != REGISTRY[kind]["fields"]:
+    expected = REGISTRY[kind]["fields"]
+    fields = [f for f in source["fields"] if f["key"] in expected]
+    if [field["key"] for field in fields] != expected:
         raise ValueError(f"Review standalone connection fields for {kind}")
     transactions = REGISTRY[kind]["transactions"]
     if any(t["name"] == "query_sql" for t in source["tools"]) != REGISTRY[kind]["querySql"]:
@@ -60,16 +59,15 @@ def driver_manifest(kind):
     for tool in source["tools"]:
         if not tool["readOnly"] and tool["name"] != "database_change":
             continue  # Legacy insert aliases are superseded by database_change.
-        description = tool["description"].replace("一次确认一项操作", "一次调用一项操作")
-        if tool["name"] == "query_sql":
-            description = description.replace("单独授权的", "")
-        elif tool["name"] == "list_tables" and transactions:
-            description = "按表名分页列出当前数据库中的普通表。每页最多 100 张，可用 offset 翻页。"
-        elif tool["name"] == "database_change" and transactions:
-            description = ("由调用方选择 db.autocommit(change) 单次提交，或在 db.begin() 后使用 "
-                           "tx.call('database_change', change) 增删改记录，再显式提交或回滚。"
-                           "结构变更须单独提交。" + description)
-        manifest["tools"].append({**tool, "description": description})
+        # Share structural schemas, never host approval text or transport details.
+        name = tool["name"]
+        description = DESCRIPTIONS[name]
+        if name == "query_sql":
+            description = description["sqlite" if kind == "sqlite" else "network"]
+        elif name == "database_change":
+            description = description["explicit" if transactions else "native"]
+        manifest["tools"].append({"name": name, "description": description,
+                                  "readOnly": tool["readOnly"], "inputSchema": tool["inputSchema"]})
     return (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
 
 

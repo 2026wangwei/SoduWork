@@ -1,0 +1,22 @@
+{
+  "ping": "用当前连接参数测试服务响应。",
+  "list_tables": "按名称分页列出当前数据库的表。每页最多 100 张，可用 offset 翻页。",
+  "describe_table": "查看表结构，最多返回 100 列。",
+  "read_rows": "使用 where 对象等值筛选、columns 数组指定字段。最多 100 行，翻页请指定唯一 order_by。",
+  "list_collections": "按 name_prefix 缩小范围。最多返回 limit 个集合，has_more 表示截断，不提供续用游标。",
+  "find_documents": "按字段比较和布尔条件查询文档，不执行代码或聚合。每次最多 100 条。",
+  "list_indices": "列出索引的名称、健康状态、运行状态和文档计数。不分页，响应上限 2 MiB。",
+  "search_documents": "使用 match_all 查询。from 加 size 最多 10000，size 为 1 至 100。超时或分片失败视为失败。",
+  "get_document": "按索引名和文档 ID 读取单条文档。",
+  "scan_keys": "使用 SCAN 遍历键名。COUNT 为提示值，服务端可能返回更多键。next_cursor 为 0 表示结束。",
+  "get_type": "查看指定键的数据类型。",
+  "get_value": "读取最多 1 MiB 的字符串键值。二进制值返回 base64。",
+  "query_sql": {
+    "sqlite": "对普通表执行单条只读 SELECT 或 WITH … SELECT。用 ? 绑定业务值并按顺序提供 params。默认 20 行，最多 100 行。",
+    "network": "对普通表执行一条显式选列的只读查询。支持连接、分组、聚合、排序、ROW_NUMBER 和单层 CTE 或两段 UNION / UNION ALL。用 ? 绑定业务值并按顺序提供 params。默认 20 行，最多 100 行。"
+  },
+  "database_change": {
+    "explicit": "调用 db.autocommit(change) 单次提交，或在 db.begin() 后用 tx.call('database_change', change) 增删改记录，再显式提交或回滚。结构变更须单独提交。",
+    "native": "用 db.call('database_change', change) 执行一项操作。不提供跨操作事务。"
+  }
+}

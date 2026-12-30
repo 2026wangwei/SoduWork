@@ -319,7 +319,7 @@
     },
     {
       "name": "query_sql",
-      "description": "仅可查询单独授权的PostgreSQL普通表。单条 SELECT，逐列指定，可 JOIN、分组、聚合、排序。用 ? 绑定业务值，按顺序传入 params。不支持 SELECT *、子查询、CTE、脚本或写入。返回 columns、rows 和 truncated，默认 20 行，最多 100 行。",
+      "description": "仅可查询单独授权的PostgreSQL普通表。逐列指定，支持 JOIN、分组、聚合、排序和 ROW_NUMBER() OVER (ORDER BY …)。可使用单个非递归 CTE 或两段 UNION / UNION ALL。用 ? 绑定业务值，按顺序传入 params。不支持 SELECT *、任意子查询、脚本或写入。返回 columns、rows 和 truncated，默认 20 行，最多 100 行。",
       "method": "GET",
       "path": "/query",
       "inputSchema": {
