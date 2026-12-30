@@ -396,20 +396,12 @@ html[data-desk-panel="chatbar"] .nchat-inner{--nchat-tail-gap:0px}
 .nstatus-spark path{opacity:.8}
 .nstatus-spark path + path{opacity:.6}
 .nstatus-spark + .nstatus-copy{
-  --status-ink:color-mix(in srgb,var(--ink-2) 73%,var(--bg-0));
-  max-width:min(calc(100% - 26px),680px);color:var(--status-ink);
+  max-width:min(calc(100% - 26px),680px);color:color-mix(in srgb,var(--ink-2) 73%,var(--bg-0));
   font-size:var(--ui-font-13,13px);font-weight:400;letter-spacing:.025em
 }
 @media(prefers-reduced-motion:no-preference) and (forced-colors:none){
   .nstatus-spark path{animation:nstatus-breathe 3.7s ease-in-out -1.11s infinite}
   .nstatus-spark path + path{animation:nstatus-glimmer 3.7s ease-in-out -2.92s infinite}
-  .nstatus-spark + .nstatus-copy{
-    /* Keep the highlight about two characters wide across different labels. */
-    background:linear-gradient(102deg,var(--status-ink) calc(50% - 1.6em),
-      color-mix(in srgb,var(--bg-0) 85%,var(--status-ink)) 50%,
-      var(--status-ink) calc(50% + 1.6em)) 100% 50% / calc(200% + 4em) 100% no-repeat;
-    background-clip:text;color:transparent;animation:nstatus-sheen 1.85s linear infinite
-  }
 }
 @media(forced-colors:active){
   .nstatus-spark{color:CanvasText}
@@ -417,7 +409,6 @@ html[data-desk-panel="chatbar"] .nchat-inner{--nchat-tail-gap:0px}
 }
 @keyframes nstatus-breathe{0%,100%{opacity:.66}50%{opacity:.84}}
 @keyframes nstatus-glimmer{0%,100%{opacity:.43}50%{opacity:.73}}
-@keyframes nstatus-sheen{to{background-position:0 50%}}
 
 /* Explain connection failure and offer a next action rather than an empty bubble. */
 .nbad{display:none;align-items:center;gap:12px;border:1px solid color-mix(in srgb,var(--s-bad,#d64f4f) 30%,transparent);

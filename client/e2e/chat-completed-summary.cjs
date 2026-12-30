@@ -204,6 +204,8 @@ if (typeof electron === 'string') {
     nextLive.status = 'streaming'; nextLive.execution.running = true;
     await publish(nextLive);
     assert.equal(await js('ctx._pending'), '', 'native user echo consumes optimistic turn');
+    assert.equal(await js('submittedSpark.nextElementSibling.getAnimations().some(a => a.effect.getTiming().iterations === Infinity)'),
+      false, 'status text does not animate continuously while waiting for output');
     assert.equal(await js(`document.querySelector('#nchatList .nstatus.show .nstatus-spark') === submittedSpark &&
       submittedSpark.nextElementSibling.textContent`), '正在组织回复内容', 'the live reply updates the label without replacing the spark');
     assert.equal(await js('document.querySelectorAll("[data-turn-toggle]").length'), 1, 'only prior completed turn has a summary');
@@ -211,6 +213,37 @@ if (typeof electron === 'string') {
     assert.equal(await js(`visible(document.querySelector('[data-chat-node="message:4"] .ntext'))`), true);
     assert.equal(await js('visible(window.savedDelivery)&&document.querySelector(".ndelivery")===window.savedDelivery'), true);
     report.results.push('Optimistic submit and confirmed next live turn preserve the prior collapsed final answer and same delivery DOM; current process remains visible');
+    const reading = snapshot([user('Check notes'), answer([text('Reviewing notes', 0), call('a', 1)], { stopReason: 'toolUse' }),
+      answer([text('Reading more files.', 0), call('b', 1)], { stopReason: 'toolUse' })],
+      [tool('a', 1), tool('b', 2)], { status: 'streaming', execution: { running: true } });
+    // Leave the correction outside the incremental renderer's recent tail.
+    reading.messages.push(...Array.from({ length: 25 }, () => answer([])));
+    await publish(reading, true);
+    await click('[data-tool-group]');
+    await js('window.note = document.querySelector(".ntool-batch.open .ntext")');
+    assert.equal(await js('note.textContent'), 'Reading more files.');
+    reading.messages[2].blocks[0].text = 'Reading more documentation.';
+    await publish(reading);
+    assert.equal(await js('note.isConnected && visible(note) && note.textContent'), 'Reading more documentation.');
+    for (const index of [1, 2]) {
+      for (const change of [{ taskId: 'another-task' }, { sourceAgent: source('pi', 'another-run') }]) {
+        const revised = structuredClone(reading);
+        Object.assign(revised.messages[index], change);
+        await publish(revised);
+        assert.equal(await js('document.querySelectorAll("[data-tool-group]").length'), 0);
+        assert.deepEqual(await visibleTexts(), ['Reviewing notes', 'Reading more documentation.']);
+        await publish(reading);
+        assert.equal(await js('document.querySelectorAll("[data-tool-group]").length'), 1);
+      }
+    }
+    report.results.push('Corrected progress updates in place and late task or agent changes split and restore batches');
+    reading.modelRetry = { active: true, attempt: 1, max: 3, retryAt: Date.now() + 8000 };
+    await publish(reading);
+    assert.match(await js('document.querySelector(".nstatus.show .ndot + .nstatus-copy")?.textContent'), /重连/);
+    reading.modelRetry.active = false;
+    await publish(reading);
+    assert.equal(await js('visible(document.querySelector(".nstatus.show .nstatus-spark"))'), true);
+    report.results.push('Retry-only snapshots switch to the retry dot and resume the live spark');
     for (const reference of ['[网页截图](screenshot.png)', '![网页截图](screenshot.png)']) {
       const website = snapshot([user('制作网站并展示截图'),
         answer([text('检查完成：' + reference), call('capture', 2)], { stopReason: 'toolUse' }),

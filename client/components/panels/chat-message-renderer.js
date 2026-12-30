@@ -438,31 +438,52 @@
     const absolute = snap?.history?.messageIndices?.[index];
     return String(Number.isInteger(absolute) ? absolute : (Number(snap?.history?.messageStart) || 0) + index);
   }
-  function _streamStructure(snap, messages, tools) {
-    const textBlocks = [], thinkingBlocks = [], messageShape = [];
+  function timelineSource(agent) {
+    if (!agent) return '';
+    return global.AgentBrand?.sourceKey?.(agent) || JSON.stringify([agent.agentId || '', agent.runId || '', agent.nodeKey || '']);
+  }
+  function _streamStructure(snap, messages, tools, activityOwners) {
+    const thinkingBlocks = [], messageShape = [];
+    let liveText;
     const start = Math.max(0, messages.length - 24);
+    // Corrected notes and late ownership can change earlier batches too.
+    // Check only their message fields, without inspecting old receipts.
+    for (const index of activityOwners) {
+      if (index >= start) continue;
+      const message = messages[index], agent = message?.sourceAgent;
+      messageShape.push(message?.taskId, agent?.agentId, agent?.runId, agent?.nodeKey);
+      for (const block of message?.blocks || []) if (block.kind === 'text') messageShape.push(block.text);
+    }
     messages.slice(start).forEach((message, offset) => {
       const index = start + offset;
       const blocks = Array.isArray(message && message.blocks) ? message.blocks : [];
-      const shape = [index, _messageOwner(index, snap), message && message.role || '', message?.taskOutputKey || '', global.AgentBrand?.sourceKey(message?.sourceAgent) || '', blocks.length, Boolean(message?.done), message?.sentAt || '', message?.completedAt || ''];
+      const shape = [index, _messageOwner(index, snap), message?.role || '', message?.taskId || '',
+        message?.taskOutputKey || '', timelineSource(message?.sourceAgent), blocks.length, Boolean(message?.done), message?.sentAt || '', message?.completedAt || ''];
       let textIndex = 0;
       blocks.forEach((block, blockIndex) => {
         const kind = block && block.kind || '';
         shape.push(kind + ':' + Boolean(block?.done) + ':' + (block?.reasoningPhase || '') + ':' + (kind === 'text' && Boolean(String(block.text || '').trim())));
-        if (kind === 'text') textBlocks.push({ index, blockIndex, textIndex: textIndex++, text: String(block.text || '') });
+        if (kind === 'text') {
+          // Only the active block can bypass grouping. A corrected note may
+          // change whether the text should still be folded into a batch.
+          if (index + ':' + blockIndex === ctx._liveTextKey) liveText = { index, textIndex, text: String(block.text || '') };
+          else messageShape.push(block.text);
+          textIndex++;
+        }
         if (kind === 'thinking') thinkingBlocks.push({ index, blockIndex, blockKey: block.index ?? blockIndex, text: String(block.text || '') });
       });
       messageShape.push(shape.join(':'));
     });
-    const toolShape = tools.slice(-40).map((tool) => [
-      String(tool && tool.id || ''), String(tool && tool.state || ''), global.AgentBrand?.sourceKey(tool?.sourceAgent) || '',
-      String(tool && tool.name || ''), tool.phase || '', tool.phase === 'preparing' ? tool.args?.path || '' : '', Number(tool && tool.after || 0), global.ChatTools?.kind?.(tool) || '', ctx._openTool.has(tool.id) && tool.state !== 'running' ? tool.detailVersion || '' : '',
-    ].join(':'));
-    // Older active tools still affect retained rows and the turn's crew status.
-    // Track their identity without inspecting large tool arguments or receipts.
-    const runningToolShape = tools.filter(tool => tool?.state === 'running').map(tool => JSON.stringify([
-      String(tool.id || ''), Number(tool.after || 0), global.AgentBrand?.sourceKey(tool.sourceAgent) || '',
-    ]));
+    const toolShape = [];
+    tools.forEach((tool, index) => {
+      // Settled receipts can still change crew or batch ownership. Compare
+      // scalar fields only, reserving argument and detail checks for the tail.
+      const agent = tool.sourceAgent;
+      toolShape.push(tool.id, tool.after, tool.state, agent?.agentId, agent?.runId, agent?.nodeKey,
+        tool.goalProgressCount, Boolean(tool.isError), tool.phase);
+      if (index >= tools.length - 40) toolShape.push(tool.name, tool.phase === 'preparing' ? tool.args?.path : '',
+        global.ChatTools?.kind?.(tool), ctx._openTool.has(tool.id) && tool.state !== 'running' ? tool.detailVersion : '');
+    });
     const execution = snap.execution || {};
     const queue = execution.turnQueue || {};
     const queueShape = [queue.activeQueueId || '', execution.controlled?.status || '',
@@ -474,7 +495,8 @@
       messages: messages.length,
       windowSize: Math.max(80, Number(ctx._messageWindowSize) || 80),
       tools: tools.length,
-      textBlocks, thinkingBlocks, messageShape, toolShape, runningToolShape, queueShape,
+      liveText, thinkingBlocks, messageShape, toolShape, queueShape, activityOwners,
+      indicator: global.ChatStatus?.progressIndicator?.(snap, ctx._pending),
       running: Boolean(execution.running),
       paused: Boolean(execution.limitRequest),
       stopped: Boolean(execution.stopped),
@@ -494,28 +516,24 @@
 
   function _patchLiveStream(list, snap, messages, tools) {
     if (!list || !snap || snap.status !== 'streaming' || !liveStreamShape) return false;
-    const shape = _streamStructure(snap, messages, tools);
+    const shape = _streamStructure(snap, messages, tools, liveStreamShape.activityOwners);
     if (shape.ref !== liveStreamShape.ref || shape.status !== liveStreamShape.status ||
-        shape.liveTextKey !== liveStreamShape.liveTextKey ||
+        shape.liveTextKey !== liveStreamShape.liveTextKey || shape.indicator !== liveStreamShape.indicator ||
         shape.messages !== liveStreamShape.messages || shape.windowSize !== liveStreamShape.windowSize ||
         shape.tools !== liveStreamShape.tools ||
         !_sameArray(shape.messageShape, liveStreamShape.messageShape) ||
         !_sameArray(shape.toolShape, liveStreamShape.toolShape) ||
-        !_sameArray(shape.runningToolShape, liveStreamShape.runningToolShape) ||
         !_sameArray(shape.queueShape, liveStreamShape.queueShape) ||
         shape.running !== liveStreamShape.running || shape.paused !== liveStreamShape.paused ||
         shape.stopped !== liveStreamShape.stopped || shape.quality !== liveStreamShape.quality ||
         shape.pendingUi !== liveStreamShape.pendingUi || shape.notice !== liveStreamShape.notice) return false;
 
     let valid = true;
-    // Use the same live-block identity as the full renderer. Waiting, thinking,
-    // and tool-only turns must never rewrite a previous result as streaming text.
-    const liveTextBlocks = shape.textBlocks.filter(block =>
-      block.index + ':' + block.blockIndex === ctx._liveTextKey);
-    liveTextBlocks.forEach((block) => {
+    if (shape.liveText) {
+      const block = shape.liveText;
       const node = _findDataNode(list, 'data-chat-node', 'message:' + block.index);
       const text = node && node.querySelectorAll('.ntext')[block.textIndex];
-      if (!text) { valid = false; return; }
+      if (!text) return false;
       const html = assistantMarkup(_streamText(block.text), true);
       if (streamMarkup.get(text) !== html) {
         const next = text.cloneNode(false);
@@ -543,7 +561,7 @@
         const copyText = (messages[block.index]?.blocks || []).filter(item => item.kind === 'text').map(item => item.text || '').join('\n\n');
         if (copy.getAttribute('data-copy-message') !== copyText) copy.setAttribute('data-copy-message', copyText);
       }
-    });
+    }
     shape.thinkingBlocks.forEach((block) => {
       const before = liveStreamShape.thinkingBlocks.find(previous => previous.index === block.index && previous.blockKey === block.blockKey);
       if (before && before.text === block.text) return;
@@ -728,8 +746,8 @@
     }
     const indices = snapshot.history?.messageIndices;
     let group = [], pending = [], actor, family, lead = false;
-    const source = value => global.AgentBrand?.sourceKey?.(value) ||
-      JSON.stringify([value?.agentId || '', value?.runId || '', value?.nodeKey || '']);
+    const phase = tool => progressRows.length
+      ? chatTools.toolProgressBoundary(tool, progressRows) : tool.goalProgressCount;
     const renderDetails = details => details.map(({ index, blocks, owner }) => {
       folded.add(index);
       return blocks.map(({ block, blockIndex, k }) => {
@@ -765,31 +783,32 @@
       family = undefined;
       lead = false;
     };
-    const adopt = next => {
-      if (actor !== undefined && actor !== next) flush();
-      actor = next;
+    const adopt = ({ source, type, boundary }) => {
+      if ((actor !== undefined && actor !== source) ||
+          (family && type && (family !== type || boundary !== group[0].boundary))) flush();
+      actor = source;
     };
-    function sameBatch(message, operations) {
+    function sameBatch(operations) {
       if (!lead || !group.length || !operations.length || group.length + operations.length > 10) return false;
-      const first = group[0];
-      if (messages[first.index].taskId !== message.taskId ||
-          (message.sourceAgent && source(message.sourceAgent) !== actor)) return false;
-      const phase = tool => progressRows.length
-        ? chatTools.toolProgressBoundary(tool, progressRows) : tool.goalProgressCount;
-      const initial = phase(first.tool);
-      return operations.every(({ type, tool }) => type === family && source(tool.sourceAgent || message.sourceAgent) === actor) &&
-        [...group, ...operations].every(({ tool }) => tool.state === 'done' && !tool.isError &&
-          !ctx._openTool.has(tool.id) && phase(tool) === initial);
+      return operations.every(operation => operation.type === family && operation.source === actor) &&
+        [...group, ...operations].every(({ tool, boundary }) => tool.state === 'done' && !tool.isError &&
+          !ctx._openTool.has(tool.id) && boundary === group[0].boundary);
     }
     for (let index = start; index < end; index++) {
       const message = messages[index];
+      const source = timelineSource(message.sourceAgent);
       const operations = (at.get(index) || []).map(tool => {
-        if (chatTools.isCommandTool(tool) && chatTools.render(tool).commandOnly) return { tool, type: 'commands' };
-        const group = chatTools.fileGroup?.(tool);
-        return { tool, type: group === 'isolated' ? null : group };
+        const type = chatTools.isCommandTool(tool) && chatTools.render(tool).commandOnly
+          ? 'commands' : chatTools.fileGroup?.(tool);
+        const owner = tool.sourceAgent ? timelineSource(tool.sourceAgent) : source;
+        if (type === 'isolated' || (source && source !== owner)) return { tool, source: owner };
+        return { tool, type, boundary: phase(tool), source: owner };
       });
-      if (boundaries.has(index) || (indices && index > start && indices[index] !== indices[index - 1] + 1)) flush();
-      if (family && operations.length && operations[0].type !== family) flush();
+      // Resolve ownership before collecting even a thought-only row. A later
+      // receipt must never pull its preceding thought into the previous task.
+      if (boundaries.has(index) || (index > start && (messages[index - 1].taskId !== message.taskId ||
+          (indices && indices[index] !== indices[index - 1] + 1)))) flush();
+      adopt(operations[0] || { source });
       const blocks = message.blocks || [];
       const texts = blocks.filter(block => block.kind === 'text' && block.text?.trim());
       const text = texts[0]?.text.trim();
@@ -799,7 +818,7 @@
         finals.has(index) || message.errorMessage || operations.some(operation => !operation.type);
       // Only collapse a completed follow-up with its own matching tool calls.
       // Keep the first statement of each batch visible as its introduction.
-      const transition = !isolated && texts.length === 1 && sameBatch(message, operations) &&
+      const transition = !isolated && texts.length === 1 && sameBatch(operations) &&
         (!raw || raw === text) && message.done !== false && texts[0].done !== false &&
         !/^(error|aborted|cancelled|canceled|length|max_tokens)$/i.test(message.stopReason || '') &&
         (historicalPage || index < messages.length - 1 || message.done === true) &&
@@ -817,23 +836,19 @@
         });
         if (thoughts.some(({ active, label, open, block, k }) => block.kind === 'thinking' && (active || label !== '深度思考' ||
           block.reasoningPhase || (open && foldedThinkingOwners.get(k) !== owner)))) flush();
-        else if (thoughts.length) {
-          // Older archives can identify the command without branding its parent message.
-          if (message.sourceAgent) adopt(source(message.sourceAgent));
-          pending.push({ index, blocks: thoughts, owner });
-        }
+        else if (thoughts.length) pending.push({ index, blocks: thoughts, owner });
       }
-      for (const { tool, type } of operations) {
+      for (const operation of operations) {
+        const { tool, type, boundary } = operation;
         ordered.push(tool);
         if (!type) {
           flush();
           continue;
         }
-        if (family && family !== type) flush();
-        adopt(source(tool.sourceAgent || message.sourceAgent));
+        adopt(operation);
         family = type;
         if (!group.length) lead = !!text;
-        group.push({ tool, index, before: pending });
+        group.push({ tool, index, boundary, before: pending });
         pending = [];
       }
     }
@@ -1615,8 +1630,13 @@
     if (ctx._snap.modelSelection) ctx._model = ctx._snap.modelSelection.activeModel;
     if (ctx._composerControls) ctx._composerControls.render();
     _renderContextMeta(el);
-    liveStreamShape = ctx._snap.status === 'streaming'
-      ? _streamStructure(ctx._snap, allMessages, allTools) : null;
+    if (ctx._snap.status === 'streaming') {
+      // Include both original anchors and folded details, even after grouping
+      // has moved several tools under a single visible message.
+      const activityOwners = new Set(folded);
+      for (const tool of visibleTools) activityOwners.add(tool.after);
+      liveStreamShape = _streamStructure(ctx._snap, allMessages, allTools, activityOwners);
+    } else liveStreamShape = null;
   }
 
   // Usage counters change on provider deltas; update their small view without

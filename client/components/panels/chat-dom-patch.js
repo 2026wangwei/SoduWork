@@ -29,6 +29,8 @@
     if (body && nextBody && body.innerHTML !== nextBody.innerHTML) body.innerHTML = nextBody.innerHTML;
   }
   function _syncBatch(current, next) {
+    // Unchanged batches need no per-tool patches or thinking scroll measurements.
+    if (current.isEqualNode?.(next)) return;
     if (current.className !== next.className) current.className = next.className;
     const head = current.querySelector('.ntool-batch-head');
     const nextHead = next.querySelector('.ntool-batch-head');
@@ -49,6 +51,7 @@
         if (node.classList.contains('ntool-batch') && wanted.classList.contains('ntool-batch')) {
           _syncBatch(node, wanted);
         } else if (node.classList.contains('nthink')) _syncThinking(node, wanted);
+        else if (node.classList.contains('ntext')) patchContent(node, wanted);
         else _syncTool(node, wanted);
       }
       const at = current.children[index];
@@ -238,7 +241,7 @@
             !node.hasAttribute('aria-hidden') &&
             node.firstElementChild?.classList.contains('nstatus-spark') &&
             wanted.firstElementChild?.classList.contains('nstatus-spark')) {
-          // Keep both the spark and the text sheen on their original animation timelines.
+          // Keep the live spark on its original animation timeline.
           global.ChatStatus.updateCopy(node.lastElementChild, wanted.lastElementChild.textContent);
         }
         else if (key === 'runtime-status' && opts.finishStatus && !wanted.classList.contains('show') &&
