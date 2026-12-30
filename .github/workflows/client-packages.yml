@@ -111,8 +111,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SODUWORK_DRAFT_RUN_ID: ${{ inputs.draft_run_id }}
-          RELEASE_NOTES_API_KEY: ${{ github.ref_protected && startsWith(github.ref_name, 'release') && !inputs.patch_source && !inputs.draft_run_id && contains(fromJSON('["stage","aws","intranet","all"]'), inputs.artifact_label) && secrets[vars.RELEASE_NOTES_API_KEY_SECRET || 'RELEASE_NOTES_API_KEY'] || '' }}
-          RELEASE_NOTES_API_KEY_SECRET: ${{ vars.RELEASE_NOTES_API_KEY_SECRET }}
+          RELEASE_NOTES_API_KEY: ${{ github.ref_protected && startsWith(github.ref_name, 'release') && !inputs.patch_source && !inputs.draft_run_id && contains(fromJSON('["stage","aws","intranet","all"]'), inputs.artifact_label) && secrets[vars.RELEASE_NOTES_API_KEY_SECRET] || '' }}
           RELEASE_NOTES_API_URL: ${{ vars.RELEASE_NOTES_API_URL }}
           RELEASE_NOTES_MODEL: ${{ vars.RELEASE_NOTES_MODEL }}
           RELEASE_NOTES_TIMEOUT_SECONDS: ${{ vars.RELEASE_NOTES_TIMEOUT_SECONDS }}

@@ -1,17 +1,13 @@
-"""Safe release-note provider diagnostics and OpenRouter free-model checks."""
+"""Release-note requests and diagnostics for the configured model gateway."""
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
 import json
 import os
 from pathlib import Path
 import re
 import traceback
 import urllib.error
-from urllib.parse import urlsplit
 import urllib.request
-
-FREE_ROUTER = "openrouter/free"
 
 
 class ModelUnavailable(ValueError):
@@ -27,13 +23,6 @@ class NotesValidationError(ModelUnavailable):
         super().__init__("invalid_output")
         self.diagnostic = dict(stage=stage, error_code=code, message=message, **details)
         self.args = (message,)
-
-
-def is_openrouter(endpoint):
-    try:
-        return urlsplit(endpoint).hostname in {"openrouter.ai", "eu.openrouter.ai", "us.openrouter.ai"}
-    except ValueError:
-        return False
 
 
 def safe_model(value=None):
@@ -83,99 +72,20 @@ def log_usage(usage):
         log_event("usage", **counters)
 
 
-def classify_http(error):
-    reason = {401: "credentials_rejected", 403: "access_denied", 404: "model_unavailable",
-              429: "rate_limited"}.get(error.code, "provider_error")
-    if error.code == 429:
-        # Inspect only known markers; never retain or print the provider response.
-        try:
-            body = error.read(8192).decode("utf-8", errors="replace").lower()
-            if "upstream" in body:
-                reason = "upstream_rate_limited"
-            elif "free-models-per-day" in body:
-                reason = "daily_rate_limited"
-        except (OSError, ValueError) as failure:
-            log_event("http_error_details_unavailable", **exception_diagnostic(failure))
-    return ModelUnavailable(reason, error.code)
-
-
-def openrouter_catalog(model, endpoint, opener):
-    if model != FREE_ROUTER and not model.endswith(":free"):
-        raise ModelUnavailable("model_not_free")
-    # This public lookup deliberately carries no Authorization header.
-    catalog_url = "https://" + urlsplit(endpoint).hostname + "/api/v1/models"
-    try:
-        with opener.open(urllib.request.Request(catalog_url), timeout=30) as response:
-            raw = response.read(8000001)
-        if len(raw) > 8000000:
-            raise ValueError("Catalog too large")
-        rows = json.loads(raw)["data"]
-        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-            raise ValueError("Invalid catalog")
-        return rows
-    except urllib.error.HTTPError as error:
-        raise ModelUnavailable("catalog_unavailable", error.code) from error
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise ModelUnavailable("catalog_unavailable") from error
-
-
-def ensure_free_openrouter(model, rows):
-    try:
-        matches = [row for row in rows if row.get("id") == model]
-        if not matches and model.endswith(":free"):
-            matches = [row for row in rows if str(row.get("id", "")).endswith(":free")
-                       and row.get("canonical_slug", "") + ":free" == model]
-        if not matches:
-            raise ModelUnavailable("model_unavailable")
-        pricing = matches[0]["pricing"]
-        if not isinstance(pricing, dict) or not {"prompt", "completion"} <= pricing.keys():
-            raise ValueError("Missing prices")
-        overrides = pricing.get("overrides", [])
-        if not isinstance(overrides, list) or overrides:
-            raise ValueError("Conditional prices cannot be verified")
-        for name, value in pricing.items():
-            if name == "overrides":
-                continue
-            price = Decimal(str(value))
-            if not price.is_finite() or price < 0:
-                raise ValueError("Invalid price")
-            if price != 0:
-                raise ModelUnavailable("model_not_free")
-    except ModelUnavailable:
-        raise
-    except (ValueError, KeyError, TypeError, InvalidOperation) as error:
-        raise ModelUnavailable("catalog_unavailable") from error
-    log_event("free_model_verified", provider="openrouter", requested_model=safe_model(model))
-
-
 def open_model_request(opener, endpoint, key, body, timeout):
-    model = body["model"]
-    rows = openrouter_catalog(model, endpoint, opener) if is_openrouter(endpoint) else None
-    if rows is not None:
-        body = {**body, "provider": {"max_price": {"prompt": 0, "completion": 0, "request": 0}}}
-
-    def send(name):
-        if rows is not None:
-            ensure_free_openrouter(name, rows)
-        request = urllib.request.Request(
-            endpoint, data=json.dumps({**body, "model": name}).encode(),
-            headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
-        log_event("request", provider="openrouter" if rows is not None else "configured-service",
-                  requested_model=safe_model(name), timeout_seconds=timeout, max_tokens=body["max_tokens"])
-        try:
-            return opener.open(request, timeout=timeout)
-        except urllib.error.HTTPError as error:
-            with error:
-                raise classify_http(error) from error
-
+    """Send one request to the configured gateway without changing model or route."""
+    request = urllib.request.Request(
+        endpoint, data=json.dumps(body).encode(),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    log_event("request", requested_model=safe_model(body["model"]),
+              timeout_seconds=timeout, max_tokens=body["max_tokens"])
     try:
-        return send(model)
-    except ModelUnavailable as error:
-        # Only a missing free model can switch routes. Verify both against the same catalog.
-        if rows is None or model == FREE_ROUTER or error.reason != "model_unavailable":
-            raise
-        log_event("fallback", requested_model=FREE_ROUTER, reason=error.reason, http_status=error.http_status)
-    return send(FREE_ROUTER)
+        return opener.open(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        with error:
+            reason = {401: "credentials_rejected", 403: "access_denied", 404: "model_unavailable",
+                      429: "rate_limited"}.get(error.code, "provider_error")
+            raise ModelUnavailable(reason, error.code) from error
 
 
 def report_result(record, elapsed, failure=None, stage="generation"):
@@ -195,13 +105,9 @@ def report_result(record, elapsed, failure=None, stage="generation"):
     descriptions = {
         "configuration": "Model configuration is missing or invalid.",
         "model_unavailable": "The configured model is unavailable or is no longer listed.",
-        "model_not_free": "The configured model is not verified as free; no inference request was sent.",
-        "catalog_unavailable": "The model catalog or pricing could not be verified; no inference request was sent.",
         "credentials_rejected": "The provider rejected the selected API key.",
         "access_denied": "The provider denied access; check model and provider access rules.",
         "rate_limited": "The model request was rate limited.",
-        "upstream_rate_limited": "The upstream provider temporarily rate limited this model.",
-        "daily_rate_limited": "The account's daily free-model request limit was reached.",
         "provider_error": "The model provider returned an error.",
         "transport_error": "The model service could not be reached or the request timed out.",
         "invalid_output": "The model response failed release-note validation.",
@@ -221,10 +127,6 @@ def report_result(record, elapsed, failure=None, stage="generation"):
         message += " Release notes were left empty; packaging can continue."
         if reason == "invalid_output":
             message += " Inspect the validation diagnostic; retry generation in a new candidate run after correcting the output issue."
-        elif is_openrouter(os.environ.get("RELEASE_NOTES_API_URL", "")):
-            message += (" Check the OpenRouter model/provider allowlist. If this model is unavailable or paid,"
-                        " allow a replacement free model in OpenRouter and update the GitHub repository variable"
-                        " RELEASE_NOTES_MODEL. Keep RELEASE_NOTES_API_URL and RELEASE_NOTES_API_KEY_SECRET matched.")
         else:
             message += " Check the RELEASE_NOTES_* repository variables and the selected API key Secret."
         escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
