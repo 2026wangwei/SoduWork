@@ -1,0 +1,27 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "soduwork.mysql.metadata",
+  "version": "1.0.0",
+  "driver": "builtin.local/1",
+  "authNeeds": ["localAccount"],
+  "capabilities": { "database.mysql.metadata": ["list_tables"] },
+  "tools": [
+    {
+      "name": "list_tables",
+      "purpose": "Count up to 20 visible MySQL tables or views in the current database. Report first-batch coverage only. Never infer a total or return names or rows.",
+      "terms": ["MySQL", "表数量", "表数量统计", "表清单", "table count"],
+      "access": "read",
+      "inputs": {},
+      "output": {
+        "fields": {
+          "coverage": { "type": "string", "required": true },
+          "observedCount": { "type": "integer", "required": true },
+          "limit": { "type": "integer", "required": true },
+          "moreObserved": { "type": "boolean", "required": true }
+        },
+        "expose": ["coverage", "observedCount", "limit", "moreObserved"]
+      }
+    }
+  ]
+}

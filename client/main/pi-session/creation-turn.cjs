@@ -29,8 +29,8 @@ function containsTemplate(text, turn, open) {
     (Array.isArray(turn?.plugins) && turn.plugins.some(row => Object.values(row?.inputValues || {}).some(secretFile.marked)));
 }
 
-// User-authored chat text can include credentials. Creator material, automation
-// and structured fields still require their private configuration channels.
+// Validate the original fields first. Redacting ahead of this check could
+// transform a rejected automation or package submission into a valid one.
 function rejectPrivateInput(text, turn, open, { effectiveIds, restricted } = {}) {
   const plugins = Array.isArray(turn?.plugins) ? turn.plugins : [];
   const ids = effectiveIds || plugins.map(row => String(row?.pluginId || row).trim());
@@ -64,6 +64,22 @@ function rejectPrivateInput(text, turn, open, { effectiveIds, restricted } = {})
     return { ok: false, accepted: false, notSent: true, reason: '请先移除凭据或连接配置，授权时再安全填写。' };
 }
 
+// The first-send journal and the live session must use the same public copy.
+// A renderer projection alone cannot protect older or direct IPC callers.
+function messageForDelivery(text, turn, open, context) {
+  const refusal = rejectPrivateInput(text, turn, open, context);
+  if (refusal) return { refusal };
+  const visible = credentials.publicText(text);
+  if (visible === text) return { text, turn };
+  // Only matching, unannotated user text can be redacted here. Do not carry
+  // a second copy in preparation metadata or rehydrate it on retry.
+  const prepared = turn?.inputPreparation;
+  if (!prepared) return { text: visible, turn };
+  const inputPreparation = { userText: visible };
+  if (prepared.fallback === true) inputPreparation.fallback = true;
+  return { text: visible, turn: { ...turn, inputPreparation } };
+}
+
 function check(ids, turn, text, open) {
   if (!selected(ids)) return;
   if (ids.length !== 1 || turn.skills?.length)
@@ -89,4 +105,4 @@ function checkResolution(ids, plugins, servers) {
 }
 
 module.exports = { BUILDER_ID, APP_DEVELOPER_ID, packageAuthor, SKILL_STUDIO_ID, MCP_STUDIO_ID, selected, check, checkResolution, secretWarning,
-  containsTemplate, rejectPrivateInput, templateWarning: secretFile.warning };
+  containsTemplate, rejectPrivateInput, messageForDelivery, templateWarning: secretFile.warning };

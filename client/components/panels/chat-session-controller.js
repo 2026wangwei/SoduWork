@@ -1030,8 +1030,13 @@
     if (!recovery?.canRetry || !recovery.runId || !recovery.nodeKey || !recovery.ref ||
         typeof api?.retryTaskPluginGate !== 'function' || ctx._sendState === 'sending') return false;
     const input = ctx._mount()?.querySelector('#nchatInput');
-    const text = input?.value || '';
-    const instruction = text.trim();
+    // The queue's Retry action is independent of the next composer draft.
+    const text = withoutText ? '' : input?.value || '';
+    if (global.ConnectorSecretFile?.marked(text) || global.CreationCredentials?.configuration?.(text)) {
+      global.petSay?.('请先移除凭据或敏感文件，授权时再安全填写');
+      return false;
+    }
+    const instruction = (global.CreationCredentials?.publicText?.(text) ?? text).trim();
     if (!instruction && !withoutText) return false;
     if (instruction.length > 5000) {
       global.petSay?.(global.SoduWorkI18n?.translateText?.('补充说明最多 5000 字') || '补充说明最多 5000 字');
@@ -1050,7 +1055,7 @@
       if (result?.ok !== true) throw Error(result?.reason || '未能重试远程执行，请重试');
       markSent?.();
       if (current()) {
-        if (input && input.value === text && input.dataset?.editRevision === revision) {
+        if (!withoutText && input && input.value === text && input.dataset?.editRevision === revision) {
           input.value = '';
           input.dispatchEvent(new Event('input', { bubbles: true }));
         }
@@ -1075,7 +1080,8 @@
     const api = ctx._api();
     if (!text.trim() || !api?.send || ctx._sendState === 'sending') return false;
     const say = reason => global.petSay?.(global.SoduWorkI18n?.translateText?.(reason) || reason);
-    if (ctx._messageAttachments?.names?.().length || ctx._skillPicker?.selected?.().length ||
+    if (global.CreationCredentials?.configuration?.(text) ||
+        ctx._messageAttachments?.names?.().length || ctx._skillPicker?.selected?.().length ||
         ctx._pluginMention?.selected?.().length || options?.annotationBatch?.notes?.length ||
         options?.attachments?.length || options?.skills?.length || options?.plugins?.length) {
       say('请只发送「继续」，当前草稿和附件已保留');
@@ -1092,7 +1098,8 @@
     const token = ctx._beginSendState?.();
     try {
       const markSent = global.WorkspaceShell?.captureChatSend?.(ctx._sessionId);
-      const result = await api.send(ref, text, [], { submissionId, workflowContinuation: true });
+      const message = global.CreationCredentials?.publicText?.(text) ?? text;
+      const result = await api.send(ref, message, [], { submissionId, workflowContinuation: true });
       if (result?.ok && result.workflowContinuation) markSent?.();
       if (!current()) return result?.ok === true && Boolean(result.workflowContinuation);
       if (!result?.ok || !result.workflowContinuation) {
@@ -1201,6 +1208,26 @@
     if (global.ConnectorSecretFile?.marked(textOverride ?? input?.value)) {
       global.petSay?.(global.ConnectorSecretFile.warning);
       return false;
+    }
+    // A direct starter can bypass the composer and render a preview before
+    // IPC. Only an ordinary message and its identical copies may be projected.
+    if (typeof textOverride === 'string' && !sendOptions?.useComposer) {
+      const credentials = global.CreationCredentials;
+      const preparation = sendOptions?.inputPreparation, draft = sendOptions?.homeDraft;
+      const copies = new Set([textOverride, preparation?.userText, draft?.text]);
+      copies.delete(undefined);
+      if (credentials?.sensitiveSubmission && [...copies].some(credentials.sensitiveSubmission)) {
+        if (copies.size !== 1 || sendOptions?.taskId || sendOptions?.taskExecution || sendOptions?.annotationBatch ||
+            sendOptions?.plugins?.length || draft?.creation || global.SoduWorkCreation?.restricted?.(ctx) ||
+            credentials.configuration?.(textOverride) || credentials.connectionCredential?.(textOverride) || !credentials.publicText) {
+          global.petSay?.('请先移除凭据或敏感文件，授权时再安全填写');
+          return false;
+        }
+        textOverride = credentials.publicText(textOverride);
+        sendOptions = { ...sendOptions,
+          ...(preparation && { inputPreparation: { userText: textOverride, ...(preparation.fallback === true && { fallback: true }) } }),
+          ...(draft && { homeDraft: { ...draft, text: textOverride } }) };
+      }
     }
     if ((textOverride === null || textOverride === undefined) && !sendOptions?.taskId && !sendOptions?.taskExecution &&
         global.PluginDebugCard?.canContinue?.(ctx._ref)) return _sendPausedWorkflow(input, sendOptions);
@@ -1444,7 +1471,8 @@
     const checkCreation = fromComposer && !requestedTaskId && !annotations.length && creators;
     // Annotations and task replies bypass creator selection but still carry user input.
     const sensitive = global.CreationCredentials?.sensitiveSubmission;
-    if (sensitive && ((!checkCreation && useComposer && sensitive(originalText)) || annotations.some(note => sensitive(note?.text)))) {
+    if (sensitive && ((!checkCreation && useComposer && sensitive(originalText || textOverride || pendingBrief)) ||
+        annotations.some(note => sensitive(note?.text)))) {
       global.petSay?.('请先移除凭据或敏感文件，授权时再安全填写');
       return false;
     }
@@ -1458,6 +1486,14 @@
       typed = composerText = message;
     }
     const creatorCurrent = homeDraft?.creatorCurrent || creators?.guard?.(creation);
+    if (creation?.kind === 'connector' && checkCreation && !attachmentNames.length && !draftRework &&
+        !sendOptions?.plugins?.length && !sendOptions?.inputPreparation) {
+      const handled = await global.SoduWorkCreationDialogue?.startLocal?.(ctx, creation, typed, input, () =>
+        (!creatorCurrent || creatorCurrent()) && accessEpoch === ctx._viewEpoch && sendScopeEpoch === ctx._draftScopeEpoch &&
+        sendOwnerScope === ctx._draftOwnerScope() && input?.value === composerInput &&
+        input?.dataset?.editRevision === composerRevision && !ctx._messageAttachments.has());
+      if (handled !== undefined) return handled;
+    }
     const checkCreator = () => {
       if (creatorCurrent && !creatorCurrent()) throw Error('创建助手不可用，内容已保留，请重试');
     };
@@ -1573,9 +1609,12 @@
         resolvedPlugins = [item];
       } else if (!resolvedPlugins.length && selectedPlugins.length) {
         ctx._pluginResolveBusy = true;
+        // Skill expansion is not part of inferred form fields. Keep the
+        // user's wording here, subject to the same privacy rule as the turn.
+        const inputText = sendTaskId ? typed : global.CreationCredentials?.publicText?.(originalText) ?? originalText;
         const prepared = await ctx._pluginMention.resolve(
           ctx._sessionId || ctx._ref, ctx._sessionOptions.projectId || '', typed, {
-            attachmentNames, inputText: sendTaskId ? typed : originalText,
+            attachmentNames, inputText,
           });
         if (!prepared) return false;
         resolvedPlugins = prepared.items;

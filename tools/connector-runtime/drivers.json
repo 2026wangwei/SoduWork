@@ -1,0 +1,9 @@
+{
+  "clickhouse": {"transactions": false, "fields": ["CH_URL", "CH_USER", "CH_PASSWORD", "CH_DATABASE", "TLS_CA_PEM", "VERIFY_TABLE"], "querySql": false},
+  "elasticsearch": {"transactions": false, "fields": ["ES_URL", "ES_USERNAME", "ES_PASSWORD", "ES_API_KEY", "TLS_CA_PEM"], "querySql": false},
+  "mongodb": {"transactions": false, "fields": ["MONGO_HOST", "MONGO_PORT", "MONGO_DATABASE", "MONGO_USER", "MONGO_PASSWORD", "MONGO_AUTH_DB", "DISABLE_TLS", "LOCAL_TLS", "TLS_CA_PEM", "MONGO_SRV"], "querySql": false},
+  "mysql": {"transactions": true, "fields": ["MYSQL_HOST", "MYSQL_PORT", "MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD", "DISABLE_TLS", "LOCAL_TLS", "TLS_CA_PEM", "VERIFY_TABLE"], "querySql": true},
+  "postgres": {"transactions": true, "fields": ["PG_HOST", "PG_PORT", "PG_DATABASE", "PG_USER", "PG_PASSWORD", "DISABLE_TLS", "LOCAL_TLS", "TLS_CA_PEM", "VERIFY_TABLE"], "querySql": true},
+  "redis": {"transactions": false, "fields": ["REDIS_HOST", "REDIS_PORT", "REDIS_USER", "REDIS_PASSWORD", "REDIS_DB", "REDIS_TLS", "REDIS_CA_PEM"], "querySql": false},
+  "sqlite": {"transactions": true, "fields": ["SQLITE_PATH", "VERIFY_TABLE"], "querySql": true}
+}

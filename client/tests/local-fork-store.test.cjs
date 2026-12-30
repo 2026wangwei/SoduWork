@@ -41,6 +41,21 @@ test('committed draft survives restart and confirmation replay without sharing i
   assert.throws(() => another.confirm('alice', token, { ...source, through: 3 }));
 });
 
+test('private branch edits clear earlier text without storing the replacement in SQLite', t => {
+  const { store, open, draft, root } = setup(t);
+  let version = draft.version;
+  for (const text of ['OTP is synthetic-only', 'host=synthetic-only.invalid', '# SODUWORK_CONNECTOR_SECRET_V1\nsynthetic-only']) {
+    const prior = store.edit('alice', draft.id, version, 'editing');
+    const result = store.edit('alice', draft.id, prior.version, text);
+    assert.equal(result.private, true);
+    assert.equal(result.draft, '');
+    assert.equal(result.version, prior.version + 1);
+    version = result.version;
+  }
+  assert.equal(open().get('alice', draft.id).draft, '');
+  assert.equal(fs.readFileSync(path.join(root, 'local-chat-forks.sqlite')).includes('synthetic-only'), false);
+});
+
 test('only one first-send intent can own a draft or bind a session', t => {
   const { store, open, draft } = setup(t);
   const other = open();

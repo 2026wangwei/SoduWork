@@ -255,6 +255,8 @@ async function resolveTurn(options, register) {
     if (invalid) throw Error(invalid.reason);
     return { items: local.items, grant: null, readRoots, resourceBundles };
   }
+  const declared = require('./connector-recipient.cjs').plugin(opts.app, local.items, opts);
+  if (declared) return declared;
   // Restore the account/MCP before asking the Hub for a grant. Otherwise a
   // fresh Feishu installation can request a ticket before its connection exists.
   // Resolve local platform accounts before requesting any Hub grant. Enterprise

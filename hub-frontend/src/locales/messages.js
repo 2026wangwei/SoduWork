@@ -1,3 +1,4 @@
+import connectorReviews from './connector-reviews.js'
 import audit from './audit.js'
 import automationTemplates from './automation-templates.js'
 import quotaManagement from './quota-management.js'
@@ -35,4 +36,4 @@ import part1 from './messages-2.js'
 import part2 from './messages-3.js'
 import part3 from './messages-4.js'
 import { shellMessages } from './shell.js'
-export const messages = Object.assign(shellMessages('en-US'), audit, automationTemplates, part0, part1, part2, part3, supplement0, supplement1, supplement2, supplement3, supplement4, runtime, adminUiFollowup, modelCapabilities, modelDiscovery, orgMemory, requirementGovernance, requirementCollaboration, publicPages, pluginAccess, pluginLocales, cloudRunnerManagement, connectorManagement, repositoryIssueSync, projectIssueDelivery, mailSettings, quotaManagement, accessCatalog, operationsOverview, governanceOverview, insightsMetrics, usageCenter, modelProviderDeletion, modelRuntimeOverview, capabilityCatalog, legalDocuments)
+export const messages = Object.assign(shellMessages('en-US'), connectorReviews, audit, automationTemplates, part0, part1, part2, part3, supplement0, supplement1, supplement2, supplement3, supplement4, runtime, adminUiFollowup, modelCapabilities, modelDiscovery, orgMemory, requirementGovernance, requirementCollaboration, publicPages, pluginAccess, pluginLocales, cloudRunnerManagement, connectorManagement, repositoryIssueSync, projectIssueDelivery, mailSettings, quotaManagement, accessCatalog, operationsOverview, governanceOverview, insightsMetrics, usageCenter, modelProviderDeletion, modelRuntimeOverview, capabilityCatalog, legalDocuments)

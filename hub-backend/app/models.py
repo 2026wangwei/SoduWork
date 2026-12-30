@@ -889,6 +889,34 @@ class DailyReport(Base):
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
+class ConnectorReview(Base):
+    """One immutable submission. The nullable lane serializes candidates and releases per ID."""
+    __tablename__ = "connector_review"
+    __table_args__ = (UniqueConstraint("connector_id", "lane", name="uq_connector_review_lane"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    connector_id: Mapped[str] = mapped_column(String(128))
+    version: Mapped[str] = mapped_column(String(64))
+    driver: Mapped[str] = mapped_column(String(32), server_default="mcp.http/1")
+    site: Mapped[str] = mapped_column(String(16), server_default="")
+    browser_policy: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    definition: Mapped[str] = mapped_column(String(64))
+    declaration: Mapped[dict] = mapped_column(JSON)
+    report: Mapped[dict] = mapped_column(JSON)
+    submitted_by: Mapped[str] = mapped_column(String(36), index=True)
+    submitter_name: Mapped[str] = mapped_column(String(64))
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    lane: Mapped[str | None] = mapped_column(String(16))
+    provider: Mapped[str] = mapped_column(String(128), default="")
+    target_id: Mapped[str] = mapped_column(String(64), default="")
+    legacy_targets: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    events: Mapped[list] = mapped_column(JSON, default=list)
+    __mapper_args__ = {"version_id_col": revision}
+
+
 class AuditLog(Base):
     """Administrative audit record of actor, time, target, and action; complements task lifecycle
     events.

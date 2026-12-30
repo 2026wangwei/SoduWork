@@ -313,7 +313,9 @@
     let version = row.version, pending = Promise.resolve(), failed = false;
     input.addEventListener('input', () => {
       const text = input.value;
-      const blocked = global.ConnectorSecretFile?.marked(text) || global.CreationCredentials?.contains(text);
+      const credentials = global.CreationCredentials;
+      const blocked = global.ConnectorSecretFile?.marked(text) || credentials?.sensitiveSubmission?.(text) ||
+        credentials?.configuration?.(text) || credentials?.contains(text);
       const draft = blocked ? '' : text;
       pending = pending.then(async () => {
         if (failed) return;

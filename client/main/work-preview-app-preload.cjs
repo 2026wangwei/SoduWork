@@ -20,6 +20,7 @@ const bridge = Object.freeze({
   version: 1,
   request,
   settings: Object.freeze({ get: params => request('settings.get', params || {}), update: params => request('settings.update', params || {}) }),
+  connector: Object.freeze({ read: params => request('connector.read', params || {}) }),
   mcp: Object.freeze({ connect: params => request('mcp.connect', params || {}) }),
   events: Object.freeze({ onDataChanged(callback) {
     if(typeof callback!=='function')return ()=>{};

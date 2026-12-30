@@ -33,6 +33,103 @@ test('explicit external data requests activate the connector host', () => {
   ]) assert.equal(requested(text), true, text);
 });
 
+test('only explicit SQLite query commands supply a read verb and SQL identifiers cannot select an account', () => {
+  const { intent } = require('../main/conversation/connector-routing.cjs');
+  const personal = ['test', 'prod'].map(name => ({ name, tags: [name], templateKey: 'connector-sqlite' }));
+  const catalog = { company: [], personal };
+  for (const text of ['请在 SQLite 执行 SELECT id FROM orders', 'SQLite 运行 WITH t AS (SELECT id FROM orders) SELECT * FROM t',
+    '请在 SQLite 执行自定义 SQL', '使用 SQLite 运行自定义 SQL：SELECT * FROM test;', 'Run on SQLite SELECT id FROM prod']) {
+    assert.equal(requested(text), true, text);
+    const target = intent(text, catalog);
+    assert.equal(target.provider, 'sqlite', text);
+    assert.equal(target.writing, false, text);
+    assert.equal(target.ask, true, text);
+    assert.deepEqual(target.rows, personal, text);
+  }
+  for (const text of ['SELECT id FROM orders', 'SQLite SELECT id FROM orders', '请在 Gmail 执行 SELECT id FROM orders',
+    '如何在 SQLite 执行 SELECT id FROM orders', 'SQLite 运行 SELECT id FROM orders 的示例',
+    '请在 SQLite 执行 SELECT id FROM orders WHERE password=private', 'SQLite 运行 SELECT * FROM orders; DELETE FROM orders',
+    '请在 SQLite 执行 WITH t AS (SELECT id FROM orders) UPDATE orders SET x = 1', 'SQLite 执行 DELETE FROM orders',
+    'SQLite 执行自定义 SQL: PRAGMA table_info(orders)', 'SQLite 运行 WITH test', 'SQLite 运行 SELECT * FROM orders #prod',
+    'SQLite 执行 SELECT * FROM orders，然后查询 Gmail', 'SQLite 运行 SELECT * FROM orders 能成功吗？',
+    'SQLite 执行 SELECT * FROM orders\n连接另一台服务器']) {
+    assert.equal(requested(text), false, text);
+    assert.equal(intent(text, catalog), undefined, text);
+  }
+});
+
+test('parameterized writes preserve original scalars and reject ambiguous or lossy requests', () => {
+  const { sqlWrite } = require('../main/conversation/connector-intent.cjs');
+  const command = '请在 SQLite 执行 UPDATE items SET title = ? WHERE id = ? 参数 ';
+  assert.deepEqual(sqlWrite(command + '["Ａ９",41]').change.values, { title: 'Ａ９' });
+  assert.equal(requested(command + '["Ａ９",41]'), true);
+  for (const params of ['["x",9007199254740993]', '["x",1.00000000000000001]', '[1e-999,41]',
+    '[0.12345678901234567890,41]', '["x",null]', '[true]', '["x",1] #prod', '[[1],41]', '["x", 1, 2]']) {
+    assert.equal(sqlWrite(command + params).change, undefined, params);
+    assert.equal(requested(command + params), false, params);
+  }
+});
+
+test('an unrecognized DML prefix cannot use a parameter to choose a writable connection', () => {
+  const { intent } = require('../main/conversation/connector-routing.cjs');
+  const personal = ['test', 'prod'].map(name => ({ name, tags: [name], templateKey: 'connector-mysql' }));
+  const catalog = { company: [], personal };
+  const statement = 'UPDATE orders SET note=? WHERE id=? 参数 ["test",1]';
+  const target = intent('请 在 MySQL 执行 ' + statement, catalog);
+  assert.equal(target?.sqlWrite, true);
+  assert.equal(target.ask, true);
+  assert.deepEqual(target.rows, personal);
+  assert.equal(requested('Please insert into the Notion database the summary'), true);
+  for (const command of ['MySQL ' + statement, 'MySQL #prod 执行 ' + statement, 'Run MySQL ' + statement,
+    'MySQL DELETE /* one */ FROM orders WHERE id=1', 'MySQL INSERT/* comment */INTO orders (id) VALUES (1)',
+    '用 MySQL 执行以下 SQL：' + statement, 'MySQL DELETE FROM orders WHERE id=42',
+    'MySQL INSERT INTO orders (note) VALUES (?) 参数 ["test"]', 'MySQL 执行 SQL：' + statement + ';',
+    'MySQL 执行 /* data */ UPDATE orders SET note=? WHERE id=? 参数 ["prod",1]']) {
+    assert.equal(requested(command), false, command);
+    assert.equal(intent(command, catalog), undefined, command);
+  }
+});
+
+test('explicit network SQL commands route only by dialect, never SQL identifiers or account-like values', () => {
+  const { intent } = require('../main/conversation/connector-routing.cjs');
+  const personal = ['mysql', 'postgres', 'sqlite'].flatMap(provider =>
+    ['test', 'prod'].map(name => ({ name, tags: [name], templateKey: 'connector-' + provider })));
+  const catalog = { company: [], personal };
+  for (const [provider, commands] of [
+    ['mysql', ['Please select MySQL and show orders from yesterday',
+      '请在 MySQL 执行 SELECT id FROM test', '使用 MySQL 运行自定义 SQL：SELECT count(*) FROM prod;',
+      'Run on MySQL SELECT id FROM orders WHERE department = ?', 'MySQL execute custom SQL']],
+    ['postgres', ['请在 PostgreSQL 上执行 SELECT id FROM public.test', '麻烦帮我用 Postgres 运行自定义 SQL',
+      'Please execute in PostgreSQL: SELECT id FROM prod', 'Run on Postgres custom SQL: SELECT * FROM sales.orders',
+      'PG 执行 SELECT id FROM test', 'please run on pg select id from orders where region = \'prod\'']],
+  ]) {
+    for (const text of commands) {
+      assert.equal(requested(text), true, text);
+      const target = intent(text, catalog);
+      assert.equal(target.provider, provider, text);
+      assert.equal(target.writing, false, text);
+      assert.equal(target.ask, true, text);
+      assert.deepEqual(target.rows, personal.filter(row => row.templateKey === 'connector-' + provider), text);
+    }
+  }
+  for (const text of [
+    'MySQL SELECT COUNT(*) FROM prod', 'SELECT count(*) FROM mysql.orders', 'PG #prod 执行 SELECT count(*) FROM orders',
+    'Please SELECT COUNT(*) FROM mysql.orders', 'Run SELECT COUNT(*) FROM postgres.orders',
+    'MySQL 运行 WITH t AS (SELECT id FROM orders) SELECT * FROM t',
+    'Execute on Postgres custom SQL: WITH t AS (SELECT count(*) FROM orders) SELECT * FROM t',
+    '请在 PG 执行 UPDATE orders SET id = 1', 'PG 执行 SELECT * INTO archive FROM orders',
+    '执行自定义 SQL', 'PG 运行 SELECT', 'MySQL 运行 SELECT * FROM orders; SELECT * FROM prod',
+    'MySQL 运行 SELECT * FROM orders #prod', 'MySQL 运行 SELECT * FROM orders＃prod',
+    'PG 运行 SELECT id FROM orders -- test', 'Postgres 运行 SELECT id FROM orders，然后查询 MySQL',
+    '请在 MySQL 运行 SELECT * FROM test WHERE password=fixture',
+    "Run on pg SELECT id FROM prod WHERE api_key = 'fixture'", 'MySQL 运行 SELECT * FROM orders\n使用生产库',
+    '如何在 PG 上执行 SELECT id FROM orders', 'Please run on PostgreSQLBackup SELECT id FROM orders',
+  ]) {
+    assert.equal(requested(text), false, text);
+    assert.equal(intent(text, catalog), undefined, text);
+  }
+});
+
 test('page, setup, selection and result references use the same cues as account routing', () => {
   for (const text of ['下一页', 'next page', '连接 PostgreSQL', '再接一个 Gmail', '#财务库',
     '使用 custom-api 查询', '使用华东，查询最新数据', '使用华东', '切换到 inbox-east', '查询库存服务的订单', '回复这封邮件',

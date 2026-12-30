@@ -377,6 +377,13 @@ const soduWorkBridge = {
     clear: () => { pageIpcEpoch++; pageIpcEvents.length = 0; },
   },
   automationPreflight: payload => ipcRenderer.invoke('automation-preflight', payload || {}),
+  connectorBrowserEnabled: typeof process !== 'undefined' && process.platform !== 'win32' &&
+    process.env?.SODUWORK_BROWSER_READS === '1' && process.env.SODUWORK_CONNECTOR_READS === '1' &&
+    process.env.SODUWORK_CHAT_CONNECTOR_READS !== '0',
+  connectorImportEnabled: typeof process !== 'undefined' && process.env?.SODUWORK_CONNECTOR_IMPORT === '1',
+  connectorBindingsEnabled: typeof process !== 'undefined' && process.env?.SODUWORK_CONNECTOR_BINDINGS === '1' &&
+    process.env.SODUWORK_CONNECTOR_READS === '1' && process.env.SODUWORK_CHAT_CONNECTOR_READS !== '0',
+  connectorDefinitions: (action, input, expected) => ipcRenderer.invoke('connector-definitions', action, input, expected),
   personalConnector: (action, input, expected) => ipcRenderer.invoke('personal-connector', action, input, expected),
   automationConversationsWake: payload => ipcRenderer.invoke('automation-conversations-wake', payload || {}),
   platformConnections: Object.fromEntries(['status','refresh','prepare','connect','cancel','disconnect','openAuth',

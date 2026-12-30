@@ -1,0 +1,41 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "example.erp.browser",
+  "version": "0.1.0",
+  "driver": "browser.read/1",
+  "authNeeds": [
+    "browserSession"
+  ],
+  "site": "erp",
+  "view": {
+    "role": "grid",
+    "label": "采购订单",
+    "headers": [
+      "供应商",
+      "订单编号",
+      "申请日期",
+      "审批状态",
+      "摘要",
+      null
+    ],
+    "columns": {
+      "id": "订单编号",
+      "status": "审批状态",
+      "date": "申请日期"
+    },
+    "idPrefix": "PO-",
+    "statuses": [
+      "待审批",
+      "已批准",
+      "已驳回"
+    ]
+  },
+  "fields": [
+    "status",
+    "date"
+  ],
+  "tool": "view_summary",
+  "coverage": "selection",
+  "actions": []
+}

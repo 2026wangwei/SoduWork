@@ -1,0 +1,9 @@
+{
+  "id": "example.erp.browser",
+  "version": "0.1.0",
+  "site": "erp",
+  "fields": [
+    "status",
+    "date"
+  ]
+}

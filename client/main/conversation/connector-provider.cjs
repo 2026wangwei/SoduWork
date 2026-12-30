@@ -84,10 +84,33 @@ function provider(id) {
   return value;
 }
 
+// These flags only narrow discovery and new setup. Existing accounts,
+// permissions, execution and revocation do not depend on catalog visibility.
+let flags;
+function directoryFlags(id) {
+  const file = path.join(bundled(), 'quality.json');
+  if (flags?.file !== file) {
+    const hidden = new Set(), disabled = new Set();
+    try {
+      assertNoLinks(path.resolve(bundled(), '../..'), file);
+      const stat = fs.lstatSync(file);
+      if (stat.isFile() && stat.size <= 256 * 1024) {
+        const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (data?.version === 1) for (const [key, entry] of Object.entries(data.providers || {})) {
+          if (entry?.listed === false) hidden.add(key);
+          if (entry?.disabled === true) disabled.add(key);
+        }
+      }
+    } catch { /* Older resource bundles have no quality metadata. */ }
+    flags = { file, hidden, disabled };
+  }
+  return { disabled: flags.disabled.has(id), listed: !flags.disabled.has(id) && !flags.hidden.has(id) };
+}
+
 function resultBinding(id) {
   return provider(id)?.conversationResult;
 }
 function checkThread(reply) {
   require(path.join(bundled(), 'encoding.cjs')).gmailReply(reply);
 }
-module.exports = { provider, resultBinding, checkThread };
+module.exports = { provider, resultBinding, checkThread, directoryFlags };

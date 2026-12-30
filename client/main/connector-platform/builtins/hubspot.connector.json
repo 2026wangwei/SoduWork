@@ -1,0 +1,45 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "soduwork.hubspot.contacts",
+  "version": "1.0.0",
+  "driver": "builtin.local/1",
+  "authNeeds": ["localAccount"],
+  "capabilities": { "contacts.lifecycle": ["list_contacts", "get_contact"] },
+  "tools": [
+    {
+      "name": "list_contacts",
+      "purpose": "List up to ten HubSpot contacts by position and lifecycle stage without contact details. Pass next as cursor to continue.",
+      "terms": ["HubSpot", "联系人列表", "生命周期", "contacts"],
+      "access": "read",
+      "inputs": {},
+      "output": {
+        "items": "results",
+        "key": "id",
+        "fields": {
+          "id": { "type": "string", "required": true },
+          "position": { "type": "integer", "required": true },
+          "lifecycleStage": { "type": "string", "required": true }
+        },
+        "expose": ["position", "lifecycleStage"],
+        "links": [{ "tool": "get_contact", "parameter": "contact_id" }]
+      }
+    },
+    {
+      "name": "get_contact",
+      "purpose": "Read the lifecycle stage and last update date of a HubSpot contact selected by its row reference.",
+      "terms": ["HubSpot", "联系人阶段", "更新日期", "lifecycle stage"],
+      "access": "read",
+      "inputs": { "contact_id": { "type": "string", "required": true, "fromRef": true } },
+      "output": {
+        "fields": {
+          "id": { "type": "string", "required": true },
+          "lifecycleStage": { "type": "string", "required": true },
+          "updatedDate": { "type": "string", "required": true }
+        },
+        "expose": ["lifecycleStage", "updatedDate"],
+        "checks": [{ "scope": "root", "field": "id", "op": "equals", "input": "contact_id" }]
+      }
+    }
+  ]
+}

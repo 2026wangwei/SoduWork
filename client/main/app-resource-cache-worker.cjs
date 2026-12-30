@@ -125,10 +125,16 @@ function run(request) {
       let value = request.value;
       if (!value) {
         registryReads++;
-        const plugin = require('./personal-plugins').get({ getPath: () => request.profile }, request.pluginId);
+        const app = { getPath: () => request.profile }, personal = require('./personal-plugins');
+        let plugin = personal.get(app, request.pluginId);
+        if (plugin.ui?.contributions?.some(item => item.source?.bridge?.capabilities?.includes('connector.read'))) {
+          try { plugin = personal.getInstalled(app, request.pluginId); }
+          catch { /* Keep ordinary preview available without issuing a reader fingerprint. */ }
+        }
         if (!plugin.enabled) throw Error('请先安装并启用该应用');
         value = { key: plugin.key, sourcePluginId:plugin.localDraft.sourcePluginId, sharedMedia: plugin.localDraft.sharedMedia, ui: plugin.ui, resources: plugin.localDraft.resources, jiyong: plugin.jiyong || plugin.localDraft.jiyong,
           version: plugin.version, checksum: plugin.checksum };
+        if (plugin.installationId) value.readerFingerprint = require('./work-preview-app-reader.cjs').fingerprint(plugin);
       }
       const files = resources.normalize(value.resources, { allowLegacyContent: true });
       contract.validate(value.ui, files);

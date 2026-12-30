@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import unittest
 from unittest.mock import patch, MagicMock
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+from app.services import connector_database_io as database_io
 from app.services import (capability_catalog, connector_catalog, connector_database, conversation_reads,
                           mcp_servers, mcp_export, mcp_import)
 from app.api import mcp_management
@@ -24,15 +25,20 @@ class ConnectorContracts(unittest.TestCase):
 
     def test_all_catalog_templates_create_export_import_disabled(self):
         templates = connector_catalog.templates()
-        self.assertEqual(len(templates), 59)
-        self.assertEqual(len({t["key"] for t in templates}), 59)
+        providers = Path(__file__).resolve().parents[1] / "skills/mcp-tools/connectors/providers"
+        self.assertTrue(templates)
+        self.assertCountEqual([t["key"] for t in templates], ["connector-" + p.stem for p in providers.glob("*.json")])
         for template in templates:
             with self.subTest(template=template["key"]):
                 row = mcp_servers.personal_spec(self.row(template["providerId"]))
                 self.assertFalse(mcp_servers.is_builtin(row), "configurable connectors can edit and remove")
                 exported = mcp_export.personal([row], {"ids": [row["id"]]})
                 parsed = mcp_management.personal_candidates(mcp_import.parse(exported["content"].encode(), "x.json"))
-                self.assertTrue(parsed["items"][0]["valid"], parsed)
+                if template["quality"]["status"] == "disabled":
+                    self.assertFalse(parsed["items"][0]["valid"])
+                    self.assertIn("停用", parsed["items"][0]["errors"][0])
+                else:
+                    self.assertTrue(parsed["items"][0]["valid"], parsed)
                 restored = parsed["items"][0]["row"]
                 self.assertFalse(restored["enabled"])
                 self.assertNotEqual(restored["env"].get("ALLOW_WRITES"), "true")
@@ -44,6 +50,64 @@ class ConnectorContracts(unittest.TestCase):
         self.assertNotIn("setup", capability_catalog.mcp_template("connector-github"))
         with self.assertRaises(ValueError):
             connector_catalog.configuration(postgres, {"setup": {"kind": "database"}})
+
+    def test_bundled_taxonomy_matches_tools_without_changing_provider_contracts(self):
+        for template in connector_catalog.templates():
+            with self.subTest(provider=template["providerId"]):
+                labels = template["taxonomy"]
+                self.assertEqual(set(labels["tools"]), {tool["name"] for tool in template["tools"]})
+                self.assertNotIn("taxonomy", template["template"])
+        self.assertEqual(capability_catalog.mcp_template("connector-mysql")["taxonomy"]["domain"], "data")
+
+    def test_new_rest_provider_needs_only_a_declaration_for_display_and_configuration(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.enterContext(patch("app.services.skills.bundled_root", return_value=directory.name))
+        root = Path(directory.name) / "mcp-tools" / "connectors"
+        (root / "providers").mkdir(parents=True)
+        (root / "quality.json").write_text('{"version":1,"providers":{}}', encoding="utf-8")
+        path = root / "providers" / "fixture-orders.json"
+        provider = {
+            "schemaVersion": 1, "id": path.stem, "name": "Orders", "category": "订单", "description": "Fixture",
+            "baseUrl": "https://orders.example.invalid",
+            "fields": [{"key": "REGION", "label": "Region"}],
+            "tools": [{"name": "list_orders", "description": "Read", "readOnly": True, "method": "GET",
+                       "path": "/orders", "inputSchema": {"type": "object", "properties": {}}},
+                      {"name": "book", "description": "Write", "readOnly": False, "method": "POST",
+                       "path": "/orders", "inputSchema": {"type": "object", "properties": {}}}],
+        }
+        labels = {"domain": "business", "access": "rest", "tools": {"list_orders": "query", "book": "perform"}}
+
+        def project(**changes):
+            path.write_text(json.dumps({**provider, **changes}), encoding="utf-8")
+            template, = connector_catalog.templates.__wrapped__()
+            with patch.object(capability_catalog, "MCP_TEMPLATES", (template,)):
+                saved = mcp_servers.personal_spec(self.row(path.stem, {"REGION": "demo"}))
+                summary = conversation_reads.summary(MagicMock(id="fixture"), saved, True)
+            return template, saved, summary
+
+        original = project()
+        template, saved, summary = project(taxonomy=labels)
+        self.assertEqual(template.pop("taxonomy"), labels)
+        self.assertEqual((template, saved, summary), original)
+        self.assertEqual(saved["env"], {"REGION": "demo", "ALLOW_WRITES": "false"})
+        self.assertEqual(template["risk"], "write")
+        self.assertEqual(template["category"], "订单")
+        self.assertNotIn("taxonomy", summary)
+        self.assertNotIn("taxonomy", saved)
+        for invalid in (None, [], {**labels, "headers": {}}, {**labels, "domain": "invalid"},
+                        {**labels, "access": []}, {**labels, "tools": {"list_orders": "query"}},
+                        {**labels, "tools": {"list_orders": "query", "book": "analyze"}},
+                        {**labels, "tools": {"list_orders": [], "book": "edit"}}):
+            with self.subTest(labels=invalid):
+                self.assertEqual(project(taxonomy=invalid), original)
+        manifest = root / "taxonomy.json"
+        for text in ("{", '{"version":true,"providers":{}}', '{"version":2,"providers":{}}'):
+            manifest.write_text(text, encoding="utf-8")
+            self.assertEqual(project(), original)
+        manifest.write_text(json.dumps({"version": 1, "providers": {path.stem: labels}}), encoding="utf-8")
+        self.assertEqual(project()[0]["taxonomy"], labels)
+        self.assertEqual(project(taxonomy={**labels, "domain": "office"})[0]["taxonomy"]["domain"], "office")
 
     def test_conversation_write_metadata_never_overrides_scope(self):
         template = capability_catalog.mcp_template("connector-sqlite")
@@ -365,8 +429,9 @@ class DatabaseDriverContracts(unittest.TestCase):
                 source = Path(__file__).resolve().parent.parent / "skills/mcp-tools/connectors/providers"
                 provider = json.loads((source / (kind + ".json")).read_text(encoding="utf-8"))
                 del provider["setup"]
-                new_fields = {"LOCAL_TLS", "VERIFY_TABLE", "READ_TABLES", "DATA_WRITE_SCOPE", "SCHEMA_WRITE_SCOPE"}
-                provider["tools"] = [t for t in provider["tools"] if t["name"] != "database_change"]
+                new_fields = {"LOCAL_TLS", "VERIFY_TABLE", "READ_TABLES", "DATA_WRITE_SCOPE", "SCHEMA_WRITE_SCOPE",
+                              "DATA_INSERT_SCOPE", "DATA_UPDATE_SCOPE", "DATA_DELETE_SCOPE", "SQL_QUERY_TABLES"}
+                provider["tools"] = [t for t in provider["tools"] if t["name"] not in {"database_change", "query_sql"}]
                 provider["fields"] = [f for f in provider["fields"] if f["key"] not in new_fields]
                 self.path.with_name(kind + ".json").write_text(json.dumps(provider), encoding="utf-8")
                 legacy = connector_database.definition(kind)
@@ -586,7 +651,7 @@ class DatabaseContracts(unittest.TestCase):
         connection.cursor.side_effect = RuntimeError("private-password")
         connection.rollback.side_effect = RuntimeError("private-password")
         connection.close.side_effect = RuntimeError("private-password")
-        with patch.object(connector_database, "connect", return_value=connection):
+        with patch.object(database_io, "connect", return_value=connection):
             with self.assertRaises(ValueError) as error:
                 connector_database.execute(sql_spec("postgres"), "call", "read_rows", {"table": "orders"})
             self.assertNotIn("private-password", str(error.exception))
@@ -598,7 +663,7 @@ class DatabaseContracts(unittest.TestCase):
             cursor = connection.cursor.return_value
             cursor.description = [("value",)]
             cursor.fetchmany.return_value = [(1,)]
-            with patch.object(connector_database, "connect", return_value=connection):
+            with patch.object(database_io, "connect", return_value=connection):
                 result = connector_database.execute(sql_spec(kind), "call", "read_rows", {"table": "orders", "limit": 1})
                 self.assertIn('value', result)
                 calls = cursor.execute.call_args_list
@@ -606,7 +671,7 @@ class DatabaseContracts(unittest.TestCase):
                 self.assertEqual(calls[-1].args[1], (1,))
                 connection.rollback.assert_called_once()
                 connection.close.assert_called_once()
-        with patch.object(connector_database, "connect", side_effect=RuntimeError("password=private")):
+        with patch.object(database_io, "connect", side_effect=RuntimeError("password=private")):
             with self.assertRaises(ValueError) as error:
                 connector_database.execute(sql_spec("postgres"), "call", "read_rows", {"table": "orders"})
             self.assertNotIn("private", str(error.exception))

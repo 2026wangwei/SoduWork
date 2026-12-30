@@ -1,0 +1,274 @@
+{
+  "protocolVersion": "2026-07-28",
+  "exchanges": [
+    {
+      "httpMethod": "POST",
+      "headers": {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "server/discover"
+      },
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "fixture-client",
+              "version": "1.0.0"
+            }
+          }
+        }
+      },
+      "responseStatus": 200,
+      "responseHeaders": {
+        "Content-Type": "application/json"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "resultType": "complete",
+          "_meta": {
+            "io.modelcontextprotocol/serverInfo": {
+              "name": "fixture-orders",
+              "version": "1.0.0"
+            }
+          },
+          "supportedVersions": [
+            "2026-07-28"
+          ],
+          "capabilities": {
+            "tools": {}
+          },
+          "ttlMs": 0,
+          "cacheScope": "private"
+        }
+      }
+    },
+    {
+      "httpMethod": "POST",
+      "headers": {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "tools/list"
+      },
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "fixture-client",
+              "version": "1.0.0"
+            }
+          }
+        }
+      },
+      "responseStatus": 200,
+      "responseHeaders": {
+        "Content-Type": "application/json"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+          "resultType": "complete",
+          "_meta": {
+            "io.modelcontextprotocol/serverInfo": {
+              "name": "fixture-orders",
+              "version": "1.0.0"
+            }
+          },
+          "tools": [
+            {
+              "name": "list_orders",
+              "description": "List visible orders up to the requested limit.",
+              "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false
+              },
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10,
+                    "x-mcp-header": "Limit"
+                  },
+                  "region": {
+                    "type": "string",
+                    "maxLength": 32,
+                    "x-mcp-header": "Region"
+                  }
+                },
+                "required": [
+                  "limit"
+                ],
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "properties": {
+                  "orders": {
+                    "type": "array",
+                    "maxItems": 10,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "integer"
+                        },
+                        "status": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "status"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "orders"
+                ],
+                "additionalProperties": false
+              }
+            }
+          ],
+          "ttlMs": 0,
+          "cacheScope": "private"
+        }
+      }
+    },
+    {
+      "httpMethod": "POST",
+      "headers": {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": "list_orders",
+        "Mcp-Param-Limit": "1",
+        "Mcp-Param-Region": "=?base64?5Y2O5Lic?="
+      },
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/call",
+        "params": {
+          "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {
+              "name": "fixture-client",
+              "version": "1.0.0"
+            }
+          },
+          "name": "list_orders",
+          "arguments": {
+            "limit": 1,
+            "region": "华东"
+          }
+        }
+      },
+      "responseStatus": 200,
+      "responseHeaders": {
+        "Content-Type": "application/json"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {
+          "resultType": "complete",
+          "_meta": {
+            "io.modelcontextprotocol/serverInfo": {
+              "name": "fixture-orders",
+              "version": "1.0.0"
+            }
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "{\"orders\":[{\"id\":71,\"status\":\"pending\"}]}"
+            }
+          ],
+          "structuredContent": {
+            "orders": [
+              {
+                "id": 71,
+                "status": "pending"
+              }
+            ]
+          },
+          "isError": false
+        }
+      }
+    }
+  ],
+  "reviewedMirrors": [
+    {
+      "path": [
+        "limit"
+      ],
+      "type": "integer",
+      "suffix": "Limit"
+    },
+    {
+      "path": [
+        "region"
+      ],
+      "type": "string",
+      "suffix": "Region"
+    }
+  ],
+  "encodingVectors": [
+    {
+      "value": "west",
+      "expected": "west"
+    },
+    {
+      "value": "",
+      "expected": ""
+    },
+    {
+      "value": false,
+      "expected": "false"
+    },
+    {
+      "value": 0,
+      "expected": "0"
+    },
+    {
+      "value": null,
+      "expected": null
+    },
+    {
+      "value": "华东",
+      "expected": "=?base64?5Y2O5Lic?="
+    },
+    {
+      "value": " padded",
+      "expected": "=?base64?IHBhZGRlZA==?="
+    },
+    {
+      "value": "a\nb",
+      "expected": "=?base64?YQpi?="
+    },
+    {
+      "value": "=?base64?abc?=",
+      "expected": "=?base64?PT9iYXNlNjQ/YWJjPz0=?="
+    }
+  ]
+}

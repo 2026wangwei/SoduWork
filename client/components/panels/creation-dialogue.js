@@ -68,19 +68,19 @@
     if (ctx._ref && registry.handles(request?.method) && request.requestId)
       return JSON.stringify([ctx._ref, ctx._viewEpoch, ctx._draftScopeEpoch, request.method, request.requestId]);
   }
-  function begin(ctx, list, key, kind, start, manual, source, request, cancelOnly = false) {
+  function begin(ctx, list, key, kind, start, manual, source, request, checkpoint, local) {
     if (session) reset(session.ctx);
     const root = node('div', 'nchat-inner');
     root.dataset.creationDialogue = kind;
     root.setAttribute('aria-live', 'polite');
     list.after(root);
-    const receipt = !request && global.NativeChat?.creationReceipt(ctx._ref, kind);
+    const receipt = local || request ? undefined : global.NativeChat?.creationReceipt(ctx._ref, kind);
     const owner = global.SoduWorkAPI.taskStorageKey('ops');
     const hooks = [];
-    const entry = cancelOnly ? undefined : registry.get(kind);
-    const pending = request && entry?.pending;
+    const entry = request ? checkpoint?.entry : registry.get(kind);
+    const pending = checkpoint?.pending;
     let prompt, question, choices, textHandler, fieldInput, validate, timer, installed, hint, closed = false;
-    let approving = false, compact = false, restoreComposer, closeReview;
+    let approving = false, compact = false, natural = false, priorDraft, localEditor, restoreComposer, closeReview;
     const controls = new Map();
     function clearControls() {
       closeReview?.();
@@ -90,12 +90,28 @@
       restoreComposer?.();
       restoreComposer = undefined;
     }
-    const ownsView = () => session === row && root.isConnected && (request ? pendingKey(ctx) : turn(ctx)?.key) === key &&
+    const sameTurn = () => {
+      if (local) return local.current();
+      return (request ? pendingKey(ctx) : turn(ctx)?.key) === key;
+    };
+    const ownsView = () => session === row && root.isConnected && sameTurn() &&
       global.SoduWorkAPI.taskStorageKey('ops') === owner;
     const enabled = () => (!entry || creator.enabled(kind)) && (!row.extension || creator.enabled(row.extension.kind));
     const current = () => !closed && ownsView() && enabled();
     function dispose() {
       closed = true;
+      if (natural) {
+        root.dataset.setupState = 'finished';
+        const input = localEditor;
+        localEditor = undefined;
+        if (input?.dataset?.localSetup === 'true') {
+          delete input.dataset.localSetup;
+          const restore = owner === global.SoduWorkAPI.taskStorageKey('ops') && input === composer();
+          input.value = restore ? priorDraft || '' : '';
+          priorDraft = undefined;
+          if (restore) input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
       clearTimeout(timer);
       choices = textHandler = null;
       clearControls();
@@ -123,9 +139,12 @@
       // status until the next turn, unless the installed card is the receipt.
       session = undefined;
       if (done) receipt?.();
-      if ((title || detail) && !session && root.isConnected && turn(ctx)?.key === key) {
+      if ((title || detail) && !session && root.isConnected && sameTurn()) {
         session = row;
-        paint(message('ai', [t(title), detail && t(detail)].filter(Boolean).join(' ')));
+        const status = message('ai', [t(title), detail && (natural ? detail : t(detail))].filter(Boolean).join(' '));
+        if (natural) status.dataset.userContent = '';
+        paint(status);
+        if (local) local.release();
       } else {
         row.source?.(false);
         root.remove();
@@ -141,6 +160,8 @@
       if (expired()) return expire();
       if (action === 'approve' && !approving) return cancelRequest(ctx, list, key, request);
       const ref = ctx._ref;
+      // A repaint while IPC is in flight must not reissue the same choice.
+      cancelOnlyKeys.set(ctx, key);
       dispose();
       let ok;
       try {
@@ -167,8 +188,10 @@
       if (installed) return finish('插件已安装到本机。', '已取消后续配置。');
       finish(cancelled, '可以继续描述需求。', false);
     }
-    function button(item, group, choice) {
-      const el = node('button', 'nask-btn' + (choice.primary ? ' primary' : ''), t(choice.label));
+    function button(item, group, choice, nativeActions = false) {
+      let style = nativeActions ? 'sw-btn' : 'nask-btn';
+      if (choice.primary) style += nativeActions ? ' sw-btn-primary' : ' primary';
+      const el = node('button', style, t(choice.label));
       el.type = 'button';
       el.dataset.creationChoice = choice.id;
       el.addEventListener('click', () => {
@@ -182,7 +205,7 @@
       });
       group.append(el);
     }
-    const composer = () => ctx._mount?.()?.querySelector?.('#nchatInput');
+    const composer = () => local?.input || ctx._mount?.()?.querySelector?.('#nchatInput');
     function fieldControl(item, group, field, title) {
       const input = node('input', 'connector-field');
       input.dataset.creationField = field.key;
@@ -302,24 +325,48 @@
       item.append(grid);
       group.append(next);
     }
-    function show(title, detail, options, onText, cancellable, { field, form, review } = {}) {
+    function show(title, detail, options, onText, cancellable, { field, form, review, plain } = {}) {
       if (!current()) return;
       if (!Array.isArray(options) || options.some(option =>
         typeof option?.id !== 'string' || !option.id || option.id === 'cancel' || typeof option.label !== 'string' ||
         typeof option.run !== 'function' || option.aliases && (!Array.isArray(option.aliases) ||
           option.aliases.some(alias => typeof alias !== 'string'))) || onText && typeof onText !== 'function')
         throw new TypeError('Invalid creator prompt');
-      const item = node('div', review ? '' : 'nask-ui show');
-      question = options.length || onText ? t(title) : '';
+      natural = !!plain;
+      const className = review ? '' : 'nask-ui show';
+      const item = natural ? message('ai', title) : node('div', className);
+      question = !natural && (options.length || onText) ? t(title) : '';
       choices = [...options];
       textHandler = onText;
       fieldInput = validate = null;
       if (cancellable) choices.push({ id: 'cancel', label: request?.paused ? '结束本次请求' : '取消', aliases: ['cancel', '退出'], run: cancel });
       clearControls();
-      if (review) {
+      if (natural) {
+        item.dataset.userContent = '';
+        root.dataset.setupState = onText || options.length ? 'waiting' : 'working';
+        const input = composer();
+        if (input?.dataset && input.dataset.localSetup !== 'true') {
+          localEditor = input;
+          priorDraft = input.value;
+          input.dataset.localSetup = 'true';
+          if (input.value) clearInput(input);
+        }
+      } else if (review) {
         // Keep the same single-use choices and expiry for the modal and typed replies.
         item.hidden = true;
         closeReview = review(() => { if (current() && prompt === item) cancel(); });
+      } else if (request?.kind === 'confirm' && request.previewFormat === 'sql' && detail) {
+        // Match the native question shell while retaining the host's single-use
+        // approval checkpoint. A typed answer must never authorize a write.
+        item.className = 'access-request access-question ask-panel connector-sql-confirm';
+        const body = node('div', 'access-body');
+        body.append(node('div', 'access-target', t(title)), confirmation(request, detail));
+        const footer = node('footer');
+        const actions = node('div', 'ask-actions');
+        for (const choice of choices.filter(option => option.id !== 'approve')) button(item, actions, choice, true);
+        for (const choice of choices.filter(option => option.id === 'approve')) button(item, actions, choice, true);
+        footer.append(actions);
+        item.append(body, footer);
       } else {
         item.append(node('b', '', t(title)));
         if (detail) item.append(request?.kind === 'confirm' ? confirmation(request, detail) : node('i', '', t(detail)));
@@ -332,6 +379,7 @@
       const focus = manual && !composer()?.value?.trim() && (fieldInput || controls.values().next().value);
       paint(item);
       if (focus) focus.focus({ preventScroll: true });
+      if (natural && onText) composer()?.focus?.({ preventScroll: true });
       clearTimeout(timer);
       if (cancellable) timer = setTimeout(() => {
         if (prompt !== item || !choices) return;
@@ -359,7 +407,7 @@
         if (request) return flow.ask(title, detail, [{ id: 'retry', label: '重试', run: () => start(flow) }]);
         // Bind the host's routing hint before releasing the creator. It is
         // optional, and never part of the next message or saved draft.
-        if (done && kind === 'connector' && connectionId) {
+        if (done && kind === 'connector' && connectionId && !ctx.creationStarter) {
           const api = ctx._api?.();
           if (api?.rememberConnector) return Promise.resolve(api.rememberConnector(ctx._ref, connectionId))
             .catch(() => {}).then(() => finish(title, detail, done));
@@ -380,11 +428,31 @@
       skip() {
         if (!current()) return;
         if (request) return cancel();
+        if (local) return finish('没有找到匹配的连接，请核对服务名称或提供 MCP 服务地址。', '', false);
         unmatched.set(ctx, key);
         reset(ctx);
         sync(ctx, list, true);
       },
       compact() { compact = true; },
+      prompt: (title, onText, options = [], cancellable = true) =>
+        show(title, '', options, onText, cancellable, { plain: true }),
+      // Local setup and reader choices share this turn's expiry, ownership
+      // and cleanup. A question can never approve an operation.
+      questions: (!request || request.kind === 'select' && request.reader === true) &&
+        global.SoduWorkQuestions?.askUserQuestion ? (options, done) => {
+        show('', '', [], null, true, { review(dismiss) {
+          let live = true;
+          const dialog = global.SoduWorkQuestions.askUserQuestion({
+            ...options, anchor: ctx._mount?.()?.querySelector?.('.nbox'),
+            onAnswer(result) {
+              if (live && current() && choices) accept(() => done(result));
+            },
+            onCancel() { if (live) dismiss(); },
+          });
+          if (!dialog) Promise.resolve().then(dismiss);
+          return () => { live = false; dialog?.close(); };
+        } });
+      } : undefined,
       form: (title, detail, form, options = []) => show(title, detail, options, null, true, { form }),
       ask: (title, detail, options = [], onText, field, review) => show(title, detail, options, onText, true, { field, review }),
       busy: (title, cancellable = false) => show(title, '', [], null, cancellable),
@@ -403,7 +471,7 @@
       clearTimeout(timer);
       manual = true;
       clearControls();
-      if (!compact && !prompt?.hidden) {
+      if (!natural && !compact && !prompt?.hidden) {
         if (question) root.insertBefore(message('ai', question), prompt);
         if (reply) root.insertBefore(message('user', reply), prompt);
       }
@@ -454,7 +522,8 @@
       accept(choice ? choice.run : () => handler(text), choice ? t(choice.label) : t('已提供信息'));
       return true;
     }
-    const row = session = { ctx, root, key, owner, entry, list, request, dispose, consume, explain, source, enabled, active: () => !closed };
+    const row = session = { ctx, root, key, owner, entry, list, request, dispose, consume, explain, source, enabled,
+      local, sameTurn, active: () => !closed, privateReply: () => natural && current() };
     if (expired()) return expire();
     source?.(true);
     void run(async () => {
@@ -466,22 +535,72 @@
   // A failed checkpoint handler must not re-run the original operation on retry.
   function cancelRequest(ctx, list, key, request) {
     cancelOnlyKeys.set(ctx, key);
-    begin(ctx, list, key, request.method, flow => flow.ask(unavailable, ''), false, null, request, true);
+    begin(ctx, list, key, request.method, flow => flow.ask(unavailable, ''), false, null, request);
   }
 
   function active(ctx) { return session?.ctx === ctx && session.active(); }
+  function dismissReceipt(ctx) {
+    if (session?.ctx === ctx && session.local && !session.active()) reset(ctx);
+  }
+  function clearInput(input) {
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
   function reply(ctx, input) {
     const text = input?.value?.trim();
     if (!active(ctx) || !text) return false;
+    if (session.privateReply()) {
+      if (ctx._attachments?.has?.() || ctx._messageAttachments?.has?.() || global.ConnectorSecretFile?.marked(text)) {
+        session.explain('请移除附件，直接在输入框中回复。');
+        return false;
+      }
+      return session.consume(input.value, () => clearInput(input), input);
+    }
     if (ctx._messageAttachments?.has?.() || global.ConnectorSecretFile?.marked(text) ||
         global.CreationCredentials.contains(text)) {
       session.explain('请移除附件或凭据。敏感信息只填写到配置卡片。');
       return false;
     }
-    return session.consume(text, () => {
-      input.value = '';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    }, input);
+    return session.consume(text, () => clearInput(input), input);
+  }
+  // Resolve the installed creator, but do not create a model turn, grant its
+  // development tools or put the user's setup message in the turn journal.
+  async function startLocal(ctx, state, text, input, current, localOnly = false) {
+    if (state?.kind !== 'connector' || !global.SoduWorkConnectorSetupConversation) return;
+    const entry = registry.get(state.kind);
+    const intent = localOnly ? state.templateKey && { templateKey: state.templateKey } :
+      registry.read(() => entry?.setupIntent?.(text.trim(), state));
+    if (!intent) return;
+    const owner = global.SoduWorkAPI.taskStorageKey('ops');
+    const list = ctx.creationStarter ? input.closest('.cp-mid')?.querySelector('.cp-hero-note')
+      : ctx._mount()?.querySelector('#nchatList');
+    const view = () => JSON.stringify([ctx._ref, ctx._viewEpoch, ctx._draftScopeEpoch, ctx.questionEpoch]);
+    const key = view();
+    const same = () => input.isConnected && list?.isConnected && view() === key &&
+      owner && owner === global.SoduWorkAPI.taskStorageKey('ops') && !pendingKey(ctx) && !creator.restricted(ctx);
+    if (!same() || !current() || active(ctx) || ctx._pending || ctx._snap?.pendingUi || ctx._localQueue?.length) {
+      notify('请等待当前对话完成后再连接。');
+      return false;
+    }
+    try {
+      if (!await creator.resolve(ctx, state, text, []) || !same() || !current() || active(ctx)) return false;
+    } catch {
+      notify(unavailable);
+      return false;
+    }
+    const submissionId = global.crypto.randomUUID();
+    creator.bindSubmission(state, submissionId, Date.now());
+    const localRequest = creator.takeSubmission(state, { text, submissionId });
+    const request = localOnly ? intent : localRequest || intent;
+    if (intent.custom && request.endpoint) request.custom = true;
+    clearInput(input);
+    const local = {
+      input, current: same,
+      release: () => creator.releaseLocal(ctx, state),
+    };
+    begin(ctx, list, key, state.kind, flow =>
+      global.SoduWorkConnectorChat.start(flow, { ...request, localOnly }), true, null, null, null, local);
+    return true;
   }
   function open(ctx, button, manual = true, expected) {
     if (creator.restricted(ctx)) return false;
@@ -554,11 +673,13 @@
       if (session?.ctx === ctx && session.key === key && session.root.isConnected &&
           session.owner === global.SoduWorkAPI.taskStorageKey('ops')) return;
       const request = ctx._snap.pendingUi;
-      const pending = registry.get(request.method)?.pending;
-      if (!pending || !creator.enabled(request.method) || cancelOnlyKeys.get(ctx) === key)
+      const checkpoint = registry.checkpoint(request);
+      if (!checkpoint?.pending || (checkpoint.entry && !creator.enabled(request.method)) || cancelOnlyKeys.get(ctx) === key)
         return cancelRequest(ctx, list, key, request);
-      return begin(ctx, list, key, request.method, flow => pending.start(flow, request), false, null, request);
+      return begin(ctx, list, key, request.method, flow => checkpoint.pending.start(flow, request), false, null, request, checkpoint);
     }
+    if (session?.ctx === ctx && session.local && session.sameTurn() && session.root.isConnected &&
+        session.owner === global.SoduWorkAPI.taskStorageKey('ops')) return;
     const state = creator.current(ctx);
     if (!state?.kind && !session) return;
     const latest = settled && turn(ctx);
@@ -594,5 +715,5 @@
     if (request) sync(ctx, list, false);
   });
   global.addEventListener('soduwork-data-scope-changed', () => { if (session) reset(session.ctx); });
-  global.SoduWorkCreationDialogue = Object.freeze({ sync, open, openTarget, reset, active, reply });
+  global.SoduWorkCreationDialogue = Object.freeze({ sync, open, openTarget, reset, active, reply, startLocal, dismissReceipt });
 })(window);

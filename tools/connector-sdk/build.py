@@ -1,0 +1,42 @@
+"""Bundle the two independently usable runtimes and one Node.js entry point."""
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+
+
+def load(folder):
+    spec = importlib.util.spec_from_file_location(folder, HERE.parent / folder / "build.py")
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    return builder
+
+
+def build(destination):
+    db, net = load("connector-runtime"), load("connector-network-runtime")
+    files = {}
+    for prefix, builder in (("connector-runtime", db), ("connector-network-runtime", net)):
+        # Retain each complete package, its integrity file and dependency licenses.
+        files.update({f"{prefix}/{name}": data for name, data in builder.contents().items()})
+    for name in ("index.cjs", "index.d.ts", "README.md", "README.zh-CN.md", "example.cjs"):
+        files["connector-sdk/" + name] = net.author.read(HERE / name)
+    files["LICENSE"] = files["connector-runtime/LICENSE"]
+    files["package.json"] = net.author.package(
+        name="soduwork-connector-sdk", version="0.1.0", main="./connector-sdk/index.cjs",
+        types="./connector-sdk/index.d.ts")
+    files["versions.json"] = (json.dumps({
+        name: json.loads(files[name + "/package.json"])["version"]
+        for name in ("connector-runtime", "connector-network-runtime")
+    }, indent=2) + "\n").encode()
+    files["SHA256SUMS"] = net.author.sums(files)
+    net.publish(destination, files)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="New directory or ZIP file")
+    target = parser.parse_args().output.absolute()
+    build(target)
+    print(target)

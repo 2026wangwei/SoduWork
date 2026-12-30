@@ -53,6 +53,10 @@ Hub 账号登录和连接器授权相互独立，无需接入企业身份源。�
 
 ## 企业受管连接
 
+受管读取支持 [Hub 单级审核与发布](../docs/superpowers/plans/connector-platform/hub-review.zh-CN.md)。新部署建议为所有 Hub 进程设置 `SODUWORK_CONNECTOR_CATALOG_REQUIRED=1`。
+
+普通 Pi 对话的试验性[单工具与关联读取](../docs/superpowers/plans/connector-platform/bindings.zh-CN.md)需要 v2 策略中的加密 `readMapping`。建议单独登记提供方。重新封装映射会改变授权修订，需要重新登录。撤权应收回用户权限或整个专用部署项。仅删除映射可能恢复旧类型的原受管路径。扩展数字和联合参数必须有加密映射。
+
 适用于能通过标准远程 MCP 或固定 HTTPS GET 查询的应用。每个 Hub 对应一个企业信任边界。管理员发布服务，员工在「连接器快速配置」中选择环境和账号。企业连接默认关闭。现有个人连接和原生扫码授权继续独立工作。
 
 ### 从文档创建 HTTP MCP 连接
@@ -65,11 +69,20 @@ Hub 账号登录和连接器授权相互独立，无需接入企业身份源。�
 
 ### 发布与验证
 
-1. 同步升级 Hub、客户端和 Runner。在每个 Hub 节点配置相同的 `AUTH_SECRET`、`CONNECTOR_OAUTH_KEY` 和固定的 HTTPS `HUB_PUBLIC_URL`。在身份平台登记 `/api/v1/mcp-servers/oauth/callback` 对应的完整地址。关闭回调查询参数和授权请求体日志。
+1. 同步升级 Hub、客户端和 Runner。在每个 Hub 节点配置相同的 `AUTH_SECRET`、`CONNECTOR_OAUTH_KEY` 和固定的 HTTPS `HUB_PUBLIC_URL`。使用预注册客户端时，在身份平台登记 `/api/v1/mcp-servers/oauth/callback` 对应的完整地址。关闭回调查询参数和授权请求体日志。
 2. 将[示例](managed-bindings.example.json)复制到仓库外的 Hub 只读目录。替换示例地址、应用标识、用户或组织 ID、身份字段、工具和资源限制。把 `CONNECTOR_BINDINGS_FILE` 指向该 JSON 文件。只发布经过审核的操作。单文件上限为 1 MiB。
 3. 将 `CONNECTOR_BINDING_SECRETS_DIR` 指向仅 Hub 服务账号可读的独立挂载目录，使用绝对路径。每个引用对应一个单行文件，如 `WORK_GATEWAY` 或 `REPORTS_CLIENT`。文件名只用大写字母、数字和下划线，以字母开头。密钥使用可打印的非空格 ASCII 字符。保持 Runner 和用户任务无法读取该目录。禁止在策略、对话或插件中填写密钥。
 4. 在 Hub 的 Python 环境中从 `hub-backend` 运行 `python -m app.services.managed_bindings`。该命令只检查本地配置及引用。环境变量变化后重启 Hub。策略文件和同名密钥文件可原子替换，需在所有节点同步更新。
 5. 使用获准的测试账号，在普通对话中输入“连接 Work items #测试”，核对执行身份和环境，完成浏览器授权后查询自己的工单。用另一个未获准的账号确认服务不可见。修改策略版本后，核对旧会话无法继续调用。停用时撤下对应配置，保留其他连接。
+
+### 可选的受管客户端 ID 元数据文档
+
+默认使用预注册的 `clientId`。仅当管理员审核通过并确认授权服务器支持 [MCP 客户端注册](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/client-registration)和 [OAuth 客户端 ID 元数据文档](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03)时才选择此模式。此功能限受管 MCP 用户连接。个人 MCP 登录保留既有流程。
+
+- 使用 `schemaVersion: 2`。将绑定的 `clientRegistration` 设为 `metadata`，`transport` 设为 `mcpHttp`，`flow` 设为 `authorizationCodePkce`，`tokenAuth` 设为 `none`。移除 `clientId` 和 `clientSecretRef`。在 `issuerRef` 对应的授权服务器中明确设置 `discovery: "mcp"`。
+- 从可信的 HTTPS `HUB_PUBLIC_URL` 构造客户端 ID，路径为 `/api/v1/mcp-servers/oauth/managed-client.json`。授权服务器须能直接读取该公开 JSON。上线前核对 HTTP 200、`client_id` 等于完整请求地址，`redirect_uris` 仅含同一 Hub 的 `/api/v1/mcp-servers/oauth/callback`。无符合条件的配置时返回 404。文档不含用户、工具、资源或密钥。
+- 受保护资源元数据须匹配服务和指定的授权服务器。本实现要求签发方明确公布 `client_id_metadata_document_supported: true`、`authorization_response_iss_parameter_supported: true`，并在支持的认证方式、挑战方式和响应类型中分别列出 `none`、`S256`、`code`。登录、授权码交换和刷新会重新检查。能力撤回或端点变化时停止，不自动动态注册或切换客户端。
+- 已有预注册授权的修订不变。修改登记模式或元数据模式下的 Hub 地址后，如使用 `readMapping`，须重新封装。发布后重新登录并授权。回退时恢复完整的已审预注册策略并重新核对授权。组织网关密钥与用户授权仍分别管理。
 
 ### Keycloak 与其他 OIDC 身份服务
 

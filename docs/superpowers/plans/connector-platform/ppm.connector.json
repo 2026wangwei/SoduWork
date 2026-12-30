@@ -1,0 +1,224 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "example.ppm",
+  "version": "0.2.0",
+  "driver": "mcp.http/1",
+  "authNeeds": [
+    "userOAuth",
+    "organizationHeader"
+  ],
+  "capabilities": {
+    "products.read": [
+      "product_list"
+    ],
+    "issues.read": [
+      "bug_list",
+      "bug_detail"
+    ]
+  },
+  "tools": [
+    {
+      "name": "product_list",
+      "purpose": "List approved products and unresolved defect counts.",
+      "access": "read",
+      "inputs": {},
+      "output": {
+        "items": "products",
+        "expose": [
+          "name",
+          "status",
+          "unresolvedBugCount"
+        ],
+        "key": "id",
+        "fields": {
+          "id": {
+            "type": "integer",
+            "required": true
+          },
+          "name": {
+            "type": "string",
+            "required": true
+          },
+          "status": {
+            "type": "string",
+            "required": true
+          },
+          "unresolvedBugCount": {
+            "type": "integer",
+            "required": true
+          }
+        },
+        "links": [
+          {
+            "tool": "bug_list",
+            "parameter": "productId"
+          }
+        ]
+      },
+      "terms": [
+        "产品",
+        "产品清单",
+        "产品矩阵"
+      ]
+    },
+    {
+      "name": "bug_list",
+      "purpose": "List defects for a selected product, optionally filtered by status.",
+      "access": "read",
+      "inputs": {
+        "productId": {
+          "type": "number",
+          "required": true,
+          "fromRef": true
+        },
+        "status": {
+          "type": "string",
+          "required": false,
+          "selection": {
+            "encoding": "commaSeparated",
+            "values": [
+              {
+                "value": "OPEN",
+                "label": "开放"
+              },
+              {
+                "value": "PROCESSING",
+                "label": "处理中"
+              },
+              {
+                "value": "PENDING_VERIFY",
+                "label": "待验证"
+              },
+              {
+                "value": "CLOSED",
+                "label": "已关闭"
+              },
+              {
+                "value": "REJECTED",
+                "label": "已驳回"
+              }
+            ]
+          }
+        }
+      },
+      "output": {
+        "items": "bugs",
+        "expose": [
+          "code",
+          "title",
+          "severity",
+          "status"
+        ],
+        "key": "id",
+        "fields": {
+          "id": {
+            "type": "integer",
+            "required": true
+          },
+          "code": {
+            "type": "string",
+            "required": true
+          },
+          "title": {
+            "type": "string",
+            "required": true
+          },
+          "severity": {
+            "type": "string",
+            "required": true
+          },
+          "status": {
+            "type": "string",
+            "required": true
+          }
+        },
+        "links": [
+          {
+            "tool": "bug_detail",
+            "parameter": "bug"
+          }
+        ],
+        "checks": [
+          {
+            "scope": "root",
+            "field": "productId",
+            "op": "equals",
+            "input": "productId"
+          },
+          {
+            "scope": "row",
+            "field": "status",
+            "op": "inSelection",
+            "input": "status"
+          }
+        ]
+      },
+      "terms": [
+        "缺陷",
+        "缺陷清单",
+        "问题列表"
+      ]
+    },
+    {
+      "name": "bug_detail",
+      "purpose": "Read the approved details of a selected defect.",
+      "access": "read",
+      "inputs": {
+        "bug": {
+          "type": "numberOrString",
+          "required": true,
+          "fromRef": true
+        }
+      },
+      "output": {
+        "expose": [
+          "code",
+          "title",
+          "status",
+          "severity",
+          "priority"
+        ],
+        "fields": {
+          "id": {
+            "type": "integer",
+            "required": true
+          },
+          "code": {
+            "type": "string",
+            "required": true
+          },
+          "title": {
+            "type": "string",
+            "required": true
+          },
+          "status": {
+            "type": "string",
+            "required": true
+          },
+          "severity": {
+            "type": "string",
+            "required": true
+          },
+          "priority": {
+            "type": "string",
+            "required": true
+          }
+        },
+        "checks": [
+          {
+            "scope": "root",
+            "field": "id",
+            "op": "equals",
+            "input": "bug"
+          }
+        ]
+      },
+      "terms": [
+        "缺陷",
+        "缺陷详情",
+        "问题详情"
+      ]
+    }
+  ]
+}

@@ -13,6 +13,12 @@ const scenarios = [
 ];
 async function main() {
   assert.equal(process.platform, 'linux');
+  const options = process.argv.slice(2);
+  assert.ok(!options.length || (options.length === 1 && options[0] === '--connectors'), 'Unexpected acceptance option');
+  const connectors = options.length === 1;
+  // Keep the default, dependency-free packaging check independent of connector examples.
+  const fixtures = connectors ? require('../ci/installed-connector-read.cjs').sampleFiles
+    .flatMap(file => ['-v', path.join(contract.root, file) + ':/' + file + ':ro']) : [];
   const record = await contract.verify('linux');
   const packages = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-public-accept-'));
   const checks = [];
@@ -40,6 +46,7 @@ async function main() {
           '-v', path.join(contract.root, 'client/package.json') + ':/client/package.json:ro',
           '-v', path.join(contract.root, 'client/main/default-hub.cjs') + ':/client/main/default-hub.cjs:ro',
           '-v', path.join(contract.root, 'client/scripts/client-build-version.cjs') + ':/client/scripts/client-build-version.cjs:ro',
+          ...fixtures,
           '-e', 'SODUWORK_DEFAULT_HUB_URL=' + record.defaultHubUrl,
           '-v', output + ':/evidence', '-e', 'SODUWORK_ACCEPT_UID=' + (os.userInfo().uid || 12001), image, 'sleep', 'infinity']);
         created = true;
@@ -47,7 +54,7 @@ async function main() {
         const args = [kind, '/pkg/' + item.name, record.version, previous ? '/pkg/' + path.basename(previous.path) : '-', previous ? previous.version : '-', legacyDigest];
         await run('docker', ['exec', container, 'bash', '/checks/github/linux-installed-check.sh', 'prepare', ...args]);
         await run('docker', ['network', 'disconnect', 'bridge', container]);
-        await run('docker', ['exec', container, 'bash', '/checks/github/linux-installed-check.sh', 'verify', ...args]);
+        await run('docker', ['exec', container, 'bash', '/checks/github/linux-installed-check.sh', 'verify', ...args, ...options]);
         const result = await contract.read(path.join(output, 'result.json'));
         assert.equal(result.ok, true); assert.equal(result.version, record.version);
         assert.equal(result.upgraded, !!previous); assert.equal(result.oldVersion, previous ? previous.version : '');
@@ -61,11 +68,17 @@ async function main() {
           const smoke = await contract.read(path.join(output, phase + '.json'));
           if (phase !== 'old') assert.equal(smoke.defaultHubUrl, record.defaultHubUrl,
             'Installed Linux candidate default Hub differs from the build request');
+          if (connectors && phase !== 'old') {
+            assert.equal(smoke.connectors?.plugin, 'active');
+            assert.equal(smoke.connectors.isolatedCalls, 1);
+            assert.equal(smoke.connectors.revoked, true);
+          } else assert.equal(smoke.connectors, undefined);
           assert.equal(smoke.secureStorage?.backend, 'gnome_libsecret');
           assert.equal(smoke.secureStorage?.roundTrip, true);
         }
         checks.push({ name, ok: true, upgraded: !!previous, reinstalled: !previous,
           oldVersion: previous ? previous.version : '', secureStorageBackend: 'gnome_libsecret',
+          ...(connectors ? { connectorReadsVerified: true } : {}),
           credentialProviderDependencyVerified: result.credentialProviderDependencyVerified,
           rpmSignatureVerified: result.rpmSignatureVerified,
           legacyUnsignedRpmBaseline: result.legacyUnsignedRpmBaseline,

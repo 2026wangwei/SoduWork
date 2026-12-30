@@ -2202,18 +2202,19 @@ async function createRunnerHandle(request, defaults, initialSession, pendingSess
         skillSelectionFailure = null;
         const selectedImage = creation.selected(next.options.pluginIds) ? null
           : require('./image-generation-grant.cjs').selected(state, opts, next);
+        const runnerOptions = require('./prepared-turn.cjs').discoveryOptions(state, opts);
         // Keep plain text synchronous. All attachments share the same asynchronous reader.
-        if (!selectedImage && !next.attachments?.length && !pluginTurn.needsPreparation(opts, next.options, next.text)) {
+        if (!selectedImage && !next.attachments?.length && !pluginTurn.needsPreparation(runnerOptions, next.options, next.text)) {
           appendUser(next.text, next.attachments, [], next.options.sentAt, next.options.submissionId);
           emit('turn-dequeued', { queueId: next.id, taskId: next.options.taskId || '' });
           return sendWithGenerationGate(state.started ? continueTurn : dispatch,
             next.text, next.attachments, next.options, () => next.stopRequested);
         }
-        return sendWithPlugins(selectedImage);
+        return sendWithPlugins(selectedImage, runnerOptions);
       };
-      const sendWithPlugins = selectedImage => require('./prepared-turn.cjs').send({
+      const sendWithPlugins = (selectedImage, runnerOptions) => require('./prepared-turn.cjs').send({
         selectedImage, app, handle, identity,
-        state, opts, next, skillTurn, pluginTurn, emit, invalidateObservation, redactors,
+        state, opts: runnerOptions, next, skillTurn, pluginTurn, emit, invalidateObservation, redactors,
         appendUser,
         dispatch: (text, files, options) => sendWithGenerationGate(dispatch, text, files, options, () => next.stopRequested),
         continueTurn: (text, files, options) => sendWithGenerationGate(continueTurn, text, files, options, () => next.stopRequested),

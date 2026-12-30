@@ -1,9 +1,138 @@
-"""Issuer-only deployments use public metadata without giving documents authority."""
+"""Issuer-only and public-client deployments with synthetic metadata servers."""
+import json
+from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from app.services import connector_oauth as oauth, managed_bindings as policies, managed_oauth as protocol
 from test_managed_bindings import ResourceFixture
+
+
+class ClientMetadata(ResourceFixture):
+    path = "/api/v1/mcp-servers/oauth/managed-client.json"
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.cfg.connector_self_service_enabled = False
+        self.item.pop("personalHeader")
+        self.item.update(flow=policies.USER, issuerRef="company", clientRegistration="metadata", scopes=["items.read"])
+        self.issuer.update(discovery="mcp")
+        self.server = {
+            "issuer": self.issuer["issuer"], "authorization_endpoint": self.issuer["authorizationUrl"],
+            "token_endpoint": self.issuer["tokenUrl"], "revocation_endpoint": self.issuer["revocationUrl"],
+            "registration_endpoint": "https://other.example/register",
+            "client_id_metadata_document_supported": True, "token_endpoint_auth_methods_supported": ["none"],
+            "authorization_response_iss_parameter_supported": True, "code_challenge_methods_supported": ["S256"],
+            "response_types_supported": ["code"],
+        }
+        resource = {"resource": self.item["url"], "authorization_servers": [self.issuer["issuer"]]}
+
+        def metadata(url, *, metadata):
+            self.assertIs(metadata, True)
+            return {"https://resource.example/.well-known/oauth-protected-resource/mcp": resource,
+                    "https://accounts.example/.well-known/oauth-authorization-server": dict(self.server)}[url]
+
+        self.request = self.enterContext(patch.object(protocol, "_request", side_effect=metadata))
+        self.deploy()
+
+    def deploy(self, version=2, **changes):
+        Path(self.cfg.connector_bindings_file).write_text(json.dumps({
+            "schemaVersion": version, "authorizationServers": {"company": self.issuer},
+            "bindings": [{**self.item, **changes}]}))
+
+    async def test_document_is_public_but_only_uses_deployment_origin(self):
+        self.assertEqual(policies.check_deployment(), 1)
+        with patch.object(policies, "secret", side_effect=AssertionError("No secret access")):
+            reply = await self.http.get(self.path, params={"redirect_uri": "https://other.example"},
+                                        headers={"Host": "other.example", "X-Forwarded-Host": "other.example"})
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(reply.headers["content-type"], "application/json")
+        self.assertEqual(reply.json(), {
+            "client_id": self.cfg.hub_public_url + self.path, "client_name": "SoduWork",
+            "redirect_uris": [self.cfg.hub_public_url + "/api/v1/mcp-servers/oauth/callback"],
+            "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+            "token_endpoint_auth_method": "none", "token_endpoint_auth_methods_supported": ["none"]})
+        self.assertEqual((await self.http.get("/api/v1/mcp-servers/oauth/client.json")).status_code, 404)
+        published = Path(self.cfg.connector_bindings_file)
+        data = json.loads(published.read_text())
+        data["bindings"].insert(0, {**self.item, "id": "other", "issuerRef": "missing"})
+        published.write_text(json.dumps(data))
+        self.assertEqual((await self.http.get(self.path)).json(), reply.json())
+        self.deploy(clientId="public-app", clientRegistration="registered")
+        self.assertEqual((await self.http.get(self.path)).status_code, 404)
+        self.request.assert_not_awaited()
+
+    async def test_client_identity_requires_opt_in_and_public_pkce(self):
+        for changes in ({"version": 1}, {"clientId": "other"}, {"clientSecretRef": "DEMO"},
+                        {"flow": policies.SERVICE}, {"tokenAuth": "client_secret_basic", "clientSecretRef": "DEMO"},
+                        {"transport": "httpsApi", "tools": [{**self.tool, "path": "/items"}]},
+                        {"clientRegistration": "auto"}, {"clientRegistration": "registered"}):
+            self.deploy(**changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                policies.check_deployment()
+        for mode in ("oidc", "auto", "none"):
+            self.issuer.update(discovery=mode)
+            self.deploy()
+            with self.assertRaises(ValueError):
+                policies.check_deployment()
+        self.issuer.update(discovery="mcp")
+        self.deploy()
+        for url in ("http://localhost", "https://hub.example?x", "https://user@hub.example"):
+            self.cfg.hub_public_url = url
+            with self.assertRaises(ValueError):
+                policies.check_deployment()
+            self.assertEqual((await self.http.get(self.path)).status_code, 404)
+        self.request.assert_not_awaited()
+
+    async def test_pins_do_not_bypass_capability_or_allow_dynamic_registration(self):
+        original = self.server.copy()
+        for value in (False, "true", 1, None):
+            self.server = {**original, "client_id_metadata_document_supported": value}
+            self.assertFalse((await self.providers())[0]["available"])
+        for methods in (["client_secret_basic"], [], "none", None):
+            self.server = {**original, "token_endpoint_auth_methods_supported": methods}
+            self.assertFalse((await self.providers())[0]["available"])
+        self.server = original
+        self.server.pop("client_id_metadata_document_supported")
+        self.assertFalse((await self.providers())[0]["available"])
+        self.deploy(clientRegistration="registered", clientId="existing-client")
+        self.assertEqual((await self.providers())[0]["clientId"], "existing-client")
+        self.exchange.assert_not_awaited()
+
+    async def test_start_and_callback_each_recheck_registration(self):
+        entry, = await self.providers()
+        server = {"revision": entry["revision"]}
+        body = {"provider": entry["id"], "connectorId": "one", "server": server}
+        for extra in ({"clientId": "other"}, {"clientRegistration": "registered"}, {}):
+            if not extra:
+                self.server["client_id_metadata_document_supported"] = False
+            denied = await self.req("POST", "/mcp-servers/oauth/start", "alice",
+                                    json={**body, "server": {**server, **extra}})
+            self.assertEqual(denied.status_code, 400, denied.text)
+            self.assertNotIn("authorizationUrl", denied.text)
+        self.server["client_id_metadata_document_supported"] = True
+        started = await self.begin()
+        query = parse_qs(urlsplit(started["authorizationUrl"]).query)
+        self.assertEqual(query["client_id"], [self.cfg.hub_public_url + self.path])
+        self.assertEqual(query["redirect_uri"], [entry["redirectUri"]])
+        self.server["client_id_metadata_document_supported"] = False
+        self.assertEqual((await self.callback(started))["state"], "needs_auth")
+        self.exchange.assert_not_awaited()
+
+    async def test_renewal_and_revocation_keep_same_public_client(self):
+        claims = await self.connect()
+        expected = self.cfg.hub_public_url + self.path
+        self.assertEqual(self.exchange.call_args.args[0]["clientId"], expected)
+        with patch.object(oauth, "now", return_value=oauth.now() + 2000):
+            await self.call(claims, page=1)
+        app, _, grant = self.exchange.call_args.args
+        self.assertEqual(app["clientId"], expected)
+        self.assertEqual(grant["grant_type"], "refresh_token")
+        result = await self.req("DELETE", "/mcp-servers/one", "alice")
+        self.assertTrue(result.json()["upstreamRevoked"])
+        self.assertEqual(self.revoked.call_args.args[0]["clientId"], expected)
+        with self.assertRaises(ValueError):
+            await self.call(claims)
 
 
 class Discovery(ResourceFixture):

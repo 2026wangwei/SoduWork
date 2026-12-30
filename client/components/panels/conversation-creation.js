@@ -53,12 +53,24 @@
       state.savedId = id;
     } catch (_) { /* A live view still works when browser storage is unavailable. */ }
   }
-  function open(kind, options = {}) {
+  // Workspace navigation makes a shallow copy. Only the original in-memory
+  // route can consume a directory click, never a restored or serialized one.
+  let templateClicks = new WeakMap();
+  function open(kind, options = {}, click) {
     if (!enabled(kind)) return false;
     const creation = info(kind, options);
     const payload = { newSession: true, tab: 'chat', creation,
       prefill: String(options.brief || '').slice(0, 50000),
       pluginEditId: options.pluginEditId, contextPrompts: options.contextPrompts };
+    const label = click?.currentTarget?.dataset?.templateLabel;
+    if (kind === 'connector' && click && global.Event && click instanceof global.Event && click.isTrusted && click.type === 'click' &&
+        creation.templateKey && click.currentTarget?.dataset?.template === creation.templateKey &&
+        Object.keys(options).every(key => options[key] === undefined || ['templateKey', 'brief'].includes(key)) &&
+        typeof label === 'string' && /^[^\r\n「」]{1,120}$/.test(label) &&
+        payload.prefill === (global.SoduWorkI18n?.t?.('连接「{name}」', null, { name: label }) || '连接「' + label + '」') &&
+        typeof global.SoduWorkCreationDialogue?.startLocal === 'function') {
+      templateClicks.set(Object.freeze(creation), { owner: owner(), brief: payload.prefill, until: Date.now() + 5000 });
+    }
     if (global.WorkspaceHost?.open) return global.WorkspaceHost.open('create', payload);
     return global.openComposePanel?.(payload);
   }
@@ -91,6 +103,28 @@
     if (ctx._pluginMention?.selected?.().some(row => row.pluginId === pluginIds[state.kind])) ctx._pluginMention.clear();
     if (previous.plugins?.length) ctx._pluginMention.restore(previous.plugins);
     if (previous.skills?.length) ctx._skillPicker?.restore?.(previous.skills);
+    field(ctx)?.focus();
+  }
+  function releaseLocal(ctx, state) {
+    if (views.get(ctx) !== state || global.SoduWorkCreationDialogue?.active?.(ctx)) return;
+    if (!ctx.creationStarter) {
+      const cleared = { exit: true, completed: true };
+      views.set(ctx, cleared);
+      sessionState(ctx, cleared);
+    }
+    ctx._pluginMention?.setCreator?.(null);
+    if (ctx._pluginMention?.selected?.().some(row => row.pluginId === pluginIds[state.kind])) ctx._pluginMention.clear();
+    if (state.previous?.plugins?.length) ctx._pluginMention.restore(state.previous.plugins);
+    if (state.previous?.skills?.length) ctx._skillPicker?.restore?.(state.previous.skills);
+    if (ctx.creationStarter) {
+      // Keep selection changes scoped to the template until its controls
+      // are cleared. Restore the ordinary draft before the next input event.
+      views.delete(ctx);
+      if (state.key) {
+        global.NativeChat?.clearDraft?.(state.key);
+        ctx._restoreComposeDraft?.();
+      }
+    }
     field(ctx)?.focus();
   }
   function paint(ctx, state) {
@@ -126,9 +160,11 @@
     input?.focus();
     return true;
   }
-  function starter(ctx, payload) {
+  function starter(ctx, payload, onTemplateClick) {
     reset(ctx);
     const data = payload.creation;
+    const click = templateClicks.get(data);
+    templateClicks.delete(data);
     if (!data) {
       if (payload.pluginTrial && payload.pluginId) views.set(ctx, { key: 'trial:' + payload.pluginId });
       else if (typeof payload.skillTrial === 'string' && payload.skillTrial) {
@@ -141,6 +177,10 @@
     const state = { ...info(data.kind, data), key: ['create', data.kind, data.operation, target].join(':') };
     views.set(ctx, state);
     paint(ctx, state);
+    if (click?.owner && click.owner === owner() && Date.now() <= click.until &&
+        payload.newSession === true && payload.tab === 'chat' && click.brief === payload.prefill &&
+        Object.keys(payload).every(key => payload[key] === undefined ||
+          ['newSession', 'tab', 'creation', 'prefill'].includes(key))) onTemplateClick?.(state);
     return true;
   }
   function resume(ctx, initial) {
@@ -198,6 +238,7 @@
   }
   const pending = new WeakMap();
   function prepare(ctx, text, files, allowIntent = true) {
+    global.SoduWorkCreationDialogue?.dismissReceipt?.(ctx);
     if (global.ConnectorSecretFile?.marked(text) || files?.some(file => global.ConnectorSecretFile?.named(file.name))) {
       notify(global.ConnectorSecretFile.warning);
       return false;
@@ -213,13 +254,23 @@
     if (state) pending.delete(state);
     // Completing a setup allows the next explicit request immediately. A manual
     // dismissal still suppresses re-selection on the next send.
-    const kind = (!state || state.sent || state.completed) && allowIntent && !restricted(ctx) && !picker?.action?.() &&
-      !picks.length && !ctx._skillPicker?.selected?.()?.length && intent(text);
-    // Ordinary chat sends the user's wording. Only a previously selected
-    // local creator may take private fields from a setup request.
+    const canStart = (!state || state.sent || state.completed) && allowIntent && !restricted(ctx) && !picker?.action?.() &&
+      !picks.length && !ctx._skillPicker?.selected?.()?.length;
+    let kind = canStart && intent(text);
+    // Explicit setup can start with a complete paste. Only the local database
+    // parser can consume it. Never infer a destination from a bare secret.
+    let projection;
     if (!state?.kind || state.exit) {
+      const secret = global.CreationCredentials.sensitiveSubmission(text);
+      if (secret && canStart && (!kind || kind === 'connector') && enabled('connector') &&
+          !files?.length && !state?.key && !(ctx.creationStarter && global.ComposeExecution?.value?.() === 'cloud') &&
+          /^\s*(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(?:连接|接入|连上|添加|新增|创建|新建|配置|设置|(?:只|仅|先)?(?:测试|验证|测一下|试试))|connect\b)/i.test(text)) {
+        const connector = registry.get('connector');
+        projection = registry.read(() => connector.projectPrivate?.(text, { kind: 'connector' }));
+        if (projection) kind = 'connector';
+      }
       const creating = kind || selected(picks) || picks.some(row => row.pluginId === 'local:app-developer');
-      if (creating ? global.CreationCredentials.sensitiveSubmission(text) : global.CreationCredentials.connectionCredential(text)) {
+      if (!projection && (creating ? secret : global.CreationCredentials.connectionCredential(text))) {
         notify('请先移除凭据或敏感文件，授权时再安全填写');
         return false;
       }
@@ -245,7 +296,10 @@
       return false;
     }
     const privateText = global.CreationCredentials.sensitiveSubmission(text) || global.CreationCredentials.contains(text);
-    const local = privateText && allowIntent && !files?.length && entry.projectPrivate &&
+    const setupInput = state.kind === 'connector' && !state.assetId && allowIntent && !files?.length &&
+      registry.read(() => global.SoduWorkConnectorSetupLanguage?.parse(text, { templateKey: state.templateKey })?.provider ||
+        global.SoduWorkConnectorSetupConversation?.serviceRequest(text, state)?.exactTemplate);
+    const local = projection || (privateText || setupInput) && allowIntent && !files?.length && entry.projectPrivate &&
       registry.read(() => entry.projectPrivate(text, state));
     if ((privateText && !local) || files?.some(file => global.CreationCredentials.sensitiveFile(file.name))) {
       notify('请先移除凭据或敏感文件，授权时再安全填写');
@@ -264,7 +318,7 @@
   // The first-send view copies creator state in memory. Symbol keys never
   // enter JSON, the creator routing cache or native turn options.
   const projection = Symbol('local creator submission');
-  const privateWarning = '请只发送连接名称和标签，在卡片中填写连接配置。';
+  const privateWarning = '请直接在本机对话中说明要连接的服务和配置。';
   function submission(state, text) {
     const entry = state?.kind && registry.get(state.kind);
     const prepared = pending.get(state);
@@ -273,7 +327,9 @@
     if (prepared && (prepared.entry !== entry || prepared.text !== text)) return false;
     const local = prepared?.local;
     if (!local && (entry ? global.CreationCredentials.sensitiveSubmission(text) : global.CreationCredentials.connectionCredential(text))) return false;
-    if (!local && !global.CreationCredentials.configuration(text, !!entry?.project)) return text;
+    if (!local && !global.CreationCredentials.configuration(text, !!entry?.project)) {
+      return entry ? text : global.CreationCredentials.publicText(text);
+    }
     const result = local || entry?.project && registry.read(() => entry.project(text, state));
     if (!result?.text || global.CreationCredentials.configuration(result.text, true) ||
         global.CreationCredentials.contains(result.text) || typeof result.take !== 'function') {
@@ -316,10 +372,10 @@
     return row;
   }
   global.addEventListener?.('soduwork-data-scope-changed', () => {
-    views = new WeakMap(); restored = new WeakMap();
+    views = new WeakMap(); restored = new WeakMap(); templateClicks = new WeakMap();
   });
   global.SoduWorkCreation = {
-    enabled, open, start, starter, draftKey, resume, reset, prepare, submission, bindSubmission, takeSubmission, guard, resolve, intent, exit, sent, selected, restricted,
+    enabled, open, start, starter, draftKey, resume, reset, prepare, submission, bindSubmission, takeSubmission, guard, resolve, intent, exit, sent, selected, restricted, releaseLocal,
     current: ctx => views.get(ctx),
     pluginId: kind => valid(kind) ? pluginIds[kind] : undefined,
   };

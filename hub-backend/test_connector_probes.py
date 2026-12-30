@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
+from app.services import connector_database_io as database_io
 from app.services import connector_database, connector_database_extra as extra, connector_health, mcp_servers
 from test_connector_database_extra import health, spec, sql_spec
 
@@ -63,7 +64,7 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
                 connection = MagicMock()
                 cursor = connection.cursor.return_value
                 cursor.fetchone.return_value = (1, "orders", login, role)
-                with patch.object(connector_database, "connect", return_value=connection):
+                with patch.object(database_io, "connect", return_value=connection):
                     result = health(sql_spec(kind))
                 self.assertEqual(result["connectionState"], "verified")
                 self.assertEqual(result["verificationScope"], "database")
@@ -80,7 +81,7 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
             for row in ((1, "other", login, role), (1, "orders", "different", role),
                         (1, "orders", login, "different"), (1, "orders", login, "@localhost"),
                         (True, "orders", login, role), (1, "orders", login, "")):
-                with self.subTest(kind=kind, row=row), patch.object(connector_database, "connect") as connect:
+                with self.subTest(kind=kind, row=row), patch.object(database_io, "connect") as connect:
                     connect.return_value.cursor.return_value.fetchone.return_value = row
                     self.assertFalse(health(sql_spec(kind))["ok"])
 
@@ -89,7 +90,7 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
             postgres = kind == "postgres"
             target = sql_spec(kind, VERIFY_TABLE="shop.invoices" if postgres else "invoices")
             identity = (1, "orders", "reader", "reader") if postgres else (1, "orders", "reader@host", "reader@%")
-            with self.subTest(kind=kind), patch.object(connector_database, "connect") as connect:
+            with self.subTest(kind=kind), patch.object(database_io, "connect") as connect:
                 cursor = connect.return_value.cursor.return_value
                 cursor.fetchone.side_effect = [identity, (True,)] if postgres else [identity, (1,), None]
                 status = health(target)
@@ -106,13 +107,13 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
                 connect.return_value.commit.assert_not_called()
                 connect.return_value.rollback.assert_called_once()
                 connect.return_value.close.assert_called_once()
-            with patch.object(connector_database, "connect") as connect:
+            with patch.object(database_io, "connect") as connect:
                 connect.return_value.cursor.return_value.fetchone.side_effect = [identity, None]
                 status = health(target)
                 self.assertFalse(status["ok"])
                 self.assertEqual(status["connectionState"], "needs_auth")
                 self.assertEqual(status["verificationScope"], "configuration")
-            with patch.object(connector_database, "connect") as connect:
+            with patch.object(database_io, "connect") as connect:
                 self.assertFalse(health({**target, "disabledTools": ["read_rows"]})["ok"])
                 with self.assertRaises(ValueError):
                     health(sql_spec(kind, VERIFY_TABLE="orders;DROP TABLE orders"))
@@ -126,7 +127,7 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
                  (ImportError("private-driver"), "error"),
                  (RuntimeError("private-network"), "error")]
         for error, state in cases:
-            with self.subTest(state=state), patch.object(connector_database, "connect", side_effect=error):
+            with self.subTest(state=state), patch.object(database_io, "connect", side_effect=error):
                 result = json.loads(connector_database.execute(sql_spec("postgres"), "health"))
             self.assertEqual(result["connectionState"], state)
             self.assertFalse(result["ok"])
@@ -135,7 +136,7 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
     def test_database_health_rejects_constant_only_or_malformed_results(self):
         for kind in ("postgres", "mysql"):
             for row in (None, [], (1,), (False,), (True,), (1.0,), ("1",), (1, 2), {1: "private-row"}):
-                with self.subTest(kind=kind, row=row), patch.object(connector_database, "connect") as connect:
+                with self.subTest(kind=kind, row=row), patch.object(database_io, "connect") as connect:
                     connection = connect.return_value
                     connection.cursor.return_value.fetchone.return_value = row
                     result = health(sql_spec(kind))

@@ -331,3 +331,22 @@ test('Hub input errors use each selected language and preserve unknown validatio
     await assert.rejects(f.api.me(), { message: minimum + '；original diagnostic' })
   }
 })
+
+test('connector review preserves declaration text, encoded review IDs and the publication revision', async t => {
+  const f = await fixture(t)
+  const source = '{ "id": "example.ppm", "id": "duplicate" }'
+  const decision = { action: 'publish', revision: 4, targetId: 'synthetic-target', note: '' }
+  await f.api.connectorReviews()
+  await f.api.preflightConnectorReview(source)
+  await f.api.submitConnectorReview(source)
+  await f.api.connectorReview('a/b')
+  await f.api.decideConnectorReview('a/b', decision)
+  const root = '/api/v1/admin/connector-reviews'
+  assert.deepEqual(f.requests.map(r => [r.method, r.path, r.body && JSON.parse(r.body)]), [
+    ['GET', root, ''],
+    ['POST', root + '/preflight', { source }],
+    ['POST', root + '/submit', { source }],
+    ['GET', root + '/a%2Fb', ''],
+    ['POST', root + '/a%2Fb/decision', decision],
+  ])
+})

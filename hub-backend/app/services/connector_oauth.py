@@ -152,6 +152,12 @@ async def start(session, client, provider, connector_id, spec=None):
         from .mcp_servers import restore
         previous = next((r for r in (client.mcp_servers or []) if isinstance(r, dict) and r.get("id") == connector_id), {})
         spec = restore(spec, previous)
+    elif isinstance(provider, str) and provider in registry.PROVIDERS:
+        # Stop new catalog sign-ins before discovery or issuing an authorization URL.
+        from . import mcp_servers
+        previous = next((row for row in mcp_servers.personal_load(client) if row["id"] == connector_id), None)
+        mcp_servers.require_catalog_admission(
+            {"id": connector_id, "type": "stdio", "command": "soduwork-connector", "args": [provider]}, previous)
     app = api.application(spec) if provider == "api" else registry.application(provider)
     if provider == "api":
         await api.addresses(app["authorizationUrl"])

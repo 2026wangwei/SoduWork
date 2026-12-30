@@ -1,0 +1,83 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "astronomy.skywatch",
+  "version": "1.0.0",
+  "driver": "rest.http/1",
+  "authNeeds": [
+    "personalKey"
+  ],
+  "capabilities": {
+    "observatory.viewing": [
+      "find_sky_windows"
+    ]
+  },
+  "tools": [
+    {
+      "name": "find_sky_windows",
+      "purpose": "Find observing windows at a telescope dome after a specified UTC hour.",
+      "terms": [
+        "观测时段",
+        "天文台",
+        "telescope windows"
+      ],
+      "access": "read",
+      "inputs": {
+        "count": {
+          "type": "integer",
+          "required": true,
+          "minimum": 1,
+          "maximum": 4
+        },
+        "hour": {
+          "type": "integer",
+          "required": true,
+          "minimum": 0,
+          "maximum": 23
+        }
+      },
+      "http": {
+        "method": "GET",
+        "path": "/night/v3/windows",
+        "query": {
+          "count": "take",
+          "hour": "fromHour"
+        },
+        "successStatus": 200,
+        "mediaType": "application/json"
+      },
+      "output": {
+        "items": "windows",
+        "maxItemsFrom": "count",
+        "key": "windowId",
+        "expose": [
+          "dome",
+          "minutes",
+          "available"
+        ],
+        "fields": {
+          "windowId": {
+            "type": "string",
+            "required": true
+          },
+          "dome": {
+            "type": "string",
+            "required": true
+          },
+          "minutes": {
+            "type": "integer",
+            "required": true
+          },
+          "available": {
+            "type": "boolean",
+            "required": true
+          },
+          "observer": {
+            "type": "string",
+            "required": true
+          }
+        }
+      }
+    }
+  ]
+}

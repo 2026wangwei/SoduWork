@@ -108,6 +108,26 @@ function digest(root, file, maxBytes = Infinity, { keepSmall = false } = {}) {
   });
 }
 
+// A live grant may check the same full catalog many times. Pin its file
+// identity without retaining the catalog buffer. As with personal skill
+// digests, rehash through the timestamp tick and always rehash on Windows.
+function pinned(root, file, { stat, byteLength, revision }) {
+  const direct = root !== file && path.dirname(file) === root && path.resolve(file) === file;
+  const matches = value => value.isFile() && value.nlink === 1n && sameVersion(stat, value);
+  const quiet = () => process.platform !== 'win32' && Boolean(stat.ino) && Date.now() - Number(stat.ctimeMs) > 2000;
+  let stable = quiet();
+  return () => {
+    if (!matches(checkedStat(root, file, direct))) return false;
+    if (stable) return true;
+    // Certify the bytes once more after the clock has left the original tick.
+    const settled = quiet();
+    const actual = digest(root, file, byteLength);
+    if (!matches(actual.stat) || actual.revision !== revision) return false;
+    stable = settled;
+    return true;
+  };
+}
+
 async function readHandleAsync(root, file, maxBytes, consume, singleLink = false) {
   assertNoLinks(root, file);
   const before = await fs.promises.lstat(file, { bigint: true });
@@ -169,4 +189,4 @@ async function readText(root, file, maxBytes) {
   return text + decoder.end();
 }
 
-module.exports = { read, readAsync, readRecorded, digest, digestAsync, readText, MAX_BYTES };
+module.exports = { read, readAsync, readRecorded, digest, digestAsync, readText, pinned, MAX_BYTES };

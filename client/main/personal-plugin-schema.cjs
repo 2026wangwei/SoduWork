@@ -25,7 +25,7 @@ const UI_BUILTINS = new Set([
 const UI_BRIDGE_CAPABILITIES = new Set([
   'ai.generate',
   'context.read', 'directory.read', 'messages.read', 'library.read', 'conversation.open', 'conversation.send',
-  'requirements.propose', 'notifications.send', 'composer.control', 'mcp.connect',
+  'requirements.propose', 'notifications.send', 'composer.control', 'mcp.connect', 'connector.read',
   'settings.read', 'settings.write', 'automation.create', 'data.read', 'data.write',
 ]);
 
@@ -262,6 +262,7 @@ function create({ pluginWorkflow, pluginResources, pluginPlatforms }) {
             requested.some((item) => !UI_BRIDGE_CAPABILITIES.has(item)) || requested.length > UI_BRIDGE_CAPABILITIES.size)) {
           throw new Error('鍛樺伐鐣岄潰鐨勮兘鍔涚敵璇蜂笉鍚堟硶');
         }
+        if (type !== 'package' && requested.includes('connector.read')) throw Error('连接器读取仅支持包内即用页面');
         safeSource = { ...(type === 'package' ? { type, entry: require('../core/plugin-package-page.cjs').entry(source.entry),
           ...require('../core/plugin-package-page.cjs').mediaUrls(source.mediaUrls) } : { type, url }),
           openMode: source.openMode === 'external' ? 'external' : 'workspace',

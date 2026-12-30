@@ -31,6 +31,59 @@
   }
   const databaseProviders = Object.freeze(Object.keys(legacySetups).filter(key => legacySetups[key].parser));
 
+  // Split grants use only the confirmed database_change tool. The older insert
+  // fields can also enable a separate tool and must never be inferred from them.
+  const split = ['DATA_INSERT_SCOPE', 'DATA_UPDATE_SCOPE', 'DATA_DELETE_SCOPE'];
+  const isSplit = key => split.includes(key);
+  const isInsert = key => /_INSERT_(?:TABLES|COLLECTIONS|PREFIXES)$/.test(key);
+  const isChange = key => isSplit(key) || key === 'DATA_WRITE_SCOPE' || key === 'SCHEMA_WRITE_SCOPE';
+  const isScope = key => isChange(key) || isInsert(key);
+  const isLegacy = key => key === 'DATA_WRITE_SCOPE' || isInsert(key);
+  const queryProvider = provider => ['sqlite', 'postgres', 'mysql'].includes(provider);
+  const queryTarget = (provider, database) => queryProvider(provider) &&
+    !(provider === 'mysql' && /^(?:mysql|sys|performance_schema|information_schema)$/i.test(String(database).trim()));
+  function queryName(item, provider) {
+    const name = item.trim();
+    if (provider === 'postgres') {
+      if (!/^(?:[A-Za-z_][A-Za-z0-9_]{0,62}\.)?[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(name)) return;
+      return name.includes('.') ? name : 'public.' + name;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(name)) return name;
+  }
+  const databaseScopes = Object.freeze({
+    isInsert, isChange, isLegacy, isSplit, isScope, queryProvider, queryTarget,
+    supportsSplit: fields => split.every(key => fields.some(field => field.key === key)),
+    supportsQuery: (fields, tools) => fields.some(field => field.key === 'SQL_QUERY_TABLES') &&
+      !!tools?.some(tool => tool.name === 'query_sql' && tool.readOnly === true),
+    // SQL access is always a named subset, even if ordinary reads are unrestricted.
+    acceptsQueryTables(value, readTables, provider = 'sqlite') {
+      if (!queryProvider(provider) || typeof value !== 'string' || !value || value.length > 16384 ||
+          /[\x00-\x1f\x7f]/.test(value) || readTables !== undefined && typeof readTables !== 'string') return false;
+      const tables = value.split(',');
+      const readable = readTables && new Set(readTables.split(',').map(item => queryName(item, provider)));
+      return tables.length <= 64 && tables.every(item => {
+        const table = queryName(item, provider);
+        if (!table || provider === 'sqlite' && /^sqlite_/i.test(table) ||
+            provider === 'postgres' && /^(?:pg_[^.]*|information_schema)\./i.test(table)) return false;
+        return !readable || readable.has(table);
+      });
+    },
+    grants(provider, env) {
+      const separate = split.some(key => env[key]);
+      const insert = Object.keys(env).some(key => isInsert(key) && env[key]);
+      return {
+        insert,
+        change: Boolean(separate || env.DATA_WRITE_SCOPE || env.SCHEMA_WRITE_SCOPE ||
+          insert && ['mongodb', 'redis'].includes(provider)),
+        mixed: Boolean(separate && (insert || env.DATA_WRITE_SCOPE)),
+      };
+    },
+    omitEmpty(env) {
+      // Runners predating split permissions reject even empty unknown fields.
+      for (const key of [...split, 'SQL_QUERY_TABLES']) if (!env[key]) delete env[key];
+    },
+  });
+
   const roles = ['host','port','database','user','authDb','srv'];
   const knownKeys = (obj, keys) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
     Object.keys(obj).every(key => keys.includes(key));
@@ -72,6 +125,19 @@
       typeof field?.key !== 'string' || !/^[A-Z][A-Z0-9_]{0,63}$/.test(field.key))) return null;
     const fields = new Map(template.connectionFields.map(field => [field.key, field]));
     if (fields.size !== template.connectionFields.length) return null;
+    if (result.kind === 'database' && fields.has('SQL_QUERY_TABLES')) {
+      const field = fields.get('SQL_QUERY_TABLES');
+      if (!queryProvider(provider) || field.secret !== false || field.required ||
+          field.default || field.type === 'boolean' || !field.pattern || field.pattern === '^(true|false)$') return null;
+    }
+    if (result.kind === 'database' && split.some(key => fields.has(key))) {
+      // A partial or default-on permission set must not fall back to broad writes.
+      for (const key of split) {
+        const field = fields.get(key);
+        if (!field || field.secret !== false || field.required || field.default ||
+            field.type === 'boolean' || field.pattern === '^(true|false)$') return null;
+      }
+    }
     const { auth, tls, parser, schemes } = result;
     if (tls !== undefined && !knownKeys(tls, ['mode','key','ca','local','localOnly'])) return null;
     if (legacy && tls?.local && !fields.has(tls.local)) {
@@ -82,7 +148,7 @@
     const used = new Set();
     function bind(name, type) {
       const field = fields.get(name);
-      if (!field || ['ALLOW_WRITES','READ_TABLES','VERIFY_TABLE','DATA_WRITE_SCOPE','SCHEMA_WRITE_SCOPE'].includes(name) ||
+      if (!field || ['ALLOW_WRITES','READ_TABLES','VERIFY_TABLE','SQL_QUERY_TABLES'].includes(name) || isChange(name) ||
           name.includes('_INSERT_') || used.has(name)) return false;
       used.add(name);
       const boolean = field.type === 'boolean' || field.pattern === '^(true|false)$';
@@ -180,7 +246,7 @@
     }
     return {env:withTls(plan,raw,enabled), enabled};
   }
-  const api = Object.freeze({ setup, accountLogin, databaseProviders, endpointAllowed, canChangeTls, tlsEnabled, withTls, formTls });
+  const api = Object.freeze({ setup, accountLogin, databaseProviders, databaseScopes, endpointAllowed, canChangeTls, tlsEnabled, withTls, formTls });
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else global.SoduWorkConnectorSetup = api;
 })(typeof window === 'undefined' ? globalThis : window);

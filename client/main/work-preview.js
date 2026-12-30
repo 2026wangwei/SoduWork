@@ -183,6 +183,9 @@ async function appRequest(event, raw) {
   let request;
   try { request = appBridgeContract.normalizeRequest(raw); }
   catch (error) { return { ok: false, code: 'APP_REQUEST_INVALID', reason: error.message }; }
+  // The trusted frame must survive Cordis dispatch without becoming part
+  // of the app-controlled request or the public capability payload.
+  if (request.method === 'connector.read') found.readerSource = { sender, senderFrame };
   const capability = appBridgeContract.METHOD_CAPABILITY[request.method];
   const assertCurrent = () => {
     const bridge = item.appBridge;
@@ -231,6 +234,11 @@ async function dispatchAppRequest(found, request, capability, assertView, signal
   if (request.method === 'automation.create') return require('./work-preview-app-automation.cjs').submit({ owner, item, request, signal, assertActive, deps: {...DEPS,expandComposer:(owner,root)=>composerControl(owner,root,{method:'composer.expand',params:{}})} });
   if (request.method.startsWith('attachments.')) return require('./work-preview-app-attachments.cjs').handle(item, request.method, request.params, DEPS);
   if (request.method.startsWith('composer.')) return composerControl(owner, item.appWindowRoot || item, request, item);
+  if (request.method === 'connector.read') return require('./work-preview-app-reader.cjs').read(
+    item, found.readerSource, request.params, DEPS, () => {
+      assertActive();
+      return !item.embeddedHost || owner.active === item.id;
+    }, signal);
   if (request.method === 'mcp.connect') return require('./work-preview-app-connection.cjs').connect(found, request.params, DEPS);
   if (request.method.startsWith('settings.')) return require('./work-preview-app-connection.cjs').settings(found, request, DEPS);
   if (request.method.startsWith('files.')) return require('./app-files.cjs').handle(found,request,DEPS);
@@ -565,7 +573,7 @@ function createView(owner, id, appBridge, detached, webContents, partition, logi
       allowRunningInsecureContent: false,
       spellcheck: false,
       partition: loginWebsite ? 'connector-preview-' + randomBytes(18).toString('hex') : partition || owner.lease.partition,
-      ...(loginWebsite ? { devTools: false } : {}),
+      ...(loginWebsite || partition?.startsWith('sw-reader-') ? { devTools: false } : {}),
       ...(appBridge ? { preload: APP_PRELOAD } : {}),
     },
   });

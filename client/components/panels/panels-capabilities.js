@@ -472,6 +472,7 @@
         (guided ? '' : '<button data-cap-add="plugin-create"><b>制作插件</b><span>让 SoduWork 整理工作方法并先在本机试用</span></button>') +
         '<button data-cap-add="plugin-import"><b>导入插件</b><span>从包或会话成果安装到本机</span></button>') +
       '</div></div>');
+    if (connection) window.SoduWorkConnectorBrowser?.mount(actions, connectorDirectoryContext);
     document.getElementById('capDshExtensions')?.addEventListener('click', () => openDshExtensions());
     const refresh = document.getElementById('capCatalogRefresh');
     if (refresh) {
@@ -1060,14 +1061,14 @@
 
   function openCreateSkill() { return capabilityEditors().openCreateSkill(); }
   function chooseSkillPackage() { return capabilityEditors().chooseSkillPackage(); }
-  function createConnection(template, provider) {
+  function createConnection(template, provider, templateClick) {
     if (!canCreate('connector')) return openMcpEditor(null, template);
     const label = template?.name || provider?.label;
     closeModal();
     return window.SoduWorkCreation.open('connector', {
       brief: label ? window.SoduWorkI18n?.t?.('连接「{name}」', null, { name: label }) || '连接「' + label + '」' : '',
       templateKey: template?.key, provider: provider?.key,
-    });
+    }, templateClick);
   }
   async function openMcpEditor(initial, template, options) {
     const revision = viewRevision;
@@ -1120,6 +1121,8 @@
   window.openCapabilityPanel = openCapabilityPanel;
   window.openConversationPluginDraft = (ref, target, button) =>
     window.SoduWorkPluginMakerUtils.openConversationDraft(ref, target, button, pluginContext());
+  window.openConversationConnectorDefinition = button =>
+    window.SoduWorkConnectorDefinitions?.review(button, editorContext());
   window.openConversationConnectorDraft = (ref, target, button) =>
     window.SoduWorkMcpManagement.openConversationDraft(ref, target, button, editorContext());
   window.SoduWorkCapabilities = {

@@ -230,8 +230,11 @@ function begin(scope, binding, choice, text, followUp = false) {
     return { ...args, reply: { ...target.reply } };
   }
   const detail = tool => tool === source.get || choice.provider === 'redis' && tool === 'get_type';
+  // Arbitrary projections, joins and aggregates have no trustworthy row identity.
+  const customQuery = tool => source === relational && tool === 'query_sql';
   function matches(tool, args, writing) {
     if (!live()) return false;
+    if (customQuery(tool)) return !writing && !referring && !requested;
     if (firstPage) {
       if (writing || index !== undefined) return false;
       if (tool === source.list) {
@@ -257,7 +260,14 @@ function begin(scope, binding, choice, text, followUp = false) {
   }
   let sequence = 0, lists = 0, details = 0, changed = false;
   function reading(tool, args) {
-    if (tool !== source.list && !detail(tool) || !live()) return;
+    if (!live()) return;
+    if (customQuery(tool)) {
+      ++sequence;
+      ++lists;
+      store(undefined);
+      return;
+    }
+    if (tool !== source.list && !detail(tool)) return;
     // After a write, only a read of the same entity can retain the focus.
     // A different result makes the next reference ambiguous.
     const confirmed = changed && state.page;

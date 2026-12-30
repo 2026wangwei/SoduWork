@@ -9,7 +9,7 @@ from . import (
     connector_model_policy,
     mcp_servers,
 )
-from .connector_insert_schema import insert_tables
+from .connector_host_database_policy import insert_tables
 
 
 def valid_selection(value):
@@ -97,7 +97,7 @@ def write_tool(row):
             or env.get("ALLOW_WRITES") != "true" or "LINEAR_MCP_ACCESS_TOKEN" in env):
         return ""
     kind = template["providerId"]
-    from .connector_database_change import TOOL, enabled
+    from .connector_host_database_policy import TOOL, enabled
     name = TOOL if enabled(kind, env) else template.get("conversationWriteTool")
     if not name or not connector_model_policy.allowed(row, name):
         return ""
@@ -159,6 +159,10 @@ def restrict(spec, row, write=""):
     if not write and row.get("type") == "stdio":
         # Read-only providers reject configuration fields outside their reviewed schema.
         template = _template(row)
+        if connector_catalog.database_template(template):
+            from .connector_host_database_policy import RECORD_FIELDS
+            spec["env"] = {key: value for key, value in spec.get("env", {}).items()
+                           if key not in RECORD_FIELDS.values()}
         if template["providerId"] in {"clickhouse", "elasticsearch"}:
             spec["env"] = {key: value for key, value in spec.get("env", {}).items()
                            if key not in {"ALLOW_WRITES", "DATA_WRITE_SCOPE", "SCHEMA_WRITE_SCOPE"}}

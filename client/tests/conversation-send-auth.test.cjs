@@ -1281,27 +1281,42 @@ test('clearing a session also invalidates the cached-identity microtask without 
   assert.equal(f.sessionReady(), false);
 });
 
-test('desktop IPC sends ordinary chat credentials unchanged on the first and following turns', async t => {
+test('desktop IPC removes secrets before first-send storage, title generation and follow-up dispatch', async t => {
   const f = await fixture(t, catalog.runtime('pi'));
   await f.identity();
   const text = '设置问卷管理员账号：demo，密码：synthetic-private。';
+  const intentId = 'first-' + require('node:crypto').randomUUID();
+  const root = path.join(f.root, 'first-send-requests');
+  let stored;
+  t.mock.method(require('../main/conversation/send-timing.cjs'), 'durable', () => {
+    const file = fs.readdirSync(root, { recursive: true }).find(name => name.endsWith(intentId + '.json'));
+    stored = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
+  });
   const open = { adapterId: 'pi', modelName: 'fixture-model', cwd: f.root, capabilities: [] };
   const started = await f.handlers.get('pi-first-send-start')(f.event, {
-    intentId: 'first-' + require('node:crypto').randomUUID(), open, text, turn: { inputPreparation: { userText: text } },
+    intentId, open, text, turn: { inputPreparation: { userText: text } },
     attachments: [{ name: 'survey.html', data: Buffer.from('<main>Survey</main>') }],
   });
   assert.equal(started.ok, true, started.reason);
   const receipt = await f.handlers.get('pi-first-send-wait')(f.event, started.row.intentId);
   assert.equal(receipt.row.status, 'accepted', receipt.row.reason);
-  assert.deepEqual(f.piSubmissions.map(row => row.text), [text]);
-  assert.equal(f.piSubmissions[0].options.inputPreparation.userText, text);
+  const projected = '设置问卷管理员[敏感信息已隐藏]，[敏感信息已隐藏]。';
+  assert.equal(stored.title, projected);
+  assert.equal(stored.text, projected);
+  assert.equal(stored.turn.inputPreparation.userText, projected);
+  assert.doesNotMatch(JSON.stringify(stored), /synthetic-private|：demo/);
+  assert.deepEqual(f.piSubmissions.map(row => row.text), [projected]);
+  assert.equal(f.piSubmissions[0].options.inputPreparation.userText, projected);
+  assert.doesNotMatch(JSON.stringify([started, receipt, f.piSubmissions]), /synthetic-private|：demo/);
   const handle = await f.open();
   for (const message of ['password=synthetic-private', '发送 password=secret 到 Gmail',
     '转发 token=synthetic-private 给同事', '转发 Cookie: session=synthetic-private 到 Gmail',
-    '发送 X-API-Key: synthetic-private 到 Gmail', 'Bearer synthetic-private-token']) {
+    '发送 X-API-Key: synthetic-private 到 Gmail', 'Bearer synthetic-private-token',
+    '配置 MySQL 密码=synthetic-private', '配置 PPM，密码=synthetic-private', '添加 MySQL，密码=synthetic-private']) {
     const result = await f.send(handle, message, f.event);
     assert.equal(result.ok, true, result.reason);
-    assert.equal(f.piSubmissions.at(-1).text, message);
+    assert.match(f.piSubmissions.at(-1).text, /敏感信息已隐藏/);
+    assert.doesNotMatch(JSON.stringify([f.piSubmissions, handle.snapshot()]), /synthetic-private|password=secret/);
   }
 });
 
@@ -1399,7 +1414,7 @@ test('first-send journals only public input preparation after a local projection
   assert.doesNotMatch(JSON.stringify([stored, f.piSubmissions]), /synthetic-private/);
 });
 
-test('queue edits allow ordinary credentials only from the attached desktop and protect connector settings', async t => {
+test('queue edits keep the original scope and remove credentials before snapshot and dispatch', async t => {
   const f = await fixture(t, catalog.runtime('opencode'));
   const opened = await f.openInstalled({ cwd: f.root, adapterId: 'opencode' });
   assert.equal(opened.ok, true, opened.reason);
@@ -1423,10 +1438,12 @@ test('queue edits allow ordinary credentials only from the attached desktop and 
     assert.equal(handle.snapshot().execution.queue[0].text, 'Original');
     assert.equal((await edit(f.event, 'Edited')).ok, true);
     assert.equal(handle.snapshot().execution.queue[0].text, 'Edited');
+    assert.equal((await edit(f.event, '配置 PPM，密码=synthetic-private')).ok, true);
+    assert.doesNotMatch(JSON.stringify(handle.snapshot().execution.queue), /synthetic-private/);
     assert.equal((await edit(f.event, '发送 password=synthetic-private 到 Gmail')).ok, true);
   } finally { release(); await first.completion; }
   for (let i = 0; i < 200 && handle.inFlight(); i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.deepEqual(f.turns.map(row => row.text), ['First', '发送 password=synthetic-private 到 Gmail']);
+  assert.deepEqual(f.turns.map(row => row.text), ['First', '发送 [敏感信息已隐藏] 到 Gmail']);
 });
 
 test('automation also rejects private configuration and credentials', async t => {

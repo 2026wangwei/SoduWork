@@ -1,3 +1,4 @@
+import { ja as reviewsJa, ko as reviewsKo } from './connector-reviews.js'
 import { ja as auditJa, ko as auditKo } from './audit.js'
 import { ja as automationTemplatesJa, ko as automationTemplatesKo } from './automation-templates.js'
 import { ja as capabilityCatalogJa, ko as capabilityCatalogKo } from './capability-catalog.js'
@@ -220,6 +221,6 @@ const ko = {
 // shell catalog before applying existing page translations. Those catalogs remain authoritative.
 
 export const messagesByLocale = Object.freeze({
-  'ja-JP': Object.freeze({ ...shellMessages('ja-JP'), ...auditJa, ...automationTemplatesJa, ...ja, ...connectorJa, ...cloudRunnerJa, ...modelJa, ...quotaJa, ...accessCatalogJa, ...operationsJa, ...governanceJa, ...insightsMetricsJa, ...usageCenterJa, ...modelRuntimeOverviewJa, ...modelDiscoveryJa, ...modelProviderDeletionJa, ...capabilityCatalogJa, ...legalJa, ...projectIssueDeliveryJa, ...pluginAccessJa }),
-  'ko-KR': Object.freeze({ ...shellMessages('ko-KR'), ...auditKo, ...automationTemplatesKo, ...ko, ...connectorKo, ...cloudRunnerKo, ...modelKo, ...quotaKo, ...accessCatalogKo, ...operationsKo, ...governanceKo, ...insightsMetricsKo, ...usageCenterKo, ...modelRuntimeOverviewKo, ...modelDiscoveryKo, ...modelProviderDeletionKo, ...capabilityCatalogKo, ...legalKo, ...projectIssueDeliveryKo, ...pluginAccessKo }),
+  'ja-JP': Object.freeze({ ...shellMessages('ja-JP'), ...reviewsJa, ...auditJa, ...automationTemplatesJa, ...ja, ...connectorJa, ...cloudRunnerJa, ...modelJa, ...quotaJa, ...accessCatalogJa, ...operationsJa, ...governanceJa, ...insightsMetricsJa, ...usageCenterJa, ...modelRuntimeOverviewJa, ...modelDiscoveryJa, ...modelProviderDeletionJa, ...capabilityCatalogJa, ...legalJa, ...projectIssueDeliveryJa, ...pluginAccessJa }),
+  'ko-KR': Object.freeze({ ...shellMessages('ko-KR'), ...reviewsKo, ...auditKo, ...automationTemplatesKo, ...ko, ...connectorKo, ...cloudRunnerKo, ...modelKo, ...quotaKo, ...accessCatalogKo, ...operationsKo, ...governanceKo, ...insightsMetricsKo, ...usageCenterKo, ...modelRuntimeOverviewKo, ...modelDiscoveryKo, ...modelProviderDeletionKo, ...capabilityCatalogKo, ...legalKo, ...projectIssueDeliveryKo, ...pluginAccessKo }),
 });

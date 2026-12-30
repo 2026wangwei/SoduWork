@@ -375,6 +375,37 @@ jobs:
           node e2e/website-delivery-preview.cjs
           node e2e/first-send-workspace.cjs
 
+      # Keep the ordinary client matrix and pre-install package checks on Node 22.
+      # Older, separately selected installer sources may predate the author kit.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: runner.os == 'Linux' && matrix.suite == 'e2e' && (!inputs.source_commit || inputs.source_commit == github.sha)
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Verify the offline author kit, plugin lifecycle and connector installation
+        if: runner.os == 'Linux' && matrix.suite == 'e2e' && (!inputs.source_commit || inputs.source_commit == github.sha)
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/connector-contract"
+          export CONNECTOR_CONTRACT_PYTHON="$RUNNER_TEMP/connector-contract/bin/python"
+          "$CONNECTOR_CONTRACT_PYTHON" -m pip install 'jsonschema==4.25.1'
+          "$CONNECTOR_CONTRACT_PYTHON" -B tools/contracts/connector-read/test_build_author_kit.py
+          "$CONNECTOR_CONTRACT_PYTHON" -I -B tools/contracts/connector-read/builtin_inventory.py --check
+          "$CONNECTOR_CONTRACT_PYTHON" -I -B -S tools/contracts/connector-read/builtin_governance.py --check
+          "$CONNECTOR_CONTRACT_PYTHON" -I -B -S tools/contracts/connector-read/test_builtin_governance.py
+          "$CONNECTOR_CONTRACT_PYTHON" -I -B -S tools/connector-runtime/test_runtime.py
+          export SODUWORK_DIRECT_KIT="$RUNNER_TEMP/direct-db-kit"
+          export SODUWORK_DIRECT_PYTHON="$CONNECTOR_CONTRACT_PYTHON"
+          "$CONNECTOR_CONTRACT_PYTHON" -I -B -S tools/connector-runtime/build.py "$SODUWORK_DIRECT_KIT"
+          node --test tools/connector-runtime/node.test.cjs
+          node --test tools/connector-network-runtime/node.test.cjs tools/connector-sdk/node.test.cjs
+          client/node_modules/.bin/tsc --strict --noEmit tools/connector-sdk/index.d.ts
+          node tools/build-connector-catalog.cjs --check
+          node --test tools/contracts/connector-read/*.test.cjs
+          cd client
+          node --expose-gc e2e/desktop-plugin-lifecycle.cjs
+          xvfb-run -a node e2e/connector-definitions.cjs
+
   runner-compatibility:
     needs: plan
     if: needs.plan.outputs.mode == 'full'

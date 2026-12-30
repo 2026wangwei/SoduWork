@@ -189,10 +189,43 @@ def load_provider(path: Path) -> dict:
     return provider
 
 
+def _display_taxonomy(value, tools: list[dict]) -> dict | None:
+    """Only present a complete classification for the exact tool set. Never infer permissions."""
+    if (not isinstance(value, dict) or set(value) != {"domain", "access", "tools"}
+            or value["domain"] not in ("business", "office", "knowledge", "data", "engineering", "web", "services", "local")
+            or value["access"] not in ("rest", "http", "graphql", "driver", "graphql_mcp")):
+        return None
+    actions = value["tools"]
+    if not isinstance(actions, dict) or set(actions) != {tool["name"] for tool in tools}:
+        return None
+    for tool in tools:
+        action = actions[tool["name"]]
+        if (action not in ("query", "analyze", "edit", "perform", "deliver", "manage")
+                or not tool["readOnly"] and action in ("query", "analyze")):
+            return None
+    return value
+
+
 @lru_cache(maxsize=1)
 def templates() -> tuple[dict, ...]:
+    from . import connector_quality
     from .skills import bundled_root
     root = Path(bundled_root()) / "mcp-tools" / "connectors" / "providers"
+    # Keep display-only labels separate from existing provider revisions and quality receipts.
+    legacy = {}
+    try:
+        manifest = connector_quality.load_json(root.parent / "taxonomy.json")
+        if (set(manifest) == {"version", "providers"} and type(manifest["version"]) is int
+                and manifest["version"] == 1 and isinstance(manifest["providers"], dict)):
+            legacy = manifest["providers"]
+    except (ValueError, OSError):
+        pass  # Older installations still expose their original category.
+    try:
+        records = connector_quality.load_manifest(root.parent)
+    except (ValueError, OSError):
+        # Old bundles can still manage existing accounts, without a quality claim.
+        log.warning("Bundled connector quality manifest unavailable")
+        records = {}
     rows = []
     for file in sorted(root.glob("*.json")):
         try:
@@ -205,11 +238,14 @@ def templates() -> tuple[dict, ...]:
         key = value["id"]
         fields, tools = connection_fields(value), value["tools"]
         setup = value.get("setup")
+        taxonomy = _display_taxonomy(value.get("taxonomy", legacy.get(key)), tools)
         rows.append({
             "key": "connector-" + key, "providerId": key, "kind": "mcp",
             "name": value["name"], "description": value["description"],
             "category": value.get("category", "其他"), "source": "SoduWork 连接器",
+            **({"taxonomy": taxonomy} if taxonomy else {}),
             "trust": "reviewed", "configurable": True,
+            "quality": connector_quality.public(value, records),
             "risk": "write" if any(not t.get("readOnly") for t in tools) else "read",
             "permissions": ["仅调用所列平台工具", "凭据只用于当前账号连接"],
             "requires": ["平台账号授权", "本机 Runner 在线"],
@@ -265,14 +301,20 @@ def validate_tls_flags(values: dict) -> None:
 
 def configuration(template: dict, raw: dict) -> dict:
     """Only reviewed fields. Never inherit NODE_OPTIONS, PATH, or host secrets."""
+    from .connector_host_database_policy import RECORD_FIELDS, validate_scopes
+
     fields = {f["key"]: f for f in template.get("connectionFields", [])}
     if not isinstance(raw, dict) or set(raw) - set(fields):
         raise ValueError("连接器配置包含未声明字段")
+    if "SQL_QUERY_TABLES" in raw:
+        from .connector_query_scope import tables
+        tables(template.get("providerId"), raw)
     result = {}
     for key, field in fields.items():
         value = str(raw.get(key, field.get("default", "")))
         # Older Runners reject unknown fields, even when the value is empty.
-        if key in {"VERIFY_TABLE", "READ_TABLES", "DATA_WRITE_SCOPE", "SCHEMA_WRITE_SCOPE"} and not value:
+        if not value and key in {"VERIFY_TABLE", "READ_TABLES", "SQL_QUERY_TABLES", "DATA_WRITE_SCOPE", "SCHEMA_WRITE_SCOPE",
+                                 *RECORD_FIELDS.values()}:
             continue
         if (key == "ALLOW_WRITES" and value in {"", "false"}
                 and template.get("providerId") in {"clickhouse", "elasticsearch"}):
@@ -285,4 +327,5 @@ def configuration(template: dict, raw: dict) -> dict:
             raise ValueError("连接器字段格式不正确：" + field["label"])
         result[key] = value
     validate_tls_flags(result)
+    validate_scopes(template.get("providerId"), result)
     return result

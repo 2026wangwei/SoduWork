@@ -298,6 +298,13 @@ html[data-desk-panel='workspace'] .work-composer .wc-input:focus-visible{outline
 #cpTask .cp-hero-note{
   margin:1px 0 6px;text-align:center;line-height:1.55;color:color-mix(in srgb,var(--ink-3) 86%,var(--bg-0))
 }
+#cpTask .cp-mid:has(> [data-setup-state]) > :is(.cp-hero, .cp-hero-note){display:none}
+#cpTask .cp-mid > [data-setup-state]{
+  flex:none;width:100%;max-width:var(--starter-width);padding:0 6px 8px;
+  max-height:35vh;overflow:auto;color:var(--ink);line-height:1.65;overflow-wrap:anywhere
+}
+#cpTask [data-setup-state] .nmsg{margin:0}
+[data-setup-state] .ntext{white-space:pre-line}
 #cpTask .work-composer.cp-box{
   width:100%;max-width:var(--starter-width);min-width:0;border-radius:20px;
   box-shadow:var(--starter-shadow)

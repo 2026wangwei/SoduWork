@@ -177,6 +177,9 @@ function create(options) {
     }
     if (action === 'start') {
       const { provider, authorization } = input;
+      if (!documents.personal(provider) && old?.grant?.provider !== provider &&
+          require('../conversation/connector-provider.cjs').directoryFlags(provider).disabled)
+        throw Error('此内置连接器已停用，不能新建连接。已有连接仍可管理。');
       const verify = async resource => {
         if (resource) await checkPolicy(identity, resource);
         await store.guard(owner);
@@ -265,7 +268,7 @@ function create(options) {
     return response(extra);
   }
 
-  async function invoke(identity, choice, command, signal) {
+  async function invoke(identity, choice, command, signal, beforeDispatch) {
     const owner = connectionScope(identity);
     await store.guard(owner);
     const listing = store.read(owner);
@@ -285,6 +288,9 @@ function create(options) {
       state.operations.push(op);
       await store.save(owner, state);
     }
+    // Refresh may outlive the caller's turn or consent. Recheck in the
+    // same synchronous segment as the handoff to the private worker.
+    beforeDispatch?.();
     signal?.throwIfAborted();
     const value = await worker(app, { ...command, spec: credentials(entry.spec, grant, true), ...network, writeTool }, signal);
     await store.guard(owner);

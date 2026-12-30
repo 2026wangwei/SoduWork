@@ -62,6 +62,7 @@
     if (result?.ok === false) return {state:'bad',title:'连接未完成',detail:result.error||result.message||'请检查授权后重试'};
     if (result?.authenticationTested === false || commercial && result?.authenticationTested !== true)
       return {state:'idle',title:'连接配置已就绪',detail:'业务授权尚未验证，首次使用时会继续检查'};
+    if (commercial) return {state:'ok',title:'连接检查通过',detail:'具体操作还需对应的访问权限。'};
     return {state:'ok',title:'连接可用',detail:'可用于对话、插件和自动化'};
   }
   function summary(value) {return String(value||'').replace(/^.*?通用连接器[^：]*：/,'').split('。')[0];}
@@ -136,7 +137,38 @@
       requested.length === scopes.length && scopes.every(scope => requested.includes(scope)) &&
       [...params.keys()].every(key => allowed.includes(key) && params.getAll(key).length === 1);
   }
-  const api = { parse, status, summary, credentialPaste, apiTemplate, linearLogin, loginMetadata, localLoginStarted, accountLoginUrl, ...controls };
+  // Catalog evidence is independent of account health. Older Hubs have
+  // neither per-tool evidence nor the search-only flag on generation tools.
+  const searchOnly = new Set(['connector-kling', 'connector-runway', 'connector-volcengine-ark', 'connector-elevenlabs']);
+  function quality(template) {
+    if (typeof template?.key !== 'string' || !template.key.startsWith('connector-')) return;
+    const info = template.quality;
+    const disabled = info?.status === 'disabled';
+    const fallback = { status: disabled ? 'disabled' : 'pending', verifiedTools: [], pilotTools: [],
+      listed: !disabled && info?.listed !== false && !searchOnly.has(template.key) };
+    if (disabled || !info || typeof info.listed !== 'boolean' || !Array.isArray(template.tools)) return fallback;
+    const reads = new Set(template.tools.filter(tool => tool?.readOnly === true && tool.name !== 'ping').map(tool => tool.name));
+    const valid = names => Array.isArray(names) && new Set(names).size === names.length &&
+      names.every(name => typeof name === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(name) && reads.has(name));
+    if (!valid(info.verifiedTools) || !valid(info.pilotTools)) return fallback;
+    let status = info.pilotTools.length ? 'pilot' : 'pending';
+    if (info.verifiedTools.length) status = 'verified';
+    if (info.status !== status) return fallback;
+    return { status, listed: info.listed, verifiedTools: [...info.verifiedTools], pilotTools: [...info.pilotTools] };
+  }
+
+  function qualityText(info) {
+    if (!info) return;
+    const t = text => global.SoduWorkI18n?.translateText?.(text) || text;
+    if (info.status === 'disabled') return { label: t('目录已停用'), detail: t('此连接器已暂停新增，仍可管理已有连接。') };
+    if (info.status === 'verified') return { label: t('业务已验证'),
+      detail: t('已验证的只读工具') + ' · ' + info.verifiedTools.join(', ') };
+    if (info.status === 'pilot') return { label: t('试验中'),
+      detail: t('仅通过离线验证的试验工具') + ' · ' + info.pilotTools.join(', ') };
+    return { label: t('待验证'), detail: t('业务能力待验证，请先使用测试账号。') };
+  }
+  const api = { parse, status, summary, credentialPaste, apiTemplate, linearLogin, loginMetadata, localLoginStarted, accountLoginUrl,
+    quality, qualityText, ...controls };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   global.SoduWorkConnectorConfig = api;
 })(typeof window === 'undefined' ? globalThis : window);

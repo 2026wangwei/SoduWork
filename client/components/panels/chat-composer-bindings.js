@@ -1390,6 +1390,11 @@ function _bind(el) {
           global.ChatWorkbench?.openLink?.(inlineFile.textContent, { source: inlineFile, deferredOnly: true })) return;
       if (handleDeliveryAction(e.target)) return;
       if (handleLibraryAction(e.target)) return;
+      const declaration = e.target.closest('[data-check-connector-definition]');
+      if (declaration) {
+        if (declaration.dataset.connectorDraftRef === ctx._ref) void global.openConversationConnectorDefinition?.(declaration);
+        return;
+      }
       if (global.SoduWorkCreationDialogue?.openTarget(ctx, e.target)) return;
       const preview = outputPreviewButton(e.target);
       const connectorDraft = e.target.closest('[data-open-connector-draft]');

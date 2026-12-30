@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SoduWork REST GET list declaration v1alpha1 (structure only)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "kind", "id", "version", "driver", "authNeeds", "capabilities", "tools"],
+  "properties": {
+    "apiVersion": {"const": "soduwork.connector/v1alpha1"},
+    "kind": {"const": "Connector"},
+    "id": {"$ref": "#/$defs/id"},
+    "version": {"type": "string", "maxLength": 48, "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"},
+    "driver": {"const": "rest.http/1"},
+    "authNeeds": {"const": ["personalKey"]},
+    "capabilities": {
+      "type": "object", "minProperties": 1, "maxProperties": 32,
+      "propertyNames": {"$ref": "#/$defs/id"},
+      "additionalProperties": {
+        "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+        "items": {"$ref": "#/$defs/field"}
+      }
+    },
+    "tools": {
+      "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
+      "items": {"$ref": "#/$defs/tool"}
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "maxLength": 96, "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"},
+    "field": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"},
+    "tool": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "purpose", "access", "inputs", "http", "output"],
+      "properties": {
+        "name": {"$ref": "#/$defs/field"},
+        "purpose": {"type": "string", "maxLength": 160, "pattern": "\\S"},
+        "terms": {
+          "type": "array", "minItems": 1, "maxItems": 12, "uniqueItems": true,
+          "items": {"type": "string", "maxLength": 48, "pattern": "\\S"}
+        },
+        "access": {"const": "read"},
+        "inputs": {
+          "type": "object", "maxProperties": 16,
+          "propertyNames": {"$ref": "#/$defs/field"},
+          "additionalProperties": {
+            "type": "object", "additionalProperties": false,
+            "required": ["type", "required", "minimum", "maximum"],
+            "properties": {
+              "type": {"const": "integer"},
+              "required": {"const": true},
+              "minimum": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+              "maximum": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+            }
+          }
+        },
+        "http": {
+          "type": "object", "additionalProperties": false,
+          "required": ["method", "path", "query", "successStatus", "mediaType"],
+          "properties": {
+            "method": {"const": "GET"},
+            "path": {"type": "string", "maxLength": 240, "pattern": "^(/[A-Za-z0-9_-]+)+$"},
+            "query": {
+              "type": "object", "maxProperties": 16,
+              "propertyNames": {"$ref": "#/$defs/field"},
+              "additionalProperties": {"$ref": "#/$defs/field"}
+            },
+            "successStatus": {"const": 200},
+            "mediaType": {"const": "application/json"}
+          }
+        },
+        "output": {
+          "type": "object", "additionalProperties": false,
+          "required": ["items", "maxItemsFrom", "key", "expose", "fields"],
+          "properties": {
+            "items": {"$ref": "#/$defs/field"},
+            "maxItemsFrom": {"$ref": "#/$defs/field"},
+            "key": {"$ref": "#/$defs/field"},
+            "expose": {
+              "type": "array", "minItems": 1, "maxItems": 32, "uniqueItems": true,
+              "items": {"$ref": "#/$defs/field"}
+            },
+            "fields": {
+              "type": "object", "minProperties": 2, "maxProperties": 48,
+              "propertyNames": {"$ref": "#/$defs/field"},
+              "additionalProperties": {
+                "type": "object", "additionalProperties": false,
+                "required": ["type", "required"],
+                "properties": {
+                  "type": {"enum": ["integer", "string", "boolean"]},
+                  "required": {"const": true}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

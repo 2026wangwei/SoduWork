@@ -12,7 +12,7 @@ test('Linux packages install the libsecret client required by Electron safeStora
 async function exercise(firstRelease, overrides = {}) {
   const calls = [], reads = [], errors = [], version = '1.13.15';
   let checks;
-  const state = { platform: 'linux', exitCode: undefined };
+  const state = { platform: 'linux', exitCode: undefined, argv: ['node', 'accept-linux', ...(overrides.args || [])] };
   const contract = {
     root: '/fixture', dist: '/fixture/dist',
     verify: async () => ({ version, defaultHubUrl: 'https://hub.example.test',
@@ -22,6 +22,8 @@ async function exercise(firstRelease, overrides = {}) {
       if (path.basename(file) !== 'result.json') {
         return { defaultHubUrl: path.basename(file) === 'old.json' ? undefined :
           (overrides.defaultHubUrl ?? 'https://hub.example.test'),
+          ...(overrides.args && path.basename(file) !== 'old.json' ? { connectors: {
+            plugin: 'active', isolatedCalls: 1, revoked: true, ...overrides.probe } } : {}),
           secureStorage: { backend: 'gnome_libsecret', roundTrip: true, ...overrides.secureStorage } };
       }
       return { ok: true, version, upgraded: !firstRelease, reinstalled: firstRelease,
@@ -38,6 +40,7 @@ async function exercise(firstRelease, overrides = {}) {
     'node:path': path.posix, 'node:os': { tmpdir: () => '/fixture', userInfo: () => ({ uid: 12001 }) },
     'node:assert/strict': assert, 'node:crypto': require('node:crypto'),
     '../ci/release-artifacts.cjs': contract,
+    '../ci/installed-connector-read.cjs': overrides.args ? require('../../tools/ci/installed-connector-read.cjs') : undefined,
     '../ci/acceptance-common.cjs': { run: async (...args) => { calls.push(args); },
       soduworkBaseline: async key => firstRelease ? null : { path: `/fixture/${key}`, version: '1.13.14',
         ...(overrides.legacy && key.endsWith('-rpm') ? { rpmSignature: 'legacy-unsigned', sha256: 'a'.repeat(64) } : {}) } },
@@ -47,9 +50,7 @@ async function exercise(firstRelease, overrides = {}) {
   return { calls, reads, errors, state, checks };
 }
 
-test('the Linux smoke command can load candidate inputs with only the Docker mounts', async t => {
-  const { calls, errors } = await exercise(true);
-  assert.deepEqual(errors, []);
+function mountedInputs(t, calls) {
   const [, args] = calls.find(([, args]) => args[0] === 'create');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-linux-mounts-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -60,7 +61,7 @@ test('the Linux smoke command can load candidate inputs with only the Docker mou
       env.SODUWORK_DEFAULT_HUB_URL = value.slice(value.indexOf('=') + 1);
     if (flag !== '-v') continue;
     const [host, target, mode] = value.split(':');
-    if (target !== '/checks' && !target.startsWith('/client/')) continue;
+    if (target !== '/checks' && !target.startsWith('/client/') && !target.startsWith('/docs/')) continue;
     assert.equal(mode, 'ro');
     assert.ok(host.startsWith('/fixture/') && !host.includes('..') && !target.includes('..'));
     // Copy instead of linking so Node resolves relative imports inside the simulated container.
@@ -68,6 +69,14 @@ test('the Linux smoke command can load candidate inputs with only the Docker mou
       recursive: true, filter: file => !['node_modules', '.venv', '__pycache__'].includes(path.basename(file)),
     });
   }
+  return { root, env };
+}
+
+test('the Linux smoke command can load candidate inputs with only the Docker mounts', async t => {
+  const { calls, errors } = await exercise(true);
+  assert.deepEqual(errors, []);
+  const { root, env } = mountedInputs(t, calls);
+  assert.equal(fs.existsSync(path.join(root, 'docs')), false);
   const check = () => spawnSync(process.execPath, ['--no-global-search-paths', 'checks/ci/installed-client-smoke.cjs', '--check-inputs'],
     { cwd: root, env, encoding: 'utf8', timeout: 10000 });
   const loaded = check();
@@ -80,6 +89,30 @@ test('the Linux smoke command can load candidate inputs with only the Docker mou
   const missing = check();
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /Cannot find module .*client-build-version\.cjs/);
+});
+
+test('Linux connector acceptance mounts only named samples and requires evidence from each candidate', async t => {
+  const args = ['--connectors'];
+  const { calls, errors, checks } = await exercise(false, { args });
+  assert.deepEqual(errors, []);
+  assert.ok(checks.every(row => row.connectorReadsVerified));
+  const { root, env } = mountedInputs(t, calls);
+  const files = calls.find(([, cmd]) => cmd[0] === 'create')[1].filter(value => value.startsWith('/fixture/docs/'));
+  assert.equal(files.length, 8);
+  for (const file of files) assert.match(file, /[.]json:[/]docs[/].+[.]json:ro$/);
+  const response = spawnSync(process.execPath, ['--no-global-search-paths', '-e',
+    "console.log(JSON.stringify(require('./checks/ci/installed-connector-read.cjs').samples()))"],
+  { cwd: root, env, encoding: 'utf8', timeout: 10000 });
+  assert.equal(response.status, 0, response.error?.message || response.stderr);
+  assert.deepEqual(JSON.parse(response.stdout), require('../../tools/ci/installed-connector-read.cjs').samples());
+  for (const [, cmd] of calls.filter(([, cmd]) => cmd[0] === 'exec'))
+    assert.equal(cmd.includes('--connectors'), cmd[4] === 'verify');
+  for (const probe of [{ plugin: 'failed' }, { isolatedCalls: 2 }, { revoked: false }]) {
+    const failed = await exercise(false, { args, probe });
+    assert.equal(failed.state.exitCode, 1);
+    assert.equal(failed.checks, undefined);
+  }
+  assert.equal((await exercise(false, { args: ['--typo'] })).state.exitCode, 1);
 });
 
 for (const firstRelease of [true, false]) test(`Linux acceptance preserves ${firstRelease ? 'first release reinstall' : 'upgrade'} evidence`, async () => {

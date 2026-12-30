@@ -403,10 +403,8 @@ function install({ app, ipcMain, session, history, workRoot, newCwd, attachPrevi
       return exposed(draft);
     }
     if (op === 'edit') {
-      if (typeof data.draft !== 'string') disabled();
-      const blocked = require('./local-fork-recall.cjs').sensitive(data.draft);
-      const saved = store.edit(owner, data.id, data.version, blocked ? '' : data.draft);
-      return { version: saved.version, private: blocked };
+      const saved = store.edit(owner, data.id, data.version, data.draft);
+      return { version: saved.version, private: saved.private === true };
     }
     if (op === 'child') {
       const row = store.child(owner, data.id);

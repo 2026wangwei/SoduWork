@@ -23,7 +23,9 @@ async function main() {
     console.log(JSON.stringify(candidateInputs()));
     return;
   }
-  const [entry, installRoot, profile, output, expectedVersion, markerMode = 'write'] = process.argv.slice(2);
+  const [entry, installRoot, profile, output, expectedVersion, markerMode = 'write', option] = process.argv.slice(2);
+  assert.ok(process.argv.length <= 9 && (option === undefined || option === '--connectors'), 'Unexpected installed smoke option');
+  const connectors = option === '--connectors';
   for (const value of [entry, installRoot, profile, output]) assert.ok(path.isAbsolute(value));
   assert.ok(path.basename(profile).startsWith('soduwork-acceptance-profile-'));
   if (process.platform === 'win32') {
@@ -53,6 +55,11 @@ async function main() {
     http_proxy: 'http://127.0.0.1:9', https_proxy: 'http://127.0.0.1:9',
     NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost' };
   delete env.ELECTRON_RUN_AS_NODE;
+  // Do not let a developer shell opt a release or an old baseline into the pilot.
+  for (const key of Object.keys(env))
+    if (/^SODUWORK_(?:CONNECTOR_|CHAT_CONNECTOR_READS$)/i.test(key)) delete env[key];
+  if (connectors) Object.assign(env, { SODUWORK_CONNECTOR_IMPORT: '1', SODUWORK_CONNECTOR_BINDINGS: '1',
+    SODUWORK_CONNECTOR_READS: '1', SODUWORK_CHAT_CONNECTOR_READS: '1' });
   const args = [`--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1',
     `--inspect=127.0.0.1:${inspectorPort}`, `--user-data-dir=${profile}`,
     '--disable-gpu', '--host-resolver-rules=MAP * 127.0.0.1', '--proxy-server=http://127.0.0.1:9'];
@@ -116,6 +123,18 @@ async function main() {
         "return process.mainModule.require(app.getAppPath()+'/main/distribution.cjs').current().hubOrigin})()");
       assert.equal(report.defaultHubUrl, candidate.defaultHubUrl,
         'Installed candidate default Hub differs from the build request');
+    }
+    if (connectors) {
+      assert.ok(candidate, 'Connector probe requires the candidate version');
+      phase('connector-read');
+      const { connectorExpression } = require('./installed-connector-read.cjs');
+      const response = await mainSocket.call('Runtime.evaluate', {
+        expression: connectorExpression(), returnByValue: true, awaitPromise: true,
+      });
+      assert.equal(response.exceptionDetails, undefined, 'Installed connector check failed');
+      report.connectors = response.result.value;
+      assert.equal(report.connectors?.revoked, true);
+      report.limitations.push('Connector fixture uses isolated decisions and an in-memory executor.');
     }
     phase('secure-storage');
     report.secureStorage = await evaluateMain('(' + secureStorageProbe.toString() + ')(' +

@@ -92,6 +92,9 @@ class PersonalOAuth(ResourceFixture):
         saved = (await self.providers())[0]
         self.assertTrue(saved["personal"])
         self.assertNotIn("fixture-gateway", str(saved))
+        directory = (await self.req("GET", "/mcp-servers", "alice")).json()
+        self.assertEqual(directory["managedBindings"][0]["identityMode"], "personal")
+        self.assertNotIn("fixture-gateway", str(directory))
         async with self.sessions() as session:
             client = await session.get(models.Client, "device-alice")
             self.assertNotIn("fixture-gateway", str(client.mcp_servers))

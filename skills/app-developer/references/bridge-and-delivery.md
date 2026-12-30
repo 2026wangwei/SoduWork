@@ -38,6 +38,8 @@ description: "开发、调整和验证 SoduWork 即用。基于插件开发规�
 
 包内入口必须是 `ui/` 下实际存在的 HTML 相对路径，并在 `resources` 中以 kind `ui` 声明。全部运行依赖放在 `ui/`（kind `ui`）或 `assets/`（kind `asset`），使用相对路径，禁止 CDN 依赖，验证离线运行。壳通过内部资源协议读取安装包内容，各即用和账号的浏览器存储隔离，业务数据使用宿主 SQLite；localStorage/IndexedDB 仅存少量可丢弃的界面状态。页面无 Node.js、文件系统和任意 IPC 权限；使用随包 SDK 调用已声明的壳能力。安装只保存资源，点击即用才加载页面，不执行资源里的后端脚本。
 
+独立部署的即用可在自己的业务服务端使用数据库直连 SDK 0.4.0，无需启动 SoduWork、Hub 或 Runner。服务端核对身份、资源归属和操作权限，自行决定是否确认、保存或取消。使用应用自己的数据库账号和连接参数，工具清单只说明驱动支持的操作。升级旧项目时先将原有限制移到调用方或数据库账号，再去掉 `tools`、写入开关和范围字段。Node 使用 `connect({ provider, env })`，Python 使用 `connect(provider, env=...)`。只读 SQL 使用 `query_sql`。SQLite、PostgreSQL、MySQL 单项变更由服务端选择 `db.autocommit(change)`。多步增删改使用 `tx = await db.begin()`，依次等待 `tx.call("database_change", change)`，由业务代码明确调用并等待 `tx.commit()` 或 `tx.rollback()`。事务内不要等待人工确认。其余驱动保留原有的 `db.call("database_change", change)`。使用统一入口 `tools/connector-sdk` 时，调用 `capabilities()` 核对驱动，完成后 `await db.close()`。个人凭据 REST 和 MCP 只读声明也可通过该入口加载。参阅仓库的 `tools/connector-runtime/README.zh-CN.md` 和 `tools/connector-runtime/example-app.cjs`。不要把数据库凭据、通用执行入口或服务端 SDK 放入网页或导出包。宿主页面桥的 `connector.read` 只提供授权读取。
+
 ## 即用专属彩色图标（必交付）
 
 每个新建或改进的即用必须有与业务主题相符的精致彩色图标，品质参照 SoduWork 即用入口的彩色图形：主体清晰、色彩协调、适当层次、透明留白，在小尺寸下仍容易辨认。办公工具、小游戏、机器人等各有相符的视觉主体；不要用齿轮、拼图、加号、单色线框、emoji、首字母或宿主默认标代替专属设计。已有用户指定图标时保留它，不擅自换成模板标。

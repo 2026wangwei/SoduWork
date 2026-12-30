@@ -73,6 +73,59 @@ test('every bundled template offers a distinct second connection without editing
   }
 });
 
+test('catalog evidence is scoped to declared read tools, independent of account health and template trust', () => {
+  const { quality } = fixture().window.SoduWorkConnectorConfig;
+  const base = catalog.find(item => item.key === 'connector-gmail');
+  const verified = { status: 'verified', listed: true, verifiedTools: ['list_messages'], pilotTools: ['list_messages', 'get_message'] };
+  const inspect = qualityInfo => quality({ ...base, quality: qualityInfo, trust: 'reviewed', connectionState: 'verified' });
+  assert.deepEqual(JSON.parse(JSON.stringify(inspect(verified))), verified);
+  assert.equal(inspect({ ...verified, status: 'pilot', verifiedTools: [] }).status, 'pilot');
+  for (const malformed of [undefined, null, {}, { status: 'verified' }, { ...verified, verifiedTools: [] },
+    { ...verified, listed: 'true' }, { ...verified, verifiedTools: ['send_message'] },
+    { ...verified, verifiedTools: ['missing'] }, { ...verified, pilotTools: ['send_message'] },
+    { ...verified, verifiedTools: ['list_messages', 'list_messages'] }]) {
+    const result = inspect(malformed);
+    assert.equal(result.status, 'pending');
+    assert.equal(result.verifiedTools.length + result.pilotTools.length, 0);
+  }
+  assert.equal(quality({ key: 'managed:service', quality: verified }), undefined);
+  assert.equal(quality({ key: 'system', quality: verified }), undefined);
+  assert.equal(quality({ ...base, tools: [{name:'ping',readOnly:true}],
+    quality: { ...verified, verifiedTools: ['ping'], pilotTools: [] } }).status, 'pending');
+  assert.equal(inspect({ ...verified, listed: false }).listed, false);
+  for (const id of ['kling', 'runway', 'volcengine-ark', 'elevenlabs']) {
+    const row = quality({ key: 'connector-' + id });
+    assert.equal(row.status, 'pending');
+    assert.equal(row.listed, false);
+  }
+});
+
+test('disabled catalog providers block new chat connections and drafts while existing OAuth renewal remains available', async () => {
+  const f = linearFixture();
+  f.api.capabilityCatalog = async () => ({ mcpTemplates: catalog.map(item => ({ ...item, quality: { status: 'disabled' } })) });
+  await assert.rejects(f.prepare('connector-linear'), { code: 'disabled' });
+  const draft = buildDraft({ command: 'soduwork-connector', args: ['gmail'], enabledTools: ['list_messages'] });
+  await assert.rejects(f.prepare(undefined, { draft }), { code: 'disabled' });
+  assert.equal(f.calls.length, 0);
+  const existing = await f.prepare('connector-linear', { reconnectId: f.prior.id });
+  assert.equal(existing.name, f.prior.name);
+  assert.match(existing.qualityNote, /暂停新增/);
+  assert.equal(f.calls.length, 0);
+});
+
+test('explicit chat setup discloses business verification before collecting credentials', async () => {
+  for (const [info, phrase] of [[undefined, /业务能力待验证/],
+    [{ status: 'pilot', listed: true, pilotTools: ['list_messages'], verifiedTools: [] }, /离线验证.*list_messages/],
+    [{ status: 'verified', listed: true, verifiedTools: ['get_message'], pilotTools: [] }, /已验证的只读工具.*get_message/]]) {
+    const f = guideFixture();
+    f.api.capabilityCatalog = async () => ({ mcpTemplates: catalog.map(item => ({ ...item, quality: info })) });
+    await f.start('连接 Gmail');
+    assert.match(f.prompt.detail, phrase);
+    assert.equal(f.prompt.fields, undefined);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
 test('the six fixed Hub tools support another tagged instance without supplying a local command', async () => {
   const builtins = ['filesystem', 'git', 'fetch', 'time', 'memory', 'sequential-thinking'];
   for (const item of builtins) {
@@ -100,16 +153,18 @@ test('the six fixed Hub tools support another tagged instance without supplying 
   await assert.rejects(f.prepare('mcp-untrusted'), {code:'invalid'});
 });
 
-function guideFixture() {
+function guideFixture({ questions } = {}) {
   const f = fixture();
   let choices, dispose, reply, prompt, submit;
   const views = [];
   const record = (title, detail, actions = [], fields) =>
     views.push(JSON.stringify([title, detail, actions.map(option => option.label), fields]));
   f.window.SoduWorkAPI = f.api;
+  vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../components/panels/connector-database-questions.js'), 'utf8'), { window:f.window });
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../components/panels/connector-login.js'), 'utf8'), { window:f.window, URL });
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../components/panels/connector-chat-guide.js'), 'utf8'), { window:f.window, URL });
   const flow = {
+    questions,
     current:() => true, busy(title) { record(title); }, onDispose(fn) { dispose = fn; },
     form(title, detail, card, actions = []) {
       record(title, detail, actions, card.fields);
@@ -377,6 +432,497 @@ test('only explicit write consent grants a write tool and it cannot widen the au
   assert.equal(f.calls.at(-1)[1].enabledTools.includes('insert_row'), false);
   assert.equal(mysql.fields.find(field => field.key === 'MYSQL_PORT').default, '3306');
   await assert.rejects(mysql.probe({ MYSQL_HOST: 'localhost', MYSQL_PORT: '99999' }), { field: 'MYSQL_PORT' });
+});
+
+test('split database scopes stay out of read-only setup and never enable legacy inserts', async () => {
+  const keys = ['DATA_INSERT_SCOPE', 'DATA_UPDATE_SCOPE', 'DATA_DELETE_SCOPE'];
+  for (const product of products.filter(item => item.setup?.kind === 'database')) {
+    const f = fixture(), key = 'connector-' + product.id;
+    const read = await f.prepare(key);
+    assert.equal(read.splitDataScopes, true, key);
+    assert.equal(read.fields.some(field => keys.includes(field.key)), false, key);
+    const write = await f.prepare(key, { allowWrites: true });
+    assert.equal(write.splitDataScopes, true, key);
+    for (const name of keys) assert.equal(write.fields.find(field => field.key === name)?.required, false, key);
+  }
+  const f = fixture();
+  const key = 'connector-sqlite', file = { SQLITE_PATH: '/tmp/example.db' };
+  f.connections.personal.push({ id: 'legacy', templateKey: key, name: 'Existing', enabled: true,
+    env: { ALLOW_WRITES: 'true', DATA_WRITE_SCOPE: '*' } });
+  f.connections.personal.push({ ...f.connections.personal[0], id: 'limited', name: 'Limited',
+    enabledTools: ['list_tables', 'describe_table', 'read_rows'] });
+  const read = await f.prepare(key);
+  assert.equal(read.existing.length, 0);
+  await assert.rejects(read.probe({ ...file, DATA_UPDATE_SCOPE: 'orders' }), { code: 'fields' });
+  const write = await f.prepare(key, { allowWrites: true });
+  assert.equal(write.existing.length, 0);
+  const values = { ...file, DATA_INSERT_SCOPE: 'orders', DATA_UPDATE_SCOPE: 'orders' };
+  for (const scope of ['DATA_WRITE_SCOPE', 'SQLITE_INSERT_TABLES'])
+    await assert.rejects(write.probe({ ...values, [scope]: '*' }), { code: 'fields' });
+  assert.equal(f.calls.length, 0);
+  await write.probe(Object.assign(Object.create({ DATA_DELETE_SCOPE: '*' }), values));
+  const spec = f.calls.at(-1)[1];
+  assert.equal(spec.env.DATA_INSERT_SCOPE, 'orders');
+  assert.equal(spec.env.DATA_UPDATE_SCOPE, 'orders');
+  assert.equal(Object.hasOwn(spec.env, 'DATA_DELETE_SCOPE'), false);
+  assert.equal(spec.enabledTools.includes('insert_row'), false);
+  assert.ok(spec.enabledTools.includes('database_change'));
+  await assert.rejects(write.save({ ...values, DATA_DELETE_SCOPE: 'orders' }), { code: 'changed' });
+  const legacy = await f.prepare(key, { allowWrites: true });
+  await legacy.probe({ ...file, DATA_WRITE_SCOPE: 'orders' });
+  assert.equal(keys.some(name => Object.hasOwn(f.calls.at(-1)[1].env, name)), false);
+});
+
+test('split grants require the database change tool even when a draft permits insert_row', async () => {
+  const f = fixture();
+  const draft = buildDraft({ command: 'soduwork-connector', args: ['sqlite'], enabledTools: ['read_rows', 'insert_row'] });
+  const plan = await f.prepare(undefined, { draft, allowWrites: true });
+  assert.equal(plan.splitDataScopes, false);
+  await assert.rejects(plan.probe({ SQLITE_PATH: '/tmp/example.db', DATA_INSERT_SCOPE: 'orders' }), { code: 'fields' });
+  assert.equal(f.calls.length, 0);
+});
+
+function questionGuide() {
+  const turns = [];
+  const f = guideFixture({ questions(options, answer) { turns.push({ ...options, answer }); } });
+  return { f, turns, current: () => turns.at(-1), answer: values => turns.at(-1).answer(values) };
+}
+
+test('SQLite custom SQL is explicitly scoped through native questions independently of write access', async () => {
+  for (const access of ['read', 'write']) {
+    const { f, turns, answer, current } = questionGuide();
+    await f.start('连接 SQLite');
+    await answer({ access });
+    assert.deepEqual(Array.from(f.prompt.fields, field => field.key), ['SQLITE_PATH']);
+    await f.submit({ SQLITE_PATH: '/private.db', SQL_QUERY_TABLES: 'unexpected' });
+    if (access === 'write') await answer({ targets: 'other' });
+    assert.ok(current().questions[0].options.some(option => option.value === 'custom-sql'));
+    await answer({ step: 'limit' });
+    await f.submit({ READ_TABLES: 'private_items, private_orders' });
+    await answer({ step: 'custom-sql' });
+    const question = current().questions[0];
+    assert.equal(question.key, 'SQL_QUERY_TABLES');
+    assert.equal(question.allowCustom, true);
+    assert.deepEqual(Array.from(question.options, o => o.value), ['@none']);
+    for (const invalid of ['*', '@none', '@all', 'SELECT * FROM private_items', 'denied', 'private_items,denied'])
+      assert.ok(current().validateReply(invalid), invalid);
+    assert.equal(current().validateReply('private_orders'), undefined);
+    await answer({ SQL_QUERY_TABLES: 'private_orders', DATA_DELETE_SCOPE: '@all' });
+    await answer({ step: 'limit' });
+    assert.throws(() => f.submit({ READ_TABLES: 'private_items' }), /自定义 SQL/);
+    await f.submit({ READ_TABLES: 'private_orders' });
+    for (const step of ['probe', 'save']) {
+      assert.match(current().questions[0].description, /自定义 SQL 已开启/);
+      await answer({ step });
+    }
+    assert.deepEqual(f.calls.map(([op]) => op), ['preflight', 'probe', 'save']);
+    for (const [, spec] of f.calls) {
+      assert.equal(spec.env.SQL_QUERY_TABLES, 'private_orders');
+      assert.equal(spec.env.ALLOW_WRITES, String(access === 'write'));
+      assert.ok(spec.enabledTools.includes('query_sql'));
+      assert.equal(spec.enabledTools.includes('database_change'), access === 'write');
+      assert.ok(!spec.env.DATA_DELETE_SCOPE);
+    }
+    assert.doesNotMatch(JSON.stringify(turns) + f.views.join(' '), /private_orders|private_items|private\.db/);
+  }
+});
+
+test('SQLite leaves SQL off by default and clears it on opt-out, restart or a different file', async () => {
+  for (const action of ['default', 'off', 'edit', 'change-details']) {
+    const { f, answer, current } = questionGuide();
+    const start = async file => {
+      await answer({ access: 'read' });
+      await f.submit({ SQLITE_PATH: file, SQL_QUERY_TABLES: 'unexpected' });
+    };
+    await f.start('连接 SQLite');
+    await start('/original.db');
+    if (action !== 'default') {
+      await answer({ step: 'custom-sql' });
+      await answer({ SQL_QUERY_TABLES: 'items' });
+    }
+    if (action === 'off') {
+      await answer({ step: 'custom-sql' });
+      await answer({ SQL_QUERY_TABLES: '@none' });
+    } else if (action === 'edit') {
+      await answer({ step: 'edit' });
+      await start('/another.db');
+    } else if (action === 'change-details') {
+      const probe = f.api.probeMyMcpServer;
+      f.api.probeMyMcpServer = async () => ({ ok: false, connectionState: 'error' });
+      await answer({ step: 'probe' });
+      await answer({ step: 'change-details' });
+      await f.submit({ SQLITE_PATH: '/another.db' });
+      f.api.probeMyMcpServer = probe;
+    }
+    assert.doesNotMatch(current().questions[0].description, /自定义 SQL 已开启/);
+    for (const step of ['probe', 'save']) await answer({ step });
+    for (const [, spec] of f.calls.slice(-3)) {
+      assert.equal(Object.hasOwn(spec.env, 'SQL_QUERY_TABLES'), false);
+      assert.ok(!spec.enabledTools.includes('query_sql'));
+    }
+  }
+});
+
+test('SQLite SQL cannot expand drafts, old catalogs, reuse choices or the last tested grant', async () => {
+  const f = fixture(), key = 'connector-sqlite';
+  const fields = { SQLITE_PATH: '/items.db', SQL_QUERY_TABLES: 'items' };
+  const ordinary = ['list_tables', 'describe_table', 'read_rows'];
+  const existing = { templateKey: key, name: 'Plain', id: 'plain', enabled: true, enabledTools: ordinary };
+  f.connections.personal.push(existing, { ...existing, name: 'Extended', id: 'sql',
+    enabledTools: [...ordinary, 'query_sql'], env: { SQL_QUERY_TABLES: 'items' } });
+  const plan = await f.prepare(key);
+  assert.deepEqual(Array.from(plan.existing, item => item.id), ['plain']);
+  for (const invalid of [{ SQL_QUERY_TABLES: '*' }, { SQL_QUERY_TABLES: 'sQliTe_schema' }, { READ_TABLES: 'other' }])
+    await assert.rejects(plan.probe({ ...fields, ...invalid }), { code: 'fields' });
+  for (const tools of [{ enabledTools: ['read_rows'] }, { disabledTools: ['query_sql'] }]) {
+    const draft = buildDraft({ command: 'soduwork-connector', args: ['sqlite'], ...tools });
+    const limited = await f.prepare(undefined, { draft });
+    assert.equal(limited.querySql, false);
+    await assert.rejects(limited.probe(fields), { code: 'fields' });
+  }
+  assert.equal(f.calls.length, 0);
+  await plan.probe(fields);
+  await assert.rejects(plan.save({ ...fields, SQL_QUERY_TABLES: 'other' }), { code: 'changed' });
+  f.api.capabilityCatalog = async () => ({ mcpTemplates: catalog.map(template => ({ ...template,
+    connectionFields: template.connectionFields.filter(field => field.key !== 'SQL_QUERY_TABLES'),
+    tools: template.tools.filter(tool => tool.name !== 'query_sql') })) });
+  const old = await f.prepare(key);
+  assert.equal(old.querySql, false);
+  await assert.rejects(old.probe(fields), { code: 'fields' });
+});
+
+const networkDatabases = [
+  ['mysql', 'MYSQL', '连接 MySQL mysql://reader@db.invalid:3306/'],
+  ['postgres', 'PG', '连接 PostgreSQL postgres://reader@db.invalid:5432/'],
+];
+async function networkGuide([, prefix, connection], access = 'read', database = 'store') {
+  const guide = questionGuide(), { f, answer } = guide;
+  await f.start(connection + database);
+  await answer({ access });
+  if (access === 'write') await answer({ targets: 'orders' });
+  await answer({ step: 'tls-off' });
+  await f.submit({ [prefix + '_PASSWORD']: 'private-pass', SQL_QUERY_TABLES: 'unexpected' });
+  return guide;
+}
+
+test('network SQL is optional in native read-only questions and absent for writes and MySQL system databases', async () => {
+  for (const db of networkDatabases) {
+    const postgres = db[0] === 'postgres';
+    for (const mode of ['default', 'write', 'sql', 'revoke', 'restart', ...(!postgres ? ['system'] : [])]) {
+      const { f, turns, answer, current } = await networkGuide(db, mode === 'write' ? 'write' : 'read',
+        mode === 'system' ? 'information_schema' : 'store');
+      const hasSql = current().questions[0].options.some(o => o.value === 'custom-sql');
+      assert.equal(hasSql, !['write', 'system'].includes(mode));
+      if (['sql', 'revoke', 'restart'].includes(mode)) {
+        await answer({ step: 'limit' });
+        await f.submit({ READ_TABLES: postgres ? 'public.private_items,finance.orders' : 'private_items,orders' });
+        await answer({ step: 'custom-sql' });
+        assert.match(current().questions[0].description, /独立的只读数据库账号/);
+        if (postgres) assert.match(current().questions[0].description, /public/);
+        for (const name of ['*', 'secret', postgres ? 'orders' : 'public.private_items'])
+          assert.ok(current().validateReply(name));
+        assert.equal(current().validateReply('private_items'), undefined);
+        await answer({ SQL_QUERY_TABLES: 'private_items' });
+        if (mode === 'revoke') {
+          await answer({ step: 'custom-sql' });
+          await answer({ SQL_QUERY_TABLES: '@none' });
+        } else if (mode === 'restart') {
+          const prefix = db[1];
+          await answer({ step: 'edit' });
+          await answer({ access: 'read' });
+          await f.submit({ [prefix + '_HOST']: 'db.invalid', [prefix + '_DATABASE']: 'store', [prefix + '_USER']: 'reader' });
+          await answer({ step: 'tls-off' });
+          await f.submit({ [prefix + '_PASSWORD']: 'private-pass' });
+        }
+      }
+      for (const step of ['probe', 'save']) await answer({ step });
+      assert.deepEqual(f.calls.map(call => call[0]), ['preflight', 'probe', 'save']);
+      for (const [, { env, enabledTools }] of f.calls) {
+        assert.equal(env.ALLOW_WRITES, String(mode === 'write'));
+        assert.equal(env.SQL_QUERY_TABLES, mode === 'sql' ? 'private_items' : undefined);
+        assert.equal(enabledTools.includes('query_sql'), mode === 'sql');
+        assert.equal(enabledTools.includes('database_change'), mode === 'write');
+      }
+      assert.doesNotMatch(JSON.stringify(turns) + f.views.join(' '), /private_items|private-pass/);
+    }
+  }
+});
+
+test('native database setup can edit before probing and after success without reusing credentials, tables or results', async () => {
+  for (const db of networkDatabases) for (const afterProbe of [false, true]) {
+    const prefix = db[1];
+    const { f, turns, answer, current } = await networkGuide(db);
+    await answer({ step: 'table' });
+    await f.submit({ VERIFY_TABLE: 'private_items' });
+    await answer({ step: 'limit' });
+    await f.submit({ READ_TABLES: 'private_items' });
+    await answer({ step: 'custom-sql' });
+    await answer({ SQL_QUERY_TABLES: 'private_items' });
+    if (afterProbe) {
+      const probe = f.api.probeMyMcpServer;
+      f.api.probeMyMcpServer = async spec => ({ ...await probe(spec), connectivityTested: true, verificationScope: 'table_read' });
+      await answer({ step: 'probe' });
+      f.api.probeMyMcpServer = probe;
+      assert.ok(current().questions[0].options.some(o => o.value === 'save'));
+    }
+    const previous = current();
+    assert.equal(previous.questions[0].options.find(o => o.value === 'change-details').label, '修改连接信息');
+    await answer({ step: 'change-details' });
+    assert.deepEqual(Array.from(f.prompt.fields, field => field.key),
+      ['HOST', 'PORT', 'DATABASE', 'USER'].map(key => prefix + '_' + key));
+    await f.submit({ [prefix + '_DATABASE']: 'fresh' });
+    assert.equal(f.prompt.field, prefix + '_PASSWORD');
+    assert.throws(() => f.submit({}), /请先填写/);
+    await f.submit({ [prefix + '_PASSWORD']: 'replacement' });
+    assert.ok(current().questions[0].options.some(o => o.value === 'probe'));
+    assert.ok(!current().questions[0].options.some(o => o.value === 'save'));
+    await previous.answer({ step: afterProbe ? 'save' : 'probe' });
+    assert.deepEqual(f.calls.map(call => call[0]), afterProbe ? ['preflight', 'probe'] : []);
+    for (const step of ['probe', 'save']) await answer({ step });
+    assert.deepEqual(f.calls.slice(-3).map(call => call[0]), ['preflight', 'probe', 'save']);
+    for (const [, { env }] of f.calls.slice(-3)) {
+      assert.equal(env[prefix + '_HOST'], 'db.invalid');
+      assert.equal(env[prefix + '_USER'], 'reader');
+      assert.equal(env[prefix + '_DATABASE'], 'fresh');
+      assert.equal(env[prefix + '_PASSWORD'], 'replacement');
+      for (const key of ['VERIFY_TABLE', 'READ_TABLES', 'SQL_QUERY_TABLES']) assert.equal(env[key] ?? '', '');
+    }
+    assert.doesNotMatch(JSON.stringify(turns) + f.views.join(' '), /private-pass|replacement|private_items|db\.invalid/);
+  }
+});
+
+test('correcting a network address, account or database requires a fresh custom SQL grant', async () => {
+  for (const db of networkDatabases) {
+    const prefix = db[1];
+    for (const [key, value] of Object.entries({ HOST: 'new.invalid', PORT: '4567', USER: 'other', DATABASE: 'other' })) {
+      const { f, answer, current } = await networkGuide(db);
+      await answer({ step: 'custom-sql' });
+      await answer({ SQL_QUERY_TABLES: 'items' });
+      const probe = f.api.probeMyMcpServer;
+      f.api.probeMyMcpServer = async () => ({ ok: false, connectionState: 'error' });
+      await answer({ step: 'probe' });
+      await answer({ step: 'change-details' });
+      await f.submit({ [prefix + '_' + key]: value });
+      await f.submit({ [prefix + '_PASSWORD']: 'new-pass' });
+      f.api.probeMyMcpServer = probe;
+      assert.doesNotMatch(current().questions[0].description, /自定义 SQL 已开启/);
+      for (const step of ['probe', 'save']) await answer({ step });
+      assert.equal(f.calls.at(-1)[0], 'save');
+      for (const [, { env, enabledTools }] of f.calls.slice(-3)) {
+        assert.equal(env[prefix + '_' + key], value);
+        assert.equal(env.SQL_QUERY_TABLES, undefined);
+        assert.ok(!enabledTools.includes('query_sql'));
+      }
+    }
+  }
+});
+
+test('network SQL cannot expand drafts, existing connections, old catalogs or writable connections', async () => {
+  for (const [id, prefix] of networkDatabases) {
+    const f = fixture(), key = 'connector-' + id;
+    const fields = { [prefix + '_HOST']: 'db.invalid', [prefix + '_DATABASE']: 'store',
+      [prefix + '_USER']: 'reader', [prefix + '_PASSWORD']: 'private-pass', SQL_QUERY_TABLES: 'items' };
+    f.connections.personal.push({ templateKey: key, name: 'Existing', id: 'sql', enabled: true, env: { SQL_QUERY_TABLES: 'items' } });
+    const plan = await f.prepare(key);
+    assert.equal(plan.existing.length, 0);
+    const forbidden = id === 'mysql' ? { MYSQL_DATABASE: 'sys' } : { SQL_QUERY_TABLES: 'pg_catalog.pg_class' };
+    await assert.rejects(plan.probe({ ...fields, ...forbidden }), { code: 'fields', field: 'SQL_QUERY_TABLES' });
+    const write = await f.prepare(key, { allowWrites: true });
+    assert.equal(write.querySql, false);
+    await assert.rejects(write.probe({ ...fields, DATA_UPDATE_SCOPE: 'items' }), { code: 'fields' });
+    for (const tools of [{ enabledTools: ['read_rows'] }, { disabledTools: ['query_sql'] }]) {
+      const draft = buildDraft({ command: 'soduwork-connector', args: [id], ...tools });
+      const limited = await f.prepare(undefined, { draft });
+      assert.equal(limited.querySql, false);
+      await assert.rejects(limited.probe(fields), { code: 'fields' });
+    }
+    assert.equal(f.calls.length, 0);
+    await plan.probe(fields);
+    await assert.rejects(plan.save({ ...fields, SQL_QUERY_TABLES: 'other' }), { code: 'changed' });
+    f.api.capabilityCatalog = async () => ({ mcpTemplates: catalog.map(template => ({ ...template,
+      connectionFields: template.connectionFields.filter(field => field.key !== 'SQL_QUERY_TABLES'),
+      tools: template.tools.filter(tool => tool.name !== 'query_sql') })) });
+    const old = await f.prepare(key);
+    assert.equal(old.querySql, false);
+    await assert.rejects(old.probe(fields), { code: 'fields' });
+  }
+});
+
+test('an SQL-only draft cannot turn into an unrestricted empty tool filter', async () => {
+  for (const [id, prefix] of [['sqlite'], ...networkDatabases]) {
+    const f = fixture();
+    const draft = buildDraft({ command: 'soduwork-connector', args: [id], enabledTools: ['query_sql'] });
+    const session = await f.prepare(undefined, { draft });
+    const target = prefix ? { [prefix + '_HOST']: 'db.invalid', [prefix + '_DATABASE']: 'store',
+      [prefix + '_USER']: 'reader', [prefix + '_PASSWORD']: 'private-pass' } : { SQLITE_PATH: '/items.db' };
+    await assert.rejects(session.probe(target), { code: 'fields', field: 'SQL_QUERY_TABLES' });
+    assert.equal(f.calls.length, 0);
+    await session.probe({ ...target, SQL_QUERY_TABLES: 'items' });
+    assert.deepEqual(Array.from(f.calls.at(-1)[1].enabledTools), ['query_sql']);
+  }
+});
+
+test('database access questions keep ordinary writes separate from deletion and schema changes', async () => {
+  const { f, turns, current, answer } = questionGuide();
+  await f.start('连接 PostgreSQL postgres://reader@db.invalid:5432/orders');
+  assert.deepEqual(Array.from(current().questions[0].options, item => item.value), ['read', 'write', 'custom']);
+  assert.equal(current().questions[0].allowCustom, undefined);
+  await answer({ access: 'write' });
+  assert.deepEqual(Array.from(current().questions, item => item.key), ['targets']);
+  for (const bad of ['*', 'private,*', '@all', '@none', 'select * from orders', 'password=x'])
+    assert.ok(current().validateReply(bad), bad);
+  assert.equal(current().validateReply('all,none'), undefined);
+  await answer({ targets: 'private.orders,all', DATA_DELETE_SCOPE: '@all' });
+  assert.deepEqual(Array.from(current().questions[0].options, o => o.value), ['tls-on', 'tls-off']);
+  await answer({ step: 'tls-off' });
+  await f.submit({ PG_PASSWORD: 'private-pass' });
+  assert.match(current().questions[0].description, /新增记录.*修改记录/);
+  assert.doesNotMatch(current().questions[0].description, /删除记录|结构变更|private.orders/);
+  for (const action of ['probe', 'save']) {
+    assert.match(current().questions[0].description, action === 'probe' ? /本机.*只读测试/ : /本机加密保存/);
+    assert.doesNotMatch(current().questions[0].description, /当前 Hub/);
+    await answer({ step: action });
+  }
+  assert.deepEqual(f.calls.map(call => call[0]), ['preflight', 'probe', 'save']);
+  for (const [, { env, enabledTools }] of f.calls) {
+    assert.equal(env.DATA_INSERT_SCOPE, 'private.orders,all');
+    assert.equal(env.DATA_UPDATE_SCOPE, 'private.orders,all');
+    assert.equal(env.DATA_DELETE_SCOPE, undefined);
+    assert.ok(!env.PG_INSERT_TABLES && !env.DATA_WRITE_SCOPE && !env.SCHEMA_WRITE_SCOPE);
+    assert.ok(enabledTools.includes('database_change') && !enabledTools.includes('insert_row'));
+  }
+  assert.doesNotMatch(JSON.stringify(turns) + f.views.join(' '), /private-pass|private.orders/);
+});
+
+test('custom database scopes select only supported actions and allow returning to read-only', async () => {
+  for (const target of ['mysql', 'redis']) {
+    const { f, current, answer } = questionGuide();
+    await f.start('连接 ' + target + ' ' + target + '://reader@db.invalid:' +
+      (target === 'mysql' ? '3306/orders' : '6379/2'));
+    await answer({ access: 'custom' });
+    const keys = ['DATA_INSERT_SCOPE', 'DATA_UPDATE_SCOPE', 'DATA_DELETE_SCOPE'];
+    if (target === 'mysql') keys.push('SCHEMA_WRITE_SCOPE');
+    assert.deepEqual(Array.from(current().questions, item => item.key), keys);
+    for (const q of current().questions) {
+      assert.equal(q.allowCustom, true);
+      assert.equal(q.placeholder, undefined);
+      assert.deepEqual(Array.from(q.options, item => item.value), ['@none', '@all']);
+    }
+    await answer(Object.fromEntries(keys.map(key => [key, '@none'])));
+    assert.equal(current().questions[0].key, 'access');
+    assert.deepEqual(f.calls, []);
+    await answer({ access: 'read' });
+    await answer({ step: 'tls-off' });
+    await f.submit({ [target.toUpperCase() + '_PASSWORD']: 'private-pass' });
+    for (const action of ['probe', 'save']) await answer({ step: action });
+    const saved = f.calls.at(-1)[1];
+    assert.equal(saved.env.ALLOW_WRITES, 'false');
+    assert.ok(!saved.enabledTools.includes('database_change'));
+    assert.ok(keys.every(key => !saved.env[key]));
+  }
+});
+
+test('custom database access grants all resources only for the chosen operation', async () => {
+  const { f, answer, current } = questionGuide();
+  await f.start('连接 MySQL');
+  await answer({ access: 'custom' });
+  assert.deepEqual(Array.from(f.prompt.fields, field => field.key),
+    ['MYSQL_HOST', 'MYSQL_PORT', 'MYSQL_DATABASE', 'MYSQL_USER']);
+  await f.submit({ MYSQL_HOST: 'db.invalid', MYSQL_DATABASE: 'orders', MYSQL_USER: 'writer', DATA_WRITE_SCOPE: '*' });
+  await answer({ DATA_INSERT_SCOPE: '@none', DATA_UPDATE_SCOPE: 'orders', DATA_DELETE_SCOPE: '@all', SCHEMA_WRITE_SCOPE: '@none' });
+  await answer({ step: 'tls-off' });
+  await f.submit({ MYSQL_PASSWORD: 'private-pass' });
+  assert.match(current().questions[0].description, /删除记录.*全部资源/);
+  for (const action of ['probe', 'save']) await answer({ step: action });
+  const { env } = f.calls.at(-1)[1];
+  assert.equal(env.DATA_UPDATE_SCOPE, 'orders');
+  assert.equal(env.DATA_DELETE_SCOPE, '*');
+  assert.ok(!env.DATA_INSERT_SCOPE && !env.DATA_WRITE_SCOPE && !env.MYSQL_INSERT_TABLES && !env.SCHEMA_WRITE_SCOPE);
+});
+
+test('a SQLite scope can be replaced with read-only before the probe without carrying any grants', async () => {
+  const { f, answer, current } = questionGuide();
+  await f.start('连接 SQLite');
+  await answer({ access: 'write' });
+  assert.deepEqual(Array.from(f.prompt.fields, field => field.key), ['SQLITE_PATH']);
+  await f.submit({ SQLITE_PATH: '/fixture.db' });
+  await answer({ targets: '@all' });
+  assert.match(current().questions[0].description, /新增记录.*全部资源.*修改记录.*全部资源/);
+  await answer({ step: 'edit' });
+  assert.equal(current().questions[0].key, 'access');
+  await answer({ access: 'read' });
+  await f.submit({ SQLITE_PATH: '/other.db' });
+  assert.deepEqual(f.calls, []);
+  for (const action of ['probe', 'save']) await answer({ step: action });
+  for (const [, grant] of f.calls) {
+    assert.equal(grant.env.ALLOW_WRITES, 'false');
+    assert.equal(grant.env.SQLITE_PATH, '/other.db');
+    assert.ok(!Object.keys(grant.env).some(key => key.endsWith('_SCOPE')));
+    assert.ok(!grant.enabledTools.includes('database_change'));
+  }
+});
+
+test('changing a failed SQLite file cannot transfer delete or schema permissions', async () => {
+  const { f, answer, current } = questionGuide();
+  const probe = f.api.probeMyMcpServer;
+  f.api.probeMyMcpServer = async () => ({ ok: false, connectionState: 'error' });
+  await f.start('连接 SQLite');
+  await answer({ access: 'custom' });
+  await f.submit({ SQLITE_PATH: '/old.db' });
+  await answer({ DATA_INSERT_SCOPE: '@none', DATA_UPDATE_SCOPE: '@none', DATA_DELETE_SCOPE: '@all', SCHEMA_WRITE_SCOPE: '@all' });
+  await answer({ step: 'probe' });
+  await answer({ step: 'change-details' });
+  await f.submit({ SQLITE_PATH: '/new.db' });
+  assert.equal(current().questions[0].key, 'DATA_INSERT_SCOPE');
+  assert.deepEqual(f.calls.map(([op]) => op), ['preflight']);
+  await answer({ DATA_INSERT_SCOPE: 'products', DATA_UPDATE_SCOPE: '@none', DATA_DELETE_SCOPE: '@none', SCHEMA_WRITE_SCOPE: '@none' });
+  f.api.probeMyMcpServer = probe;
+  for (const step of ['probe', 'save']) await answer({ step });
+  for (const [, { env }] of f.calls.slice(1)) {
+    assert.equal(env.SQLITE_PATH, '/new.db');
+    assert.equal(env.DATA_INSERT_SCOPE, 'products');
+    assert.ok(!env.DATA_DELETE_SCOPE && !env.SCHEMA_WRITE_SCOPE);
+  }
+  assert.equal(f.calls.at(-1)[0], 'save');
+});
+
+test('changing the MongoDB authentication database or user requires a new write scope', async () => {
+  for (const account of [true, false]) {
+    const { f, answer, current } = questionGuide();
+    const probe = f.api.probeMyMcpServer;
+    f.api.probeMyMcpServer = async () => ({ ok: false, connectionState: 'needs_auth' });
+    await f.start('连接 MongoDB mongodb://writer@db.invalid:27017/store');
+    await answer({ access: 'write' });
+    await answer({ targets: '@all' });
+    await answer({ step: 'tls-off' });
+    await f.submit({ MONGO_PASSWORD: 'first' });
+    await answer({ step: 'probe' });
+    await answer({ step: account ? 'change-details' : 'change-auth-db' });
+    await f.submit(account ? { MONGO_USER: 'other' } : { MONGO_AUTH_DB: 'admin' });
+    assert.equal(current().questions[0].key, 'targets');
+    await answer({ targets: 'items' });
+    await f.submit({ MONGO_PASSWORD: 'second' });
+    f.api.probeMyMcpServer = probe;
+    for (const step of ['probe', 'save']) await answer({ step });
+    const { env } = f.calls.at(-1)[1];
+    assert.equal(env.DATA_UPDATE_SCOPE, 'items');
+    assert.equal(env.DATA_INSERT_SCOPE, 'items');
+    assert.equal(env.MONGO_PASSWORD, 'second');
+    assert.equal(env[account ? 'MONGO_USER' : 'MONGO_AUTH_DB'], account ? 'other' : 'admin');
+  }
+});
+
+test('a pre-split Hub keeps the old setup and a disappearing capability cannot change a chosen grant', async () => {
+  const old = catalog.map(item => ({ ...item, connectionFields: item.connectionFields.filter(field =>
+    !/^DATA_(INSERT|UPDATE|DELETE)_SCOPE$/.test(field.key)) }));
+  const { f, answer, current } = questionGuide();
+  await f.start('连接 MySQL');
+  f.api.capabilityCatalog = async () => ({ mcpTemplates: old });
+  await answer({ access: 'write' });
+  assert.deepEqual([...f.prompt.ids], ['edit']);
+  assert.deepEqual(f.calls, []);
+  await f.choose('edit');
+  assert.deepEqual(Array.from(current().questions[0].options, o => o.value), ['read', 'write']);
 });
 
 test('database write setup hides resource lists and offers an explicit all-resource grant', async () => {
@@ -1168,7 +1714,7 @@ test('TLS is a per-connection decision even for complete URIs and local database
   }
 });
 
-test('a private database correction keeps unedited fields and permissions and requires a fresh probe', async () => {
+test('a private database correction keeps unedited fields but requires a fresh legacy scope and probe', async () => {
   const f = guideFixture(), attempts = [];
   f.api.probeMyMcpServer = async spec => {
     attempts.push(spec);
@@ -1188,11 +1734,15 @@ test('a private database correction keeps unedited fields and permissions and re
   assert.throws(() => f.submit({ PG_HOST: 'postgres://other:pw@somewhere.invalid' }));
   await f.submit({ PG_DATABASE: 'otherdb', ALLOW_WRITES: 'false', DATA_WRITE_SCOPE: '*' });
   assert.equal(attempts.length, 1);
-  assert.ok(!f.prompt.ids.includes('save'));
+  assert.deepEqual([...f.prompt.ids], ['all-resources', 'limited-resources']);
+  await f.choose('limited-resources');
+  await f.submit({ DATA_WRITE_SCOPE: 'products' });
+  await f.submit({ PG_PASSWORD: 'replacement' });
   for (const id of ['probe', 'save']) await f.choose(id);
   assert.equal(attempts[0].env.PG_PASSWORD, 'fixture-pass');
   assert.equal(attempts[0].env.DATA_WRITE_SCOPE, 'orders');
-  assert.deepEqual({ ...attempts[1].env }, { ...attempts[0].env, PG_DATABASE: 'otherdb' });
+  assert.deepEqual({ ...attempts[1].env }, { ...attempts[0].env, PG_DATABASE: 'otherdb', DATA_WRITE_SCOPE: 'products',
+    PG_PASSWORD: 'replacement', TLS_CA_PEM: '' });
   assert.deepEqual(f.calls.at(-1)[1].env, attempts[1].env);
   assert.doesNotMatch(f.views.join(' '), /192\.0\.2\.17|fixture-pass|fixture-ca|reader|otherdb/);
 });
@@ -1324,7 +1874,63 @@ test('a database template still verifies its artifact before using public user f
   assert.equal(f.calls.length, 0);
 });
 
-test('MongoDB retries a private paste with only the reviewed authentication database changed', async () => {
+test('SQL setup consumes inline private fields locally and waits for an explicit probe', async () => {
+  for (const [source, provider, prefix, port] of [
+    ['配置 MySQL，主机=db.invalid 端口=3306 用户名=viewer 库名=orders 密码=fixture#local', 'mysql', 'MYSQL', '3306'],
+    ['帮我添加 PostgreSQL host=db.invalid:5432 dbname=orders user=viewer password=fixture#local', 'postgres', 'PG', '5432'],
+    ['设置 PostgreSQL，jdbc:postgresql://viewer:fixture%23local@db.invalid/orders', 'postgres', 'PG', '5432'],
+    ['配置 mysql://viewer:fixture%23local@db.invalid/orders', 'mysql', 'MYSQL', '3306'],
+    ['新增 MySQL连接器，MYSQL_HOST=db.invalid;MYSQL_DATABASE=orders;MYSQL_PORT=3306;MYSQL_USER=viewer;MYSQL_PASSWORD=fixture#local',
+      'mysql', 'MYSQL', '3306'],
+  ]) {
+    const f = guideFixture();
+    await f.startPaste(source);
+    await f.choose('read');
+    await f.choose('tls-on');
+    const password = prefix + '_PASSWORD';
+    assert.equal(f.prompt.field, password);
+    await f.submit({});
+    assert.deepEqual(f.calls, []);
+    assert.doesNotMatch(f.views.join(' '), /fixture#local|fixture%23local/);
+    await f.choose('probe');
+    assert.deepEqual(f.calls.map(call => call[0]), ['preflight', 'probe']);
+    const spec = f.calls.at(-1)[1];
+    assert.equal(spec.templateKey, 'connector-' + provider);
+    assert.equal(spec.env[password], 'fixture#local');
+    assert.equal(spec.env[prefix + '_USER'], 'viewer');
+    assert.equal(spec.env[prefix + '_PORT'], port);
+    assert.equal(spec.env[prefix + '_DATABASE'], 'orders');
+    assert.equal(spec.env[prefix + '_HOST'], 'db.invalid');
+    assert.doesNotMatch(f.views.join(' '), /fixture#local|fixture%23local/);
+  }
+});
+
+test('private SQL pastes do not cross a changed driver, login, host or default port', () => {
+  const f = guideFixture();
+  const parser = f.window.SoduWorkDatabaseInput;
+  const paste = '配置 MySQL host=db.invalid user=viewer database=orders password=fixture#local';
+  for (const source of [paste + ' 主机=another.invalid', paste + ' 用户=other', paste + ' 密码=another',
+    paste + ' PG_HOST=other.invalid', paste + ' token=another', paste + ' port=3306 port=3307',
+    '配置 MySQL viewer:fixture@db.invalid:3306,other:fixture@another.invalid:3306',
+    '设置 MySQL postgres://viewer:fixture@db.invalid/orders', '设置 MySQL host=db.invalid password=fixture',
+    '配置 jdbc:postgresql://db.invalid/orders?password=fixture']) {
+    assert.equal(parser.privatePaste(source), undefined);
+  }
+  assert.equal(parser.privatePaste(paste, 'connector-postgres'), undefined);
+  const input = parser.privatePaste(paste, 'connector-mysql');
+  assert.doesNotMatch(JSON.stringify(input), /fixture|#local/);
+  const setup = f.window.SoduWorkConnectorConfig.setup({ key:'connector-mysql' });
+  const plan = { database:'mysql', setup, fields:[{ key:'MYSQL_PORT', default:'3306' }] };
+  const values = { ...input.values, MYSQL_PORT:'3306' };
+  const changed = { ...plan, setup:{ ...setup, user:'MYSQL_OTHER' } };
+  assert.equal(input.takePassword(changed, values, 'MYSQL_PASSWORD'), undefined);
+  for (const key of ['MYSQL_HOST','MYSQL_USER','MYSQL_DATABASE','MYSQL_PORT'])
+    assert.equal(input.takePassword(plan, { ...values, [key]:'other' }, 'MYSQL_PASSWORD'), undefined);
+  assert.equal(input.takePassword(plan, values, 'MYSQL_PASSWORD'), 'fixture#local');
+  assert.equal(input.takePassword(plan, values, 'MYSQL_PASSWORD'), undefined);
+});
+
+test('MongoDB requests new credentials after changing the authentication database of a private paste', async () => {
   const f = guideFixture();
   const attempts = [];
   f.api.probeMyMcpServer = async spec => {
@@ -1344,8 +1950,10 @@ test('MongoDB retries a private paste with only the reviewed authentication data
   await f.choose('change-auth-db');
   await f.submit({ MONGO_AUTH_DB: 'admin' });
   assert.equal(attempts.length, 1);
+  assert.throws(() => f.submit({}), /请先填写/);
+  await f.submit({ MONGO_PASSWORD: 'replacement' });
   await f.choose('probe');
-  assert.deepEqual(attempts[1], { ...attempts[0], MONGO_AUTH_DB: 'admin' });
+  assert.deepEqual(attempts[1], { ...attempts[0], MONGO_AUTH_DB: 'admin', MONGO_PASSWORD: 'replacement' });
   assert.ok(f.prompt.ids.includes('save'));
   assert.doesNotMatch(f.views.join(' '), /fixture-pass/);
 });
@@ -1401,8 +2009,8 @@ test('MongoDB validates public inputs before advancing and skips irrelevant anon
   assert.ok(!env.MONGO_USER && !env.MONGO_PASSWORD);
 });
 
-test('database setup requires a live read-only receipt and never converts static validation into a save', async () => {
-  const fixtures = {
+function databaseFixtures() {
+  return {
     mysql: { MYSQL_HOST: 'localhost', MYSQL_DATABASE: 'orders', MYSQL_USER: 'reader', MYSQL_PASSWORD: 'fixture' },
     postgres: { PG_HOST: 'localhost', PG_DATABASE: 'orders', PG_USER: 'reader', PG_PASSWORD: 'fixture' },
     sqlite: { SQLITE_PATH: '/fixture.db' },
@@ -1411,7 +2019,148 @@ test('database setup requires a live read-only receipt and never converts static
     clickhouse: { CH_URL: 'https://example.invalid', CH_DATABASE: 'orders', CH_PASSWORD: 'fixture' },
     elasticsearch: { ES_URL: 'https://example.invalid', ES_API_KEY: 'fixture' },
   };
-  for (const [kind, values] of Object.entries(fixtures)) {
+}
+
+test('setup snapshots mask inputs and bind retries to the same action, revision and immutable payload', async () => {
+  const f = fixture(), plan = await f.prepare('connector-mysql');
+  const task = plan.task, start = task.inspect();
+  assert.equal(start.state, 'ready');
+  assert.equal(start.revision, 0);
+  assert.equal(f.calls.length, 0);
+  const values = databaseFixtures().mysql;
+  const probe = { setupId: start.setupId, requestId: 'a', expectedRevision: 0, action: 'probe', values: { ...values } };
+  const pending = task.apply(probe);
+  probe.values.MYSQL_HOST = 'later.invalid';
+  assert.equal(task.status().state, 'verifying');
+  const repeated = task.apply({ ...probe, values });
+  const first = await pending;
+  assert.equal(first.state, 'verified');
+  assert.equal(first.revision, 1);
+  assert.equal(first.authenticationTested, true);
+  assert.deepEqual(await repeated, first);
+  assert.equal(f.calls.at(-1)[1].env.MYSQL_HOST, values.MYSQL_HOST);
+  assert.equal((await task.apply(probe)).code, 'changed');
+  assert.equal((await task.apply({ ...probe, action: 'save', values })).code, 'changed');
+  const save = { requestId: 'b', expectedRevision: first.revision, action: 'save', values, tags: ['internal'] };
+  assert.equal((await task.apply({ ...save, setupId: 'wrong' })).code, 'invalid');
+  assert.equal((await task.apply({ ...save, expectedRevision: 0 })).code, 'changed');
+  const [result, second] = await Promise.all([task.apply(save), task.apply(save)]);
+  assert.equal(result.state, 'completed');
+  assert.equal(result.revision, 2);
+  assert.equal(result.id, f.calls.at(-1)[1].id);
+  assert.equal(result.available, true);
+  assert.deepEqual(second, result);
+  assert.deepEqual(await task.apply(save), result);
+  assert.deepEqual(task.cancel(), result);
+  assert.deepEqual(task.status(), result);
+  assert.equal((await task.apply({ ...save, requestId: 'again' })).code, 'stale');
+  assert.doesNotMatch(JSON.stringify([start, first, task.status()]), /reader|fixture|orders|internal|localhost|MYSQL/);
+  f.state.owner = 'another';
+  assert.equal(task.status().id, undefined);
+  assert.equal((await task.apply(save)).id, undefined);
+  assert.deepEqual(f.calls.map(([op]) => op), ['preflight', 'probe', 'save']);
+});
+
+test('setup requires a fresh verification after changing the tested target or credentials', async () => {
+  const f = fixture(), plan = await f.prepare('connector-mysql'), task = plan.task;
+  const values = databaseFixtures().mysql;
+  const run = (requestId, action, patch) => task.apply({ requestId, action, expectedRevision: task.status().revision,
+    values: { ...values, ...patch } });
+  assert.equal((await run('one', 'probe')).state, 'verified');
+  const changed = await run('two', 'save', { MYSQL_PORT: '3307' });
+  assert.equal(changed.code, 'changed');
+  assert.equal(f.errorMessage(changed), '连接配置已变化，请重新测试后再保存');
+  assert.equal((await run('three', 'save')).code, 'changed');
+  assert.equal((await run('four', 'probe')).state, 'verified');
+  const problem = await run('five', 'probe', { MYSQL_PASSWORD: '' });
+  assert.equal(problem.code, 'credentials');
+  assert.equal((await run('six', 'save')).code, 'changed');
+  assert.equal(f.calls.some(([op]) => op === 'save'), false);
+  assert.equal((await run('seven', 'probe', { MYSQL_PORT: '3307' })).state, 'verified');
+  assert.equal((await run('eight', 'save', { MYSQL_PORT: '3307' })).state, 'completed');
+  assert.equal(f.calls.at(-1)[1].env.MYSQL_PORT, '3307');
+});
+
+test('cancel, account change and expiry stop in-flight setup before dispatch and reject late receipts', async () => {
+  for (const stop of ['cancel', 'expire', 'owner', 'view']) {
+    const f = fixture();
+    let expire;
+    f.window.setTimeout = fn => { expire = fn; };
+    const plan = await f.prepare('connector-mysql'), task = plan.task;
+    const values = databaseFixtures().mysql;
+    await task.apply({ requestId: 'a', action: 'probe', values, expectedRevision: 0 });
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    f.api.myMcpServers = () => { started.resolve(); return release.promise; };
+    const pending = task.apply({ requestId: 'b', action: 'save', values, expectedRevision: 1 });
+    await started.promise;
+    assert.equal(task.status().state, 'saving');
+    if (stop === 'owner') f.state.owner = 'other-account';
+    if (stop === 'view') f.state.current = false;
+    if (stop === 'expire') expire();
+    if (stop === 'cancel') await plan.cancel();
+    const expected = task.status();
+    assert.equal(expected.state, stop === 'cancel' ? 'cancelled' : 'expired');
+    assert.deepEqual(await pending, expected);
+    release.resolve(f.connections);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(task.status(), expected);
+    assert.equal(f.calls.some(([op]) => op === 'save'), false);
+  }
+});
+
+test('a save already dispatched cannot be cancelled, guessed successful or replayed after losing its receipt', async () => {
+  for (const outcome of ['accepted', 'lost', 'expired', 'incomplete']) {
+    const f = fixture();
+    let expire;
+    f.window.setTimeout = fn => { expire = fn; };
+    const plan = await f.prepare('connector-mysql'), task = plan.task;
+    const values = databaseFixtures().mysql;
+    const request = { requestId: 'save', action: 'save', expectedRevision: 1, values };
+    let saves = 0;
+    const submitted = Promise.withResolvers(), answer = Promise.withResolvers();
+    f.api.saveMyMcpServer = spec => { saves++; submitted.resolve(spec); return answer.promise; };
+    await task.apply({ requestId: 'verify', action: 'probe', values, expectedRevision: 0 });
+    const pending = task.apply(request);
+    const spec = await submitted.promise;
+    assert.equal(task.cancel().state, 'saving');
+    assert.equal((await task.apply({ ...request, requestId: 'retry' })).code, 'busy');
+    if (outcome === 'expired') expire();
+    if (outcome === 'lost') answer.reject(Error('private-error-secret'));
+    else answer.resolve({ ok: true, personal: outcome === 'incomplete' ? [] : [spec] });
+    const result = await pending;
+    assert.equal(result.state, outcome === 'accepted' ? 'completed' : 'unknown');
+    assert.equal(result.ok, outcome === 'accepted');
+    assert.deepEqual(await task.apply(request), result);
+    assert.deepEqual(task.status(), result);
+    if (!result.ok) {
+      assert.match(f.errorMessage(result), /核对状态/);
+      assert.doesNotMatch(JSON.stringify([result, f.errorMessage(result)]), /private-error|secret|reader|fixture|orders/);
+      assert.equal((await task.apply({ ...request, requestId: 'other' })).state, 'unknown');
+      await assert.rejects(plan.save(values), { code: 'stale' });
+    }
+    assert.equal(saves, 1);
+  }
+});
+
+test('each database can prepare exactly one operation without enabling a legacy writer', async () => {
+  const keys = ['DATA_INSERT_SCOPE', 'DATA_UPDATE_SCOPE', 'DATA_DELETE_SCOPE'];
+  for (const [kind, values] of Object.entries(databaseFixtures())) {
+    const f = fixture(), write = await f.prepare('connector-' + kind, { allowWrites: true });
+    const target = { redis: 'orders:', postgres: 'sales.orders' }[kind] || 'orders';
+    for (const key of keys) {
+      await write.probe({ ...values, [key]: target });
+      const { enabledTools, env } = f.calls.at(-1)[1];
+      assert.deepEqual(keys.filter(name => Object.hasOwn(env, name)), [key], kind);
+      assert.equal(env[key], target);
+      assert.equal(env.ALLOW_WRITES, 'true');
+      assert.deepEqual(Array.from(write.writeTools, tool => tool.name).filter(name => enabledTools.includes(name)),
+        ['database_change'], kind);
+    }
+  }
+});
+
+test('database setup requires a live read-only receipt and never converts static validation into a save', async () => {
+  for (const [kind, values] of Object.entries(databaseFixtures())) {
     const f = fixture(), plan = await f.prepare('connector-' + kind);
     assert.equal(plan.database, kind);
     for (const [result, code] of [

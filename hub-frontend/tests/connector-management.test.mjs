@@ -149,9 +149,9 @@ test('company management writes one row with its original server revision',async
  t.after(()=>page.unmount());page.render();await page.flush();page.act(()=>page.nodes(n=>n.type==='button'&&text(n)==='编辑')[0].props.onClick());await page.nodes(n=>n.type==='McpForm')[0].props.onSave({...original,name:'Updated'});page.render();assert.deepEqual(calls[0].base,original);assert.equal(calls[0].server.name,'Updated');assert.match(text(page.render()),/new/)
 });
 
-async function management(t, api) {
+async function management(t, api, templates = []) {
  const messages=[];
- const page=await createComponentHarness(new URL('../src/screens/McpServers.jsx',import.meta.url),{dependencies:{
+ const page=await createComponentHarness(new URL('../src/screens/McpServers.jsx',import.meta.url),{props:{templates}, dependencies:{
   '../api.js':{api},
   '../ui.jsx':{ErrorState:'ErrorState',Loading:'Loading',Icon:'Icon',Modal:'Modal',Confirm:'Confirm',toast:message=>messages.push(message)},
   '../FilterControls.jsx':{FilterInput:'FilterInput'},'../components/ConnectorIcon.jsx':'ConnectorIcon','./McpConnectionForm.jsx':{McpForm:'McpForm'},
@@ -163,6 +163,109 @@ async function management(t, api) {
   submit(action,draft){return action==='save'?dialog(action).props.onSave(draft):dialog(action).props.onConfirm()},
  };
 }
+
+const template = (name, quality) => ({
+ key: 'connector-' + name, name, quality, template: { name }, trust: 'reviewed',
+ tools: [{ name: 'list_records', readOnly: true }, { name: 'detail', readOnly: true }, { name: 'write', readOnly: false }],
+})
+const grade = (status, options) => ({ status, listed: true, verifiedTools: [], pilotTools: [], ...options })
+async function directory(t, templates, servers = []) {
+ setLocale('zh-CN')
+ t.after(() => setLocale('zh-CN'))
+ const f = await management(t, { mcpServers: async () => ({ servers }) }, templates)
+ const cards = () => f.page.nodes(n => n.props.className === 'cap-admin-template')
+ const select = label => f.page.act(() => f.page.nodes(n => n.type === 'button' && text(n) === label)[0].props.onClick())
+ const search = value => f.page.act(() => f.page.nodes(n => n.type === 'FilterInput')[0].props.onChange({ target: { value } }))
+ return { ...f, cards, select, search }
+}
+
+test('catalog prioritizes verified read scopes, separates pilots and excludes legacy system templates from grades', async t => {
+ const f = await directory(t, [
+  { key: 'mcp-git', name: 'System Git' },
+  template('early', grade('pilot', { pilotTools: ['detail'] })),
+  template('normal'),
+  template('verified-item', grade('verified', { verifiedTools: ['list_records'], pilotTools: ['list_records', 'detail'] })),
+ ])
+ assert.doesNotMatch(text(f.page.render()), /项推荐|推荐连接器|从可信模板接入/)
+ assert.match(text(f.cards()[0]), /verified-item已验证.*验证范围 · list_records试验范围 · list_records, detail/)
+ assert.doesNotMatch(text(f.cards()[1]), /已验证|试验中|待验证|已停用/)
+ f.select('试验中')
+ assert.equal(f.cards().length, 1)
+ assert.match(text(f.cards()), /early试验中.*试验范围 · detail/)
+ f.select('已验证')
+ assert.equal(f.cards().length, 1)
+ f.search('LIST_RECORDS')
+ assert.equal(f.cards().length, 1)
+ f.search('write')
+ assert.equal(f.cards().length, 0)
+ assert.match(text(f.page.render()), /没有匹配的结果/)
+})
+
+test('without matching read evidence even healthy, trusted or malformed entries remain pending', async t => {
+ const f = await directory(t, [
+  template('missing'), template('empty', grade('verified')),
+  template('write', grade('verified', { verifiedTools: ['write'] })),
+  template('unknown', grade('verified', { verifiedTools: ['not_declared'] })),
+  template('duplicate', grade('verified', { verifiedTools: ['detail', 'detail'] })),
+  template('malformed', grade('pilot', { pilotTools: 'detail' })),
+  template('invalid', grade('other', { pilotTools: ['detail'] })),
+ ], [{ id: 'one', templateKey: 'connector-missing', name: 'Healthy', connectionState: 'verified' }])
+ f.select('待验证')
+ assert.equal(f.cards().length, 7)
+ assert.doesNotMatch(text(f.cards()), /已验证|试验中|not_declared/)
+ f.select('已验证')
+ assert.equal(f.cards().length, 0)
+})
+
+test('read-only ping and malformed tool names cannot establish verification or pilot status', async t => {
+ const items = ['ping', 'bad name', 'a'.repeat(129)].flatMap((name, index) => [
+  { ...template('verified-' + index, grade('verified', { verifiedTools: [name] })), tools: [{ name, readOnly: true }] },
+  { ...template('pilot-' + index, grade('pilot', { pilotTools: [name] })), tools: [{ name, readOnly: true }] },
+ ])
+ const f = await directory(t, items)
+ f.select('待验证')
+ assert.equal(f.cards().length, items.length)
+ for (const label of ['已验证', '试验中']) {
+  f.select(label)
+  assert.equal(f.cards().length, 0)
+ }
+})
+
+test('unlisted entries require explicit discovery and old catalogs preserve the four hidden defaults', async t => {
+ const f = await directory(t, [
+  ...['kling', 'runway', 'volcengine-ark', 'elevenlabs'].map(id => template(id)),
+  template('stock', grade('pending', { listed: false })), template('visible', grade('pending')),
+ ])
+ assert.equal(f.cards().length, 1)
+ f.search('RUNWAY')
+ assert.match(text(f.cards()), /runway.*已收起/)
+ f.search('')
+ assert.equal(f.cards().length, 1)
+ f.select('已收起')
+ assert.equal(f.cards().length, 5)
+ f.select('待验证')
+ assert.equal(f.cards().length, 6)
+})
+
+test('disabling a template blocks creation and stale draft saves but preserves existing management', async t => {
+ const existing = { id: 'existing', name: 'Installed', templateKey: 'connector-one' }
+ const disabled = id => template(id, grade('disabled', { listed: false }))
+ const f = await directory(t, [disabled('one'), disabled('two'), template('three')], [existing])
+ f.page.act(() => f.cards()[0].props.onClick())
+ assert.equal(f.dialog('save').props.initial.templateKey, 'connector-three')
+ f.page.render({ templates: ['one', 'two', 'three'].map(disabled) })
+ await f.dialog('save').props.onSave({ name: 'Stale' })
+ assert.deepEqual(f.messages, ['此模板已停用，不能新增连接。'])
+ f.page.act(() => f.dialog('save').props.onClose())
+ f.select('已停用')
+ assert.equal(f.cards().length, 3)
+ assert.equal(f.cards()[1].props.disabled, true)
+ f.page.act(() => f.cards()[1].props.onClick())
+ assert.equal(f.dialog('save'), undefined)
+ assert.equal(f.cards()[0].props.disabled, false)
+ f.page.act(() => f.cards()[0].props.onClick())
+ assert.deepEqual(f.dialog('save').props.initial, existing)
+})
 
 const refreshFailed='此连接已被更新，但自动刷新失败。当前填写内容已保留，请稍后重试。';
 const refreshSucceeded='此连接已被更新，当前填写内容已保留。关闭后重新打开可查看最新配置。';

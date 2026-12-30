@@ -1,10 +1,11 @@
 """Reviewed connector health status; expose metadata only across remote boundaries, without
 business data.
 """
-from datetime import datetime, timezone
 import json
 
-STATES = {"configured", "verified", "needs_auth", "offline", "error"}
+from .connector_health_result import STATES as STATES
+from .connector_health_result import result as _result
+
 MESSAGES = {
     "configured": "配置与工具清单就绪；账号授权尚未验证",
     "verified": "账号授权已验证；具体资源与写入权限以实际操作为准",
@@ -15,25 +16,7 @@ MESSAGES = {
 
 
 def result(state="configured", tested=False, *, connectivity_tested=False, scope=None):
-    state = state if isinstance(state, str) and state in STATES else "error"
-    ok = state in {"configured", "verified"}
-    authenticated = tested is True and state == "verified"
-    connected = ok and connectivity_tested is True
-    message = MESSAGES[state]
-    verification = "identity" if authenticated else "configuration"
-    if connected:
-        message = "只读连接检查通过；具体资源与写入权限以实际操作为准" if authenticated else "连接可用；账号授权尚未验证"
-        if scope == "database" and authenticated:
-            verification, message = scope, "已核对数据库和账号，未验证表权限"
-        elif scope == "file" and not authenticated:
-            verification, message = scope, "已只读打开数据库文件"
-        elif scope == "table_read":
-            verification, message = scope, "目标表只读检查通过，未验证写入权限"
-    return {"ok": ok, "connectionState": state,
-            "authenticationTested": authenticated,
-            "connectivityTested": connected,
-            "checkedAt": datetime.now(timezone.utc).isoformat(), "message": message,
-            "verificationScope": verification}
+    return _result(state, tested, connectivity_tested=connectivity_tested, scope=scope, messages=MESSAGES)
 
 
 def metadata(payload):

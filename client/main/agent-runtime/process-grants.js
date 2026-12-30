@@ -11,4 +11,4 @@ function attach(grant, rules = []) {
 function redact(text, rules) {
   return rules.reduce((value, rule) => value.split(rule.value).join(rule.replacement), String(text || ''));
 }
-module.exports = { REDACTIONS, attach, redact };
+module.exports = { REDACTIONS, attach, redact, attachReader: require('./process-reader.cjs').attachReader };

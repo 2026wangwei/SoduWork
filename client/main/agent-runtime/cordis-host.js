@@ -33,14 +33,21 @@ function createCordisRuntimePlugin(registry) {
   };
 }
 
-function createCordisHost(registry, parent, ownsContext = !parent) {
+function createCordisHost(registry, parent, ownsContext = !parent, install) {
+  if (typeof ownsContext !== 'boolean') throw new TypeError('Cordis context ownership must be a boolean');
+  if (parent?.scope?.isActive === false) throw new RuntimeContractError('RUNTIME_DISPOSED', 'Application context is closed');
   const context = parent || new (require('@cordisjs/core').Context)();
   if (context.soduWorkAgentRuntime) throw new RuntimeContractError('RUNTIME_SERVICE_CONFLICT',
     'Cordis context already has a SoduWork runtime service');
   const service = context.plugin(createCordisRuntimePlugin(registry));
   const adapters = new Set();
   let disposed = false;
-  return {
+  function detach() {
+    for (const scope of adapters) scope.dispose();
+    adapters.clear();
+    return service.dispose();
+  }
+  const host = {
     context, registry,
     register(adapter, configure) {
       if (disposed) throw new RuntimeContractError('RUNTIME_DISPOSED', 'Runtime host is closed');
@@ -72,14 +79,24 @@ function createCordisHost(registry, parent, ownsContext = !parent) {
     async dispose() {
       if (disposed) return false;
       disposed = true;
-      await registry.dispose();
-      for (const scope of adapters) scope.dispose();
-      adapters.clear();
-      if (ownsContext && typeof context.stop === 'function') await context.stop();
-      else await service.dispose();
+      try {
+        await registry.dispose();
+      } finally {
+        await detach();
+        if (ownsContext) await context.stop?.();
+      }
       return true;
     },
   };
+  try {
+    install?.(host.register);
+    return host;
+  } catch (error) {
+    // Construction is synchronous. Remove just this batch, including the
+    // public service, before a caller retries with the same desktop root.
+    detach();
+    throw error;
+  }
 }
 
 async function startCordisHost(options) {

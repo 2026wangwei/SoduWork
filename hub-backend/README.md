@@ -6,6 +6,10 @@ Command examples use `sh start.sh` on macOS/Linux. On Windows, use `.\start.cmd`
 
 Hub provides identity, authorization, execution governance, plugins, shared materials, and desktop connectivity. It uses FastAPI and asynchronous SQLAlchemy with PostgreSQL; local development can use SQLite.
 
+## Bundled connector acceptance
+
+The catalog derives quality from reviewed release metadata. See [acceptance, retirement and recovery](../docs/superpowers/plans/connector-platform/quality.md). Run `python3 -m unittest test_connector_quality test_connector_admission` after changes.
+
 ## Optional native web search for Pi
 
 Hub operators can enable [Zhipu Web Search in Chat](https://docs.bigmodel.cn/cn/guide/tools/web-search) for an exact, platform-funded OpenAI-compatible route. Set `ZHIPU_WEB_SEARCH_MODELS` to a JSON array of provider ID and upstream model ID pairs, for example `[["provider-id","model-id"]]`, then restart Hub. The default is an empty list. Enable only routes whose Chat Completions API accepts the Zhipu web search tool and returns structured `web_search` records. Search and model calls can incur charges.
@@ -288,13 +292,65 @@ Gmail's `send_message` keeps `from`, `to`, `subject` and `body` mandatory. A rep
 
 Bundled providers can declare `conversationResult`. Set `list` and `get` to reviewed read-only list and detail tools. Set `items`, `id` and `argument` to the result array field, item identifier field and detail input parameter respectively. An optional `page` object names the list cursor parameter in `argument` and the response field for the next cursor in `next`. Use one top-level field name or an array of two to four field names, such as `["paging", "next", "after"]` for HubSpot contacts. The Hub and desktop both validate the mapping against the tool schemas. The mapping helps verify references to results and grants no additional access.
 
+## Synthetic browser adapter review and deployment
+
+Upgrade every Hub node to `0108_merge_history_reviews` before using [browser adapter review](../docs/superpowers/plans/connector-platform/hub-review.md). Existing reviews retain `mcp.http/1`. The `browser.read/1` pilot accepts only the synthetic PPM and ERP profiles. Publication records the adapter version without creating an MCP policy, browser session or Agent grant.
+
+The reviewer must replay the fixture independently and verify both the declaration and the results. On each node set `SODUWORK_BROWSER_REVIEW_FILE` to the absolute path of a read-only JSON file. Keep the file and parent directory under operator control. The limit is 64 KiB. POSIX group and other write permissions are rejected. Update the file only in a trusted environment. Never mount author-supplied evidence directly.
+
+- Set `version` to the integer `1`. Provide an `entries` array with at most one entry per definition digest.
+- Each entry contains only `site` (`ppm` or `erp`), `definition` (the preflight digest), `replayDigest` (the independently reviewed replay digest) and `expiresAt` (UTC in `YYYY-MM-DDTHH:mm:ssZ` format). Both SHA-256 digests use 64 lowercase hexadecimal characters.
+- The Hub checks consistency with the review. The operator verifies replay authenticity. Missing, malformed, mismatched or expired evidence blocks publication. When evidence no longer matches, the detail view has no active target and the record remains `published`. Restoring the original valid evidence can reactivate the listing. Take the current release offline or revoke it to keep it inactive.
+- For rollback, take the metadata offline, unmount the file and retain the current schema and audit records. Downgrade is blocked while browser review history exists to prevent its interpretation as MCP authorization.
+
 ## Standalone Runner connector checks
 
-Run `python3 e2e_runner_connectors.py` from `hub-backend` in the Hub test environment. This check creates an isolated loopback Hub, an ephemeral Runner identity and a temporary SQLite database. It verifies authentication, read permissions, denial of unconfirmed writes and clean shutdown.
+Run `python3 e2e_runner_connectors.py` from `hub-backend` in the Hub test environment. This check creates an isolated loopback Hub, an ephemeral Runner identity and a temporary SQLite database. It verifies authentication, read permissions, per-operation write scopes and clean shutdown. It also checks that the Runner rejects unconfirmed writes and blocks out-of-scope deletes and table drops even with confirmation.
 
 For Windows acceptance, build the executable on Windows with `build-runner.ps1` in an isolated checkout using `requirements-runner-build.txt`. Then use the Hub test environment to run `python e2e_runner_connectors.py --require-windows --runner-exe ..\client\runner\soduwork-runner.exe`. The check also stops the test Hub and verifies a private probe and read through the executable. The Windows flag rejects other platforms and source-only runs.
 
 ## Runner database adapters
+
+Independent app servers and trusted plugins use the [direct SDK 0.4.0](../tools/connector-runtime/README.md) with their own database accounts. The SDK lists all supported operations. The caller decides which calls to make and when to ask for confirmation. The database or filesystem enforces its own permissions. Before migrating from 0.1.x, transfer existing restrictions to the caller or database account. The SDK rejects tool lists, write switches and all permission scopes.
+
+The caller controls transactions for SQLite, PostgreSQL and MySQL. Since 0.3.0, use `begin()` followed by explicit commit or rollback, or `autocommit(change)` for one independent change. Direct `db.call("database_change", change)` requests for these drivers are rejected. SoduWork continues to commit each approved operation separately.
+
+**The settings below apply only to SoduWork-hosted calls.** The host adapter preserves saved restrictions and requires confirmation for every Agent write. Runner uses `connector_database.execute`. Model tools cannot select the direct adapter.
+
+For all seven built-in databases, the host uses `ALLOW_WRITES=true` and `database_change` for per-operation grants. `DATA_INSERT_SCOPE`, `DATA_UPDATE_SCOPE` and `DATA_DELETE_SCOPE` specify which resources allow inserts, updates and deletes respectively. Supply comma-separated table, collection or index names, or Redis key prefixes. A standalone `*` grants all resources. `SCHEMA_WRITE_SCOPE` independently controls schema changes, including dropping tables, collections or indexes. Redis has no schema operations. Configure read limits separately.
+
+If any per-operation record scope is nonempty, clear both the legacy `DATA_WRITE_SCOPE` and the driver’s insert-only scope (`*_INSERT_TABLES`, `MONGO_INSERT_COLLECTIONS` or `REDIS_INSERT_PREFIXES`). Validation rejects mixed grants. Existing grants retain their meaning, and legacy SQL insert-only connections continue to use `insert_row`. No database migration is required.
+
+Upgrade the desktop, Hub and Runner together. Before requesting confirmation for a local personal `database_change`, the desktop calls `validate-change` over the private Runner channel to check the operation, arguments and target scope. This check neither writes data nor grants execution rights. The Runner checks again at execution after the user confirms each operation. The write tool advertises authorized operations only, keeps target lists private and does not accept raw SQL.
+
+### SQLite custom read queries
+
+Grant `query_sql` separately with `SQL_QUERY_TABLES`. List 1 to 64 ordinary table names with matching case. Leave it empty to disable the tool. Wildcards are invalid. If you set `READ_TABLES`, the query scope must be a subset. Tool allowlists and denylists still apply. Ordinary read and write permissions and imported files cannot grant this capability.
+
+```json
+{"sql":"SELECT customer_id, SUM(amount) AS total FROM orders WHERE amount > ? GROUP BY customer_id ORDER BY total DESC","params":[100],"limit":10}
+```
+
+Send one `SELECT` or nonrecursive `WITH … SELECT`. Bind business values in order with `?`. Limits are 4,096 characters, 32 scalar parameters and a 32 KiB request. Results contain `columns`, `rows` and `truncated`, with a default of 20 rows and a maximum of 100 rows, 64 columns and 64 KiB. Scripts, comments, views, virtual tables, system tables, generated columns, recognized credential columns and functions outside the allowlist are unavailable.
+
+The [executor](app/services/connector_sqlite_query.py) opens the file read-only, checks access during statement compilation in the same read snapshot and sets budgets of two seconds and 500,000 VM instructions. Progress checks are cooperative. Connection limits do not impose a process memory cap. See the SQLite [authorizer](https://www.sqlite.org/c3ref/set_authorizer.html) and [progress callback](https://www.sqlite.org/c3ref/progress_handler.html).
+
+### MySQL and PostgreSQL custom queries
+
+Keep structured writes on another connection. Use a dedicated account, turn off `ALLOW_WRITES` and name up to 64 ordinary tables in `SQL_QUERY_TABLES`. Leave the field empty to revoke access. The tool and read filters above also apply here. List exact names in the current MySQL database. PostgreSQL accepts `schema.table` and resolves unqualified names in `public`. The probe checks the configured tables without fetching records. The [Runner](app/services/connector_network_query.py) opens a fresh read-only transaction for each query, checks the account and referenced tables and columns, then rolls back and closes the connection.
+
+- MySQL requires InnoDB and direct `SELECT` grants on tables or schemas. The Runner checks [SHOW GRANTS](https://dev.mysql.com/doc/refman/8.4/en/show-grants.html) and rejects roles, additional privileges and unrecognized grant forms. It sets a [read-only transaction](https://dev.mysql.com/doc/refman/8.4/en/commit.html) and a [2,000 ms SELECT timeout](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_execution_time).
+- PostgreSQL requires a non-privileged account with direct schema usage and table reads. The Runner rejects role memberships, database or target schema creation privileges, writes on referenced tables, views, partitioning, inheritance and row security policies. It checks [effective privileges](https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE), sets the [transaction to read-only](https://www.postgresql.org/docs/current/sql-set-transaction.html) and sets a [two-second statement timeout](https://www.postgresql.org/docs/current/runtime-config-client.html#GUC-STATEMENT-TIMEOUT).
+
+Use the parameterized example above. The [compiler](app/services/connector_query_compiler.py) rebuilds a single `SELECT` with explicit columns, up to four tables, equality joins (`INNER` or `LEFT`), filters, grouping, aggregate filters, sorting and a row limit. Aggregates include `COUNT(*)`, `COUNT`, `SUM`, `AVG`, `MIN` and `MAX`. Bind filter values with `?`. Subqueries, CTEs, window functions, comments, scripts, arbitrary functions, generated columns, recognized credential fields and SQL writes are unavailable.
+
+Requests allow 4,096 SQL characters, 32 scalar parameters and 32 KiB total. Results allow 16 columns, 4,096 bytes per value and 64 KiB total. The default is 20 rows, up to 100. Check `truncated` before reporting a complete result. The Runner also checks elapsed time between stages. Database timeouts and output limits cannot provide a hard process memory or wall-clock guarantee.
+
+### Structured changes
+
+The desktop [compiles explicitly requested parameterized SQL](../client/main/conversation/connector-sql-change.cjs) into one structured change. It checks the agent's `database_change` proposal before preview. Approval, grant issuance and dispatch use the same structured arguments. Hub and Runner reject raw write SQL. Existing per-table and per-operation grants apply. No new tool or task write capability is added.
+
+The executor checks for exactly one directly affected row before commit. Failures trigger a rollback attempt. An uncertain commit never triggers an automatic replay. SQLite also checks the [connection change count](https://www.sqlite.org/c3ref/total_changes.html). PostgreSQL checks [incoming foreign key actions](https://www.postgresql.org/docs/current/catalog-pg-constraint.html) and denies deletes or referenced-column updates that could mutate child records. MySQL requires transactional tables. Limited accounts may lack [trigger visibility](https://dev.mysql.com/doc/refman/8.4/en/information-schema-triggers-table.html). Review triggers and cascading foreign keys before granting writes. The direct row count excludes indirect changes to other tables.
 
 MySQL accounts can update a row with `SELECT` on the complete primary key and `UPDATE` on the changed columns. If the database denies readback of those columns, the committed update reports `readback: unavailable`. Inserts need no table-wide read grant. The optional table probe still requires read access. When MySQL rejects an implicit `SELECT *`, the Runner requests only readable, non-invisible columns and keeps all filters and ordering. Use an explicit projection for more than 64 readable columns. The Runner checks the [primary index](https://dev.mysql.com/doc/refman/8.4/en/show-index.html) against [column privileges](https://dev.mysql.com/doc/refman/8.4/en/information-schema-columns-table.html) before using a row identity. A partial key or a unique index alone cannot authorize a change.
 

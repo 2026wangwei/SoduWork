@@ -1,4 +1,28 @@
 'use strict';
+function currentOptions(state, opts) {
+  const accessPolicy = state.nextAccessPolicy || state.accessPolicy || opts.accessPolicy;
+  return { ...opts, capabilityIds: state.capabilityIds, accessPolicy,
+    connectorTransport: 'runner', resolveAgentReader: undefined,
+    readOnly: accessPolicy ? accessPolicy.mode === 'readonly' : opts.readOnly };
+}
+
+function discoveryOptions(state, opts) {
+  // Remember a hit only in this dequeue's host context. A revocation while
+  // preparing the turn must never reroute the request through the old CLI.
+  const current = currentOptions(state, opts);
+  current.connectorReaderMatched = false;
+  if (typeof opts.matchConnectorReader === 'function') {
+    current.matchConnectorReader = text => {
+      // Only an explicit miss may continue to the existing connector path.
+      try { if (opts.matchConnectorReader(text) === false) return false; }
+      catch { /* Keep local discovery diagnostics out of the transcript. */ }
+      current.connectorReaderMatched = true;
+      return true;
+    };
+  }
+  return current;
+}
+
 // Share plugin, skill, and on-demand connector preparation with Runner; credentials live only for the executing turn.
 async function send(context) {
   const { state, opts, next, skillTurn, pluginTurn, emit, invalidateObservation,
@@ -13,8 +37,7 @@ async function send(context) {
   emit('changed');
   const selectedSkills = await skillTurn.prepareRunner(opts, next.options);
   // Use current turn permissions over the opening snapshot so a read-only revision cannot issue connector tickets.
-  const accessPolicy = state.nextAccessPolicy || state.accessPolicy || opts.accessPolicy;
-  const current = { ...opts, capabilityIds: state.capabilityIds, accessPolicy, readOnly: accessPolicy ? accessPolicy.mode === 'readonly' : opts.readOnly };
+  const current = currentOptions(state, opts);
   const prepared = selectedSkills.ok ? await pluginTurn.prepare(current, next.options, cancelled, {
     allowUnavailableApp: !next.options.taskId && !current.taskRef && current.intent !== 'goal' &&
       !state.goalEnabled && !state.goalVisible && !next.options.goalMode && !next.attachments?.length,
@@ -27,14 +50,27 @@ async function send(context) {
       state.status = 'aborted'; state.statusText = '已停止';
       return prepared.cancelled ? { ok: true, cancelled: true, notSent: true, reason: prepared.reason } : { ok: true, cancelled: true };
     }
-    if (!prepared.ok) {
-      if (prepared.failureKind === 'skill-selection') context.onSkillFailure(prepared);
-      state.status = 'unreachable'; state.statusText = prepared.reason;
-      state.completion = { reason: 'error', error: prepared.reason };
+    // Current Runner transports cannot bind a tool callback to the executing
+    // agent and turn. Never forward a reader or its contents to a native job.
+    if (!prepared.ok || prepared.reader || opts.connectorReaderMatched) {
+      const failure = !prepared.ok ? prepared : {
+        code: 'UNSUPPORTED', failureKind: 'connector-reader', retrySafe: false, notSent: true,
+        reason: '当前运行时不支持按轮隔离的只读连接器，请切换到支持此能力的运行时。',
+      };
+      if (failure.failureKind === 'skill-selection') context.onSkillFailure(failure);
+      // A first-turn local denial has no Runner job to observe. Keep the
+      // failure receipt, but allow the user to switch to a capable adapter.
+      if (failure.failureKind === 'connector-reader' && failure.notSent === true &&
+          state.started === false && !state.recoveryRequired && !state.turnSubmissionPending &&
+          !state.unconfirmedAdmissionKey) state.terminalConfirmed = true;
+      state.status = 'unreachable'; state.statusText = failure.reason;
+      state.completion = { reason: 'error', error: failure.reason };
       emit('changed');
-      return { ok: false, reason: prepared.reason, failureKind: prepared.failureKind,
-        retrySafe: prepared.retrySafe !== false,
-        ...(prepared.pluginAuthorization ? { pluginAuthorization: prepared.pluginAuthorization } : {}) };
+      return { ok: false, reason: failure.reason, failureKind: failure.failureKind,
+        retrySafe: failure.retrySafe !== false,
+        ...(failure.code ? { code: failure.code } : {}),
+        ...(failure.notSent === true ? { notSent: true } : {}),
+        ...(failure.pluginAuthorization ? { pluginAuthorization: failure.pluginAuthorization } : {}) };
     }
     if (prepared.hasSecrets) redactors.add(prepared.redact);
     let materialUnderstanding = { eligible: false, prompt: '' };
@@ -86,4 +122,4 @@ async function send(context) {
     prepared.cleanup();
   }
 }
-module.exports = { send };
+module.exports = { discoveryOptions, send };

@@ -7,6 +7,7 @@ const { createHostAuth } = require('./process-auth');
 const { createProcessHandle } = require('./process-handle');
 const { createProcessTreeGuard } = require('./process-tree');
 const { REDACTIONS } = require('./process-grants');
+const readerChannel = require('./process-reader.cjs');
 const sourceProfile = require('../source-windows-profile.cjs');
 const runtimeServiceName = 'SoduWork Agent Runtime';
 
@@ -61,6 +62,7 @@ function createProcessHost(app, options = {}) {
   const watchdogClearInterval = options.watchdogClearInterval || clearInterval;
   const powerMonitor = options.powerMonitor;
   let child = null, peer = null, ready = null, dead = false, stopping = null, guard = null, heartbeat = null;
+  const readers = readerChannel.channel(handles, () => !dead && !stopping);
   let watchdogProbe = null, powerSuspended = false, powerEpoch = 0, powerListenersInstalled = false;
   let cleanupPromise = null, cleanupPending = false, cleanupError = null;
   let startupSettled = null, processJob = null, windowsOwner = null;
@@ -101,6 +103,7 @@ function createProcessHost(app, options = {}) {
         invoke: (id, method, args, config) => call('session', [id, method, args], config),
         setProperty: (id, property, value) => call('property', [id, property, value]),
         onClose: () => {
+          readers.invalidate(ref);
           handles.delete(ref);
           agentSetups.delete(ref);
           for (const value of sessionCapabilities.get(ref) || []) releaseCapabilities(value);
@@ -132,6 +135,7 @@ function createProcessHost(app, options = {}) {
     return { id, ...auths.get(id).publicIdentity(identity) };
   }
   function encodeSpecial(value) {
+    if (readerChannel.isReader(value)) return readers.encode(value);
     if (value === app) return { tag: 'soduwork.app', data: appData(app) };
     if (value && native.has(value)) return { tag: 'soduwork.session', data: { ref: native.get(value) } };
     if (value && typeof value === 'object' && value.hub && value.clientId && ('session' in value || 'secret' in value))
@@ -173,7 +177,7 @@ function createProcessHost(app, options = {}) {
         };
         seen.set(value, wrapped); owned.add(wrapped); return wrapped;
       }
-      if (!value || typeof value !== 'object' || value === app || native.has(value) || value[REDACTIONS] ||
+      if (!value || typeof value !== 'object' || value === app || native.has(value) || value[REDACTIONS] || readerChannel.isReader(value) ||
           (value.hub && value.clientId && ('secret' in value || 'session' in value)) ||
           ![Object.prototype, null, Array.prototype].includes(Object.getPrototypeOf(value))) return value;
       if (seen.has(value)) return seen.get(value);
@@ -234,7 +238,7 @@ function createProcessHost(app, options = {}) {
     peer?.close(reason);
     for (const value of handles.values()) value.interrupted(reason);
     for (const auth of auths.values()) auth.close();
-    auths.clear(); authKeys.clear(); releaseLeases();
+    auths.clear(); authKeys.clear(); releaseLeases(); readers.close();
     for (const owned of [...capabilities]) releaseCapabilities(owned);
     void cleanResources();
   }
@@ -293,7 +297,7 @@ function createProcessHost(app, options = {}) {
       if (!windowsOwner) processJob = await (options.jobFactory || require('./windows-process-job.cjs').attach)(child.pid);
       assertLive();
       const handlers = {
-        projection(packet) { if (!dead) { try { row(packet.ref).update(packet); } catch (error) { gone(error); void stop(error); } } },
+        projection(packet) { if (!dead) { try { row(packet.ref).update(packet); readers.refresh(packet.ref); } catch (error) { gone(error); void stop(error); } } },
         heartbeat() { lastHeartbeat = now(); },
         async ensureSession(id) {
           const auth = auths.get(id); if (!auth) throw Error('执行身份已失效'); return auth.ensureSession();
@@ -344,8 +348,10 @@ function createProcessHost(app, options = {}) {
           const auth = auths.get(id); if (!auth) throw Error('执行身份已失效');
           return auth.request(url, { ...init, body: toFormBody(init.body), signal: this.signal });
         },
+        connectorRead(id, method, input) { return readers.invoke(id, method, input, this.signal); },
+        releaseReader(id) { readers.release(id); },
         releaseGrant(id) { const grant = leases.get(id); leases.delete(id); grant?.cleanup?.(); },
-        async barrier(ref, packet) { try { row(ref).update(packet); return true; } catch (error) { gone(error); void stop(error); throw error; } },
+        async barrier(ref, packet) { try { row(ref).update(packet); readers.refresh(ref); return true; } catch (error) { gone(error); void stop(error); throw error; } },
       };
       peer = createRpcPeer({ send: packet => child.postMessage ? child.postMessage(packet) : child.send(packet),
         handlers, encodeSpecial, decodeSpecial, callbackTimeoutMs: 0, limits: { bytes: 128 * 1024 * 1024, nodes: 200000 },
@@ -395,6 +401,7 @@ function createProcessHost(app, options = {}) {
   async function call(method, args = [], config) {
     const channel = await start();
     if (dead || stopping) throw fail('会话执行已中断，请重新打开会话');
+    if (method === 'session' && ['close', 'cancel', 'setAccessPolicy', 'bindTask'].includes(args[1])) readers.invalidate(args[0]);
     if (method === 'session' && args[1] === 'close') agentSetups.delete(args[0]);
     const prepared = prepareCapabilities(args);
     try {
@@ -436,6 +443,7 @@ function createProcessHost(app, options = {}) {
       return stopping;
     }
     stopping = (async () => {
+      readers.close();
       if (!cleanupPromise) cleanupPending = true;
       watchdogClearInterval(heartbeat);
       if (!dead && initialized) {
@@ -463,7 +471,7 @@ function createProcessHost(app, options = {}) {
     }] : [],
     diagnostics: () => ({ pid: child?.pid || null, generation,
       transport: process.platform === 'darwin' ? 'sandbox-fork' : process.versions.electron ? 'utilityProcess' : 'node-fork', initialized, dead,
-      capabilities: capabilities.size, auths: auths.size, leases: leases.size, rpc: peer?.stats() }),
+      capabilities: capabilities.size, auths: auths.size, leases: leases.size + readers.size, rpc: peer?.stats() }),
     notify(method, args) { if (peer && !dead) peer.notify(method, args); } };
 }
 module.exports = { createProcessHost, appData, environment };

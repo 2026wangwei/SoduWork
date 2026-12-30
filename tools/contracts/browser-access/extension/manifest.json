@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "SoduWork · 本轮共享（合成演示）",
+  "version": "0.1.0",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "action": {
+    "default_title": "共享当前视图",
+    "default_popup": "share.html"
+  }
+}

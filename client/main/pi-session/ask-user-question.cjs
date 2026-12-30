@@ -48,7 +48,7 @@ function answers(fields, input) {
       Object.keys(input).some(key => !fields.some(field => field.key === key))) return;
   const result = {};
   for (const field of fields) {
-    const value = Object.hasOwn(input, field.key) ? input[field.key] : undefined;
+    let value = Object.hasOwn(input, field.key) ? input[field.key] : undefined;
     if (value === undefined || typeof value === 'string' && !value.trim()) {
       if (field.required) return;
       continue;
@@ -61,7 +61,7 @@ function answers(fields, input) {
       if (typeof value !== 'string' || value.length > 5000) return;
       const selected = field.type === 'select' && field.options.some(option => option.value === value);
       if (field.type === 'select' && !selected && field.allowCustom !== true) return;
-      if (!selected && require('../../core/creation-credentials').sensitiveSubmission(value)) return;
+      if (!selected) value = require('../../core/creation-credentials').publicText(value, { privateFields: true });
     }
     result[field.key] = value;
   }
@@ -101,7 +101,7 @@ function create(ctx, timeoutMs = 5 * 60 * 1000) {
     if (reply.cancelled === true) cancel();
     else {
       const values = answers(pending.request.questions, reply.values);
-      if (!values) return { ok: false, reason: '请检查必填项和选项，勿输入密码或密钥。' };
+      if (!values) return { ok: false, reason: '请检查必填项和选项。' };
       finish({ values });
     }
     return { ok: true };

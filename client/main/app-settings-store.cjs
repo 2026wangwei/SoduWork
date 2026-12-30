@@ -46,6 +46,14 @@ function doc() {
 function secure() {
   if (!deps?.safeStorage?.isEncryptionAvailable() || (process.platform === 'linux' && deps.safeStorage.getSelectedStorageBackend?.() === 'basic_text')) throw Error('系统安全存储不可用，无法读写应用凭据');
 }
+// Bind readers to the exact encrypted settings revision without decrypting
+// any page credentials or exposing the settings themselves.
+function generation(binding) {
+  const raw = doc().records[scope(binding)];
+  if (raw === undefined) return '';
+  if (typeof raw !== 'string' || !raw) throw Error('即用设置存储无法读取');
+  return crypto.createHash('sha256').update(raw).digest('hex');
+}
 function read(binding) {
   const id = scope(binding), raw = doc().records[id];
   if (!raw) return { values: {}, secretKeys: [], revision: 0 };
@@ -123,4 +131,4 @@ function saveHosted(binding, installed) {
   if (JSON.stringify(row.hosted) === JSON.stringify(hosted)) return;
   write(binding,{...row,hosted});
 }
-module.exports = { configure, normalize, read, get, update, scope, publicRecord, saveConnection, saveHosted, mcpRevision };
+module.exports = { configure, normalize, read, get, update, scope, generation, publicRecord, saveConnection, saveHosted, mcpRevision };

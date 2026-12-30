@@ -82,6 +82,14 @@ async function useApp(file: File, blob: Blob, signal: AbortSignal) {
     const asset = await app.data.assetGet({id: stored.asset.id});
     if (asset.ok && asset.asset !== null) { const bytes: Uint8Array = asset.data; }
   }
+  const read = await app.connector.read({slot: 'projects', tool: 'list_projects', args: {limit: 3}});
+  if (read.ok) {
+    const rows: SoduWorkApp.ConnectorRow[] = read.value.rows;
+    // @ts-expect-error No business references cross the page bridge.
+    rows[0].ref;
+  }
+  // @ts-expect-error The host derives the caller.
+  await app.connector.read({slot: 'projects', tool: 'list_projects', args: {}, principal: 'page'});
   await app.mcp.connect({server: 'declared-service', url: 'https://business.example/mcp', credentialKey: 'credential', context: {recordId: 'record'}});
   // Existing token-mode calls remain type-compatible; no new authorization is granted.
   await app.mcp.connect({server: 'legacy-service', url: 'https://business.example/mcp', token: 'service-session'});

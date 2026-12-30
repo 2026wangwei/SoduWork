@@ -3,6 +3,7 @@
   const context = {
     creationStarter: true,
     get _rememberComposeDraft() { return _rememberComposeDraft; },
+    get _restoreComposeDraft() { return _restoreComposeDraft; },
     get makeDraft() { return submitStarter; },
     get questionEpoch() { return _composeViewSeq; },
     get _openRequirementPicker() { return _openRequirementPicker; },
@@ -473,6 +474,7 @@
     }, 40);
   }
   function advanceStarterView() {
+    global.SoduWorkCreationDialogue?.reset?.(context);
     _pluginMention?.dismissQuestions?.();
     _pendingEntryPluginId = '';
     _composeViewSeq++;
@@ -768,7 +770,7 @@
       }
     } finally { if (button) button.disabled = false; }
   }
-  async function submitStarter() {
+  async function submitStarter(localOnly = false) {
     if (_pluginMention?.focusPendingQuestions?.()) return;
     const view = _composeViewSeq;
     if (_submittingView === view) return;
@@ -776,7 +778,7 @@
     const button = document.getElementById('cpGo');
     button?.setAttribute('aria-busy', 'true');
     try {
-      return await makeDraft();
+      return await makeDraft(localOnly === true);
     } finally {
       if (_submittingView === view) {
         _submittingView = null;
@@ -784,9 +786,11 @@
       }
     }
   }
-  async function makeDraft() {
+  async function makeDraft(localOnly = false) {
     const requestedAt = Date.now();
     const input = document.getElementById('cpInput');
+    if (global.SoduWorkCreationDialogue?.active(context))
+      return !localOnly && global.SoduWorkCreationDialogue.reply(context, input);
     const submittedInput = input?.value;
     const originalText = _attachments?.submissionText?.(input?.value) ?? String(input?.value || '');
     const submittedFiles = _attachments?.files?.().slice() || [];
@@ -814,8 +818,13 @@
       ? _pluginMention?.pluginOnlyText?.() : '';
     const pluginText = pluginOnly && pluginOnlyText();
     if (pluginOnly && !pluginText) return;
+    // An automatic creator can be selected before its catalog row arrives.
+    // Count the same pending selection throughout admission. The creator
+    // guard and resolveCreator still require the live, enabled built-in.
+    const pendingCreator = creation?.kind && global.SoduWorkCreatorRegistry?.get(creation.kind)?.pluginId;
     const pluginSelection = () => {
       const ids = (_pluginMention?.selected?.() || []).map(item => item.pluginId);
+      if (pendingCreator && !ids.includes(pendingCreator)) ids.unshift(pendingCreator);
       // A trial launched from the catalog may still be loading when Send is pressed.
       if (_pluginMention?.select && _pendingEntryPluginId && !ids.includes(_pendingEntryPluginId)) ids.push(_pendingEntryPluginId);
       return JSON.stringify(ids);
@@ -828,7 +837,17 @@
         JSON.stringify(_skillPicker?.selected() || []) === JSON.stringify(submittedSkills) &&
         submittedPlugins === pluginSelection() && (!pluginOnly || pluginOnlyText() === pluginText);
     };
-    if (!await _readyDirectoryPreferences() || !sameHomeDraft()) return;
+    if (creation?.kind === 'connector' && !hasAttachments && !_entryContextPrompts.length &&
+        global.ComposeExecution?.value() !== 'cloud') {
+      // A catalog lookup can outlive a switch to another execution target.
+      const execution = global.ComposeExecution?.revision?.();
+      const adapter = global.ComposeRuntime?.value?.();
+      const currentLocal = () => sameHomeDraft() && global.ComposeExecution?.value() !== 'cloud' &&
+        execution === global.ComposeExecution?.revision?.() && adapter === global.ComposeRuntime?.value?.();
+      const handled = await global.SoduWorkCreationDialogue?.startLocal?.(context, creation, message, input, currentLocal, localOnly);
+      if (handled !== undefined) return handled;
+    }
+    if (localOnly || !await _readyDirectoryPreferences() || !sameHomeDraft()) return;
     _menuSelectionSeq++;
     const text = typed.trim() ? typed : pluginText || '请查看并处理我附上的文件。';
     const inputPreparation = {
@@ -997,6 +1016,7 @@
       return true;
     }
     const chatOpenSeq = ++_chatOpenSeq;
+    let clickedTemplate, emptyTemplateDraft = false;
     if (q.localFork) {
       _rememberComposeDraft();
       _leaveStarterForHistory();
@@ -1036,7 +1056,7 @@
        * project context. Never infer ownership from the previous conversation.
        */
       const sessionOptions = { ...q };
-      if (global.SoduWorkCreation?.starter(context, q) === false) return false;
+      if (global.SoduWorkCreation?.starter(context, q, state => { clickedTemplate = state; }) === false) return false;
       if (global.SessionMemoryEntry) SessionMemoryEntry.set(q);
       advanceStarterView();
       _pluginResolveSeq += 1;
@@ -1069,6 +1089,7 @@
         _restoreComposeDraft();
         if (trial && _skillPicker) _skillPicker.restore([trial, ..._skillPicker.selected()]);
         if (input && !input.value && q.prefill) {
+          emptyTemplateDraft = true;
           input.value = String(q.prefill).slice(0, 50000);
           input.dispatchEvent(new Event('input', { bubbles: true }));
         }
@@ -1229,6 +1250,12 @@
     }
     global.ComposeSurface.setStage(p, 'compose');
     setTab();
+    if (clickedTemplate && emptyTemplateDraft && chatOpenSeq === _chatOpenSeq &&
+        global.SoduWorkCreation?.current(context) === clickedTemplate &&
+        typeof global.SoduWorkCreationDialogue?.startLocal === 'function' &&
+        p.querySelector('#cpInput')?.value === q.prefill && !_attachments?.has?.() &&
+        !_attachments?.files?.()?.length && !_pluginMention?.draft?.()?.length &&
+        !_skillPicker?.selected?.()?.length && !_pluginMention?.action?.()) return submitStarter(true);
     if (historySubmissions.delete(q.historySubmission)) {
       if (!q.historyAdapterId) return submitStarter();
       const owner = global.SoduWorkAPI?.taskStorageKey?.('ops');

@@ -206,10 +206,10 @@ test('the catalog permission alone does not grant access to another screen', asy
   assert.equal(screen(), undefined)
 })
 
-test('all 22 admin links share the rendered page title in every supported language', async t => {
+test('all 23 admin links share the rendered page title in every supported language', async t => {
   const { page, links, screen, history } = await mount(t, { isSuper: true, hash: '#/identity' })
   assert.equal(screen(), 'identity', 'the URL wins over the remembered overview')
-  assert.equal(links().length, 22)
+  assert.equal(links().length, 23)
   for (const locale of ['en-US', 'ja-JP', 'ko-KR', 'zh-CN']) {
     page.act(() => setLocale(locale))
     for (const href of links().map(link => link.props.href)) {
@@ -373,4 +373,16 @@ test('Back and Forward restore or resume the precise history entry when a draft 
   assert.equal(screen(), 'users')
   assert.deepEqual(history.state.filters, { q: 'fixture' })
   assert.equal(history.entries.length, 4, 'restoring and resuming must preserve both sides of the stack')
+})
+
+test('integration administrators can open connector reviews without replacing the legacy MCP menu', async t => {
+  const { links, screen } = await mount(t, { hash: '#/connector-reviews', permissions: ['integration.manage'] })
+  assert.equal(screen(), 'connector-reviews')
+  assert.ok(links().some(link => link.props.href === '#/capabilities'))
+})
+
+test('plugin management alone cannot open connector reviews', async t => {
+  const { links, screen } = await mount(t, { hash: '#/connector-reviews', permissions: ['plugin.manage'] })
+  assert.equal(screen(), 'plugins')
+  assert.ok(!links().some(link => link.props.href === '#/connector-reviews'))
 })

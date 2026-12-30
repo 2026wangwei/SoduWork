@@ -86,6 +86,34 @@ class ManagedOAuth(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.addresses.await_count, 4)
         self.transport.assert_called_with(("192.0.2.7",))
 
+    async def test_metadata_url_is_the_public_client_on_all_grants(self):
+        managed.api.registry.get_settings.return_value.hub_public_url = "https://hub.example:8443"
+        base = "https://hub.example:8443/api/v1/mcp-servers/oauth/"
+        app = {**self.app, "clientRegistration": "metadata", "clientId": base + "managed-client.json",
+               "redirectUri": base + "callback"}
+        server = {**self.server, "client_id_metadata_document_supported": True}
+        self.responses = [self.resource, server, TOKEN, self.resource, server, TOKEN,
+                          httpx.Response(200), httpx.Response(200)]
+        first = await managed.exchange(app, {"grant_type": "authorization_code", "code": "unused",
+                                             "code_verifier": VERIFIER}, issuer=ISSUER)
+        self.assertEqual(self.posted()["redirect_uri"], app["redirectUri"])
+        await managed.exchange(app, {"grant_type": "refresh_token", "refresh_token": first["refresh_token"]})
+        self.assertTrue(await managed.revoke(app, managed.tokens(first, app)))
+        self.assertFalse(self.responses)
+        for index, request in enumerate(self.requests):
+            self.assertNotIn("authorization", request.headers)
+            if request.method == "POST":
+                self.assertEqual(self.posted(index)["client_id"], app["clientId"])
+                self.assertNotIn("client_secret", self.posted(index))
+        self.responses = [self.resource, self.server]
+        with self.assertRaises(ValueError):
+            await managed.exchange(app, {"grant_type": "refresh_token", "refresh_token": "prior"})
+        self.assertEqual(self.requests[-1].method, "GET")
+        for updates in ({"clientId": base + "other.json"}, {"redirectUri": base + "other"},
+                        {"tokenAuth": "client_secret_basic", "clientSecret": "fixture"}, {"discovery": "none"}):
+            with self.assertRaises(ValueError):
+                managed.authorization_url({**app, **updates}, "state", VERIFIER)
+
     async def test_fallback_and_explicit_deployments(self):
         self.responses = [httpx.Response(404), self.resource, httpx.Response(404), httpx.Response(404), self.server]
         await managed.discover(self.app)

@@ -6,7 +6,7 @@ const grants = require('./pi-session/plugin-grant');
 const personal = require('./personal-connectors/index.cjs');
 const tags = require('../core/connector-tags');
 const credentials = require('../core/creation-credentials');
-const { hasBinding, requiresBindingCheck } = require('./conversation/connector-intent.cjs');
+const { hasBinding, requiresBindingCheck, sqlWrite } = require('./conversation/connector-intent.cjs');
 const routing = require('./conversation/connector-routing.cjs');
 const selections = require('./conversation/connector-selection.cjs');
 const writes = require('./conversation/connector-write.cjs');
@@ -158,6 +158,10 @@ function resolver(options) {
     const timeoutMs = options.timeoutMs || 3000, ctl = new AbortController();
     const interactive = Boolean((turn.submissionId || turn.protectConnectors) && options.interact && !hasBinding(turn) &&
       process.env.SODUWORK_CHAT_CONNECTOR_READS !== '0');
+    const sqlRequest = sqlWrite(turn.text);
+    if (sqlRequest && !sqlRequest.change)
+      return empty('写入未执行。仅支持单条参数化 INSERT、UPDATE、DELETE。用 ? 占位，结尾提供“参数 [值, ...]”，修改和删除须按完整主键等值匹配。不要改写后执行。');
+    if (sqlRequest && (!interactive || !turn.submissionId)) return empty(NO_TARGET, hasBinding(turn));
     let timer, managed = false;
     const arm = (ms = timeoutMs) => {
       clearTimeout(timer);
@@ -213,13 +217,14 @@ function resolver(options) {
       if (turn.text) {
         platforms = await listPlatforms();
         await wait(currentIdentity(), ctl.signal); await check();
+        if (sqlRequest && (!canSelect || !platforms)) return empty(NO_TARGET);
         // Never send a follow-up through an unrelated default CLI or unscoped grant.
         if (interactive && (!canSelect || !platforms) && (routing.databaseRequest(turn.text) || routing.followUp(turn.text, directory)))
           return empty(UNAVAILABLE);
         const rows = [...(directory?.company || []), ...(directory?.personal || []), ...(platforms || [])];
-        const directRequest = routing.requestsSelection(turn.text, rows);
-        const match = platforms && tags.match(turn.text, rows, routing.isDatabase);
-        if (canSelect && match && routing.followUp(turn.text, directory)) {
+        const directRequest = !sqlRequest && routing.requestsSelection(turn.text, rows);
+        const match = sqlRequest ? { status: 'none', rows: [] } : platforms && tags.match(turn.text, rows, routing.isDatabase);
+        if (!sqlRequest && canSelect && match && routing.followUp(turn.text, directory)) {
           previous = receipt?.read(directory, platforms);
           if (previous && !routing.compatible(turn.text, previous)) previous = undefined;
           if (!previous && !routing.databaseRequest(turn.text))
@@ -294,6 +299,8 @@ function resolver(options) {
       }
       // Issuing native guidance creates a real CLI capability. Never ask for
       // default accounts or a directory-wide MCP lease on an unrelated turn.
+      if (sqlRequest && (!managed || choice?.mode !== 'confirm' || choice.provider !== sqlRequest.provider ||
+          choice.writeTool !== 'database_change')) return empty(NO_TARGET);
       if (!choice) {
         if (unverified && directory && platforms) return empty('', requiresBindingCheck(turn, { unmatched: true }));
         return empty(listed.status === 'rejected' ? UNAVAILABLE : '');
@@ -368,9 +375,10 @@ function resolver(options) {
             return empty(NO_TARGET);
           directory = fresh;
         }
-        const referring = managed && routing.referencesResult(turn.text);
-        const results = managed && (receipt ? receipt.results(directory, selectedRow, choice, turn.text, referring) :
-          require('./conversation/connector-results.cjs').begin(Symbol(), undefined, choice, turn.text, referring));
+        const referenceText = sqlRequest ? '' : turn.text;
+        const referring = managed && routing.referencesResult(referenceText);
+        const results = managed && (receipt ? receipt.results(directory, selectedRow, choice, referenceText, referring) :
+          require('./conversation/connector-results.cjs').begin(Symbol(), undefined, choice, referenceText, referring));
         const remember = () => {
           // A write can complete after the user has already selected another account.
           if (!results || results.live()) receipt?.remember(directory, selectedRow);
@@ -385,7 +393,8 @@ function resolver(options) {
           lease = await host.create({
             choice, turn: { submissionId: turn.submissionId, text: turn.text }, ticket, lifetime, results,
             localDispatch: local?.dispatch,
-            ...(confirming ? { confirmation: data.mcpGrant.writeConfirmation, onWritten: remember } : {
+            ...(confirming ? { confirmation: data.mcpGrant.writeConfirmation, onWritten: remember,
+              validateChange: local?.validateChange } : {
               onRenewed: receipt?.remember,
               verified: Boolean(renewable && choice.revision && verifiedRevision === choice.revision), conversationId, timeoutMs,
               permitted: scopedRows, catalog: options.catalog || catalog, probe: options.probe || routing.probe,
@@ -422,6 +431,7 @@ function resolver(options) {
         if (confirming) guide += '\n只使用所选连接。缺少目标或内容时先询问用户。每轮最多提交一次写入，由宿主预览完整参数并等待用户点击确认。结果待核对时如实提示且不再执行。';
         if (confirming && choice.writeTool === 'database_change') {
           guide += '\n先用 plugin_mcp_list 核对本轮 database_change 的 operation 枚举，不沿用上轮只读清单。每轮只变更一个目标，禁止猜测主键、执行脚本、自动重试或改用其他连接。';
+          if (sqlRequest) guide += '\n本轮为用户明确指定的单行 SQL 变更。按原语句将 ? 与参数数组逐个对应，用 database_change 提交结构化 operation、table、显式 schema（如有）、values（新增或修改）和 where（修改或删除）。保持原始值和类型，不发送 SQL 或 params 字段，不改写条件。若操作不可用或无法准确对应，停止并说明。';
           guide += '\n仅 readback=verified 表示回读结果符合预期。其他状态或缺失时如实说明核验情况，不推断执行失败，不重复写入。';
           guide += choice.provider === 'mongodb'
             ? 'MongoDB 更新用 operation=update、collection、where 和 values。where 只含上一轮原始 _id，保留 ObjectId 的 {"$oid":"…"} 结构。values 直接填写待改字段和值，保留原字段类型。'

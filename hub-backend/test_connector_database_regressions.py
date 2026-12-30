@@ -10,18 +10,127 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
+from app.services import connector_database_io as database_io
 from app.services import connector_database as db
+from app.services import connector_host_database_policy as host_policy
 from app.services import connector_database_change as changes
 from app.services import connector_database_extra as extra
 from app.services.connector_mysql_auth import CachingSha2Authentication
 from test_connector_database_extra import health, http_server, result, spec, sql_spec
 
 
+class SingleRowTransactions(unittest.TestCase):
+    def target(self, kind):
+        return {**sql_spec(kind, ALLOW_WRITES="true", DATA_WRITE_SCOPE="orders"),
+                "_databaseApproved": True, "allowedTools": ["database_change"]}
+
+    def test_insert_count_mismatch_never_commits(self):
+        args = dict(operation="insert", table="orders", values={"state": 7})
+        for kind in ("mysql", "postgres"):
+            for count in (0, 2, -1):
+                with self.subTest(kind=kind, count=count), patch.object(database_io, "connect") as connect:
+                    conn = connect.return_value
+                    cur = conn.cursor.return_value
+                    if kind == "mysql":
+                        cur = cur.__enter__.return_value
+                        cur.fetchone.side_effect = [("InnoDB",), (0,)]
+                        cur.fetchall.return_value = [("state", "int", "NO", "int", None, 10, 0, None, "")]
+                    else:
+                        cur.fetchone.side_effect = [("r", False, False), (None,), None]
+                        cur.fetchall.return_value = [("state", "integer", "NO", None, "NO", "NEVER", None, 32, 0)]
+                    cur.rowcount, cur.lastrowid = count, 1
+                    with self.assertRaisesRegex(extra.InputError, "恰好新增一行"):
+                        result(self.target(kind), "database_change", args)
+                    conn.commit.assert_not_called()
+                    conn.rollback.assert_called_once()
+                    conn.close.assert_called_once()
+
+    def test_update_and_delete_count_mismatch_roll_back_before_close(self):
+        for kind in ("mysql", "postgres"):
+            for op in ("update", "delete"):
+                args = dict(operation=op, table="orders", where={"id": 4})
+                if op == "update":
+                    args["values"] = {"state": 7}
+                with self.subTest(kind=kind, op=op), patch.object(database_io, "connect") as connect, \
+                        patch.object(changes, "_lock", return_value={"id"}):
+                    conn = connect.return_value
+                    conn.cursor.return_value.rowcount = 2
+                    with self.assertRaisesRegex(extra.InputError, "精确变更一行"):
+                        result(self.target(kind), "database_change", args)
+                    conn.commit.assert_not_called()
+                    self.assertEqual([call[0] for call in conn.method_calls][-2:], ["rollback", "close"])
+
+    def test_lost_commit_acknowledgement_never_replays_or_discloses_driver_errors(self):
+        args = dict(operation="update", table="orders", where={"id": 4}, values={"state": 7})
+        for kind in ("mysql", "postgres"):
+            with self.subTest(kind=kind), patch.object(database_io, "connect") as connect, \
+                    patch.object(changes, "_lock", return_value={"id"}):
+                conn = connect.return_value
+                cur = conn.cursor.return_value
+                cur.rowcount = 1
+                cur.fetchone.return_value = (0,)
+                conn.commit.side_effect = ConnectionError("private-commit")
+                conn.rollback.side_effect = ConnectionError("private-rollback")
+                with self.assertRaisesRegex(extra.InputError, "未确认") as failed:
+                    result(self.target(kind), "database_change", args)
+                self.assertNotIn("private", str(failed.exception))
+                self.assertEqual(sum(c.args[0].startswith("UPDATE ") for c in cur.execute.call_args_list), 1)
+                connect.assert_called_once()
+                conn.commit.assert_called_once()
+                conn.rollback.assert_called_once()
+                conn.close.assert_called_once()
+
+    def test_postgres_rejects_incoming_cascades_before_changing_a_referenced_key(self):
+        for op in ("update", "delete"):
+            args = dict(operation=op, table="orders", where={"id": 4})
+            if op == "update":
+                args["values"] = {"code": "changed"}
+            with self.subTest(op=op), patch.object(database_io, "connect") as connect:
+                conn = connect.return_value
+                cur = conn.cursor.return_value
+                cur.fetchone.side_effect = [(17,), (True,)]
+                cur.fetchall.return_value = [("id",)]
+                cur.rowcount = 1
+                with self.assertRaisesRegex(extra.InputError, "外键"):
+                    result(self.target("postgres"), "database_change", args)
+                sql, bindings = cur.execute.call_args.args
+                self.assertIn("confrelid", sql)
+                self.assertIn("confupdtype" if op == "update" else "confdeltype", sql)
+                self.assertEqual(bindings, (17, "code") if op == "update" else (17,))
+                self.assertFalse(any(call.args[0].startswith(("UPDATE ", "DELETE "))
+                                     for call in cur.execute.call_args_list))
+                conn.rollback.assert_called_once()
+                conn.commit.assert_not_called()
+
+    def test_sqlite_deferred_constraint_and_self_cascade_leave_every_row_intact(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "deferred.db"
+            with closing(sqlite3.connect(path)) as conn:
+                conn.executescript("""
+                    CREATE TABLE orders (
+                      id INTEGER PRIMARY KEY,
+                      parent INTEGER REFERENCES orders(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+                    );
+                    INSERT INTO orders VALUES (1, NULL), (2, 1);
+                """)
+            writer = spec("sqlite", SQLITE_PATH=str(path), ALLOW_WRITES="true", DATA_WRITE_SCOPE="orders")
+            writer.update(_databaseApproved=True, allowedTools=["database_change"])
+            for proposal in (dict(operation="insert", values={"parent": 99}),
+                             dict(operation="update", where={"id": 2}, values={"parent": 99}),
+                             dict(operation="delete", where={"id": 1})):
+                with self.subTest(operation=proposal["operation"]):
+                    with self.assertRaises(ValueError):
+                        result(writer, "database_change", {"table": "orders", **proposal})
+                    with closing(sqlite3.connect(path)) as conn:
+                        self.assertEqual(conn.execute("SELECT * FROM orders ORDER BY id").fetchall(),
+                                         [(1, None), (2, 1)])
+
+
 class MySqlColumnGrants(unittest.TestCase):
     def test_insert_locks_metadata_without_reading_a_business_column(self):
         target = sql_spec("mysql", ALLOW_WRITES="true", MYSQL_INSERT_TABLES="items")
         args = {"table": "items", "values": {"state": 9}}
-        with patch.object(db, "connect") as connect:
+        with patch.object(database_io, "connect") as connect:
             conn = connect.return_value
             cur = conn.cursor.return_value.__enter__.return_value
             cur.rowcount, cur.lastrowid = 1, 42
@@ -39,7 +148,7 @@ class MySqlColumnGrants(unittest.TestCase):
         target = sql_spec("mysql", ALLOW_WRITES="true", DATA_WRITE_SCOPE="items")
         target.update(_databaseApproved=True, allowedTools=["database_change", "read_rows"])
         args = dict(table="items", operation="update", where={"id": 42}, values={"state": 7})
-        with patch.object(db, "connect") as connect:
+        with patch.object(database_io, "connect") as connect:
             conn = connect.return_value
             cur = conn.cursor.return_value
             cur.rowcount = 1
@@ -67,7 +176,7 @@ class MySqlColumnGrants(unittest.TestCase):
             args = dict(table="items", operation=op, where={"id": 42})
             if op == "update":
                 args["values"] = {"state": 7}
-            with self.subTest(op=op), patch.object(db, "connect") as connect:
+            with self.subTest(op=op), patch.object(database_io, "connect") as connect:
                 conn = connect.return_value
                 cur = conn.cursor.return_value
                 cur.fetchone.return_value = ("InnoDB",)
@@ -80,7 +189,7 @@ class MySqlColumnGrants(unittest.TestCase):
                 self.assertFalse(any(c.args[0].startswith(("UPDATE ", "DELETE ")) for c in cur.execute.call_args_list))
 
         for index, expected in (([("id", "int"), (None, None)], None), ([("id", "int")], ["id"])):
-            with self.subTest(index=index), patch.object(db, "connect") as connect:
+            with self.subTest(index=index), patch.object(database_io, "connect") as connect:
                 cur = connect.return_value.cursor.return_value
                 cur.description = [("id",)]
                 cur.fetchmany.return_value = [(42,)]
@@ -97,7 +206,7 @@ class MySqlColumnGrants(unittest.TestCase):
     def test_only_implicit_mysql_projection_can_be_narrowed_after_column_denial(self):
         target = sql_spec("mysql", READ_TABLES="items")
         args = dict(table="items", where={"id": 42}, order_by="id", limit=1, offset=0)
-        with patch.object(db, "connect") as connect:
+        with patch.object(database_io, "connect") as connect:
             cur = connect.return_value.cursor.return_value
             cur.description = [("id",)]
             cur.execute.side_effect = [None, None, PermissionError(1142, "restricted field"), None, None]
@@ -109,7 +218,7 @@ class MySqlColumnGrants(unittest.TestCase):
             self.assertIn("INVISIBLE", metadata.args[0])
             self.assertEqual(metadata.args[1], ("items",))
             self.assertEqual(final.args, (first.args[0].replace("*", "`id`"), first.args[1]))
-        with patch.object(db, "connect") as connect:
+        with patch.object(database_io, "connect") as connect:
             cur = connect.return_value.cursor.return_value
             cur.execute.side_effect = [None, None, PermissionError(1143, "restricted field")]
             with self.assertRaises(extra.InputError):
@@ -168,7 +277,7 @@ class DatabaseReadScope(unittest.TestCase):
             env = {prefix + "HOST": "localhost", prefix + "USER": "reader", prefix + "PASSWORD": "fixture",
                    prefix + "DATABASE": "shop", "READ_TABLES": "items, reporting.summary" if postgres else "items"}
             target = spec(kind, **env)
-            with self.subTest(kind=kind), patch.object(db, "connect") as dial:
+            with self.subTest(kind=kind), patch.object(database_io, "connect") as dial:
                 for name in ("read_rows", "describe_table"):
                     for table in ("accounts", "Items", "summary"):
                         with self.assertRaisesRegex(ValueError, "未授权"):
@@ -321,7 +430,7 @@ class DatabaseRegressions(unittest.TestCase):
             target.update(_databaseApproved=True, allowedTools=["database_change", "read_rows"])
             for response, expected in (((Decimal("12.50"), date(2026, 1, 2)), "verified"),
                                        (PermissionError("private-fixture"), "unavailable")):
-                with self.subTest(kind=kind, status=expected), patch.object(db, "connect") as connect, \
+                with self.subTest(kind=kind, status=expected), patch.object(database_io, "connect") as connect, \
                         patch.object(changes, "_lock", return_value=set(args["where"])):
                     conn = connect.return_value
                     cur = conn.cursor.return_value
@@ -447,13 +556,13 @@ class DatabaseRegressions(unittest.TestCase):
             insert = {"operation": "insert", **args}
             with self.subTest(kind=kind):
                 db.config(target)
-                changes.validate_proposal(target, insert)
+                host_policy.validate_proposal(target, insert)
                 with self.assertRaisesRegex(ValueError, "授权范围"):
-                    changes.validate_proposal(target, {**args, "operation": "update"})
+                    host_policy.validate_proposal(target, {**args, "operation": "update"})
                 target["env"][key] = named + ", *"
-                self.assertFalse(changes.enabled(kind, target["env"]))
+                self.assertFalse(host_policy.enabled(kind, target["env"]))
                 with self.assertRaisesRegex(ValueError, "授权范围"):
-                    changes.validate_proposal(target, insert)
+                    host_policy.validate_proposal(target, insert)
                 with self.assertRaisesRegex(ValueError, "单独填写"):
                     db.config(target)
 
@@ -462,8 +571,8 @@ class DatabaseRegressions(unittest.TestCase):
                           DATA_WRITE_SCOPE="*", SCHEMA_WRITE_SCOPE="*")
         target.update(_databasePreview=True, _databaseApproved=True)
         row = {"table": "orders", "values": {"label": "test"}}
-        changes.validate_proposal(target, {**row, "operation": "insert", "schema": "reporting"})
-        with patch.object(db, "connect") as dial:
+        host_policy.validate_proposal(target, {**row, "operation": "insert", "schema": "reporting"})
+        with patch.object(database_io, "connect") as dial:
             for schema in ("pg_catalog", "pg_toast", "information_schema"):
                 with self.subTest(schema=schema):
                     with self.assertRaisesRegex(ValueError, "系统表"):
@@ -471,12 +580,12 @@ class DatabaseRegressions(unittest.TestCase):
                     for args in ({**row, "operation": "insert", "schema": schema},
                                  {"table": "orders", "operation": "drop_table", "schema": schema}):
                         with self.assertRaisesRegex(ValueError, "系统表"):
-                            changes.validate_proposal(target, args)
+                            host_policy.validate_proposal(target, args)
                         with self.assertRaisesRegex(ValueError, "系统表"):
                             result(target, "database_change", args)
             dial.assert_not_called()
         target["env"]["PG_INSERT_TABLES"] = "pg_catalog.orders"
-        changes.validate_proposal(target, {**row, "operation": "insert", "schema": "pg_catalog"})
+        host_policy.validate_proposal(target, {**row, "operation": "insert", "schema": "pg_catalog"})
 
     def test_sqlite_table_listing_preserves_names_without_the_reserved_underscore(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -780,7 +889,7 @@ class DatabaseRegressions(unittest.TestCase):
             target = spec("postgres", **env, ALLOW_WRITES=enabled, PG_INSERT_TABLES=tables)
             names = {t["name"] for t in json.loads(db.execute(target, "list"))["tools"]}
             self.assertEqual("insert_row" in names, enabled == "true" and bool(tables))
-            with patch.object(db, "connect") as connect, self.assertRaisesRegex(ValueError, "未授权"):
+            with patch.object(database_io, "connect") as connect, self.assertRaisesRegex(ValueError, "未授权"):
                 result(target, "insert_row", {"schema": schema, "table": "city", "values": {"name": "demo"}})
             connect.assert_not_called()
 
@@ -842,7 +951,7 @@ class DatabaseRegressions(unittest.TestCase):
                 write = next(t for t in db.definition("mysql")["tools"] if t["name"] == "insert_row")
                 self.assertEqual(tool_risk(write["name"], write["description"]), "medium")
             if switch != "true" or tables != "items":
-                with patch.object(db, "connect") as connect, self.assertRaisesRegex(ValueError, "未授权"):
+                with patch.object(database_io, "connect") as connect, self.assertRaisesRegex(ValueError, "未授权"):
                     db.execute(target, "call", "insert_row", {"table": "items", "values": {"name": "demo"}})
                 connect.assert_not_called()
 
@@ -967,7 +1076,7 @@ class DatabaseRegressions(unittest.TestCase):
             cursor = connection.cursor.return_value
             cursor.description = [("binary",), ("amount",)]
             cursor.fetchmany.return_value = [(memoryview(b"\xff\x01"), Decimal("12345678901234567890.123456789"))]
-            with patch.object(db, "connect", return_value=connection):
+            with patch.object(database_io, "connect", return_value=connection):
                 rows = result(sql_spec(kind), "read_rows", {"table": "sample"})
             self.assertEqual(rows["rows"][0], [{"encoding": "base64", "value": "/wE="}, "12345678901234567890.123456789"])
             connection.close.assert_called_once()
@@ -976,7 +1085,7 @@ class DatabaseRegressions(unittest.TestCase):
         for row in (None, (0,), (2,)):
             connection = MagicMock()
             connection.cursor.return_value.fetchone.return_value = row
-            with patch.object(db, "connect", return_value=connection):
+            with patch.object(database_io, "connect", return_value=connection):
                 self.assertFalse(health(sql_spec("mysql"))["ok"])
             connection.rollback.assert_called_once()
             connection.close.assert_called_once()

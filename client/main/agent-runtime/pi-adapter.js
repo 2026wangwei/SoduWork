@@ -18,6 +18,7 @@ const PI_CAPABILITIES = Object.freeze([
   { id: CAPABILITIES.MODEL_SELECT, level: 'native' },
   { id: CAPABILITIES.SKILLS, level: 'native' },
   { id: CAPABILITIES.MCP, level: 'native' },
+  { id: CAPABILITIES.CONNECTOR_READER, level: 'native' },
   { id: CAPABILITIES.WORKSPACE, level: 'native' },
   { id: CAPABILITIES.NATIVE_EVENTS, level: 'native', native: { namespace: 'pi' } },
 ]);

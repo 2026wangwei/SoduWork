@@ -193,8 +193,7 @@ function create({ app, identity, reservedNames = [] }) {
       return null;
     }
   }
-  function items() {
-    const source = indexSnapshot();
+  function items(source = indexSnapshot()) {
     if (!source) return [];
     const data = JSON.parse(source.bytes);
     const rows = data?.items;
@@ -231,7 +230,8 @@ function create({ app, identity, reservedNames = [] }) {
     return row;
   }
 
-  function scanTree(row, { verifyOnly = false, cached = false } = {}) {
+  function scanTree(row, { verifyOnly = false, cached = false, byteLimit = maxUnpacked,
+    entryLimit = maxFiles * maxDepth } = {}) {
     const dir = directory(row);
     assertNoLinks(profile, dir);
     const files = new Map(), hashes = new Map();
@@ -239,7 +239,7 @@ function create({ app, identity, reservedNames = [] }) {
     function walk(parent, prefix, depth) {
       if (depth > maxDepth) throw Error('技能包目录过深');
       for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
-        if (++entries > maxFiles * maxDepth) throw Error('技能包目录过大');
+        if (++entries > entryLimit) throw Error('技能包目录过大');
         const file = path.join(parent, entry.name);
         const name = portablePath(prefix + entry.name);
         if (entry.isDirectory()) {
@@ -247,8 +247,8 @@ function create({ app, identity, reservedNames = [] }) {
           walk(file, name + '/', depth + 1);
         } else {
           if (!entry.isFile() || hashes.size >= maxFiles) throw Error('技能包文件无效');
-          const data = verifyOnly ? runtimeDigest(dir, file, maxUnpacked - total, cached)
-            : snapshot.read(dir, file, { maxBytes: maxUnpacked - total });
+          const data = verifyOnly ? runtimeDigest(dir, file, byteLimit - total, cached)
+            : snapshot.read(dir, file, { maxBytes: byteLimit - total });
           if (data.stat && data.stat.nlink !== 1n) throw Error('技能包不能包含链接');
           if (!verifyOnly) files.set(name, data.bytes);
           hashes.set(name, data.revision);
@@ -257,13 +257,13 @@ function create({ app, identity, reservedNames = [] }) {
       }
     }
     walk(dir, '', 1);
-    return { files, checksum: candidate.checksumOf(hashes) };
+    return { files, hashes, checksum: candidate.checksumOf(hashes) };
   }
 
   function readTree(row, options) {
-    const { files, checksum } = scanTree(row, options);
+    const { files, hashes, checksum } = scanTree(row, options);
     if (checksum !== row.checksum) throw Error('本机技能内容已改变，请重新安装');
-    return files;
+    return options?.verifyOnly ? hashes.keys() : files;
   }
 
   function runtime(names = null, { cached = names == null } = {}) {
@@ -295,7 +295,9 @@ function create({ app, identity, reservedNames = [] }) {
     const rows = items();
     const old = rows.find(row => row.name === skill.name);
     if ((old?.checksum || '') !== previousChecksum) throw Error('同名技能已变化，请重新检查安装状态');
-    const next = { ...skill, enabled: true };
+    // A byte-identical reinstall must not inherit a previous recipient grant.
+    // Never include the private generation in public rows or portable archives.
+    const next = { ...skill, enabled: true, installationId: crypto.randomUUID() };
     const target = directory(next);
     assertNoLinks(profile, target);
     fs.mkdirSync(root, directoryOptions);
@@ -384,6 +386,29 @@ function create({ app, identity, reservedNames = [] }) {
       current();
       return view(inspect(bytes, app, owner).files, name, offset);
     },
+    // Main-process only. Read the exact verified bytes once for both the
+    // dependency and the instructions. IPC exposes neither this method nor
+    // the installation generation.
+    recipientPackage(name, reference, maxBytes) {
+      const source = indexSnapshot();
+      const row = items(source).find(item => item.name === name);
+      if (!row || blocked(name)) throw Error('本机未安装此技能');
+      const pinned = snapshot.pinned(profile, index, source);
+      function unchanged() {
+        current();
+        if (!pinned()) return false;
+        // Only SKILL.md and its single references/ dependency qualify.
+        readTree(row, { verifyOnly: true, cached: true, byteLimit: row.unpackedBytes, entryLimit: 3 });
+        return true;
+      }
+      // Verify membership using the same streamed digests as skill resolution.
+      // Ordinary skills can carry large assets. Never load those into memory
+      // just to find out whether a connector dependency exists.
+      const members = readTree(row, { verifyOnly: true, cached: true });
+      const declared = Array.from(members).some(path => path.toLowerCase() === reference);
+      const files = declared ? readTree(row, { byteLimit: maxBytes, entryLimit: 3 }) : null;
+      return { installationId: row.installationId, skill: record(row), files, unchanged };
+    },
     details(name) {
       const row = items().find(item => item.name === name);
       if (!row || blocked(name)) throw Error('本机未安装此技能');
@@ -406,7 +431,12 @@ function create({ app, identity, reservedNames = [] }) {
       // outside the edited view. The view does not own those preferences.
       const visible = visibleNames === undefined ? null : new Set(visibleNames);
       const changed = row => (!visible || visible.has(row.name)) && row.enabled !== enabled.has(row.name);
-      if (rows.some(changed)) save(rows.map(row => changed(row) ? { ...row, enabled: enabled.has(row.name) } : row));
+      if (rows.some(changed)) save(rows.map(row => {
+        if (!changed(row)) return row;
+        const next = { ...row, enabled: enabled.has(row.name) };
+        if (row.installationId) next.installationId = crypto.randomUUID();
+        return next;
+      }));
       return list();
     },
     remove(name, checksum) {

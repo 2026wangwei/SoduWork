@@ -1,0 +1,45 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "soduwork.google-drive.metadata",
+  "version": "1.0.0",
+  "driver": "builtin.oauth/1",
+  "authNeeds": ["userOAuth"],
+  "capabilities": { "drive.metadata": ["list_files", "get_file_metadata"] },
+  "tools": [
+    {
+      "name": "list_files",
+      "purpose": "List up to ten non-trashed Drive entries by position and category. Pass next as cursor to continue.",
+      "terms": ["Google Drive", "谷歌云盘", "文件列表", "file categories"],
+      "access": "read",
+      "inputs": {},
+      "output": {
+        "items": "files",
+        "key": "id",
+        "fields": {
+          "id": { "type": "string", "required": true },
+          "position": { "type": "integer", "required": true },
+          "category": { "type": "string", "required": true }
+        },
+        "expose": ["position", "category"],
+        "links": [{ "tool": "get_file_metadata", "parameter": "file_id" }]
+      }
+    },
+    {
+      "name": "get_file_metadata",
+      "purpose": "Read the file category and UTC modification date of a Drive entry selected by its row reference.",
+      "terms": ["Google Drive", "谷歌云盘", "修改日期", "文件类型", "modified date"],
+      "access": "read",
+      "inputs": { "file_id": { "type": "string", "required": true, "fromRef": true } },
+      "output": {
+        "fields": {
+          "id": { "type": "string", "required": true },
+          "category": { "type": "string", "required": true },
+          "modifiedDate": { "type": "string", "required": true }
+        },
+        "expose": ["category", "modifiedDate"],
+        "checks": [{ "scope": "root", "field": "id", "op": "equals", "input": "file_id" }]
+      }
+    }
+  ]
+}

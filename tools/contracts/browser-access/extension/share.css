@@ -1,0 +1,47 @@
+/* The standalone Chrome panel uses the desktop's light blue accent. */
+:root {
+  color-scheme: light dark;
+  --bg: #f4f7fc;
+  --paper: #fff;
+  --ink: #162b4a;
+  --muted: #506685;
+  --accent: #235ed6;
+  --line: #dae4f2;
+  --soft: #e7efff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111b2b;
+    --paper: #1b2a3f;
+    --ink: #e9f1ff;
+    --muted: #b0c1da;
+    --accent: #98bcff;
+    --line: #35465e;
+    --soft: #243957;
+  }
+}
+* { box-sizing: border-box; }
+body { font: 14px/1.55 system-ui, sans-serif; background: var(--bg); color: var(--ink); width: 372px; margin: 0; }
+header, footer, label { display: flex; align-items: center; gap: 9px; }
+header { font-weight: 650; background: var(--paper); padding: 13px 20px; border-bottom: 1px solid var(--line); }
+.mark, button.primary { background: var(--accent); color: var(--paper); border-color: transparent; }
+.mark { border-radius: 8px; text-align: center; width: 25px; line-height: 25px; }
+.badge { margin-left: auto; background: var(--soft); color: var(--accent); border-radius: 20px; padding: 2px 10px; font-size: 12px; }
+main { padding: 18px 20px; }
+h1 { font-size: 19px; margin: 0; }
+p { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+section { margin: 14px 0; background: var(--paper); border: 1px solid var(--line); padding: 14px; border-radius: 12px; }
+label { padding: 4px 0; }
+input { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+#summary { white-space: pre-line; line-height: 1.85; }
+footer { margin-top: 18px; }
+button { background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: 9px; font: inherit; font-weight: 550; cursor: pointer; padding: 9px 19px; }
+button.primary { flex: 1; }
+button:hover { box-shadow: 0 2px 8px var(--line); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#details { margin: 9px 0 0; padding: 9px 0 0; border-top: 1px solid var(--line); list-style: none; max-height: 147px; overflow-y: auto; }
+#details li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#details span { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+#details b { color: var(--accent); font-weight: 600; }
+#scope { margin: 0; font-size: 13px; color: var(--muted); }
+#headline { display: block; font-size: 16px; margin: 3px 0; }

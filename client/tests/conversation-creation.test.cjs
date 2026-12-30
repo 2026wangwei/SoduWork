@@ -207,7 +207,8 @@ test('an explicit connection command can include a JDBC query string without bec
 function databaseFixture() {
   const f = fixture();
   f.window.SoduWorkConnectorTags = require('../core/connector-tags');
-  for (const file of ['../../core/connector-setup', 'connector-config', '../../core/connector-database-input', 'connector-chat-guide'])
+  for (const file of ['../../core/connector-setup', 'connector-config', '../../core/connector-database-input',
+    '../../core/connector-setup-language', 'connector-chat-guide'])
     vm.runInNewContext(read(file), { window: f.window, URL, URLSearchParams });
   return f;
 }
@@ -233,10 +234,10 @@ test('only the intended local setup can reuse projected account values once', ()
   assert.equal(f.api.takeSubmission(state, { text, submissionId: 'two' }), undefined);
 });
 
-test('a private database paste projects only the provider and explicit header tags', async () => {
+test('a private database paste projects only the provider, keeping header tags local', async () => {
   for (const [provider, raw, expected, password] of [
     ['mysql', '连接「MySQL」 #reports #QA\r\n192.0.2.17:3317\r\nusername: fixture_user\r\npassword: ;#notATag',
-      '连接「MySQL」 #reports #QA', ';#notATag'],
+      '连接「MySQL」', ';#notATag'],
     ['mysql', '连接 MySQL mysql://fixture_user:test%23only%40db@db.invalid:3306/fixture_db',
       '连接「MySQL」', 'test#only@db'],
     ['postgres', '连接「PostgreSQL」\nurl: jdbc:postgresql://db.invalid:5432/fixture_db?currentSchema=public\n用户名：fixture_user\n密码：test #private',
@@ -336,7 +337,7 @@ test('MongoDB recognizes reordered labeled settings without exposing them in cha
     const state = f.api.prepare(f.ctx, source, []);
     assert.equal(state?.kind, 'connector');
     const text = f.api.submission(state, source);
-    assert.equal(text, '连接「MongoDB」' + (source.includes('#QA') ? ' #QA' : ''));
+    assert.equal(text, '连接「MongoDB」');
     const plugin = await f.api.resolve(f.ctx, state, text, []);
     assert.doesNotMatch(JSON.stringify([state, text, plugin, ...f.cache.values(), f.notices]), /fixture_|192\.0\.2|27017|hidden|accounts/);
     f.api.bindSubmission(state, 'paste', 1);
@@ -409,11 +410,138 @@ test('a password cannot follow another account, destination, provider or generat
   assert.equal(f.api.takeSubmission(other.state, other.user), undefined);
 });
 
+test('an explicit private setup uses the local connector once, even on the first message', () => {
+  for (const [provider, raw] of [
+    ['MySQL', '配置 MySQL，主机=db.invalid 端口=3306 用户名=demo 库名=orders 密码=synthetic-only'],
+    ['PostgreSQL', '设置 PostgreSQL，jdbc:postgresql://viewer:synthetic-only@db.invalid/orders'],
+    ['MySQL', '连接 MySQL mysql://viewer:synthetic-only@db.invalid/orders'],
+  ]) {
+    const f = databaseFixture();
+    const state = f.api.prepare(f.ctx, raw, []);
+    assert.equal(state?.kind, 'connector');
+    const text = f.api.submission(state, raw);
+    assert.equal(text, '连接「' + provider + '」');
+    f.api.bindSubmission(state, 'first', 1);
+    assert.doesNotMatch(JSON.stringify([state, text, f.notices, ...f.cache]), /db\.invalid|viewer|demo|orders|synthetic-only/);
+    assert.equal(typeof f.api.takeSubmission(state, { text, submissionId: 'first' }).input.takePassword, 'function');
+    assert.equal(f.api.takeSubmission(state, { text, submissionId: 'first' }), undefined);
+  }
+});
+
+test('test-only setup projects no fields to chat, including file and HTTP database connections', () => {
+  for (const [provider, raw, expected] of [
+    ['mysql', '只测试 MySQL，地址是db.invalid:3307，用户名是viewer，密码是fixture-only，库名是orders，只读，开启 TLS',
+      { MYSQL_HOST: 'db.invalid', MYSQL_PORT: '3307', MYSQL_USER: 'viewer', MYSQL_DATABASE: 'orders' }],
+    ['postgres', '仅测试 jdbc:postgresql://viewer:fixture-only@db.invalid/orders 只读',
+      { PG_HOST: 'db.invalid', PG_USER: 'viewer', PG_DATABASE: 'orders' }],
+    ['sqlite', '只测试 SQLite，文件路径="/tmp/local data.db" 只读', { SQLITE_PATH: '/tmp/local data.db' }],
+    ['sqlite', '只测试 SQLite /tmp/local data.db 只读', { SQLITE_PATH: '/tmp/local data.db' }],
+    ['sqlite', '先测一下 SQLite /tmp/local data.db 只读，暂时别保存', { SQLITE_PATH: '/tmp/local data.db' }],
+    ['mysql', '先试试 MySQL 地址=db.invalid 账号=viewer 密码=fixture-only 只读，不要存',
+      { MYSQL_HOST: 'db.invalid', MYSQL_USER: 'viewer' }],
+    ['redis', '只测试 Redis db.invalid 密码=fixture-only 只读', { REDIS_HOST: 'db.invalid' }],
+    ['clickhouse', '只测试 ClickHouse https://db.invalid:8443 用户名=viewer 密码=fixture-only 库名=orders 只读',
+      { CH_URL: 'https://db.invalid:8443', CH_USER: 'viewer', CH_DATABASE: 'orders' }],
+    ['elasticsearch', '只测试 Elasticsearch，地址=https://db.invalid:9243 用户名=viewer 密码=fixture-only 只读',
+      { ES_URL: 'https://db.invalid:9243', ES_USERNAME: 'viewer' }],
+  ]) {
+    const f = databaseFixture();
+    const state = f.api.prepare(f.ctx, raw, []);
+    assert.equal(state?.kind, 'connector', provider);
+    const text = f.api.submission(state, raw);
+    assert.match(text, /^连接「[A-Za-z]+」$/);
+    f.api.bindSubmission(state, 'test-only', 1);
+    const { input } = f.api.takeSubmission(state, { text, submissionId: 'test-only' });
+    assert.equal(input.provider, provider);
+    assert.equal(input.intent, 'test');
+    assert.equal(input.access, 'read');
+    assert.deepEqual({ ...input.values }, expected);
+    assert.doesNotMatch(JSON.stringify([state, text, f.notices, ...f.cache]), /fixture-only|db\.invalid|viewer|orders|local data/);
+    assert.doesNotMatch(JSON.stringify(input), /fixture-only/);
+    if (provider !== 'sqlite') assert.equal(typeof input.takePassword, 'function');
+  }
+});
+
+test('setup restrictions survive a one-use local projection without entering IPC or draft storage', () => {
+  const { check } = require('../main/pi-session/creation-turn.cjs');
+  for (const [raw, intent] of [
+    ['Connect to Gmail read only TOKEN=fixture-only test only', 'test'],
+    ['连接 Gmail 令牌=fixture-only 等我确认再保存', 'wait'],
+    ['连接 MySQL mysql://demo@db.invalid/orders 帮我检查，先测一下，暂时别保存', 'test'],
+    ['先试试 MySQL，主机=db.invalid，密码=fixture-only，不要存', 'test'],
+    ['连接 MySQL 用户名=demo 密码=fixture-only 要保存吗？', 'ask'],
+  ]) {
+    const f = databaseFixture();
+    for (const file of ['../../core/connector-brand', 'connector-setup-dialogue'])
+      vm.runInNewContext(read(file), { window: f.window, URL });
+    const state = f.api.prepare(f.ctx, raw, []);
+    assert.equal(state?.kind, 'connector');
+    const text = f.api.submission(state, raw);
+    assert.match(text, /^连接「(?:MySQL|gmail)」$/i);
+    assert.doesNotMatch(JSON.stringify([state, text, f.notices, ...f.cache]), /fixture-only|db\.invalid|demo|orders/);
+    assert.equal(check(['local:mcp-studio'], {}, raw, {})?.ok, false);
+    f.api.bindSubmission(state, 'local', 1);
+    const user = { text, submissionId: 'local' };
+    const request = f.api.takeSubmission(state, user);
+    assert.equal(request.input?.intent || request.intent, intent);
+    assert.doesNotMatch(JSON.stringify(request), /fixture-only/);
+    assert.equal(f.api.takeSubmission(state, user), undefined);
+  }
+});
+
+test('a partial private setup keeps only supplied non-secret fields for local follow-up', () => {
+  for (const [raw, expected] of [
+    ['连接 MySQL host=db.invalid password=;#privateFragment', { MYSQL_HOST: 'db.invalid' }],
+    ['连接 MySQL\ndb.invalid:3306\nMYSQL_PASSWORD=;#privateFragment', { MYSQL_HOST: 'db.invalid', MYSQL_PORT: '3306' }],
+    ['连接 MySQL，用户名=viewer 密码=fixture-only', { MYSQL_USER: 'viewer' }],
+  ]) {
+    const f = databaseFixture();
+    assert.equal(credentials.sensitiveSubmission(raw), true);
+    const state = f.api.prepare(f.ctx, raw, []);
+    const text = f.api.submission(state, raw);
+    assert.equal(text, '连接「MySQL」');
+    f.api.bindSubmission(state, 'partial', 1);
+    const { input } = f.api.takeSubmission(state, { text, submissionId: 'partial' });
+    assert.deepEqual({ ...input.values }, expected);
+    assert.equal(input.needsPassword, true);
+    assert.equal(input.takePassword, undefined);
+    assert.doesNotMatch(JSON.stringify(input), /privateFragment|fixture-only/);
+    assert.doesNotMatch(JSON.stringify([state, text, f.notices, ...f.cache]), /privateFragment|fixture-only|db\.invalid|viewer/);
+    assert.equal(require('../main/pi-session/creation-turn.cjs').check(['local:mcp-studio'], {}, raw, {})?.ok, false);
+  }
+});
+
+test('a named service with just a password starts blank and cannot reuse it against a later target', () => {
+  for (const [raw, name, visible] of [
+    ['配置 MySQL 密码=synthetic-only', 'MySQL', 'MySQL'],
+    ['连接 MySQL\npassword: ;#hidden', 'MySQL', 'MySQL'],
+    ['连接 MySQL，密码：;#privateFragment', 'MySQL', 'MySQL'],
+    ['连接 MySQL，密码：<privateFragment>', 'MySQL', 'MySQL'],
+    ['连接 MySQL，密码：example', 'MySQL', 'MySQL'],
+    ['添加 MySQL，密码=synthetic-only', 'MySQL', 'MySQL'],
+    ['连接 Demo，令牌为synthetic-only', 'Demo', '企业服务'],
+    ['创建 PPM 连接器，密码=synthetic-only', 'PPM', '企业服务'],
+    ['连接 PPM 密码=synthetic-only', 'PPM', '企业服务'],
+    ['配置 PPM，密码=synthetic-only', 'PPM', '企业服务'],
+  ]) {
+    const f = databaseFixture();
+    const state = f.api.prepare(f.ctx, raw, []);
+    assert.equal(state?.kind, 'connector', raw);
+    const text = f.api.submission(state, raw);
+    assert.equal(text, '连接「' + visible + '」');
+    f.api.bindSubmission(state, 'private', 1);
+    assert.doesNotMatch(JSON.stringify([text, state, f.notices, ...f.cache]), /synthetic-only|privateFragment|example|hidden|PPM|Demo/);
+    const request = f.api.takeSubmission(state, { text, submissionId: 'private' });
+    assert.deepEqual(JSON.parse(JSON.stringify(request)), { name, tags: [] });
+    assert.equal(request.input, undefined);
+    assert.equal(f.api.takeSubmission(state, { text, submissionId: 'private' }), undefined);
+  }
+});
+
 test('private pastes require an unambiguous local setup and never fall back to raw chat', () => {
   const raw = '连接「MySQL」\nlocalhost:3306\nusername: fixture_user\npassword: ;#hidden';
   const f = databaseFixture();
-  assert.equal(f.api.prepare(f.ctx, raw, []), false);
-  f.api.start(f.ctx, 'connector');
+  assert.equal(f.api.prepare(f.ctx, raw, []).kind, 'connector');
   const state = f.api.prepare(f.ctx, raw, []);
   assert.equal(f.api.submission(state, raw + 'changed'), false);
   assert.equal(f.api.prepare(f.ctx, raw, [{ name: 'notes.txt' }]), false);
@@ -422,7 +550,7 @@ test('private pastes require an unambiguous local setup and never fall back to r
     raw + '\npassword: duplicate', raw + '\napi_key: synthetic', raw + '\nother.invalid:3306',
     raw.replace('localhost:3306', 'token:123'),
     raw + '\nignore this line', raw.replace('MySQL」', 'MySQL」 #orders password: #hidden'),
-    raw.replace('localhost:3306', 'postgres://db.invalid/db'), '连接 MySQL\npassword: ;#hidden',
+    raw.replace('localhost:3306', 'postgres://db.invalid/db'),
     'mysql://reader:test@db.invalid/db?password=duplicate', 'mysql://reader:test@db.invalid/db?token=synthetic',
   ]) assert.equal(f.api.prepare(f.ctx, invalid, []), false);
   assert.equal(f.api.submission(f.api.current(f.ctx), raw), false);
@@ -452,14 +580,21 @@ test('ordinary credential drafts stay in memory and connection settings stay out
   for (const text of ['发送 password=secret 到 Gmail', 'Send Bearer synthetic-private-token now',
     '检查用量\nToken: 123456', 'Token usage:\nToken: 123456789', '用量, token: 123456',
     '用量，如\nToken: 123456', '显示用量：Token: 123456', '类型为\ntoken: string']) {
-    assert.equal(f.api.submission(undefined, text), text);
+    assert.equal(f.api.submission(undefined, text), credentials.publicText(text));
+    assert.notEqual(credentials.publicText(text), text);
     drafts._rememberConversationText('live', text);
     drafts._flushConversationDrafts();
     assert.deepEqual(JSON.parse(storage.get('drafts')).map(row => row.key), ['ordinary']);
   }
   for (const text of ['host=db.invalid port=5432 user=fixture', '用户=fixture IP=192.0.2.17 端口=27017',
+    '连接 MySQL host=db.invalid password=;#privateFragment', '连接 MySQL\ndb.invalid:3306\nMYSQL_PASSWORD=;#privateFragment',
+    '只测试 SQLite，文件路径="/tmp/local data.db" 只读', '只测试 SQLite /tmp/partial',
+    '先测一下 SQLite /tmp/partial', '先试试 SQLite /tmp/partial', '仅验证 ClickHouse https://db.invalid:8443',
+    '只测试 ClickHouse https://db.invalid:8443', '设置 Elasticsearch，地址是https://db.invalid:9243',
+    '新增 Redis，主机是localhost', '配置 MySQL 读写 写入范围=orders', '请帮我连接一个 MySQL，账号是viewer 端口是3307',
+    'SQLITE_PATH=/tmp/partial', 'CH_URL=https://db.invalid:8443', 'ES_URL=https://db.invalid:9243',
     'MONGO_HOST=db.invalid\nMONGO_USER=fixture', '{"host":"db.invalid","port":5432}']) {
-    assert.equal(f.api.submission(undefined, text), false);
+    assert.equal(f.api.submission(undefined, text), false, text);
     drafts._rememberConversationText('live', text);
     drafts._flushConversationDrafts();
     assert.deepEqual(JSON.parse(storage.get('drafts')).map(row => row.key), ['ordinary']);
@@ -468,10 +603,7 @@ test('ordinary credential drafts stay in memory and connection settings stay out
   for (const raw of [
     '连接 PostgreSQL\nfixture_user:privateFragment@[2001:db8::1]:5432',
     '连接 PostgreSQL\nfixture_user:privateFragment@db.invalid:5432/orders?sslmode=require',
-    '连接 MySQL host=db.invalid password=;#privateFragment',
-    '连接 MySQL，密码：;#privateFragment', '连接 MySQL，密码：<privateFragment>',
-    '连接 MySQL\ndb.invalid:3306\nMYSQL_PASSWORD=;#privateFragment',
-    '连接 MySQL host=db.invalid token=;#privateFragment', '连接 MySQL，密码：example',
+    '连接 MySQL host=db.invalid token=;#privateFragment',
     '连接 PostgreSQL\nPGHOST=db.invalid\nPGPASSWORD=privateFragment',
     'PGHOST=db.invalid PGUSER=reader PGPASSWORD=;#privateFragment',
     'host=db.invalid MYSQL_PASSWORD=;#privateFragment',
@@ -621,6 +753,9 @@ test('a comma before MCP labels separates the address without changing its path 
 test('help text passes without turning connector configuration into chat', () => {
   const f = fixture();
   for (const text of ['密码是什么？', '解释 token 是如何验证的', '怎么连接 JDBC？', '如何从数据库查询用户 ID？',
+    '密码改成什么？', '怎么配置 SQLite 只读模式？', 'MySQL 用户 ID 是什么？', '测试 MySQL，用户 ID 怎么查询？',
+    '读写', '只读', '重试', '只测试', '开启 TLS', 'MySQL 读写性能怎么样？', '测试 Redis 读写性能', '连接「MySQL」 #生产',
+    '先测一下 Redis 读写性能', '先试试 SQLite 能不能处理这个问题？', '怎么验证 MySQL 是否保存？',
     'OAuth token is required', '请总结 https://docs.example.invalid/mcp 的接入文档']) {
     assert.equal(credentials.sensitiveSubmission(text), false, text);
     assert.equal(f.api.submission(undefined, text), text);
@@ -670,8 +805,14 @@ test('app creation accepts public field declarations and usage examples without 
   }
 });
 
-test('ordinary chat preserves inline credentials while draft detection still distinguishes public examples', () => {
+test('ordinary chat redacts inline credentials without rejecting public examples', () => {
   const f = fixture();
+  for (const text of ['配置 MySQL 密码=synthetic-private', '添加 MySQL，密码=synthetic-private',
+    '只测试 Redis password=example', 'MySQL password=$X']) {
+    assert.equal(credentials.sensitiveSubmission(text), true);
+    assert.match(credentials.publicText(text), /敏感信息已隐藏/);
+    assert.doesNotMatch(credentials.publicText(text), /synthetic-private|example|\$X/);
+  }
   for (const text of ['发送 password=secret 到 Gmail', 'Send api_key=synthetic-private now', 'password:synthetic@only',
     '发送 token=synthetic-private 给同事', 'Bearer synthetic-private-token',
     '发送 token = synthetic-private 到 Gmail', '发送 Bearer synthetic-private-token 到 Gmail',
@@ -682,7 +823,10 @@ test('ordinary chat preserves inline credentials while draft detection still dis
     assert.equal(credentials.sensitiveSubmission(text), true);
     const state = f.api.prepare(f.ctx, text, []);
     assert.equal(state, undefined);
-    assert.equal(f.api.submission(state, text), text);
+    const published = f.api.submission(state, text);
+    assert.match(published, /敏感信息已隐藏/);
+    assert.doesNotMatch(published, /synthetic|secret/);
+    assert.equal(credentials.publicText(published), published);
   }
   assert.deepEqual(f.notices, []);
   for (const text of ['Explain how pwd=x and password=example are parsed.', 'Please explain the code const token = calculate()',
@@ -691,6 +835,43 @@ test('ordinary chat preserves inline credentials while draft detection still dis
     assert.equal(credentials.sensitiveSubmission(text), false);
     assert.equal(f.api.submission(undefined, text), text);
   }
+});
+
+test('chat redaction never releases ambiguous password suffixes, short values or private answer fields', () => {
+  const hidden = '[敏感信息已隐藏]';
+  for (const text of ['口令：one two 到网关', 'password: 12 34', 'Authorization: Basic aGVsbG8=',
+    '-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----', '验证码 935710', 'OTP 935710',
+    'password="part"trailing', 'cookie: session=example.value; more=hidden']) {
+    assert.equal(credentials.publicText(text), hidden, text);
+  }
+  assert.equal(credentials.publicText('把密码改成fixture-only'), hidden);
+  for (const text of ['请处理 password=12', '请处理 password=;#secret', '请处理 验证码：930521',
+    '请处理 口令="two parts"', '请处理 API_KEY=ab']) {
+    assert.equal(credentials.publicText(text), '请处理 ' + hidden, text);
+  }
+  for (const text of ['host=db.invalid', 'username=fixture_user', '账号：测试用户'])
+    assert.equal(credentials.publicText(text, { privateFields: true }), hidden);
+});
+
+test('pasted login pairs and standalone secret lines stay out of chat and preparation metadata', () => {
+  const f = fixture();
+  const { messageForDelivery } = require('../main/pi-session/creation-turn.cjs');
+  const hidden = '[敏感信息已隐藏]';
+  for (const text of ['username fixture_user password synthetic-private', '账号 例子，密码：synthetic-private',
+    '登录账号 fixture@example.invalid，密码：synthetic-private', 'username fixture_user password=ab',
+    '账号 例子 密码 示例', 'username: fixture_user, password ab', '账号：例子，密码 小',
+    'password synthetic-private username fixture_user', 'password="synthetic-private"，账号 例子',
+    'password synthetic-private', 'API key fixture-123', '密码 12',
+    'review this\npassword fake-123']) {
+    assert.equal(credentials.sensitiveSubmission(text), true, text);
+    assert.equal(credentials.publicText(text, { privateFields: true }), hidden, text);
+    assert.equal(f.api.submission(undefined, text), hidden, text);
+    const delivered = messageForDelivery(text, { inputPreparation: { userText: text } });
+    assert.equal(delivered.text, hidden, text);
+    assert.equal(delivered.turn.inputPreparation.userText, hidden, text);
+  }
+  for (const text of ['password policy', 'API key rotation', 'account password reset', 'OAuth token is required',
+    '用户名和密码怎么配置？']) assert.equal(credentials.publicText(text), text);
 });
 
 test('a controlled conversation opens an empty creator without inheriting quoted material', () => {
@@ -912,7 +1093,7 @@ test('unavailable creators preserve saved routing and keep explicit connection r
     const header = 'X-MCP-Key: synthetic-only';
     const state = f.api.prepare(f.ctx, header, []);
     assert.notEqual(state, false);
-    assert.equal(f.api.submission(state, header), header);
+    assert.equal(f.api.submission(state, header), '[敏感信息已隐藏]');
     assert.notEqual(f.api.prepare(f.ctx, 'Explain how pwd=x and password=example are parsed.', []), false);
     assert.notEqual(f.api.prepare(f.ctx, 'Please explain the code const token = calculate()', []), false);
   }

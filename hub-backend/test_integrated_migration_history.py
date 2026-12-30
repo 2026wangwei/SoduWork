@@ -29,7 +29,7 @@ from app.schema_migrations import (
 
 OLD_MERGE = "0067_merge_release_account_ownership"
 CANONICAL_MERGE = "0067_merge_account_ownership"
-CURRENT_HEAD = "0106_cloud_history_hide"
+CURRENT_HEAD = "0108_merge_history_reviews"
 
 
 class IntegratedMigrationHistoryTests(unittest.TestCase):
@@ -111,6 +111,110 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         self.assertIn("DROP INDEX ix_plugin_publisher_owner_org", sql)
         self.assertIn("DROP COLUMN owner_user_id", sql)
         self.assertIn("DROP COLUMN signer_kind", sql)
+
+    def test_both_publisher_and_review_databases_reach_one_head_without_losing_rows(self):
+        from importlib import import_module
+
+        for start in ("0105_plugin_publisher_owner", "0106_browser_reviews",
+                      "0106_cloud_history_hide", "0107_merge_publisher_reviews"):
+            with self.subTest(start=start), tempfile.TemporaryDirectory(prefix="soduwork-join-") as folder:
+                db = Path(folder) / "hub.db"
+                engine = create_engine("sqlite:///" + db.as_posix())
+                try:
+                    with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+                        conn.exec_driver_sql("CREATE TABLE conversation_handoff (id TEXT PRIMARY KEY)")
+                        conn.exec_driver_sql("INSERT INTO conversation_handoff VALUES ('existing')")
+                        import_module("migrations.versions.0019_plugin_publisher_keys").upgrade()
+                        import_module("migrations.versions.0045_plugin_publisher_org_scope").upgrade()
+                        conn.exec_driver_sql(
+                            "INSERT INTO automation_plugin_publisher_key "
+                            "(id, org_id, key_id, publisher_name, public_key, fingerprint, status, created_by) "
+                            "VALUES ('old', 'org', 'publisher', 'Example', 'public', 'digest', 'active', 'admin')")
+                finally:
+                    engine.dispose()
+                with patch.dict(os.environ, {"DATABASE_URL": "sqlite+aiosqlite:///" + db.as_posix(),
+                                             "SODUWORK_DATA_ROOT": str(Path(folder) / "data")}):
+                    get_settings.cache_clear()
+                    try:
+                        config = _config()
+                        command.stamp(config, "0104_plugin_cover_image")
+                        command.upgrade(config, start)
+                        owns = start in ("0105_plugin_publisher_owner", "0106_cloud_history_hide")
+                        hidden = start == "0106_cloud_history_hide"
+                        with closing(sqlite3.connect(db)) as conn:
+                            if hidden:
+                                conn.execute("UPDATE conversation_handoff SET history_hidden=1")
+                            if owns:
+                                conn.execute("UPDATE automation_plugin_publisher_key "
+                                             "SET owner_user_id='owner', signer_kind='device'")
+                            else:
+                                conn.execute("""
+                                    INSERT INTO connector_review (id, connector_id, version, definition, declaration,
+                                        report, submitted_by, submitter_name, submitted_at, updated_at, status,
+                                        provider, target_id, revision, events, driver, site)
+                                    VALUES ('r', 'example.web', '1.0.0', 'digest', '{}', '{}', 'author', 'Author',
+                                        CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'published', 'demo', 'target',
+                                        4, '[]', 'browser.read/1', 'ppm')""")
+                            conn.commit()
+                        command.upgrade(config, "head")
+                        with closing(sqlite3.connect(db)) as conn:
+                            self.assertEqual(conn.execute(
+                                "SELECT id, history_hidden FROM conversation_handoff").fetchall(),
+                                [("existing", int(hidden))])
+                            self.assertEqual(conn.execute("SELECT version_num FROM alembic_version").fetchall(),
+                                             [(CURRENT_HEAD,)])
+                            self.assertEqual(conn.execute(
+                                "SELECT owner_user_id, signer_kind FROM automation_plugin_publisher_key"
+                            ).fetchall(), [("owner", "device")] if owns else [(None, "legacy")])
+                            self.assertEqual(conn.execute(
+                                "SELECT driver, site, revision FROM connector_review"
+                            ).fetchall(), [] if owns else [("browser.read/1", "ppm", 4)])
+                    finally:
+                        get_settings.cache_clear()
+
+    def test_browser_catalog_upgrade_preserves_mcp_and_guards_audit_history(self):
+        with tempfile.TemporaryDirectory(prefix="soduwork-browser-upgrade-") as temporary:
+            database = Path(temporary) / "review.db"
+            with patch.dict(os.environ, {"DATABASE_URL": "sqlite+aiosqlite:///" + database.as_posix(),
+                                         "SODUWORK_DATA_ROOT": str(Path(temporary) / "data")}):
+                get_settings.cache_clear()
+                try:
+                    config = _config()
+                    command.stamp(config, "0104_plugin_cover_image")
+                    command.upgrade(config, "0105_connector_reviews")
+                    with closing(sqlite3.connect(database)) as connection:
+                        connection.execute("""
+                            INSERT INTO connector_review
+                                (id, connector_id, version, definition, declaration, report, submitted_by,
+                                 submitter_name, submitted_at, updated_at, status, lane, provider, target_id,
+                                 revision, events)
+                            VALUES ('row', 'example.ppm', '1.0.0', 'digest', '{}', '{}', 'author',
+                                    'Author', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'published', 'release',
+                                    'managed:demo', 'target', 3, '[]')""")
+                        connection.commit()
+                    command.upgrade(config, "0106_browser_reviews")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT driver, site, browser_policy, revision FROM connector_review"
+                        ).fetchone(), ("mcp.http/1", "", None, 3))
+                    command.downgrade(config, "0105_connector_reviews")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT id, status, provider, revision FROM connector_review"
+                        ).fetchone(), ("row", "published", "managed:demo", 3))
+                        self.assertNotIn("driver", [c[1] for c in connection.execute(
+                            "PRAGMA table_info(connector_review)")])
+                    command.upgrade(config, "0106_browser_reviews")
+                    with closing(sqlite3.connect(database)) as connection:
+                        connection.execute("UPDATE connector_review SET driver='browser.read/1', site='ppm'")
+                        connection.commit()
+                    with self.assertRaisesRegex(RuntimeError, "Browser review history"):
+                        command.downgrade(config, "0105_connector_reviews")
+                    with closing(sqlite3.connect(database)) as connection:
+                        self.assertEqual(connection.execute(
+                            "SELECT driver FROM connector_review").fetchone(), ("browser.read/1",))
+                finally:
+                    get_settings.cache_clear()
 
     def test_plugin_cover_preserves_existing_recommendations_without_fetching(self):
         with tempfile.TemporaryDirectory(prefix="soduwork-cover-") as temporary:
@@ -517,8 +621,12 @@ class IntegratedMigrationHistoryTests(unittest.TestCase):
         script = ScriptDirectory.from_config(_config())
         self.assertEqual(script.get_heads(), [CURRENT_HEAD])
         expected = {
-            CURRENT_HEAD: "0105_plugin_publisher_owner",
+            CURRENT_HEAD: ("0106_cloud_history_hide", "0107_merge_publisher_reviews"),
+            "0106_cloud_history_hide": "0105_plugin_publisher_owner",
+            "0107_merge_publisher_reviews": ("0105_plugin_publisher_owner", "0106_browser_reviews"),
             "0105_plugin_publisher_owner": "0104_plugin_cover_image",
+            "0106_browser_reviews": "0105_connector_reviews",
+            "0105_connector_reviews": "0104_plugin_cover_image",
             "0104_plugin_cover_image": "0103_client_inventory",
             "0103_client_inventory": "0102_merge_main_release_114",
             "0102_merge_main_release_114": ("0101_attachment_write_order", "0101_mcp_task_create_receipts"),

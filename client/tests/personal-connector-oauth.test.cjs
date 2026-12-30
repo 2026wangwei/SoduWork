@@ -142,6 +142,9 @@ test('a local grant survives a directory restart without entering the renderer o
 
     // Exercise the same account and target checks used when a conversation resumes after login.
     const catalog = () => ({ company: [], personal: restarted.list(owner, true), conversationReads: 1 });
+    // Retiring this template stops new setup, while the same saved grant can reconnect.
+    t.mock.method(require('../main/conversation/connector-provider.cjs'), 'directoryFlags',
+      () => ({ listed: false, disabled: true }));
     let probes = 0;
     const selected = await require('../main/conversation/connector-routing.cjs').resolve({
       text: '查询 Gmail 最近邮件', catalog: catalog(), permitted: data => data.personal, refresh: catalog,

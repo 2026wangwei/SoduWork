@@ -215,13 +215,15 @@ function create({ root, actor, assertCurrent, open, send, received, notify, inte
   async function start(event, raw, retry) {
     const context = await actor(event);
     const files = paths(context.owner, raw?.intentId), options = select(raw.open, allowedOpen);
-    const items = raw.attachments || [], text = raw.text, turn = raw.turn || {};
+    const items = raw.attachments || [];
+    let text = raw.text, turn = raw.turn || {};
     if (typeof text !== 'string' || !text.trim() || !Array.isArray(items))
       throw Error('首条消息内容或附件无效');
     if (creation.containsTemplate(text, turn, options) || items.length && await attachments.hasCredentialFile(items))
       return { ok: false, notSent: true, reason: creation.templateWarning };
-    const refused = creation.rejectPrivateInput(text, turn, options);
-    if (refused) return refused;
+    const message = creation.messageForDelivery(text, turn, options);
+    if (message.refusal) return message.refusal;
+    ({ text, turn } = message);
     const ids = (turn.plugins || []).map(item => String(item.pluginId || item).trim());
     let checkedItems = items;
     // The first-send journal persists a retryable draft before opening a
@@ -287,7 +289,7 @@ function create({ root, actor, assertCurrent, open, send, received, notify, inte
     }
     write(files.file, row);
     probes.delete(files.key); admitted.delete(files.key);
-    const prepared = launch(files, row, context, { ...raw, attachments: checkedItems, ref: retry?.ref });
+    const prepared = launch(files, row, context, { ...raw, text, turn, attachments: checkedItems, ref: retry?.ref });
     const flight = flights.get(files.key);
     notify();
     const attachmentWarnings = await prepared;

@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const installed = new WeakSet(), wrapped = new WeakSet();
+const installed = new WeakSet(), wrapped = new WeakMap();
 const transport = require('./mcp-tool-transport');
 const guard = require('./tool-guard');
 const policies = require('../access-control/policy');
@@ -70,10 +70,18 @@ function install(session, currentReportPath) {
       tool.execute = function (id, args, signal, ...rest) {
         return transport.run(signal, () => execute.call(this, id, boundedArgs(tool.name, args), signal, ...rest));
       };
-      wrapped.add(tool);
+      wrapped.set(tool, { original: execute, guarded: tool.execute });
     }
     return decision;
   };
 }
 
-module.exports = { install, boundedArgs, reportPathGuard };
+// The beforeToolCall hook installs exactly one cancellation boundary
+// after the first admission. Only recognize that wrapper on this object.
+function matchesExecution(tool, execute) {
+  const pair = wrapped.get(tool);
+  return pair ? pair.guarded === tool.execute && (pair.original === execute || pair.guarded === execute)
+    : tool.execute === execute;
+}
+
+module.exports = { install, boundedArgs, reportPathGuard, matchesExecution };

@@ -8,7 +8,27 @@ SDK 1.6 adds read-only access to the current user, organization members, convers
 
 SDK 1.4 adds `data.get/list/batch/assetPut/assetGet` and public `mcp.connect`. Read the packaged `references/developer/references/host-sdk.md` for host settings, SQLite, assets, MCP binding, and authentication. Pages and background tools share host data. Closing a window does not delete its data or schedules.
 
-## TypeScript consumers (SDK 1.7)
+## Reviewed connector reads (SDK 1.8)
+
+This opt-in preview supports one request at a time from the primary document of a locally installed package. Declare only `connector.read` in the entry’s `source.bridge.capabilities` and bundle all assets locally. The host must enable page reads, review the installed entry and bind the slot and tool to a local read-only REST or personal-key MCP HTTP binding. The user must approve that entry and its fields separately.
+
+```ts
+/// <reference path="./soduwork-app.d.ts" />
+
+async function listProjects() {
+  const receipt = await soduWorkApp.connector.read({
+    slot: 'projects', tool: 'list_projects', args: { limit: 3 }
+  });
+  if (!receipt.ok) throw new Error(receipt.reason);
+  return receipt.value.rows.map(row => row.data);
+}
+```
+
+Use the slot and tool names from the reviewed binding. The example assumes a declared integer `limit` input. Each call accepts up to 16 declared integer arguments and returns only approved fields. Keep credentials and server addresses out of page code. The host supplies identity and authorization.
+
+The reader runs in an in-memory session without iframe delegation, popups, remote media or workers. Opening a different document ends its access. Reopen after package or settings changes and obtain approval for the new revision. A denied read returns `ok: false` without rows. Avoid automatic retries.
+
+## TypeScript consumers (SDK 1.8)
 
 Copy [soduwork-app.d.ts](soduwork-app.d.ts) beside the matching JavaScript file.
 Load `soduwork-app.js` in the page as before, and include the declaration in your

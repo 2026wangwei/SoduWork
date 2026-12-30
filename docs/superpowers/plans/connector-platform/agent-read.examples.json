@@ -1,0 +1,588 @@
+{
+  "manifest": "ppm.connector.json",
+  "fixtureScope": "authorized_chat",
+  "slot": "matrix",
+  "steps": [
+    {
+      "op": "search",
+      "input": "查第二个产品处于开放或处理中状态的缺陷，再打开第一条",
+      "expectTools": [
+        "product_list",
+        "bug_list",
+        "bug_detail"
+      ]
+    },
+    {
+      "op": "describe",
+      "input": {
+        "slot": "matrix",
+        "tool": "product_list"
+      },
+      "expectRefInput": null
+    },
+    {
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "product_list",
+        "args": {}
+      },
+      "expectUpstream": {
+        "name": "product_list",
+        "arguments": {}
+      },
+      "fixtureResponse": {
+        "products": [
+          {
+            "id": 9,
+            "name": "Atlas",
+            "status": "ACTIVE",
+            "unresolvedBugCount": 0,
+            "members": []
+          },
+          {
+            "id": 71,
+            "name": "River",
+            "status": "ACTIVE",
+            "unresolvedBugCount": 1,
+            "members": [
+              {
+                "name": "Fixture member"
+              }
+            ],
+            "owners": [
+              {
+                "name": "Fixture owner"
+              }
+            ]
+          }
+        ]
+      },
+      "expectValue": {
+        "resultRef": "page_A",
+        "rows": [
+          {
+            "data": {
+              "name": "Atlas",
+              "status": "ACTIVE",
+              "unresolvedBugCount": 0
+            },
+            "ref": "row_A"
+          },
+          {
+            "data": {
+              "name": "River",
+              "status": "ACTIVE",
+              "unresolvedBugCount": 1
+            },
+            "ref": "row_B"
+          }
+        ]
+      }
+    },
+    {
+      "op": "result",
+      "input": "page_A",
+      "expectSamePage": "page_A"
+    },
+    {
+      "op": "describe",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_list"
+      },
+      "expectRefInput": "productId"
+    },
+    {
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_list",
+        "ref": "row_B",
+        "args": {
+          "status": [
+            "OPEN",
+            "PROCESSING"
+          ]
+        }
+      },
+      "expectUpstream": {
+        "name": "bug_list",
+        "arguments": {
+          "productId": 71,
+          "status": "OPEN,PROCESSING"
+        }
+      },
+      "fixtureResponse": {
+        "productId": 71,
+        "bugs": [
+          {
+            "id": 903,
+            "code": "BUG-000903",
+            "title": "Export is incomplete",
+            "severity": "high",
+            "status": "OPEN",
+            "commentsCount": 5
+          }
+        ]
+      },
+      "expectValue": {
+        "resultRef": "page_B",
+        "rows": [
+          {
+            "data": {
+              "code": "BUG-000903",
+              "title": "Export is incomplete",
+              "severity": "high",
+              "status": "OPEN"
+            },
+            "ref": "row_C"
+          }
+        ]
+      }
+    },
+    {
+      "op": "describe",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_detail"
+      },
+      "expectRefInput": "bug"
+    },
+    {
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_detail",
+        "ref": "row_C",
+        "args": {}
+      },
+      "expectUpstream": {
+        "name": "bug_detail",
+        "arguments": {
+          "bug": 903
+        }
+      },
+      "fixtureResponse": {
+        "id": 903,
+        "code": "BUG-000903",
+        "title": "Export is incomplete",
+        "severity": "high",
+        "status": "OPEN",
+        "priority": "P1",
+        "attachments": []
+      },
+      "expectValue": {
+        "resultRef": "page_C",
+        "rows": [
+          {
+            "data": {
+              "code": "BUG-000903",
+              "title": "Export is incomplete",
+              "status": "OPEN",
+              "severity": "high",
+              "priority": "P1"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "expectedBusinessCalls": 3,
+  "expectedHumanInteractions": 0,
+  "denials": [
+    {
+      "state": "valid",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_detail",
+        "ref": "row_C",
+        "args": {
+          "bug": 1
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "REF_CONFLICT",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "valid",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_detail",
+        "ref": "row_B",
+        "args": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "SCOPE_DENIED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "other_user",
+      "op": "result",
+      "input": "page_A",
+      "expect": {
+        "ok": false,
+        "code": "SCOPE_DENIED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "other_session",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_list",
+        "ref": "row_B",
+        "args": {
+          "status": [
+            "OPEN",
+            "PROCESSING"
+          ]
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "SCOPE_DENIED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "expired",
+      "op": "result",
+      "input": "page_A",
+      "expect": {
+        "ok": false,
+        "code": "REF_EXPIRED",
+        "action": "requery"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "revoked",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_detail",
+        "ref": "row_C",
+        "args": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "SCOPE_DENIED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "schema_changed",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_list",
+        "ref": "row_B",
+        "args": {
+          "status": [
+            "OPEN",
+            "PROCESSING"
+          ]
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "SCHEMA_CHANGED",
+        "action": "rediscover"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "not_signed_in",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "product_list",
+        "args": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "AUTH_REQUIRED",
+        "action": "interact"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "ambiguous",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "product_list",
+        "args": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "AMBIGUOUS_TARGET",
+        "action": "interact"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "valid",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_claim",
+        "args": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "SCOPE_DENIED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "valid",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_detail",
+        "args": {
+          "bug": 1
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "REF_REQUIRED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "valid",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_list",
+        "args": {
+          "productId": 2
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "REF_REQUIRED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "valid",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_list",
+        "ref": "row_B",
+        "args": {
+          "status": "OPEN,PROCESSING"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "INVALID_ARGUMENT",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "valid",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_list",
+        "ref": "row_B",
+        "args": {
+          "status": [
+            "INVALID"
+          ]
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "INVALID_ARGUMENT",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "valid",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_list",
+        "ref": "row_B",
+        "args": {
+          "status": [
+            "OPEN",
+            "OPEN"
+          ]
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "INVALID_ARGUMENT",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "valid",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "bug_list",
+        "ref": "row_B",
+        "args": {
+          "status": []
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "INVALID_ARGUMENT",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "revoked",
+      "op": "result",
+      "input": "page_A",
+      "expect": {
+        "ok": false,
+        "code": "SCOPE_DENIED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "offline",
+      "op": "result",
+      "input": "page_A",
+      "expect": {
+        "ok": false,
+        "code": "SCOPE_DENIED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "other_caller",
+      "op": "result",
+      "input": "page_A",
+      "expect": {
+        "ok": false,
+        "code": "SCOPE_DENIED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "recreated",
+      "op": "result",
+      "input": "page_A",
+      "expect": {
+        "ok": false,
+        "code": "SCOPE_DENIED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "other_session",
+      "op": "result",
+      "input": "page_A",
+      "expect": {
+        "ok": false,
+        "code": "SCOPE_DENIED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "unreviewed",
+      "op": "result",
+      "input": "page_A",
+      "expect": {
+        "ok": false,
+        "code": "SCOPE_DENIED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    },
+    {
+      "state": "unreviewed",
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "product_list",
+        "args": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "SCOPE_DENIED",
+        "action": "stop"
+      },
+      "expectedAdditionalDispatches": 0
+    }
+  ],
+  "extension": {
+    "manifest": "ppm.extended.connector.json",
+    "step": {
+      "op": "call",
+      "input": {
+        "slot": "matrix",
+        "tool": "todo_list",
+        "ref": "row_B",
+        "args": {}
+      },
+      "expectUpstream": {
+        "name": "todo_list",
+        "arguments": {
+          "productId": 71
+        }
+      },
+      "fixtureResponse": {
+        "productId": 71,
+        "todos": [
+          {
+            "id": 310,
+            "target": "Review export",
+            "status": "OPEN",
+            "remark": "Internal note"
+          }
+        ]
+      },
+      "expectValue": {
+        "resultRef": "page_D",
+        "rows": [
+          {
+            "data": {
+              "target": "Review export",
+              "status": "OPEN"
+            },
+            "ref": "row_D"
+          }
+        ]
+      }
+    },
+    "expectedBusinessCalls": 4
+  }
+}

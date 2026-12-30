@@ -512,6 +512,19 @@ test('a pending catalog load cannot ask about a replacement draft', async () => 
   api.destroy();
 });
 
+test('inferred plugin inputs use public text while the user can still edit the original draft', async () => {
+  const { api, select, item, editor } = questionPicker();
+  editor.ownerDocument.defaultView.CreationCredentials = require('../core/creation-credentials');
+  item.inputs.splice(0, 1, { key: 'storyText', type: 'textarea', label: '故事文本', required: true });
+  await select();
+  editor.value = 'Summarize this. password=synthetic-only';
+  const turn = await api.resolve('chat');
+  assert.ok(turn?.items[0].inputValues.storyText);
+  assert.doesNotMatch(JSON.stringify(turn), /synthetic-only/);
+  assert.match(editor.value, /synthetic-only/);
+  api.destroy();
+});
+
 test('a complete message, saved inputs and defaults skip questions, including optional fields', async () => {
   const { api, select, item, editor, prompts, sent } = questionPicker();
   item.inputs.push({ key: 'storyText', type: 'textarea', label: '故事文本', required: true },

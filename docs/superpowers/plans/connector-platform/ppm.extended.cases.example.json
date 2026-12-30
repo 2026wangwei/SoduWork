@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "tool": "product_list",
+      "args": {},
+      "response": {
+        "products": [
+          {"id": 9, "name": "Atlas", "status": "ACTIVE", "unresolvedBugCount": 0, "members": []},
+          {"id": 71, "name": "River", "status": "ACTIVE", "unresolvedBugCount": 1,
+            "members": [{"name": "Fixture member"}], "owners": [{"name": "Fixture owner"}]}
+        ]
+      },
+      "expect": [
+        {"name": "Atlas", "status": "ACTIVE", "unresolvedBugCount": 0},
+        {"name": "River", "status": "ACTIVE", "unresolvedBugCount": 1}
+      ]
+    },
+    {
+      "tool": "bug_list",
+      "from": {"step": 0, "row": 1},
+      "args": {"status": ["OPEN", "PROCESSING"]},
+      "response": {
+        "productId": 71,
+        "bugs": [
+          {"id": 903, "code": "BUG-000903", "title": "Export is incomplete",
+            "severity": "high", "status": "OPEN", "commentsCount": 5}
+        ]
+      },
+      "expect": [
+        {"code": "BUG-000903", "title": "Export is incomplete", "severity": "high", "status": "OPEN"}
+      ]
+    },
+    {
+      "tool": "bug_detail",
+      "from": {"step": 1, "row": 0},
+      "args": {},
+      "response": {
+        "id": 903, "code": "BUG-000903", "title": "Export is incomplete", "severity": "high",
+        "status": "OPEN", "priority": "P1", "attachments": []
+      },
+      "expect": [
+        {"code": "BUG-000903", "title": "Export is incomplete", "status": "OPEN", "severity": "high", "priority": "P1"}
+      ]
+    },
+    {
+      "tool": "todo_list",
+      "from": {"step": 0, "row": 1},
+      "args": {},
+      "response": {
+        "productId": 71,
+        "todos": [
+          {"id": 310, "target": "Review export", "status": "OPEN", "remark": "Internal note"}
+        ]
+      },
+      "expect": [{"target": "Review export", "status": "OPEN"}]
+    }
+  ]
+}

@@ -1,0 +1,349 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SoduWork MCP read declaration v1alpha1 (structure only)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "kind",
+    "id",
+    "version",
+    "driver",
+    "authNeeds",
+    "tools",
+    "capabilities"
+  ],
+  "properties": {
+    "apiVersion": {
+      "const": "soduwork.connector/v1alpha1"
+    },
+    "kind": {
+      "const": "Connector"
+    },
+    "id": {
+      "type": "string",
+      "maxLength": 96,
+      "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+    },
+    "version": {
+      "type": "string",
+      "maxLength": 48,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+    },
+    "driver": {
+      "const": "mcp.http/1"
+    },
+    "authNeeds": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "userOAuth",
+          "organizationHeader",
+          "personalKey"
+        ]
+      }
+    },
+    "tools": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/tool"
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 32,
+      "propertyNames": {
+        "type": "string",
+        "maxLength": 96,
+        "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 64,
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/$defs/field"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "field": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$"
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "purpose",
+        "access",
+        "inputs",
+        "output"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/field"
+        },
+        "purpose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "\\S"
+        },
+        "access": {
+          "const": "read"
+        },
+        "inputs": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/field"
+          },
+          "maxProperties": 16,
+          "additionalProperties": {
+            "$ref": "#/$defs/input"
+          }
+        },
+        "output": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "fields",
+            "expose"
+          ],
+          "properties": {
+            "items": {
+              "$ref": "#/$defs/field"
+            },
+            "expose": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/field"
+              }
+            },
+            "key": {
+              "$ref": "#/$defs/field"
+            },
+            "fields": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/field"
+              },
+              "minProperties": 1,
+              "maxProperties": 48,
+              "additionalProperties": {
+                "$ref": "#/$defs/scalar"
+              }
+            },
+            "links": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/link"
+              }
+            },
+            "checks": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/check"
+              }
+            }
+          },
+          "dependentRequired": {
+            "links": [
+              "key"
+            ]
+          }
+        },
+        "terms": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 12,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 48,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "scalar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "required"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "numberOrString"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        }
+      }
+    },
+    "choices": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "encoding",
+        "values"
+      ],
+      "properties": {
+        "encoding": {
+          "const": "commaSeparated"
+        },
+        "values": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "label"
+            ],
+            "properties": {
+              "value": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,48}$"
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 48,
+                "pattern": "\\S"
+              }
+            }
+          }
+        }
+      }
+    },
+    "input": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/scalar"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "required",
+            "fromRef"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "string",
+                "number",
+                "integer",
+                "numberOrString"
+              ]
+            },
+            "required": {
+              "const": true
+            },
+            "fromRef": {
+              "const": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "required",
+            "selection"
+          ],
+          "properties": {
+            "type": {
+              "const": "string"
+            },
+            "required": {
+              "type": "boolean"
+            },
+            "selection": {
+              "$ref": "#/$defs/choices"
+            }
+          }
+        }
+      ]
+    },
+    "link": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "parameter"
+      ],
+      "properties": {
+        "tool": {
+          "$ref": "#/$defs/field"
+        },
+        "parameter": {
+          "$ref": "#/$defs/field"
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "field",
+        "op",
+        "input"
+      ],
+      "properties": {
+        "scope": {
+          "enum": [
+            "root",
+            "row"
+          ]
+        },
+        "field": {
+          "$ref": "#/$defs/field"
+        },
+        "op": {
+          "enum": [
+            "equals",
+            "inSelection"
+          ]
+        },
+        "input": {
+          "$ref": "#/$defs/field"
+        }
+      }
+    }
+  }
+}

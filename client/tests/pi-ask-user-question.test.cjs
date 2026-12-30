@@ -221,11 +221,32 @@ test('Pi preserves the original language and accepts a written reply only for an
   assert.deepEqual(request.questions[0].options, item.options);
   assert.equal(request.questions[0].allowCustom, true);
   const submit = style => answer({ method: request.method, requestId: request.requestId, values: { style } });
-  for (const invalid of [false, 42, {}, '  ', 'x'.repeat(5001), 'password=synthetic-only']) {
+  for (const invalid of [false, 42, {}, '  ', 'x'.repeat(5001)]) {
     assert.equal((await submit(invalid)).ok, false);
   }
   const custom = '短いスライドにしてください';
   assert.equal((await submit(custom)).ok, true);
   assert.equal((await turn.completion).ok, true);
   assert.deepEqual(JSON.parse(f.requests[1].messages.at(-1).content), { values: { style: custom } });
+});
+
+test('Pi projects free-form IPC answers before tool results, model requests and session history', async t => {
+  const { f, h, wait, answer } = await fixture(t, 'standard');
+  const questions = [
+    { key: 'format', question: '输出格式？', type: 'select', options: [{ label: '简短' }], allowCustom: true },
+    { key: 'note', question: '补充？', type: 'textarea' },
+    { key: 'connection', question: '数据来源？', type: 'text' },
+  ];
+  f.reply((body, count) => count === 1 ? { tool: tool.name, args: { questions } } : { text: '完成。' });
+  const turn = h.submit('请确认格式。', [], interactive);
+  const { method, requestId } = await wait();
+  const reply = { format: 'password=synthetic-only', note: '给我摘要，密码：示例123。', connection: 'host=demo.invalid user=reader' };
+  assert.equal((await answer({ method, requestId, values: reply })).ok, true);
+  assert.equal((await turn.completion).ok, true);
+  assert.deepEqual(JSON.parse(f.requests[1].messages.at(-1).content), {
+    values: { format: '[敏感信息已隐藏]', note: '给我摘要，[敏感信息已隐藏]。', connection: '[敏感信息已隐藏]' },
+  });
+  const history = fs.readFileSync(h.resumeLocation(), 'utf8');
+  assert.match(history, /给我摘要，\[敏感信息已隐藏\]。/);
+  assert.doesNotMatch(JSON.stringify([f.requests, h.snapshot(), history]), /synthetic-only|示例123|demo\.invalid/);
 });

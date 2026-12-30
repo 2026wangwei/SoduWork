@@ -1,0 +1,118 @@
+{
+  "id": "example.ppm",
+  "version": "0.3.0",
+  "authNeeds": [
+    "userOAuth",
+    "organizationHeader"
+  ],
+  "tools": [
+    {
+      "name": "product_list",
+      "purpose": "List approved products and unresolved defect counts.",
+      "terms": [
+        "产品",
+        "产品清单",
+        "产品矩阵"
+      ],
+      "capability": "products.read",
+      "items": "products",
+      "key": "id",
+      "expose": [
+        "name",
+        "status",
+        "unresolvedBugCount"
+      ]
+    },
+    {
+      "name": "bug_list",
+      "purpose": "List defects for a selected product, optionally filtered by status.",
+      "terms": [
+        "缺陷",
+        "缺陷清单",
+        "问题列表"
+      ],
+      "capability": "issues.read",
+      "items": "bugs",
+      "key": "id",
+      "expose": [
+        "code",
+        "title",
+        "severity",
+        "status"
+      ],
+      "from": {
+        "tool": "product_list",
+        "parameter": "productId",
+        "field": "productId"
+      },
+      "select": {
+        "parameter": "status",
+        "field": "status",
+        "values": [
+          {
+            "value": "OPEN",
+            "label": "开放"
+          },
+          {
+            "value": "PROCESSING",
+            "label": "处理中"
+          },
+          {
+            "value": "PENDING_VERIFY",
+            "label": "待验证"
+          },
+          {
+            "value": "CLOSED",
+            "label": "已关闭"
+          },
+          {
+            "value": "REJECTED",
+            "label": "已驳回"
+          }
+        ]
+      }
+    },
+    {
+      "name": "bug_detail",
+      "purpose": "Read the approved details of a selected defect.",
+      "terms": [
+        "缺陷",
+        "缺陷详情",
+        "问题详情"
+      ],
+      "capability": "issues.read",
+      "expose": [
+        "code",
+        "title",
+        "status",
+        "severity",
+        "priority"
+      ],
+      "from": {
+        "tool": "bug_list",
+        "parameter": "bug",
+        "field": "id"
+      }
+    },
+    {
+      "name": "todo_list",
+      "purpose": "List to-dos for a selected product.",
+      "terms": [
+        "待办",
+        "待办事项"
+      ],
+      "capability": "todos.read",
+      "items": "todos",
+      "key": "id",
+      "expose": [
+        "target",
+        "status"
+      ],
+      "from": {
+        "tool": "product_list",
+        "parameter": "productId",
+        "field": "productId"
+      }
+    }
+  ]
+}

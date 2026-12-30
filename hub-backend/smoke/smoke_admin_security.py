@@ -208,6 +208,50 @@ def transactional_audit_contract() -> None:
           and row.detail == {"changed": True})
 
 
+async def connector_review_audits(client, author, author_headers, reviewer, reviewer_headers):
+    """Check each delegated write through HTTP and read its commit in a fresh session."""
+    root = "/api/v1/admin/connector-reviews"
+    fixture = Path(__file__).resolve().parents[2] / "docs/superpowers/plans/connector-platform/erp.browser.json"
+    body = {"source": fixture.read_text(encoding="utf-8")}
+    verified = set()
+    with patch.dict(os.environ, SODUWORK_CONNECTOR_CATALOG_REQUIRED="1", SODUWORK_BROWSER_REVIEW_FILE=""):
+        preview = await client.post(root + "/preflight", headers=author_headers, json=body)
+        async with SessionLocal() as session:
+            unchanged = (preview.status_code == 200
+                         and await session.scalar(select(models.ConnectorReview.id)) is None
+                         and await session.scalar(select(models.AuditLog.id).where(
+                             models.AuditLog.target_type == "connector_review")) is None)
+        check("connector review preflight creates no review or audit", unchanged, preview.status_code)
+        if unchanged:
+            verified.add(("POST", root + "/preflight"))
+
+        key = None
+        for path, action, status, actor, headers in [
+            ("/submit", "submit", "pending", author, author_headers),
+            ("/{key}/decision", "approve", "approved", reviewer, reviewer_headers),
+        ]:
+            response = await client.post(root + path.format(key=key), headers=headers, json=body)
+            if response.status_code != 200:
+                check(f"connector review {action} succeeds", False, response.status_code)
+                break
+            data = response.json()
+            key = key or data["id"]
+            async with SessionLocal() as session:
+                review = await session.get(models.ConnectorReview, key)
+                logs = (await session.scalars(select(models.AuditLog).where(
+                    models.AuditLog.target_type == "connector_review", models.AuditLog.target_id == key,
+                    models.AuditLog.action == "connector.review." + action))).all()
+                audited = (review is not None and review.status == status and data["id"] == key
+                           and len(logs) == 1 and logs[0].actor_id == actor
+                           and logs[0].detail == {"definition": review.definition, "version": review.version,
+                                                  "status": status, "driver": review.driver, "targetId": ""})
+            check(f"connector review {action} commits one attributed audit", audited)
+            if audited:
+                verified.add(("POST", root + path))
+            body = {"revision": data["revision"], "action": "approve"}
+    return verified
+
+
 async def approval_audits(client, actor, headers):
     """Exercise delegated approval transactions and read their audits from a fresh session."""
     original = "user-security-ordinary"
@@ -541,6 +585,7 @@ async def main() -> None:
     ) as client:
         await admin_cache_contract(client, super_headers)
         verified = await approval_audits(client, super_user.id, super_headers)
+        verified.update(await connector_review_audits(client, manager.id, manager_headers, super_user.id, super_headers))
         verified.update(await batch_user_audits(client, super_user.id, super_headers))
         denied = await client.post(
             "/api/v1/admin/orgs", headers=ordinary_headers,

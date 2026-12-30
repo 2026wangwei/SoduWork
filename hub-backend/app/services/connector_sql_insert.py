@@ -1,4 +1,4 @@
-"""Schema-checked inserts into explicitly authorized PostgreSQL and SQLite tables."""
+"""Schema-checked inserts into PostgreSQL and SQLite tables."""
 import json
 import re
 import sqlite3
@@ -6,7 +6,8 @@ from contextlib import closing
 from datetime import date
 from decimal import Decimal
 
-from .connector_database_extra import InputError, _sqlite_connection
+from .connector_database_change import begin_sql, write_connection
+from .connector_database_extra import InputError
 from .connector_insert_schema import Column, validated_values
 
 
@@ -18,8 +19,6 @@ def postgres_insert(conn, args, timeout):
     schema, table = args.get("schema", "public"), args["table"]
     target = quoted(schema) + "." + quoted(table)
     with closing(conn.cursor()) as cur:
-        cur.execute("SET LOCAL search_path TO pg_catalog")
-        cur.execute(f"SET LOCAL statement_timeout = {int(timeout) * 1000}")
         # Take INSERT's lock before reading metadata so DDL cannot attach a trigger in between.
         cur.execute(f"LOCK TABLE ONLY {target} IN ROW EXCLUSIVE MODE")
         cur.execute("SELECT c.relkind, EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid=c.oid "
@@ -29,7 +28,7 @@ def postgres_insert(conn, args, timeout):
                     "WHERE n.nspname=%s AND c.relname=%s", (schema, table))
         relation = cur.fetchone()
         if not relation or relation[0] != "r":
-            raise InputError("仅支持向已授权的普通 PostgreSQL 表新增")
+            raise InputError("仅支持向普通 PostgreSQL 表新增")
         if relation[1] or relation[2]:
             raise InputError("该表有自定义新增触发器或重写规则，无法保证只新增目标行")
         cur.execute("SELECT column_name, data_type, is_nullable, column_default, is_identity, is_generated, "
@@ -51,7 +50,7 @@ def postgres_insert(conn, args, timeout):
         returning = quoted(ids[0]) if len(ids) == 1 else "NULL"
         cur.execute(f"INSERT INTO {target} ({fields}) VALUES ({placeholders}) RETURNING {returning}", tuple(values.values()))
         row = cur.fetchone()
-        if row is None or cur.fetchone() is not None:
+        if cur.rowcount != 1 or row is None or cur.fetchone() is not None:
             raise InputError("数据库未确认恰好新增一行")
         return row[0]
 
@@ -81,10 +80,9 @@ def sqlite_column(row, auto, without_rowid):
 
 def sqlite_insert(conn, args):
     table = args["table"]
-    conn.execute("BEGIN IMMEDIATE")
     info = conn.execute("SELECT type,wr FROM pragma_table_list WHERE schema='main' AND name=?", (table,)).fetchone()
     if not info or info[0] != "table" or table.lower().startswith("sqlite_"):
-        raise InputError("仅支持向已授权的普通 SQLite 表新增")
+        raise InputError("仅支持向普通 SQLite 表新增")
     rows = conn.execute('SELECT cid,name,type,"notnull",dflt_value,pk,hidden FROM pragma_table_xinfo(?,\'main\')',
                         (table,)).fetchall()
     # INTEGER PRIMARY KEY aliases rowid except on WITHOUT ROWID tables or indexed primary keys (e.g. DESC).
@@ -107,23 +105,26 @@ def sqlite_insert(conn, args):
             return sqlite3.SQLITE_DENY
         return sqlite3.SQLITE_OK
 
-    conn.set_authorizer(only_insert)
     fields = ", ".join(quoted(name) for name in values)
     marks = ", ".join(["?"] * len(values))
-    cur = conn.execute(f"INSERT OR ABORT INTO main.{quoted(table)} ({fields}) VALUES ({marks})", tuple(values.values()))
-    if cur.rowcount != 1:
-        raise InputError("数据库未确认恰好新增一行")
-    has_rowid_key = any(col.generated and row[6] == 0 for col, row in zip(columns, rows))
-    return cur.lastrowid if has_rowid_key else None
+    before = conn.total_changes
+    conn.set_authorizer(only_insert)
+    try:
+        sql = f"INSERT OR ABORT INTO main.{quoted(table)} ({fields}) VALUES ({marks})"
+        with closing(conn.execute(sql, tuple(values.values()))) as cur:
+            if cur.rowcount != 1 or conn.total_changes - before != 1:
+                raise InputError("数据库未确认恰好新增一行")
+            has_rowid_key = any(col.generated and row[6] == 0 for col, row in zip(columns, rows))
+            return cur.lastrowid if has_rowid_key else None
+    finally:
+        conn.set_authorizer(None)
 
 
 def insert_row(kind, config, args, timeout):
-    from .connector_database import connect
     committing = False
     try:
-        manager = (_sqlite_connection(config, timeout, writable=True) if kind == "sqlite"
-                   else closing(connect("postgres", config, timeout)))
-        with manager as conn:
+        with write_connection(kind, config, timeout) as conn:
+            begin_sql(kind, conn, timeout)
             identifier = sqlite_insert(conn, args) if kind == "sqlite" else postgres_insert(conn, args, timeout)
             committing = True
             conn.commit()

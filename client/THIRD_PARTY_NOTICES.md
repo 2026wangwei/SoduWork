@@ -30,6 +30,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## Offline connector schema validation
+
+The desktop includes Ajv 8.20.0, fast-deep-equal 3.1.3, fast-uri 3.1.9, json-schema-traverse 1.0.0 and require-from-string 2.0.2. The package license files accompany their modules in `resources/node_modules` and the desktop license inventory.
+
 ## 7-Zip (Windows installer)
 
 The Windows installer embeds the unmodified 7-Zip 24.09 standalone extractor

@@ -74,6 +74,9 @@ class RunnerPlatformContractTests(unittest.TestCase):
             "app/agent_catalog.json", "app/agent_toolchains.json",
             "app/services/agent_environments.py", "app/services/agent_python_packages.py",
             "app/services/connector_database_drivers.py", "app/services/connector_broker.py",
+            "app/services/connector_access.py", "app/services/connector_assets.py",
+            "app/services/connector_database_io.py", "app/services/connector_host_database_policy.py",
+            "app/services/connector_host_query.py", "app/services/connector_health_result.py",
             "app/services/connector_database_change.py", "app/services/connector_document_change.py",
         }
         for platform in ("win32", "darwin", "linux"):

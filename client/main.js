@@ -175,7 +175,12 @@ const _authorizeAI = require('./main/conversation/quota-admission.cjs').create({
       try { if (!win.isDestroyed()) win.webContents.send('device-auth-quota-changed', detail); } catch (_) {}
     }
   } });
+const _linuxModelStorage = process.platform === 'linux'
+  ? require('./main/linux-model-safe-storage.cjs').create(safeStorage) : null;
+const _modelSafeStorage = _linuxModelStorage || safeStorage;
+const _connectorHost = require('./main/connector-platform/read-host.cjs');
 const _ordinaryConversations = _piSessionIpc.install({ app, ipcMain, BrowserWindow, identityOf: _sessionIdentity,
+  connectorReaderOptions: _connectorHost.desktop(_desktopHost.context),
   getOverlayWindow: () => _desktopOverlay.window,
   sendIdentityOf: _deviceAuth.authenticatedIdentity,
   capabilityGrantsOf: _runnerRuntime.capabilityGrants,
@@ -195,14 +200,12 @@ _clientUpdater.install({ app, ipcMain, dialog: require('electron').dialog, Brows
   setLocalDrain: _updateWorkloads.setDraining });
 _workPreview.install({ ipcMain, BrowserWindow, WebContentsView, screen, shell, app, appIcon: _appIcon,
   capabilityContext: _desktopHost.context,
+  readConnectorPage: input => _desktopHost.context.get('soduWorkConnectorReads')?.readPage(input),
   authorizeAI: _authorizeAI,
   identityOf: _deviceAuth.identity, authenticatedIdentityOf: _deviceAuth.authenticatedIdentity });
 require('./main/app-settings-ipc.cjs').install({ app, ipcMain, safeStorage,
   identityOf: _deviceAuth.authenticatedIdentity,
   ownerOf: () => { const id = _deviceAuth.identity(app), owner = _deviceAuth.localOwner(app); return id && owner ? id.hub + ':' + owner : ''; } });
-const _linuxModelStorage = process.platform === 'linux'
-  ? require('./main/linux-model-safe-storage.cjs').create(safeStorage) : null;
-const _modelSafeStorage = _linuxModelStorage || safeStorage;
 require('./main/local-model-ipc.cjs').install({ app, ipcMain, safeStorage: _modelSafeStorage, changed: _catalogChanges.changed });
 require('./main/agent-runtime/agent-setup-configuration.cjs').install({
   open: target => openDeskWindow({ panel: 'workspace', view: 'agents', ...target }, null),
@@ -770,12 +773,12 @@ if (!gotTheLock) {
   });
 
   function startDesktop(credentials) {
-    _desktopHost.mount((_ctx, plugins) => installDesktop(credentials, plugins), {
+    _desktopHost.mount((ctx, plugins) => installDesktop(credentials, plugins, ctx), {
       pluginStateFile: path.join(app.getPath('userData'), 'desktop-plugins.json'),
     });
   }
 
-  function installDesktop(credentials, plugins) {
+  function installDesktop(credentials, plugins, context) {
     require('./main/desktop-plugins/capability-service.cjs').register(plugins);
     require('./main/desktop-plugins/ui-extensions.cjs').register(plugins);
     require('./main/desktop-plugins/jiyong-bridge.cjs').register(plugins, _workPreview.dispatchAppRequest);
@@ -788,6 +791,10 @@ if (!gotTheLock) {
     require('./main/desktop-plugins/dsh-ui.cjs').register(plugins);
     if (_linuxModelStorage) _linuxModelStorage.bindVault(credentials);
     _deviceAuth.install({ app, ipcMain, safeStorage, credentials, onAuthUnavailable: _pauseRunnerForIdentityChange });
+    _connectorHost.install(plugins, {
+      context, app, ipcMain, BrowserWindow, dialog, safeStorage: _modelSafeStorage,
+      session: { get: _ordinaryConversations.getOwnedSession },
+    });
     _runnerRuntime.install({ app, ipcMain, identityOf: _deviceAuth.identity, sessionOf: _deviceAuth.session,
       canConnect: _deviceAuth.canConnect, localOwnerOf: _deviceAuth.localOwner, onSessionIssued: _deviceAuth.onSessionIssued,
       onStarted: () => _conversationWarmup.runnerStarted() });

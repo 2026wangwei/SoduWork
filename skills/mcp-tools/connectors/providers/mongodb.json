@@ -134,8 +134,32 @@
       "example": ""
     },
     {
+      "key": "DATA_INSERT_SCOPE",
+      "label": "允许新增记录的集合（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
+    },
+    {
+      "key": "DATA_UPDATE_SCOPE",
+      "label": "允许修改记录的集合（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
+    },
+    {
+      "key": "DATA_DELETE_SCOPE",
+      "label": "允许删除记录的集合（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",
+      "example": "orders,products"
+    },
+    {
       "key": "DATA_WRITE_SCOPE",
-      "label": "允许增删改记录的集合（可选，逗号分隔）",
+      "label": "兼容旧配置 · 允许增删改记录的集合（可选，逗号分隔）",
       "secret": false,
       "required": false,
       "pattern": "^(?:\\*|[A-Za-z_][A-Za-z0-9_]{0,62}(?: *, *[A-Za-z_][A-Za-z0-9_]{0,62}){0,63})$",

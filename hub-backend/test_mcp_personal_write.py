@@ -37,7 +37,7 @@ class ConnectorReferenceTests(unittest.TestCase):
         expected = {"gmail": "send_message", "postgres": "insert_row", "mysql": "insert_row",
                     "sqlite": "insert_row", "github": "create_issue", "jira": "create_issue",
                     "linear": "create_issue", "confluence": "create_page"}
-        from app.services.connector_insert_schema import INSERT_LIST
+        from app.services.connector_host_database_policy import INSERT_LIST
         for template in capability_catalog.MCP_TEMPLATES:
             kind = template.get("providerId")
             if not kind:
@@ -92,14 +92,14 @@ class ConnectorReferenceTests(unittest.TestCase):
 class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="soduwork-single-connector-")
-        self.app, self.tokens, self.sessions, self.cleanup = await fixture(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+        self.app, self.tokens, self.sessions, cleanup = await fixture(self.temp.name)
+        # Undo the Runner's nested bundled_root patch before restoring the
+        # fixture's outer patch, including when setup or the test fails.
+        self.addAsyncCleanup(cleanup)
         self.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test")
+        self.addAsyncCleanup(self.http.aclose)
         await self.seed([row(), row("two")])
-
-    async def asyncTearDown(self):
-        await self.http.aclose()
-        await self.cleanup()
-        self.temp.cleanup()
 
     async def seed(self, rows, who="alice"):
         async with self.sessions() as session:
@@ -971,7 +971,7 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
         self.app.include_router(task_mcp.router)
         file = Path(self.temp.name) / "orders.sqlite"
         with closing(sqlite3.connect(file)) as conn:
-            conn.execute("CREATE TABLE keep (title TEXT)")
+            conn.execute("CREATE TABLE keep (id INTEGER PRIMARY KEY, title TEXT)")
         item = {"id": "database", "name": "Work", "templateKey": "connector-sqlite",
                 "approvedTarget": "connector-sqlite", "approved": True, "enabled": True,
                 "enabledTools": ["database_change", "read_rows", "list_tables", "describe_table"],
@@ -1020,6 +1020,24 @@ class PersonalWriteTests(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue((await self.invoke_write(approved, tool, args))["isError"])
             with closing(sqlite3.connect(file)) as conn:
                 self.assertEqual(conn.execute("SELECT name FROM sqlite_schema WHERE type='table'").fetchall(), [("keep",)])
+
+            # Switch this account from a legacy grant to insert/update only.
+            item["env"] = {"ALLOW_WRITES": "true", "DATA_INSERT_SCOPE": "keep", "DATA_UPDATE_SCOPE": "keep",
+                           "SQLITE_PATH": str(file)}
+            for number, step in enumerate([{"operation": "insert", "values": {"title": "draft"}},
+                                           {"operation": "update", "where": {"id": 1}, "values": {"title": "done"}}],
+                                          start=len(steps)):
+                ticket, _ = await self.confirm_grant(item, f"{number:064x}")
+                args = {**step, "table": "keep"}
+                receipt = await self.invoke_write(await self.approve(ticket, tool, args), tool, args)
+                self.assertFalse(receipt["isError"], receipt)
+            ticket, _ = await self.confirm_grant(item, "f" * 64)
+            for blocked in ({"operation": "delete", "where": {"id": 1}}, {"operation": "drop_table"}):
+                response = await self.req("POST", "/plugins/confirm-connector-write", json={
+                    "ticket": ticket, "server": "Work", "tool": tool, "arguments": {**blocked, "table": "keep"}})
+                self.assertEqual(response.status_code, 409)
+            with closing(sqlite3.connect(file)) as conn:
+                self.assertEqual(conn.execute("SELECT * FROM keep").fetchall(), [(1, "done")])
 
     async def test_confirmed_insert_has_a_durable_dispatch_fence_across_renewals(self):
         import asyncio

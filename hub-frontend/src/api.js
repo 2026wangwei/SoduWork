@@ -473,6 +473,11 @@ export const api = {
   modelRuntime: () => call('GET', '/admin/model-runtime'),
   saveModelRuntime: (body) => call('PUT', '/admin/model-runtime', body),
   // Discover and enable compatible Agent Skills.
+  connectorReviews: () => call('GET', '/admin/connector-reviews'),
+  connectorReview: id => call('GET', '/admin/connector-reviews/' + encodeURIComponent(id)),
+  preflightConnectorReview: source => call('POST', '/admin/connector-reviews/preflight', { source }),
+  submitConnectorReview: source => call('POST', '/admin/connector-reviews/submit', { source }),
+  decideConnectorReview: (id, body) => call('POST', '/admin/connector-reviews/' + encodeURIComponent(id) + '/decision', body),
   // MCP tool sources return masked environment values.
   mcpServers: () => call('GET', '/admin/mcp-servers'),
   upsertMcpServer: (server, original) => call('POST', '/admin/mcp-servers/upsert', { server, original }),

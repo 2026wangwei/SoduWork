@@ -174,6 +174,7 @@ function create({ owners: OWNERS, getDeps, ownerFor, ownerSession, safeWebUrl,
       item.appVersion = appVersion;
       item.packageRevision = packaged?.revision;
       item.packagePartition = packaged?.partition;
+      if (packaged?.readerPin) require('./work-preview-app-reader.cjs').bind(item.view.webContents, packaged.readerPin);
       try { item.icon = require('../core/plugin-icon.js').normalize(payload.icon); } catch (_) { item.icon = ''; }
       item.requested = target;
       const win = embedded ? owner.host : new DEPS.BrowserWindow({

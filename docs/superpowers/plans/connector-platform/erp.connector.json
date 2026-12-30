@@ -1,0 +1,39 @@
+{
+  "apiVersion": "soduwork.connector/v1alpha1",
+  "kind": "Connector",
+  "id": "example.erp",
+  "version": "0.1.0",
+  "driver": "rest.http/1",
+  "authNeeds": ["personalKey"],
+  "capabilities": {
+    "orders.read": ["list_orders"]
+  },
+  "tools": [
+    {
+      "name": "list_orders",
+      "purpose": "List the latest visible orders up to the requested limit and return their status.",
+      "terms": ["订单", "近期订单", "订单状态"],
+      "access": "read",
+      "inputs": {
+        "limit": {"type": "integer", "required": true, "minimum": 1, "maximum": 10}
+      },
+      "http": {
+        "method": "GET",
+        "path": "/orders",
+        "query": {"limit": "limit"},
+        "successStatus": 200,
+        "mediaType": "application/json"
+      },
+      "output": {
+        "items": "orders",
+        "maxItemsFrom": "limit",
+        "key": "id",
+        "expose": ["status"],
+        "fields": {
+          "id": {"type": "integer", "required": true},
+          "status": {"type": "string", "required": true}
+        }
+      }
+    }
+  ]
+}

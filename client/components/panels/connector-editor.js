@@ -3,8 +3,12 @@
   'use strict';
   function open(ctx, initial, template, options = {}) {
     const api = ctx.api, h = ctx.h, say = ctx.say, errorText = ctx.errorText;
+    const config = global.SoduWorkConnectorConfig;
+    const scopes = config.databaseScopes;
     template = global.SoduWorkConnectorConfig.apiTemplate(initial) || template || (ctx.data.mcpTemplates || []).find(t => t.key === initial?.templateKey) || null;
     const commercial = !!template?.configurable;
+    const quality = global.SoduWorkConnectorConfig.quality(template);
+    const evidence = global.SoduWorkConnectorConfig.qualityText(quality);
     if (initial && (initial.builtIn || initial.canEdit === false)) { say('此连接器由系统维护，可在列表中启停'); return; }
     const value = initial ? {...initial} : {id:global.crypto.randomUUID(),name:template?.name||String(options.name||''),
       type:template?'stdio':'http',templateKey:template?.key||'',url:'',headers:{},env:{},
@@ -14,6 +18,7 @@
     // connection and leave the old record intact until the user removes it.
     const copying = (initial?.storage === 'hub' || initial?.requiresNewConnection === true) &&
       !String(initial.templateKey || '').startsWith('managed:');
+    if (quality?.status === 'disabled' && (!initial || copying)) { say(evidence.detail); return; }
     if (copying) {
       initial = null;
       value.id = global.crypto.randomUUID();
@@ -23,7 +28,7 @@
       value.enabled = false;
       value.headers = Object.fromEntries(Object.keys(value.headers || {}).map(key => [key, '']));
       value.env = Object.fromEntries(Object.entries(value.env || {}).filter(([key, field]) =>
-        field !== '••••' && !['ALLOW_WRITES', 'DATA_WRITE_SCOPE', 'SCHEMA_WRITE_SCOPE'].includes(key) &&
+        field !== '••••' && key !== 'ALLOW_WRITES' && key !== 'SQL_QUERY_TABLES' && !scopes.isChange(key) &&
         !key.includes('_INSERT_')));
     }
     if (!initial && template && options.draft) {
@@ -34,7 +39,6 @@
     const brand = global.SoduWorkConnectorBrand?.image(template || value) || ctx.warnIcon || '';
     const fields = template?.connectionFields || [];
     const bundled = template?.template?.command === 'soduwork-connector' && !value.apiDefinition;
-    const config = global.SoduWorkConnectorConfig;
     const setup = config.setup(template);
     if (!setup || setup.kind && (!commercial || !bundled || !local || !fields.length)) {
       say('连接器目录不可用，请刷新后重试'); return;
@@ -44,12 +48,36 @@
     const acl = setup.auth?.mode === 'acl';
     const tlsField = setup.tls && setup.tls.mode !== 'scheme' && fields.find(field => field.key === setup.tls.key);
     const endpoint = setup.tls?.mode === 'scheme' && fields.find(field => field.key === setup.tls.key);
-    const scopeField = bundled && fields.find(field => field.key.includes('_INSERT_'));
+    const scopeField = bundled && fields.find(field => scopes.isInsert(field.key));
+    const database = setup.kind === 'database' && (template.providerId || template.template.args[0]);
+    const sqlProvider = scopes.queryProvider(database);
+    const querySql = sqlProvider && scopes.supportsQuery(fields, template.tools) &&
+      !options.draft?.disabledTools?.includes('query_sql') &&
+      (!options.draft?.enabledTools?.length || options.draft.enabledTools.includes('query_sql'));
+    if (value.env?.SQL_QUERY_TABLES && !querySql && scopes.queryProvider(String(initial?.templateKey).replace(/^connector-/, ''))) {
+      say('当前目录不支持此连接的自定义 SQL 权限，请更新 Hub 和客户端后再编辑。');
+      return;
+    }
+    function withoutTargetGrants(selected) {
+      const ordinary = selected.filter(name => !['query_sql', 'database_change', 'insert_row'].includes(name));
+      // Empty means all. Keep a restricted list until its owner picks new grants.
+      return ordinary.length ? ordinary : selected;
+    }
+    if (sqlProvider && copying && value.enabledTools?.length)
+      value.enabledTools = withoutTargetGrants(value.enabledTools);
+    // A portable export keeps its tool ceiling but does not carry SQL grants.
+    if (sqlProvider && initial && !value.env?.SQL_QUERY_TABLES && value.enabledTools?.includes('query_sql')) {
+      const remaining = value.enabledTools.filter(name => name !== 'query_sql');
+      if (remaining.length) value.enabledTools = remaining;
+    }
+    const split = database && scopes.supportsSplit(fields);
+    // Preserve the editable legacy ranges only when they are still in use.
+    const showLegacy = !split || fields.some(field => scopes.isLegacy(field.key) && value.env?.[field.key]);
     const writeHint = setup.writeHint || (scopeField ? '只允许向上方列出的表新增记录。'
       : '仅在你需要创建、修改或发送内容时开启');
     const fieldMarkup = field => {
       const raw = value.env?.[field.key];
-      const fallback = (field === port || acl) && !field.secret ? field.default : '';
+      const fallback = (field === port || acl) && !field.secret && !scopes.isScope(field.key) ? field.default : '';
       const saved = String(raw === undefined || raw === null || raw === '' ? fallback ?? '' : raw);
       const tls = field === tlsField;
       if (tls || field.type === 'boolean') {
@@ -67,11 +95,14 @@
     };
     const mainFields = fields.filter(field => field === port || field === tlsField || (field.required && field.type !== 'boolean') ||
       (acl && [setup.user,setup.auth.password].includes(field.key)));
-    const moreFields = fields.filter(x=>!mainFields.includes(x) && x.key !== setup.tls?.local);
+    const moreFields = fields.filter(x=>!mainFields.includes(x) && x.key !== setup.tls?.local &&
+      (!sqlProvider || x.key !== 'SQL_QUERY_TABLES' || querySql) &&
+      (showLegacy || !scopes.isLegacy(x.key)));
     const address = port ? '<div><div class="connector-db-address">'+fields.filter(field => field.key === hostKey || field === port).map(fieldMarkup).join('')+'</div><small class="connector-inline-note">localhost 指运行连接器的那台电脑。</small></div>' : '';
     const layer = ctx.openModal(copying ? '在本机重新连接' : initial ? '管理连接' : (template?'连接 '+template.name:'添加连接器'),
       copying ? '请重新授权或填写凭据。保存后生成本机副本，原 Hub 连接保持不变。' : '连接一次，在对话、插件和自动化中使用',
       '<div class="connector-intro"><span class="connector-intro-icon">'+brand+'</span><div><strong>'+h(template?.name||value.name||'远程连接')+'</strong><p>'+h(global.SoduWorkConnectorConfig.summary(template?.description||value.description)||'接入你已经使用的业务工具')+'</p></div></div>'+
+      (evidence ? '<p class="connector-inline-note" data-connector-quality>'+h(evidence.detail)+'</p>' : '')+
       (value.apiDefinition?'<p class="connector-inline-note">'+h(value.apiDefinition.baseUrl)+' · '+Number(value.apiDefinition.tools?.length||0)+' 个接口</p>':'')+
       (!local?'<label class="cap-field"><span>连接地址或配置</span><textarea class="cap-textarea compact" id="capMcpQuickConfig" placeholder="粘贴连接地址或 JSON 配置">'+h(value.url||'')+'</textarea></label><select class="cap-input" id="capMcpQuickChoice" aria-label="选择连接" hidden></select><p class="connector-inline-note" id="capMcpAutoFillStatus" role="status"></p>':'')+
       '<div class="cap-fields connector-main-fields">'+address+mainFields.filter(field => field !== port && field.key !== hostKey).map(fieldMarkup).join('')+
@@ -89,7 +120,7 @@
       (!local && global.soduWorkAPI?.personalConnector ? '请填写允许调用的只读工具名称，每行一个' : '留空表示使用全部已授权工具')+'">'+h((value.enabledTools||[]).join('\n'))+'</textarea></label>'+
       '<label class="cap-field"><span>禁用的工具</span><textarea class="cap-textarea compact" id="capMcpDisabledTools" placeholder="每行一个工具名">'+h((value.disabledTools||[]).join('\n'))+'</textarea></label></div>'+
       '<div class="connector-extra-actions"><button class="btn-mini" id="capMcpCheck" type="button">仅检查连接</button><button class="btn-mini" id="capMcpDraft" type="button">保存为停用配置</button>'+
-      (initial&&template&&options.allowAdditional?'<button class="btn-mini" id="capMcpAnother" type="button">连接其他账号</button>':'')+'</div>'+
+      (initial&&template&&quality?.status!=='disabled'&&options.allowAdditional?'<button class="btn-mini" id="capMcpAnother" type="button">连接其他账号</button>':'')+'</div>'+
       (template?.limitations?.length?'<p class="connector-inline-note">'+template.limitations.map(h).join('；')+'</p>':'')+
       '</div></details><div class="cap-probe-result" id="capMcpProbe" role="status" aria-live="polite" hidden></div>'+
       '<p class="connector-consent">点击连接即允许 SoduWork 检查此连接并按你的指令使用；检查不会发送或修改业务内容。</p>',
@@ -135,6 +166,7 @@
       if (!commercial) return {};
       const env = Object.fromEntries(Array.from(layer.querySelectorAll('[data-connector-field]'))
         .map(f => [f.dataset.connectorField, f.type === 'checkbox' ? String(f.checked) : f.value]));
+      if (database) scopes.omitEmpty(env);
       return config.formTls(setup, env, savedEnv, tlsChoice).env;
     }
     const compose = (enabled = value.enabled) => ({
@@ -217,20 +249,53 @@
         if (selected!=='' && quickRows?.[Number(selected)]) { try {fillQuick(quickRows[Number(selected)]);} catch(e) {form('capMcpAutoFillStatus').textContent=e.message;} }
       });
     }
+    const queryTables = querySql && layer.querySelector('[data-connector-field="SQL_QUERY_TABLES"]');
+    function syncQueryTool() {
+      const control = form('capMcpEnabledTools');
+      const selected = new Set(names(control.value));
+      if (!selected.size) return;
+      if (queryTables.value && !names(form('capMcpDisabledTools').value).includes('query_sql'))
+        selected.add('query_sql');
+      else selected.delete('query_sql');
+      // An empty allowlist grants every authorized tool. Never widen a
+      // query-only filter when its last table is removed.
+      if (selected.size) control.value = [...selected].join('\n');
+    }
     controls().forEach(f=>{
       if (tlsToggle && setup.host && f.dataset.connectorField === setup.host) f.addEventListener('input', () => {
         if (tlsChoice === null) tlsToggle.checked = !initial || f.value !== savedEnv[setup.host] || config.tlsEnabled(setup, savedEnv);
       });
-      if (setup.kind === 'database' && fields.some(item => item.key === 'DATA_WRITE_SCOPE') &&
-          /^(?:ALLOW_WRITES|DATA_WRITE_SCOPE|SCHEMA_WRITE_SCOPE)$|_INSERT_/.test(f.dataset.connectorField || '')) {
+      const key = f.dataset.connectorField;
+      if (queryTables && f === queryTables) {
+        f.addEventListener('input', syncQueryTool);
+        f.addEventListener('change', syncQueryTool);
+      }
+      if (sqlProvider && key && [setup.database, setup.host, setup.port, setup.user].includes(key)) {
+        let previous = f.value;
+        const changed = () => {
+          if (previous === f.value) return;
+          const replacing = !!previous;
+          previous = f.value;
+          if (!replacing) return;
+          for (const field of layer.querySelectorAll('[data-connector-field]')) {
+            const name = field.dataset.connectorField;
+            if (name === 'ALLOW_WRITES') field.checked = false;
+            else if (name === 'SQL_QUERY_TABLES' || scopes.isScope(name)) field.value = '';
+          }
+          const control = form('capMcpEnabledTools');
+          control.value = withoutTargetGrants(names(control.value)).join('\n');
+        };
+        f.addEventListener('input', changed);
+        f.addEventListener('change', changed);
+      }
+      if (database && fields.some(item => scopes.isChange(item.key)) &&
+          (key === 'ALLOW_WRITES' || scopes.isScope(key))) {
         f.addEventListener('change', () => {
           const control = form('capMcpEnabledTools');
           const selected = names(control.value);
           if (!selected.length) return;
           const env = environment();
-          const insert = scopeField && env[scopeField.key];
-          const change = env.DATA_WRITE_SCOPE || env.SCHEMA_WRITE_SCOPE ||
-            insert && ['redis', 'mongodb'].includes(template.providerId);
+          const { insert, change } = scopes.grants(database, env);
           const disabled = names(form('capMcpDisabledTools').value);
           const granted = new Set(selected);
           for (const tool of template.tools || []) {
@@ -251,6 +316,19 @@
     });
     function validate(spec) {
       if (!spec.name || !local && !spec.url) throw Error('请先填写连接地址或选择服务');
+      if (database && scopes.grants(database, spec.env).mixed) throw Error('请先清空旧版写入范围，再按操作分别授权');
+      if (queryTables) {
+        const tables = spec.env.SQL_QUERY_TABLES;
+        if (tables && database !== 'sqlite' && spec.env.ALLOW_WRITES === 'true')
+          throw Error('自定义 SQL 需要独立的只读数据库账号，请关闭写入权限。');
+        if (tables && !scopes.queryTarget(database, spec.env[setup.database]))
+          throw Error('系统数据库不能开启自定义 SQL。');
+        if (tables && !scopes.acceptsQueryTables(tables, spec.env.READ_TABLES, database))
+          throw Error('请填写读取范围内的普通表名，最多 64 个，不支持 * 或系统表。');
+        if (tables && spec.disabledTools.includes('query_sql') ||
+            spec.enabledTools.length && spec.enabledTools.includes('query_sql') !== !!tables)
+          throw Error('请核对自定义 SQL 的表名和 query_sql 工具权限。');
+      }
       if (spec.enabledTools.some(x=>spec.disabledTools.includes(x))) throw Error('同一工具不能同时允许和禁用');
       const absent=mainFields.find(x=>x.required&&!auth?.skipField(x.key)&&!String(spec.env[x.key]||'').trim());
       if (absent) { layer.querySelector('[data-connector-field="'+absent.key+'"]')?.focus();throw Error('请填写'+absent.label); }
@@ -341,7 +419,8 @@
           layer.querySelector('#capMcpSave')===save && (!ctx.viewRevision || ctx.viewRevision()===after);
         const state=global.SoduWorkConnectorConfig.status(lastResult,commercial);
         const available = !saveDraft && !result.warning;
-        let status = state.state === 'ok' ? '已连接，可直接使用' : '配置已保存并启用，业务授权待验证';
+        let status = '配置已保存并启用，业务授权待验证';
+        if (state.state === 'ok') status = quality ? '连接检查通过，配置已保存。' : '已连接，可直接使用';
         if (saveDraft) status = '配置已保存，暂未启用';
         else if (result.warning) status = '管理员尚未开放 mcp-tools，当前暂不可用。';
         say(status);

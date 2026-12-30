@@ -231,7 +231,24 @@
   function validateReply(value) {
     if (typeof value !== 'string') return;
     if (value.length > 5000) return '每个回答最多 5000 个字符。';
-    if (global.CreationCredentials?.sensitiveSubmission(value)) return '请勿在回答中输入密码、令牌或密钥。';
+  }
+  // Project free-form answers before IPC so even a failed submission can
+  // only restore the public text. Keep model-defined option IDs intact.
+  function publicReplies(questions, values) {
+    const result = Object.create(null);
+    for (const [key, value] of Object.entries(values)) {
+      if (typeof value === 'boolean' || Number.isFinite(value)) {
+        result[key] = value;
+        continue;
+      }
+      if (typeof value !== 'string' || validateReply(value)) return;
+      const field = questions.find(question => question.key === key);
+      const selected = field?.type === 'select' && field.options.some(option => option.value === value);
+      if (field?.type === 'select' && !selected && !field.allowCustom) return;
+      if (!selected && !global.CreationCredentials?.publicText) return;
+      result[key] = selected ? value : global.CreationCredentials.publicText(value, { privateFields: true });
+    }
+    return result;
   }
   function syncQuestion(el) {
     const req = ctx._snap?.pendingUi;
@@ -257,14 +274,15 @@
       if (runtimeQuestion !== request || !current() || ctx._snap.pendingPermissions?.length || request.sent) return;
       request.sent = true;
       try {
-        const result = await ctx._api().answerUi(ref, { method, requestId, ...answer });
-        if (result?.ok !== false) return;
+        if (answer.cancelled || answer.values) {
+          const result = await ctx._api().answerUi(ref, { method, requestId, ...answer });
+          if (result?.ok !== false) return;
+        }
       } catch { /* Keep the pending request available for another attempt. */ }
       if (runtimeQuestion === request && sameView()) {
         // Retry only in this live request. Never retain an unchecked string
         // or copy answers to the transcript or persistent composer draft.
-        request.retryValues = Object.fromEntries(Object.entries(answer.values || {}).filter(([, value]) =>
-          typeof value !== 'string' || (global.CreationCredentials?.sensitiveSubmission && !validateReply(value))));
+        request.retryValues = answer.values;
         request.dialog = null;
         global.petSay?.(uiText('提交回答失败，请重试'));
         ctx._scheduleRender();
@@ -273,7 +291,7 @@
     request.dialog = global.SoduWorkQuestions.askUserQuestion({
       anchor: el.querySelector('.nbox'), title: req.title, questions: req.questions, allowRequiredFalse: true,
       initialValues, validateReply,
-      onAnswer: values => reply({ values }),
+      onAnswer: values => reply({ values: publicReplies(req.questions, values) }),
       onCancel(reason) {
         if (reason === 'cancel') return reply({ cancelled: true });
         if (runtimeQuestion === request) runtimeQuestion = null;

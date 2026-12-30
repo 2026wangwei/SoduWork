@@ -105,8 +105,32 @@
       "example": ""
     },
     {
+      "key": "DATA_INSERT_SCOPE",
+      "label": "允许新增记录的键前缀（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[A-Za-z0-9_:.-]{1,128}(?: *, *[A-Za-z0-9_:.-]{1,128}){0,63})$",
+      "example": "cart:,order:"
+    },
+    {
+      "key": "DATA_UPDATE_SCOPE",
+      "label": "允许修改记录的键前缀（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[A-Za-z0-9_:.-]{1,128}(?: *, *[A-Za-z0-9_:.-]{1,128}){0,63})$",
+      "example": "cart:,order:"
+    },
+    {
+      "key": "DATA_DELETE_SCOPE",
+      "label": "允许删除记录的键前缀（可选，逗号分隔）",
+      "secret": false,
+      "required": false,
+      "pattern": "^(?:\\*|[A-Za-z0-9_:.-]{1,128}(?: *, *[A-Za-z0-9_:.-]{1,128}){0,63})$",
+      "example": "cart:,order:"
+    },
+    {
       "key": "DATA_WRITE_SCOPE",
-      "label": "允许增删改记录的键前缀（可选，逗号分隔）",
+      "label": "兼容旧配置 · 允许增删改记录的键前缀（可选，逗号分隔）",
       "secret": false,
       "required": false,
       "pattern": "^(?:\\*|[A-Za-z0-9_:.-]{1,128}(?: *, *[A-Za-z0-9_:.-]{1,128}){0,63})$",

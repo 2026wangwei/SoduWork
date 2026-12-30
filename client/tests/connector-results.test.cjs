@@ -20,6 +20,28 @@ const first = change(42, 'west'), second = change(61, 'north');
 const accepts = (turn, args) => turn.matches('database_change', args, true);
 const load = (turn, data = page, server) => publish(turn('查数据'), 'read_rows', { table: 'items' }, data, server);
 
+for (const provider of ['sqlite', 'mysql', 'postgres']) {
+  test(provider + ' SQL results cannot establish or reuse row and page references, even when ordinary reads arrive late', t => {
+    const { turn } = session(t, provider);
+    const args = { sql: 'SELECT code, region FROM items' };
+    load(turn);
+    for (const message of ['查看第一条记录', '查询下一页', '查询第1页'])
+      assert.equal(turn(message).matches('query_sql', args, false), false);
+    for (const order of ['before', 'after', 'pending']) {
+      const query = turn('按地区汇总');
+      assert.equal(query.matches('query_sql', args, true), false);
+      assert.equal(query.matches('query_sql', args, false), true);
+      const read = () => publish(query, 'read_rows', { table: 'items' }, page);
+      if (order === 'before') read();
+      const pending = order === 'pending' && query.reading('read_rows', { table: 'items' });
+      publish(query, 'query_sql', args, page);
+      if (pending) publish({ reading: () => pending }, 'read_rows', {}, page);
+      if (order === 'after') read();
+      assert.equal(accepts(turn('修改第一条记录'), first), false);
+    }
+  });
+}
+
 test('Chinese time ranges do not select a prior item on a read-only turn', t => {
   const scope = Symbol();
   t.after(() => clear(scope));

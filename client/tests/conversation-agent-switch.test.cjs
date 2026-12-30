@@ -874,6 +874,45 @@ const options = f => ({ app: f.app, ref: 'chat-switch', cwd: f.root, identity: i
   resolvePlugins: async ids => ({ items: ids.map(pluginId => ({ pluginId, name: 'Meeting', context: 'Fixture plugin context' })) }) });
 async function send(handle, text, turn = {}) { const sent = handle.submit(text, [], turn); assert.equal(sent.accepted, true); const done = await sent.completion; assert.equal(done.ok, true, JSON.stringify(done)); }
 
+test('Pi and DSH rebuild connector callbacks at each switch without granting a retired segment access', async t => {
+  const f = fixture(t), opening = options(f), readers = [];
+  const text = '#ppm 请汇总产品清单', signal = new AbortController().signal;
+  const matches = t.mock.fn((_owner, input) => input === text), grant = t.mock.fn();
+  let active = opening.identity;
+  const resolver = require('../main/connector-platform/read-host.cjs').options({
+    app: f.app, identity: active, getHandle: () => f.bridge.get(opening.ref), allowed: () => true,
+    identityOf: () => active, signalOf: () => signal, service: () => ({ matches, open: grant }),
+  });
+  const opened = await f.bridge.open({ ...opening, activePluginIds: [], resolveConnectors: grant,
+    createConnectorReader(segment) {
+      const reader = resolver(segment);
+      readers.push(reader);
+      return reader;
+    } });
+  assert.equal(opened.ok, true, opened.reason);
+  const handle = opened.session;
+  await f.bridge.availableRuntimes(f.app, { force: true });
+  assert.equal(matches.mock.callCount(), 0);
+  const toDsh = await handle.selectAgent('dsh');
+  assert.equal(toDsh.ok, true, toDsh.reason);
+  assert.throws(() => readers[0].resolveAgentReader({ text }), /SCOPE_DENIED/);
+  assert.equal(readers[1].resolveAgentReader, undefined);
+  const denied = await handle.submit(text, [], { interactiveConnectors: true }).completion;
+  assert.equal(denied.code, 'UNSUPPORTED');
+  assert.equal(denied.notSent, true);
+  assert.ok(matches.mock.callCount() > 0);
+  const toPi = await handle.selectAgent('pi');
+  assert.equal(toPi.ok, true, toPi.reason);
+  assert.equal(readers.length, 3);
+  assert.notEqual(readers[0].resolveAgentReader, readers[2].resolveAgentReader);
+  assert.throws(() => readers[0].resolveAgentReader({ text }), /SCOPE_DENIED/);
+  assert.throws(() => readers[1].matchConnectorReader(text), /SCOPE_DENIED/);
+  active = identity('bob');
+  assert.throws(() => readers[2].resolveAgentReader({ text }), /SCOPE_DENIED/);
+  assert.equal(grant.mock.callCount(), 0);
+  assert.deepEqual(f.requests.filter(row => ['job.dispatch', 'job.comment'].includes(row.op)), []);
+});
+
 test('a pending Pi archive read cannot publish after the logical conversation switches to another native Agent', async t => {
   const f = fixture(t), opened = await f.bridge.open(options(f)), handle = opened.session;
   await send(handle, 'Prefix before the switch');

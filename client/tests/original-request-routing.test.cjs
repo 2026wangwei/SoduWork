@@ -21,7 +21,7 @@ function fixture(mode = 'chat') {
   scope.window = scope; scope.global = scope; vm.createContext(scope);
   for (const name of ['conversation-attachments', 'panels-compose-skills', 'compose-directory-preferences', 'compose-surface']) vm.runInContext(read(name), scope);
   scope._attachments = scope.ConversationAttachments.create({ input });
-  const source = read('panels-compose'), start = source.indexOf('  async function makeDraft()');
+  const source = read('panels-compose'), start = source.indexOf('  async function makeDraft(');
   const accessStart = source.indexOf('  function allowDraftAccess(');
   vm.runInContext(source.slice(accessStart, source.indexOf('  let _setupRevision', accessStart)), scope);
   const preferenceStart = source.indexOf('  async function _readyDirectoryPreferences()');

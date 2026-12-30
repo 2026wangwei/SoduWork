@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "tool": "list_observations",
+      "args": {"limit": 1},
+      "response": {
+        "observations": [{"id": 71, "status": "STABLE", "station": "North ridge"}]
+      },
+      "expect": [{"status": "STABLE", "station": "North ridge"}]
+    }
+  ]
+}
