@@ -189,6 +189,44 @@ test(surface.id + ' without a pet or dock remains visible and does not capture p
 });
 }
 
+test('a captured rail requests stable paint only after crossing the drag threshold', () => {
+  const requests = [];
+  const { sandbox, frame, dock } = boot({
+    setOverlayShape: (...args) => requests.push(args[4]),
+    setOverlayDragging: () => {},
+  });
+  frame();
+  Object.assign(dock, { setPointerCapture() {}, releasePointerCapture() {},
+    addEventListener() {}, removeEventListener() {} });
+  const release = sandbox.captureOverlayPointer({ pointerId: 7, target: dock });
+  frame();
+  assert.equal(requests.at(-1), false);
+  sandbox.beginOverlayDrag();
+  dock._x -= 600;
+  frame();
+  assert.equal(requests.at(-1), true);
+  release();
+  assert.equal(requests.at(-1), false);
+});
+
+test('a moving pet requests stable paint even without pointer capture', () => {
+  const moves = [];
+  const { sandbox, pet, frame } = boot({ setOverlayShape: (...args) => moves.push(args[4]) });
+  frame();
+  assert.equal(moves.at(-1), false);
+  sandbox.beginOverlayDrag();
+  frame();
+  assert.equal(moves.at(-1), false, 'a mode change alone does not establish movement');
+  sandbox.endOverlayDrag();
+  frame();
+  pet.classList.contains = name => name === 'dragging';
+  sandbox.beginOverlayDrag();
+  frame();
+  assert.equal(moves.at(-1), true);
+  sandbox.endOverlayDrag(true);
+  assert.equal(moves.at(-1), false);
+});
+
 test('capture starts on press and preserves the original button target through fast moves', () => {
   const transitions = [], listeners = new Map();
   const { sandbox } = boot({ setOverlayDragging: flag => transitions.push(flag) });
