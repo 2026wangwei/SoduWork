@@ -269,9 +269,76 @@ test('package deliveries wait for a click even after the current turn settles an
   }
 });
 
+function longTurn(f) {
+  const acc = require('../main/pi-session/event-stream').create();
+  acc.state.messages.push({ ...f.user, blocks: [], done: true });
+  for (let i = 0; i < 171; i++) acc.state.messages.push({
+    role: 'assistant', blocks: [{ kind: 'text', index: 0, text: 'progress' }], done: true,
+  });
+  f.ctx._snap = acc.uiSnapshot();
+  return acc;
+}
+
+function pagedReview(skill = false) {
+  const f = fixture(), acc = longTurn(f);
+  const entry = f.window.SoduWorkCreatorRegistry.get(skill ? 'skill' : 'plugin');
+  const card = { dataset: { pluginDraftRevision: 'v1', skillPackage: String(skill) }, style: {} };
+  const button = { dataset: { installPluginDraft: 'draft', pluginDraftRef: 'local' },
+    closest: selector => selector === '#nchatList' ? f.list : selector === entry.artifact.selector ? button :
+      selector === '.nplugin-draft' || selector.startsWith('.nmsg.ai') ? card : null };
+  f.list.querySelectorAll = () => [button];
+  const reviews = [];
+  f.window.SoduWorkPackageChat = { start(flow, draft) {
+    reviews.push({ flow, draft });
+    flow.ask('Review', '', []);
+  } };
+  return { f, acc, reviews, button, open: () => f.dialogue.openTarget(f.ctx, button) };
+}
+
+test('manual plugin review survives paging the same long turn and expires on a new submission', () => {
+  const { f, acc, reviews, open } = pagedReview();
+  f.sync();
+  assert.equal(reviews.length, 0);
+  open();
+  assert.equal(reviews.length, 1);
+  const { flow, draft } = reviews[0];
+  assert.equal(draft.revision, 'v1');
+  for (const messageLimit of [80, 160, 240, 80]) {
+    f.ctx._snap = acc.uiSnapshot({ messageLimit });
+    f.sync();
+    assert.equal(flow.current(), true);
+  }
+  f.ctx._snap.history.leadingUserSubmissionId = 'next';
+  assert.equal(flow.current(), false);
+  f.sync();
+  assert.equal(f.dialogue.active(f.ctx), false);
+});
+
+test('paged review still requires a settled latest page, matching chat and submission ID', () => {
+  for (const mode of ['skill', 'missing', 'older', 'pending', 'permissions', 'running', 'foreign', 'queue']) {
+    const { f, reviews, button, open } = pagedReview(mode === 'skill');
+    const snap = f.ctx._snap;
+    if (mode === 'missing') delete snap.history.leadingUserSubmissionId;
+    if (mode === 'older') snap.history.messageEnd--;
+    if (mode === 'pending') f.ctx._pending = true;
+    if (mode === 'permissions') snap.pendingPermissions = [{}];
+    if (mode === 'running') f.window.ChatDeliveries = { isSettled: () => false };
+    if (mode === 'foreign') button.dataset.pluginDraftRef = 'other';
+    if (mode === 'queue') f.ctx._localQueue = [{}];
+    assert.equal(open(), true);
+    assert.equal(reviews.length, 0, mode);
+    assert.equal(f.notices.length, 1, mode);
+    if (mode === 'missing') assert.match(f.notices[0], /无法确认.*提问/);
+    if (mode === 'permissions') assert.match(f.notices[0], /待确认/);
+    if (['pending', 'running', 'queue'].includes(mode)) assert.match(f.notices[0], /本轮对话/);
+    if (['foreign', 'older'].includes(mode)) assert.equal(f.notices[0], '请在当前对话打开最新成果');
+  }
+});
+
 test('plugin review closes with its owner and cannot replay a stale click or typed confirmation', async () => {
-  for (const mode of ['scope', 'session', 'timeout', 'cancel', 'typed', 'click']) {
+  for (const mode of ['scope', 'session', 'timeout', 'cancel', 'typed', 'click', 'paged-click', 'paged-session']) {
     const f = fixture(), draft = { key: 'orders', name: 'Orders', version: '1.0.0', template: 'app' };
+    if (mode.startsWith('paged-')) longTurn(f);
     const calls = [];
     let choose, dismiss;
     f.window.soduWorkAPI = {
@@ -301,16 +368,17 @@ test('plugin review closes with its owner and cannot replay a stale click or typ
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(card.style.display, 'none');
     if (mode === 'scope') f.changeOwner();
-    if (mode === 'session') { f.ctx._ref = 'different'; f.sync(); }
+    if (mode.startsWith('paged-')) f.sync();
+    if (mode.endsWith('session')) { f.ctx._ref = 'different'; f.sync(); }
     if (mode === 'timeout') f.timeout();
     if (mode === 'cancel') dismiss();
     if (mode === 'typed') assert.ok(f.send('仅安装'));
-    if (mode === 'click') choose(true);
+    if (mode.endsWith('click')) choose(true);
     choose(true);
     assert.equal(f.send('安装并打开'), false);
     await new Promise(resolve => setImmediate(resolve));
-    const done = mode === 'typed' || mode === 'click';
-    const expected = mode === 'click' ? ['close', 'install', 'local:orders'] : done ? ['close', 'install'] : ['close'];
+    const done = mode === 'typed' || mode.endsWith('click');
+    const expected = mode.endsWith('click') ? ['close', 'install', 'local:orders'] : done ? ['close', 'install'] : ['close'];
     assert.deepEqual(calls, expected, mode);
     assert.equal(f.receipts, Number(done));
     assert.equal(card.style.display, '');

@@ -229,15 +229,78 @@
       (captured(file) || journalOwns?.(file)));
   }
 
-  /* Use friendly wording that describes actual ongoing work. */
-  /*
-   * Translate dynamic tool/status fragments at construction time because whole-node DOM
-   * translation cannot match concatenated text.
-   */
   const tx = (value) => {
     const i18n = global.SoduWorkI18n;
     return i18n && typeof i18n.translateText === 'function' ? i18n.translateText(value) : value;
   };
+
+  // Classify only the current operation. Filenames, command arguments and user
+  // content stay out of the status line and the detailed tool row is unchanged.
+  function fileStatus(tool, kind) {
+    const file = tools.filePath(tool.args);
+    const page = /\.(?:html?|xhtml|vue|svelte|astro)$/i.test(file);
+    const code = /\.(?:[cm]?[jt]sx?|css|scss|less|py|rb|php|java|kt|swift|go|rs|c|cpp|cs|h|hpp|sql|sh|ps1)$/i.test(file);
+    const doc = /\.(?:md|mdx|docx?|odt|rtf|pdf|txt)$/i.test(file);
+    if (kind === 'read') {
+      if (tool.phase === 'preparing') return '正在准备读取文件';
+      if (code || page) return '正在读取源代码';
+      return doc ? '正在读取文档内容' : '正在读取相关内容';
+    }
+    if (kind === 'write') {
+      if (page) return '正在构建页面内容';
+      if (code) return '正在编写程序代码';
+      if (doc) return '正在生成文档内容';
+      if (tool.phase === 'preparing') return '正在生成文件内容';
+    }
+    if (tool.phase === 'preparing') return '正在准备文件变更';
+    if (kind === 'edit' && doc) return '正在更新文档内容';
+    return '正在应用文件变更';
+  }
+
+  function commandStatus(args) {
+    // Match the command being invoked, not arbitrary mentions in logs or scripts.
+    const command = pick(args, ['command', 'cmd', 'script', 'argv', 'code']).slice(0, 1024).trim()
+      .replace(/^cmd(?:\.exe)?\s+\/[ck]\s+/i, '')
+      .replace(/^(?:cd|chdir|set-location)\s+[^;&|\r\n]+(?:&&|;)\s*/i, '')
+      .replace(/^(\w+)\.(?:exe|cmd)\s+/i, '$1 ');
+    // A preview or help request does not establish that the operation ran.
+    // Keep quoted URLs intact and ignore flags belonging to a later command.
+    const invocation = command.match(/^(?:[^"';&|\r\n]|"[^"]*"|'[^']*')*/)[0];
+    if (/(?:^|\s)["']?(?:--help|--version|--dry-run(?:=true)?|-h|-V|\/\?)["']?(?:\s|$)/.test(invocation))
+      return '正在等待执行结果';
+    const node = command.match(/^node\s+("[^"]+"|'[^']+'|[^\s"']+)(?:\s+([\w-]+))?/i);
+    if (node) {
+      const script = baseName(node[1].replace(/["']/g, '')).toLowerCase();
+      if (script === 'browser.mjs') return node[2] === 'shot' ? '正在截取页面图像' : '正在操作浏览器';
+      if (script === 'mcp.mjs') return '正在等待外部服务响应';
+    }
+    if (/^(?:npx\s+)?playwright\s+screenshot\s/i.test(command)) return '正在截取页面图像';
+    if (/^(?:npm|pnpm|yarn|bun)\s+(?:install|i|ci|add)(?:\s|$)/i.test(command) ||
+        /^(?:(?:py|python3?)\s+-m\s+)?pip3?\s+install(?:\s|$)/i.test(command)) return '正在安装项目依赖';
+    if (/^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?::[\w-]+)?(?:\s|$)/i.test(command) ||
+        /^(?:node\s+--test|(?:npx\s+)?(?:jest|vitest|playwright\s+test)|(?:go|cargo|dotnet)\s+test)(?:\s|$)/i.test(command) ||
+        /^(?:pytest|(?:py|python3?)\s+-m\s+(?:pytest|unittest))(?:\s|$)/i.test(command)) return '正在执行自动化测试';
+    return isServerCommand(command.split(/[;&|\r\n]/, 1)[0]) ? '正在启动本地服务' : '正在等待执行结果';
+  }
+
+  function toolStatus(tool) {
+    const kind = tools.kind(tool);
+    if (kind === 'command') return commandStatus(tool.args);
+    if (['read', 'write', 'edit', 'delete'].includes(kind)) return fileStatus(tool, kind);
+    const name = String(tool.name || '').toLowerCase();
+    // MCP server names are arbitrary. Only the operation can identify the activity.
+    const operation = name.startsWith('mcp__') ? name.split('__').slice(2).join('__') : name;
+    if (/^(?:web_search|search_web|websearch)$/.test(operation)) return '正在检索网络信息';
+    if (/^(?:web_fetch|webfetch|fetch_url)$/.test(operation)) return '正在读取网页内容';
+    if (/^(?:browser_take_screenshot|browser_screenshot|take_screenshot)$/.test(operation)) return '正在截取页面图像';
+    if (operation.startsWith('browser_')) return '正在操作浏览器';
+    if (operation === 'generate_image') return '正在处理图像生成任务';
+    if (operation === 'generate_video') return '正在生成视频内容';
+    if (name.startsWith('mcp__') || /^plugin_mcp_(?:list|call)$/.test(name)) return '正在等待外部服务响应';
+    if (kind === 'list') return '正在检索工作区文件';
+    if (kind === 'search') return '正在检索相关信息';
+    return '正在等待执行结果';
+  }
 
   function status(snapshot, pending) {
     const snap = snapshot || {};
@@ -245,29 +308,27 @@
     const messages = snap.messages || [];
     let turnAt = -1;
     messages.forEach((item, index) => { if (item.role === 'user') turnAt = index; });
-    const turnTools = currentTurnTools(snap);
-    const running = [...turnTools].reverse().find((item) => item.state === 'running');
-    if (running) {
-      const meta = toolMeta(running);
-      const name = baseName(meta.target);
-      if (meta.kind === 'write') return tx('正在把内容稳稳写进 ' + (name || '文件') + '…');
-      if (meta.kind === 'edit') return tx('正在细修 ' + (name || '文件') + '…');
-      if (meta.kind === 'read') return tx('正在翻阅 ' + (name || '资料') + '，找准再动手…');
-      if (meta.kind === 'search' || meta.kind === 'list') return tx('正在工作区里找线索…');
-      if (meta.kind === 'command') {
-        return isServerCommand(meta.command) ? tx('正在把服务启动起来…') : tx('正在让程序跑一遍，看看结果…');
-      }
-      const view = tools.render(running);
-      return view ? tx((/^(?:正在|准备)/.test(view.title) ? '' : '正在') + view.title + (view.sub ? ' ' + view.sub : '') + '…')
-        : tx('正在处理 ' + meta.target + '…');
+    // Include streamed file preparations shown in the transcript, without counting
+    // them as executed tools or bringing back a preparation alongside its receipt.
+    const turnTools = currentTurnTools(snap.toolPreparations?.length && tools.displayTools
+      ? { messages, tools: tools.displayTools(snap) } : snap);
+    const running = turnTools.filter(item => item.state === 'running');
+    if (running.length) {
+      if (running.some(item => /^(?:ask_user_question|AskUserQuestion|request_user_input)$/i.test(item.name))) return tx('等待输入');
+      const executing = running.filter(item => item.phase !== 'preparing');
+      if (executing.length > 1) return tx('正在并行处理多项操作');
+      return tx(toolStatus(executing[0] || running.at(-1)));
     }
     const assistant = [...messages].reverse().find((item, index) =>
       item.role === 'assistant' && messages.length - 1 - index > turnAt);
     const blocks = (assistant && assistant.blocks) || [];
-    if (blocks.some((item) => item.kind === 'text' && String(item.text || '').trim())) return tx('正在把结果讲清楚…');
-    if (blocks.some((item) => item.kind === 'thinking')) return tx('先把事情想明白，再动手…');
-    if (turnTools.some((item) => item.state !== 'running')) return tx('正在核对刚才的结果…');
-    return pending ? tx('收到，正在接上工作区…') : tx('正在理解你的要求…');
+    const latest = blocks.findLast(item => item.kind === 'thinking' ||
+      (item.kind === 'text' && String(item.text || '').trim()));
+    if (turnTools.length && (!latest || assistant.done || latest.done)) return tx('正在分析执行结果');
+    if (latest?.kind === 'text') return tx('正在组织回复内容');
+    if (latest?.kind === 'thinking') return tx('正在梳理解决思路');
+    return pending && !latest && snap.status !== 'streaming' && !snap.execution?.running
+      ? tx('正在准备本轮对话') : tx('正在分析任务需求');
   }
 
   function serviceHostname(raw) {

@@ -438,31 +438,52 @@
     const absolute = snap?.history?.messageIndices?.[index];
     return String(Number.isInteger(absolute) ? absolute : (Number(snap?.history?.messageStart) || 0) + index);
   }
-  function _streamStructure(snap, messages, tools) {
-    const textBlocks = [], thinkingBlocks = [], messageShape = [];
+  function timelineSource(agent) {
+    if (!agent) return '';
+    return global.AgentBrand?.sourceKey?.(agent) || JSON.stringify([agent.agentId || '', agent.runId || '', agent.nodeKey || '']);
+  }
+  function _streamStructure(snap, messages, tools, activityOwners) {
+    const thinkingBlocks = [], messageShape = [];
+    let liveText;
     const start = Math.max(0, messages.length - 24);
+    // Corrected notes and late ownership can change earlier batches too.
+    // Check only their message fields, without inspecting old receipts.
+    for (const index of activityOwners) {
+      if (index >= start) continue;
+      const message = messages[index], agent = message?.sourceAgent;
+      messageShape.push(message?.taskId, agent?.agentId, agent?.runId, agent?.nodeKey);
+      for (const block of message?.blocks || []) if (block.kind === 'text') messageShape.push(block.text);
+    }
     messages.slice(start).forEach((message, offset) => {
       const index = start + offset;
       const blocks = Array.isArray(message && message.blocks) ? message.blocks : [];
-      const shape = [index, _messageOwner(index, snap), message && message.role || '', message?.taskOutputKey || '', global.AgentBrand?.sourceKey(message?.sourceAgent) || '', blocks.length, Boolean(message?.done), message?.sentAt || '', message?.completedAt || ''];
+      const shape = [index, _messageOwner(index, snap), message?.role || '', message?.taskId || '',
+        message?.taskOutputKey || '', timelineSource(message?.sourceAgent), blocks.length, Boolean(message?.done), message?.sentAt || '', message?.completedAt || ''];
       let textIndex = 0;
       blocks.forEach((block, blockIndex) => {
         const kind = block && block.kind || '';
         shape.push(kind + ':' + Boolean(block?.done) + ':' + (block?.reasoningPhase || '') + ':' + (kind === 'text' && Boolean(String(block.text || '').trim())));
-        if (kind === 'text') textBlocks.push({ index, blockIndex, textIndex: textIndex++, text: String(block.text || '') });
+        if (kind === 'text') {
+          // Only the active block can bypass grouping. A corrected note may
+          // change whether the text should still be folded into a batch.
+          if (index + ':' + blockIndex === ctx._liveTextKey) liveText = { index, textIndex, text: String(block.text || '') };
+          else messageShape.push(block.text);
+          textIndex++;
+        }
         if (kind === 'thinking') thinkingBlocks.push({ index, blockIndex, blockKey: block.index ?? blockIndex, text: String(block.text || '') });
       });
       messageShape.push(shape.join(':'));
     });
-    const toolShape = tools.slice(-40).map((tool) => [
-      String(tool && tool.id || ''), String(tool && tool.state || ''), global.AgentBrand?.sourceKey(tool?.sourceAgent) || '',
-      String(tool && tool.name || ''), tool.phase || '', tool.phase === 'preparing' ? tool.args?.path || '' : '', Number(tool && tool.after || 0), global.ChatTools?.kind?.(tool) || '', ctx._openTool.has(tool.id) && tool.state !== 'running' ? tool.detailVersion || '' : '',
-    ].join(':'));
-    // Older active tools still affect retained rows and the turn's crew status.
-    // Track their identity without inspecting large tool arguments or receipts.
-    const runningToolShape = tools.filter(tool => tool?.state === 'running').map(tool => JSON.stringify([
-      String(tool.id || ''), Number(tool.after || 0), global.AgentBrand?.sourceKey(tool.sourceAgent) || '',
-    ]));
+    const toolShape = [];
+    tools.forEach((tool, index) => {
+      // Settled receipts can still change crew or batch ownership. Compare
+      // scalar fields only, reserving argument and detail checks for the tail.
+      const agent = tool.sourceAgent;
+      toolShape.push(tool.id, tool.after, tool.state, agent?.agentId, agent?.runId, agent?.nodeKey,
+        tool.goalProgressCount, Boolean(tool.isError), tool.phase);
+      if (index >= tools.length - 40) toolShape.push(tool.name, tool.phase === 'preparing' ? tool.args?.path : '',
+        global.ChatTools?.kind?.(tool), ctx._openTool.has(tool.id) && tool.state !== 'running' ? tool.detailVersion : '');
+    });
     const execution = snap.execution || {};
     const queue = execution.turnQueue || {};
     const queueShape = [queue.activeQueueId || '', execution.controlled?.status || '',
@@ -474,7 +495,8 @@
       messages: messages.length,
       windowSize: Math.max(80, Number(ctx._messageWindowSize) || 80),
       tools: tools.length,
-      textBlocks, thinkingBlocks, messageShape, toolShape, runningToolShape, queueShape,
+      liveText, thinkingBlocks, messageShape, toolShape, queueShape, activityOwners,
+      indicator: global.ChatStatus?.progressIndicator?.(snap, ctx._pending),
       running: Boolean(execution.running),
       paused: Boolean(execution.limitRequest),
       stopped: Boolean(execution.stopped),
@@ -494,28 +516,24 @@
 
   function _patchLiveStream(list, snap, messages, tools) {
     if (!list || !snap || snap.status !== 'streaming' || !liveStreamShape) return false;
-    const shape = _streamStructure(snap, messages, tools);
+    const shape = _streamStructure(snap, messages, tools, liveStreamShape.activityOwners);
     if (shape.ref !== liveStreamShape.ref || shape.status !== liveStreamShape.status ||
-        shape.liveTextKey !== liveStreamShape.liveTextKey ||
+        shape.liveTextKey !== liveStreamShape.liveTextKey || shape.indicator !== liveStreamShape.indicator ||
         shape.messages !== liveStreamShape.messages || shape.windowSize !== liveStreamShape.windowSize ||
         shape.tools !== liveStreamShape.tools ||
         !_sameArray(shape.messageShape, liveStreamShape.messageShape) ||
         !_sameArray(shape.toolShape, liveStreamShape.toolShape) ||
-        !_sameArray(shape.runningToolShape, liveStreamShape.runningToolShape) ||
         !_sameArray(shape.queueShape, liveStreamShape.queueShape) ||
         shape.running !== liveStreamShape.running || shape.paused !== liveStreamShape.paused ||
         shape.stopped !== liveStreamShape.stopped || shape.quality !== liveStreamShape.quality ||
         shape.pendingUi !== liveStreamShape.pendingUi || shape.notice !== liveStreamShape.notice) return false;
 
     let valid = true;
-    // Use the same live-block identity as the full renderer. Waiting, thinking,
-    // and tool-only turns must never rewrite a previous result as streaming text.
-    const liveTextBlocks = shape.textBlocks.filter(block =>
-      block.index + ':' + block.blockIndex === ctx._liveTextKey);
-    liveTextBlocks.forEach((block) => {
+    if (shape.liveText) {
+      const block = shape.liveText;
       const node = _findDataNode(list, 'data-chat-node', 'message:' + block.index);
       const text = node && node.querySelectorAll('.ntext')[block.textIndex];
-      if (!text) { valid = false; return; }
+      if (!text) return false;
       const html = assistantMarkup(_streamText(block.text), true);
       if (streamMarkup.get(text) !== html) {
         const next = text.cloneNode(false);
@@ -543,7 +561,7 @@
         const copyText = (messages[block.index]?.blocks || []).filter(item => item.kind === 'text').map(item => item.text || '').join('\n\n');
         if (copy.getAttribute('data-copy-message') !== copyText) copy.setAttribute('data-copy-message', copyText);
       }
-    });
+    }
     shape.thinkingBlocks.forEach((block) => {
       const before = liveStreamShape.thinkingBlocks.find(previous => previous.index === block.index && previous.blockKey === block.blockKey);
       if (before && before.text === block.text) return;
@@ -591,6 +609,10 @@
   }
 
   function historyOmission(message) {
+    if (message === ctx._snap?.history?.leadingPrompt && (message.historyDisplayTruncated || message.attachmentsDeferred)) {
+      return '<button type="button" class="sw-btn nchat-history-gap" data-load-prompt="' +
+        (message.historyDisplayTruncated ? 'text' : 'attachments') + '">' + ctx.esc(uiText('展开完整消息')) + '</button>';
+    }
     if (message.historyDisplayTruncated && ctx._snap?.devicePage && Number.isSafeInteger(message.position)) {
       return '<button type="button" class="sw-btn nchat-history-gap" data-device-expand="' + message.position +
         '">' + ctx.esc(uiText('展开完整消息')) + '</button>';
@@ -601,7 +623,9 @@
 
   function userMessageHtml(message, goal = {}, deliveryUnconfirmed = false) {
     const { text, attachments, plugins, sentAt } = message;
-    const footer = _messageFooter({ role: 'user', sentAt, deliveryUnconfirmed }, text);
+    // A deferred prompt can fetch its original on copy. Never offer an excerpt as a complete message.
+    const canCopy = !message.historyDisplayTruncated || message === ctx._snap?.history?.leadingPrompt;
+    const footer = _messageFooter({ role: 'user', sentAt, deliveryUnconfirmed }, canCopy ? text : '');
     const files = global.ConversationAttachments ? ConversationAttachments.messageHtml(attachments) : '';
     const badges = pluginBadges?.html(plugins) || (plugins || []).map(item => '<span class="nmessage-plugin"><span class="nmessage-plugin-label">' + ctx.esc(item.name || item.key || 'Plugin') + '</span></span>').join('');
     const tail = (badges ? '<div class="nmessage-plugins">' + badges + '</div>' : '') + files + historyOmission(message) + footer;
@@ -676,9 +700,32 @@
     return '';        // Tool cards already represent toolcall blocks; do not render them twice.
   }
 
+  // Match entire routine transitions only. Free-form descriptions, decisions,
+  // results and rich text stay visible, even when they start with the same verb.
+  function routineProgress(text, family) {
+    if (!text || text.length > 90 || /[\r\n]/.test(text)) return false;
+    if (family === 'reads') {
+      const topics = text.match(/^(?:我)?(?:继续|接着|再|接下来)(?:读取|读|查看|看看|查阅)(.+?)[。！：:]?$/u);
+      if (!topics) return /^(?:Continuing to read|Reading more) (?:files|documentation|reference documents)\.?$/i.test(text);
+      return topics[1].split(/，?并查看|[、，：和与]|以及/u).every(subject =>
+        /^(?:相关|其余|剩余|其他|更多|开发|交付|双语|中英文|配置|双语配置|图标设计|插件开发|本地应用|本地应用结构|开发工作流|工作流|校验脚本)?(?:文件|规范文档|参考资料|资料|文档|规范|说明|的用法)$|^(?:插件开发|本地应用结构|图标设计|开发工作流|工作流|交付|双语配置)$/u.test(subject));
+    }
+    if (family === 'changes') {
+      const step = text.replace(/^(?:页面外壳|样式|主题|字典|数据定义|配置|样式文件|字典模块)(?:已)?完成[。，]\s*/u, '');
+      const action = step.match(/^(?:我)?(?:现在|接下来|继续|接着|再)?(?:写|编写|修改|完善)([^（(]+?)(?:（([^（）]+)）)?[。：:]?$/u);
+      if (!action) return /^(?:Continuing to (?:write|edit)|Writing|Editing) (?:the )?(?:remaining files|next module|stylesheets)\.?$/i.test(text);
+      if (!/^(?:页面外壳|主题样式|样式|(?:双语)?字典模块|(?:游戏)?数据定义|配置文件|样式文件|相关文件|剩余文件|其余模块|下一个模块|交互逻辑)$/u.test(action[1])) return false;
+      // Only plain component lists qualify. A design choice in parentheses remains visible.
+      return !action[2] || action[2].split('、').every(item =>
+        /^(?:(?:中英文|双语)?(?:全量)?\s*(?:UI\s*)?文案|标题|菜单|按钮|提示|敌人|物品|天赋|生成表|技能|装备|角色|关卡)$/u.test(item));
+    }
+    return family === 'commands' && /^(?:继续执行命令|接着运行命令|运行下一条命令|继续运行命令|Running the next command)[。.:：]?$/i.test(text);
+  }
+
   // Use message positions for display only; the stored conversation and tool receipts stay intact.
   function _commandTimeline(snapshot, input, {
     start = 0, end = snapshot.messages?.length || 0, historicalPage = false, boundaries = new Set(),
+    finals = new Set(), progressRows = [],
   } = {}) {
     const messages = snapshot.messages || [];
     const folded = new Set();
@@ -698,18 +745,23 @@
       }
     }
     const indices = snapshot.history?.messageIndices;
-    let group = [], pending = [], actor;
-    const source = value => global.AgentBrand?.sourceKey?.(value) ||
-      JSON.stringify([value?.agentId || '', value?.runId || '', value?.nodeKey || '']);
-    const renderThoughts = thoughts => thoughts.map(({ index, blocks, owner }) => {
+    let group = [], pending = [], actor, family, lead = false;
+    const phase = tool => progressRows.length
+      ? chatTools.toolProgressBoundary(tool, progressRows) : tool.goalProgressCount;
+    const renderDetails = details => details.map(({ index, blocks, owner }) => {
       folded.add(index);
       return blocks.map(({ block, blockIndex, k }) => {
+        if (block.kind === 'text') {
+          return '<div class="ntext" data-user-content data-tool-node="progress:' + ctx.esc(owner) + '">' +
+            ctx.esc(block.text) + '</div>';
+        }
         foldedThinkingOwners.set(k, owner);
         return _blockHtml(index, block, blockIndex, snapshot, historicalPage, true);
       }).join('');
     }).join('');
     const flush = () => {
-      if (group.length) {
+      // Keep the inline filename and diff for a single file operation.
+      if (group.length && (family === 'commands' || group.length > 1)) {
         const anchor = group[0].index;
         const key = String(group[0].tool.id || anchor);
         const hasReasoning = pending.length || group.some(row => row.before.length);
@@ -720,7 +772,7 @@
             ...Object.getOwnPropertyDescriptors(tool),
             after: { value: anchor, enumerable: true, writable: true, configurable: true },
             ...(hasReasoning ? { commandActivity: { value: {
-              key, before: renderThoughts(before), after: renderThoughts(after),
+              key, before: renderDetails(before), after: renderDetails(after),
             }, enumerable: true } } : {}),
           }));
         });
@@ -728,46 +780,75 @@
       group = [];
       pending = [];
       actor = undefined;
+      family = undefined;
+      lead = false;
     };
-    const adopt = next => {
-      if (actor !== undefined && actor !== next) flush();
-      actor = next;
+    const adopt = ({ source, type, boundary }) => {
+      if ((actor !== undefined && actor !== source) ||
+          (family && type && (family !== type || boundary !== group[0].boundary))) flush();
+      actor = source;
     };
+    function sameBatch(operations) {
+      if (!lead || !group.length || !operations.length || group.length + operations.length > 10) return false;
+      return operations.every(operation => operation.type === family && operation.source === actor) &&
+        [...group, ...operations].every(({ tool, boundary }) => tool.state === 'done' && !tool.isError &&
+          !ctx._openTool.has(tool.id) && boundary === group[0].boundary);
+    }
     for (let index = start; index < end; index++) {
       const message = messages[index];
-      const commands = (at.get(index) || []).map(tool => ({
-        tool, ordinary: chatTools.isCommandTool(tool) && chatTools.render(tool).commandOnly,
-      }));
-      if (boundaries.has(index) || (indices && index > start && indices[index] !== indices[index - 1] + 1)) flush();
+      const source = timelineSource(message.sourceAgent);
+      const operations = (at.get(index) || []).map(tool => {
+        const type = chatTools.isCommandTool(tool) && chatTools.render(tool).commandOnly
+          ? 'commands' : chatTools.fileGroup?.(tool);
+        const owner = tool.sourceAgent ? timelineSource(tool.sourceAgent) : source;
+        if (type === 'isolated' || (source && source !== owner)) return { tool, source: owner };
+        return { tool, type, boundary: phase(tool), source: owner };
+      });
+      // Resolve ownership before collecting even a thought-only row. A later
+      // receipt must never pull its preceding thought into the previous task.
+      if (boundaries.has(index) || (index > start && (messages[index - 1].taskId !== message.taskId ||
+          (indices && indices[index] !== indices[index - 1] + 1)))) flush();
+      adopt(operations[0] || { source });
+      const blocks = message.blocks || [];
+      const texts = blocks.filter(block => block.kind === 'text' && block.text?.trim());
+      const text = texts[0]?.text.trim();
+      const raw = String(message.text || '').trim();
       const isolated = message.role !== 'assistant' || message.historyTranscriptBoundary ||
         message.historyDisplayTruncated || message.taskOutputKey || message.attachments?.length ||
-        String(message.text || '').trim() || commands.some(command => !command.ordinary);
-      const blocks = message.blocks || [];
-      if (isolated || blocks.some(block => block.kind !== 'thinking' &&
-        String(block.kind).toLowerCase() !== 'toolcall' && (block.kind !== 'text' || block.text?.trim()))) {
+        finals.has(index) || message.errorMessage || operations.some(operation => !operation.type);
+      // Only collapse a completed follow-up with its own matching tool calls.
+      // Keep the first statement of each batch visible as its introduction.
+      const transition = !isolated && texts.length === 1 && sameBatch(operations) &&
+        (!raw || raw === text) && message.done !== false && texts[0].done !== false &&
+        !/^(error|aborted|cancelled|canceled|length|max_tokens)$/i.test(message.stopReason || '') &&
+        (historicalPage || index < messages.length - 1 || message.done === true) &&
+        !blocks.slice(0, blocks.indexOf(texts[0])).some(b => String(b.kind).toLowerCase() === 'toolcall') &&
+        routineProgress(text, family);
+      if (isolated || (raw && !transition) || blocks.some(block => block.kind !== 'thinking' &&
+        String(block.kind).toLowerCase() !== 'toolcall' && (block.kind !== 'text' || (block.text?.trim() && !transition)))) {
         flush();
       } else {
         const owner = _messageOwner(index, snapshot);
         const thoughts = blocks.flatMap((block, blockIndex) => {
+          if (transition && block === texts[0]) return [{ block, blockIndex }];
           if (block.kind !== 'thinking') return [];
           return [{ block, blockIndex, ...thinkingState(index, block, blockIndex, snapshot, historicalPage) }];
         });
-        if (thoughts.some(({ active, label, open, block, k }) => active || label !== '深度思考' ||
-          block.reasoningPhase || (open && foldedThinkingOwners.get(k) !== owner))) flush();
-        else if (thoughts.length) {
-          // Older archives can identify the command without branding its parent message.
-          if (message.sourceAgent) adopt(source(message.sourceAgent));
-          pending.push({ index, blocks: thoughts, owner });
-        }
+        if (thoughts.some(({ active, label, open, block, k }) => block.kind === 'thinking' && (active || label !== '深度思考' ||
+          block.reasoningPhase || (open && foldedThinkingOwners.get(k) !== owner)))) flush();
+        else if (thoughts.length) pending.push({ index, blocks: thoughts, owner });
       }
-      for (const { tool, ordinary } of commands) {
+      for (const operation of operations) {
+        const { tool, type, boundary } = operation;
         ordered.push(tool);
-        if (!ordinary) {
+        if (!type) {
           flush();
           continue;
         }
-        adopt(source(tool.sourceAgent || message.sourceAgent));
-        group.push({ tool, index, before: pending });
+        adopt(operation);
+        family = type;
+        if (!group.length) lead = !!text;
+        group.push({ tool, index, boundary, before: pending });
         pending = [];
       }
     }
@@ -1143,7 +1224,7 @@
     // Tool-only thinking messages fold into their related activity batch while
     // raw messages and tool receipts remain available through expansion.
     const { tools: renderTools, folded } = _commandTimeline(ctx._snap, visibleTools, {
-      start: messageStart, boundaries,
+      start: messageStart, boundaries, finals: finalReplies, progressRows,
     });
     const toolsByMessage = new Map();
     renderTools.forEach((tool) => {
@@ -1153,6 +1234,16 @@
     });
     const latestUser = allMessages.findLastIndex(message => message.role === 'user');
     const atHistoryEnd = !(history.messageEnd < history.totalMessages);
+    // A long turn may begin before either the IPC page or the renderer window.
+    // This display-only bubble never becomes a message owner or a tool anchor.
+    if (ctx._snap.localReplica && atHistoryEnd && latestUser < messageStart && !ctx._pending &&
+        !list.previousElementSibling?.classList.contains('nchat-archive')) {
+      const prompt = latestUser >= 0 ? allMessages[latestUser] : ctx._loadedPrompt || history.leadingPrompt;
+      const position = latestUser >= 0 ? history.messageIndices?.[latestUser] : history.leadingUserMessageIndex;
+      if (prompt?.role === 'user' && Number.isSafeInteger(position)) {
+        parts.push(userHtml(prompt, 'history-prompt:' + position));
+      }
+    }
     const pendingHistoryText = atHistoryEnd ? pendingUserText(ctx._snap) : '';
     const preflight = ctx._sendPreflight;
     const historyMessage = preflight?.historyMessage && preflight.view === ctx._viewEpoch &&
@@ -1444,11 +1535,14 @@
     const carriedCards = !settledNow && outputScope === nextOutputScope && global.ChatDecorateCarry ? ChatDecorateCarry.capture(list) : null;
     const messageHtml = global.ChatOutputLinks && (ctx._snap.status !== 'streaming' || global.ChatDeliveries)
       ? ChatOutputLinks.decorate(rawMessageHtml, ctx._outs, ctx._ref, deliverySnapshot, outputScope === nextOutputScope ? list : null) : rawMessageHtml;
+    const finishStatus = stick && outputScope === nextOutputScope && st === 'idle' &&
+      !busy && !failed && !paused && !execution.stopped;
     outputScope = nextOutputScope;
     const quotedMediaHint = !settledNow && messageHtml.includes('代码围栏内写');
     const archivedImages = !settledNow && ctx._outs?.some(file => file.versionId && global.ChatOutputLinks?.isImage(file));
     if (global.ChatTools && ChatTools.patchList) ChatTools.patchList(list, messageHtml, {
       preserveDeco: Boolean(carriedCards),
+      finishStatus,
       // Resolve earlier inline declarations before diffing so their decoded
       // pixels survive a later running or incomplete turn.
       prepareFragment: !settledNow && (archivedImages || quotedMediaHint || /data-(?:local-media-declaration|media-candidate|output-image-ref)/.test(messageHtml))
@@ -1536,8 +1630,13 @@
     if (ctx._snap.modelSelection) ctx._model = ctx._snap.modelSelection.activeModel;
     if (ctx._composerControls) ctx._composerControls.render();
     _renderContextMeta(el);
-    liveStreamShape = ctx._snap.status === 'streaming'
-      ? _streamStructure(ctx._snap, allMessages, allTools) : null;
+    if (ctx._snap.status === 'streaming') {
+      // Include both original anchors and folded details, even after grouping
+      // has moved several tools under a single visible message.
+      const activityOwners = new Set(folded);
+      for (const tool of visibleTools) activityOwners.add(tool.after);
+      liveStreamShape = _streamStructure(ctx._snap, allMessages, allTools, activityOwners);
+    } else liveStreamShape = null;
   }
 
   // Usage counters change on provider deltas; update their small view without

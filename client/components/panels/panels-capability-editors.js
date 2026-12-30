@@ -484,7 +484,7 @@
         info.canDelete && !presentation.builtIn && info.files?.length === 1 && info.files[0].path === 'SKILL.md';
       layer.querySelector('#capModalBody').innerHTML =
         '<div class="cap-package-meta">' + meta +
-        '<span>' + info.fileCount + ' 个文件 · ' + formatBytes(info.unpackedBytes) +
+        '<span>' + h(info.fileCount) + ' 个文件 · ' + formatBytes(info.unpackedBytes) +
         '</span><code title="' + h(info.checksum) + '">版本 ' + h(info.checksum.slice(0, 12)) + '</code></div>' +
         packageMarkup(info.files) +
         (canImprove ? '<details class="cap-package-share"><summary>用对话改进</summary>' +

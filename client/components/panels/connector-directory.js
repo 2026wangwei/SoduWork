@@ -284,7 +284,7 @@
   function menu(label='更多操作') {
     const el=text('details','connector-row-menu');const summary=text('summary');summary.setAttribute('aria-label',label);summary.append(global.SoduWorkMcpManagement.moreIcon());
     const body=text('div','connector-menu-body');el.append(summary,body);
-    // Keep the existing actions in the top layer, outside the four-row scrollport.
+    // Keep actions in the top layer so the accounts list cannot clip the menu.
     body.popover = 'manual';
     el.addEventListener('toggle', () => {
       if (!el.open || !el.isConnected) {
@@ -488,7 +488,11 @@
     if (!expanded) list.append(more);
     list.parentElement.classList.toggle('has-check-time',shown.some(model => model.checked));
     const empty = root.querySelector('[data-connections-empty]');
-    empty.hidden = !!shown.length;
+    // A matching directory card is the next action when nothing has been added yet.
+    empty.hidden = !!shown.length || (view.filter === 'all' &&
+      (ctx.getMcp().companyUnavailable || (needle && view.libraryMatches > 0)));
+    root.querySelector('.connector-common-section').hidden = !view.libraryMatches &&
+      !ctx.getMcp().companyUnavailable && !view.provider && !!shown.length;
     const canClear = filtered;
     empty.querySelector('b').textContent = canClear ? '没有找到匹配的连接' : '连接工作中使用的工具';
     empty.querySelector('p').textContent = needle ? '可以换个关键词，或添加新的连接。' : filtered ? '' : '添加后，可在对话、插件和自动化中使用。';
@@ -500,9 +504,12 @@
     const view = content._connectorContext?.isCurrent?.() ? content._connectorView : null;
     cleanup?.(view);
     content._connectorContext = ctx;
-    content._connectorView = view || {filter:'all',order:'default',expanded:false,mineExpanded:false};
+    content._connectorView = view || {filter:'all',order:'default',expanded:true,mineExpanded:true};
     const directory = content._connectorView;
-    if (directory.query !== ctx.query) directory.foldedResults = false;
+    if (directory.query !== ctx.query) {
+      directory.foldedResults = false;
+      content.scrollTop = 0;
+    }
     directory.query = ctx.query;
     const controls = document.getElementById('capActions');
     content.innerHTML =
@@ -515,19 +522,31 @@
           '<select data-connection-order aria-label="默认排序"><option value="default">默认排序</option><option value="name">按名称排序</option><option value="state">按状态排序</option></select>'+
           '<button class="connector-refresh" title="刷新" aria-label="刷新">'+ctx.ICON.refresh+'</button>'+
         '</div></header>'+
-        '<div class="cap-connector-save" role="status" hidden><span></span><button class="btn-mini" data-connector-retry>重试保存</button></div>'+
-        (ctx.data && !ctx.data.summary?.mcpReady?'<p class="connector-access-note">公司尚未开放连接执行能力；已保存的配置会为你保留。</p>':'')+
+        '<div class="cap-connector-save" role="status" hidden><span></span><button class="btn-mini" data-connector-retry>重试保存</button>'+
+          '<button class="sw-btn sw-btn-subtle" type="button" data-discard-selection>放弃未保存的选择并刷新</button></div>'+
+        (ctx.data?.summary?.mcpReady===false?'<p class="connector-access-note">公司尚未开放连接执行能力；已保存的配置会为你保留。</p>':'')+
         '<div id="myConnections" class="connector-connections" data-my-connections></div><div class="connector-empty sw-empty-state sw-empty-state--compact" data-connections-empty><span class="connector-empty-icon sw-empty-state-icon">' + ctx.ICON.connections + '</span><b class="sw-empty-state-title"></b><p class="sw-empty-state-description"></p><button class="btn-mini sw-empty-state-action" data-connection-empty-add hidden>清除筛选</button></div></section>'+
       '<section class="connector-common-section" aria-labelledby="commonConnectorsHeading"><header class="connector-section-heading">'+
         '<b id="commonConnectorsHeading" tabindex="-1">连接器目录</b><span data-connector-results hidden></span>'+
-        '<select data-library-domain aria-label="按业务领域筛选" hidden></select>'+
-        '<button class="connector-link" data-library-expand aria-controls="commonConnectors"></button></header>'+
+        '<select data-library-provider aria-controls="commonConnectors"></select>'+
+        '<button class="connector-link" data-library-expand aria-controls="personalConnectors"></button></header>'+
+        '<div id="commonConnectors" class="connector-library-scroll">'+
+        '<div class="connector-unavailable" data-company-unavailable role="status" hidden>'+
+          '<span>企业连接器加载失败，请重试。</span><button class="sw-btn sw-btn-subtle" type="button" data-company-retry>重试</button></div>'+
+        '<section data-library-group="company" aria-labelledby="companyProvider" hidden>'+
+          '<h3 id="companyProvider"><span>企业提供</span><span data-library-count></span></h3>'+
+          '<div class="connector-library-grid" id="companyConnectors"></div></section>'+
+        '<section data-library-group="personal" aria-labelledby="personalProvider" hidden>'+
+          '<h3 id="personalProvider"><span>个人提供</span><span data-library-count></span></h3>'+
         '<p class="connector-quality-note" data-quality-note hidden>目录标记说明业务工具的验证范围。账号连接状态请查看「我的连接器」。</p>'+
-        '<div class="connector-library-grid" id="commonConnectors" data-connector-library></div><p class="connector-library-empty" data-library-empty hidden>没有找到匹配的产品，试试其他名称，或使用连接地址添加。</p></section></div>';
+        '<div class="connector-library-grid" id="personalConnectors" data-connector-library></div></section>'+
+        '<p class="connector-library-empty" data-library-empty hidden></p></div></section></div>';
     content.querySelector('[data-connector-retry]').onclick=ctx.retry;
+    content.querySelector('[data-discard-selection]').onclick=ctx.discardAndRefresh;
     content.querySelector('[data-connection-empty-add]').onclick=()=>{
       if (directory.filter!=='all' || ctx.query) {
         directory.filter='all';
+        directory.provider='';
         ctx.clearSearch();
       } else if (guided()) ctx.createConnection();
       else openLibrary(ctx);
@@ -574,15 +593,23 @@
     order.value = directory.order;
     order.onchange = () => { directory.order = order.value; content._connectorUpdate(); };
     const refresh = content.querySelector('.connector-refresh');
-    refresh.onclick = async () => {
+    const retry = content.querySelector('[data-company-retry]');
+    retry.onclick = refresh.onclick = async event => {
       if (!ctx.isCurrent() || refresh.disabled) return;
-      refresh.disabled = true;
+      refresh.setAttribute('aria-busy','true');
+      updateRefresh();
       try {
-        await platform()?.load?.({force:true});
+        if (event.currentTarget===refresh) await platform()?.load?.({force:true});
         if (ctx.isCurrent() && content._connectorContext===ctx) await ctx.refresh?.();
-      } finally { refresh.disabled = false; }
+      } finally {
+        refresh.removeAttribute('aria-busy');
+        updateRefresh();
+      }
     };
-    mountLibrary(content,ctx);
+    function updateRefresh() {
+      retry.disabled = refresh.disabled = refresh.hasAttribute('aria-busy') || !!ctx.state().pending;
+    }
+    content._connectorRefreshState = updateRefresh;
     sync(content,ctx.getMcp(),ctx.state());
     const off=platform()?.subscribe?.(()=>{if(!content.isConnected||!content.querySelector('[data-my-connections]'))return;content._connectorUpdate();content._connectorLibrarySync?.();ctx.onPlatformChanged?.();});
     const menuEvents=new AbortController();
@@ -598,34 +625,41 @@
       if (next!==directory) directory.disposeIM?.();
       definitions?.();
       menuEvents.abort();off?.();delete content._connectorContext;delete content._connectorView;
-      delete content._connectorUpdate;delete content._connectorActions;delete content._connectorLibrarySync;
+      delete content._connectorRefreshState;delete content._connectorUpdate;delete content._connectorActions;delete content._connectorLibrarySync;
     };
     platform()?.load?.().catch(()=>{});
   }
   function dispose(){cleanup?.();cleanup=null;}
   function sync(root,mcp,state={}) {
     if(!root?._connectorContext)return;
+    root._connectorRefreshState?.();
+    if (root._connectorLibrarySync) root._connectorLibrarySync();
+    else mountLibrary(root,root._connectorContext);
     root._connectorUpdate?.();const el=root.querySelector('.cap-connector-save');
-    if(el){el.hidden=!state.pending&&!state.error;el.querySelector('span').textContent=state.error?'选择尚未保存：'+state.error:'正在保存…';el.querySelector('button').hidden=!state.error;}
-    root._connectorLibrarySync?.();
+    if (el) {
+      el.hidden=!state.pending&&!state.error;
+      el.querySelector('span').textContent=state.error?'选择尚未保存：'+state.error:'正在保存…';
+      for (const action of el.querySelectorAll('button')) action.hidden=!state.error;
+    }
   }
   function openLibrary(ctx) {
     if(ctx.isCurrent?.()===false)return;
     // A tag can match only the accounts. Make all services reachable from Add in that case.
     const search=document.getElementById('capSearch');
-    if (search?.value && !document.querySelector('[data-connector-library] .connector-library-card:not([hidden])')) {
+    if (search?.value && !document.querySelector('.connector-common-section .connector-library-card:not([hidden])')) {
       search.value='';
       search.dispatchEvent(new Event('input',{bubbles:true}));
     }
     const heading=document.getElementById('commonConnectorsHeading');
     if(!heading)return;
-    const domain = heading.parentElement.querySelector('[data-library-domain]');
-    if (domain?.value) {
-      domain.value='';
-      domain.dispatchEvent(new Event('change'));
+    const provider = heading.parentElement.querySelector('[data-library-provider]');
+    if (provider?.value) {
+      provider.value='';
+      provider.dispatchEvent(new Event('change'));
     }
     const expand = heading.parentElement.querySelector('[data-library-expand]');
     if(expand&&!expand.hidden&&expand.getAttribute('aria-expanded')!=='true')expand.click();
+    document.getElementById('commonConnectors').scrollTop = 0;
     heading.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
     heading.focus({preventScroll:true});
   }
@@ -668,24 +702,51 @@
     if(!disabled) chooser.querySelector('[data-connector-another]').onclick=()=>tags()?.isManaged?.(item.key)?openManaged(ctx,item):
       fromDirectory&&guided()?ctx.createConnection(item):ctx.openMcpEditor(null,item);
   }
+  // A selection response can include a new publication. Only rebuild the cards
+  // when their contents change, so an ordinary toggle keeps focus and scroll.
+  function publicationKey(mcp) {
+    const companies=(mcp.company || []).map(({id,name,label,description,category,type}) =>
+      [id,name,label,description,category,type]);
+    return JSON.stringify([companies,mcp.managedBindings]);
+  }
   function mountLibrary(content,ctx) {
+    const publication=publicationKey(ctx.getMcp());
     const editor=ctx.editorContext(),api=editor.api,owner=api.taskStorageKey?.('ops');
     const holder=content.querySelector('[data-connector-library]');
     const expand=content.querySelector('[data-library-expand]');
     const view=content._connectorView;
-    const domain=content.querySelector('[data-library-domain]');
+    const company=content.querySelector('#companyConnectors');
+    const provider=content.querySelector('[data-library-provider]');
     const taxonomy=global.SoduWorkConnectorTaxonomy;
-    expand.onclick=()=>{view.expanded=!view.expanded;view.domain='';refresh();};
-    domain.onchange=()=>{view.domain=domain.value;if (view.domain) view.expanded=true;refresh();};
+    provider.replaceChildren();
+    holder.replaceChildren();
+    company.replaceChildren();
+    const sources={company:tSegment('企业'),personal:tSegment('个人')};
+    provider.setAttribute('aria-label',tSegment('按提供者筛选'));
+    for (const [key, label] of [['',tSegment('全部')],...Object.entries(sources)]) {
+      const option=text('option','',label);
+      option.value=key;
+      provider.append(option);
+    }
+    provider.value=view.provider || '';
+    provider.onchange=()=>{
+      view.provider=provider.value;
+      refresh();
+      content._connectorUpdate();
+      content.querySelector('#commonConnectors').scrollTop=0;
+    };
+    expand.onclick=()=>{view.expanded=!view.expanded;refresh();};
     const more = overflowButton(expand);
-    const current=()=>content.isConnected&&content._connectorContext===ctx&&content.querySelector('[data-connector-library]')===holder&&api.taskStorageKey?.('ops')===owner;
+    const current=()=>content.isConnected&&content._connectorContext===ctx&&content._connectorLibrarySync===refresh&&api.taskStorageKey?.('ops')===owner;
     const cards=[];
-    function addCard(kind,item,info,alias){
+    // The publisher determines the group. A company template may still require a personal grant.
+    function addCard(kind,item,{info,alias,source='personal'}={}){
       const card=button('',async event=>{
-        if(!current()||card.disabled)return;
+        if(!current()||card.disabled||card.hidden)return;
         if(kind==='native')return selectPlatform(item.key,ctx);
         if(kind==='template')return manageTemplate(item,ctx,true,event);
-        const live=(ctx.getMcp().company||[]).find(x=>x.id===item.id);if(!live)return;
+        const live=(ctx.getMcp().company||[]).find(x=>x.id===item.id && x.name===item.name);
+        if (!live || ctx.getMcp().companyUnavailable) return;
         if(ctx.state().pending||ctx.state().error){card.disabled=true;const ok=await ctx.retry();if(current()){card.disabled=false;refresh();if(!ok)label.textContent='重试保存';}return;}
         if((ctx.getMcp().enabledCompany||[]).includes(live.name))return contentActions().company(live);
         if(card.disabled)return;card.disabled=true;ctx.toggle('company',live.name);
@@ -706,13 +767,16 @@
         title.append(text('span','connector-quality',evidence.label));
       }
       copy.append(title,text('span','connector-library-description',short(item.description)||'接入你的工作工具'),label);
-      card.append(mark(item),copy);holder.append(card);
+      card.append(mark(item),copy);
+      (source==='company' ? company : holder).append(card);
       // Presentation only. New providers supply data through the catalog,
       // without a desktop registry or any change to the tool policy.
       const product=kind==='template' && taxonomy?.describe(item);
       const detail=product ? [product.domain,product.access,...product.actions].map(tSegment).join(' · ') : '';
       const search=[name,item.key,item.description,item.category,alias,info?.listed===false ? '' : detail];
-      cards.push({kind,item,card,label,info,evidence,detail,domain:product?.domain,access:product?.access,
+      if (info?.listed!==false) search.push(sources[source],tSegment(source==='company' ? '企业提供' : '个人提供'));
+      if (kind==='company') search.push(tSegment('企业提供 · 待添加').split(' · ')[0]);
+      cards.push({kind,item,card,label,info,evidence,detail,source,domain:product?.domain,
         search:search.join(' ').toLowerCase()});
     }
     function contentActions(){return content?._connectorActions||global.SoduWorkMcpManagement.enhance(document.createElement('div'),{...ctx.editorContext(),compactConnections:true});}
@@ -727,52 +791,50 @@
         if (!item) continue;
         const {identity,origin,alias}=bindingLabels(item);
         addCard('template', {key:item.id, name:item.label, category:origin, risk:'read',
-          description:joinMeta(item.environment,identity)}, undefined, alias);
+          description:joinMeta(item.environment,identity)}, {alias,source:item.personal ? 'personal' : 'company'});
       }
     }
-    (ctx.getMcp().company||[]).forEach(item=>addCard('company',item));
+    (ctx.getMcp().company||[]).forEach(item=>addCard('company',item,{source:'company'}));
     const rank = info => !info ? 3 : ({verified:0,pilot:1,pending:2,disabled:4})[info.status];
     (ctx.data?.mcpTemplates||[]).map(item=>({item,info:quality(item)}))
-      .sort((a,b)=>rank(a.info)-rank(b.info)).forEach(({item,info})=>addCard('template',item,info));
-    const domains=(taxonomy?.domains || []).filter(key=>cards.some(x=>x.domain===key && x.info?.listed!==false));
-    for (const key of ['', ...domains]) {
-      const option=text('option','',tSegment(key || '全部领域'));
-      option.value=key;
-      domain.append(option);
-    }
-    if (!domains.includes(view.domain)) view.domain='';
-    // Keep system, company and native entries. Only business-verified
-    // bundled connectors may join the compact list.
-    const compact = new Set(cards.filter(x=>!x.info || x.info.status==='verified' && x.info.listed).slice(0,compactLimit));
-    const expandable = compact.size>0 && cards.some(x=>x.info?.listed!==false && !compact.has(x));
+      .sort((a,b)=>rank(a.info)-rank(b.info)).forEach(({item,info})=>addCard('template',item,{info}));
+    // Company entries always have their own grid. Keep the personal shortcuts bounded.
+    const personal=cards.filter(x=>x.source==='personal' && x.info?.listed!==false);
+    const compact=new Set(personal.filter(x=>!x.info || x.info.status==='verified').slice(0,compactLimit));
+    const expandable=compact.size>0 && personal.length>compact.size;
     holder.append(more);
     function refresh(){
-      if(!current())return;let count=0;const needle=String(ctx.query||'').trim().toLowerCase();
-      const expanded=!!needle || !!view.domain || !compact.size || expandable && view.expanded;
-      domain.hidden=!expanded || !domains.length;
-      domain.value=view.domain;
+      if(!current())return;
+      const mcp=ctx.getMcp();
+      if (publicationKey(mcp)!==publication) return mountLibrary(content,ctx);
+      const needle=String(ctx.query||'').trim().toLowerCase();
+      const counts={company:0,personal:0};
+      const unavailable=mcp.companyUnavailable===true;
+      const templates=new Set((mcp.personal||[]).map(item=>item.templateKey));
+      const companies=new Set(mcp.enabledCompany||[]);
+      const platforms=new Set(entries().filter(item=>item.added).map(item=>item.key));
+      const expanded=!!needle || !!view.provider || !compact.size || expandable && view.expanded;
       holder.classList.toggle('compact',!expanded);
       more.hidden=expanded||!expandable;
-      expand.hidden=!!needle||!expandable;
+      expand.hidden=!!needle||!!view.provider||!expandable;
       expand.setAttribute('aria-expanded',String(expanded));
       expand.textContent=expanded?'收起':'查看全部';
       let hasEvidence=false;
       cards.forEach(x=>{
-        const match=(!view.domain || view.domain===x.domain) &&
+        const match=(!unavailable || x.source!=='company') &&
+          (!view.provider || view.provider===x.source) &&
           (needle ? x.search.includes(needle) : x.info?.listed!==false);
-        x.card.hidden=!match||!expanded&&!compact.has(x);
-        if(match)count++;
+        x.card.hidden=!match || (x.source==='personal' && !expanded && !compact.has(x));
+        if(match) counts[x.source]++;
         if (!x.card.hidden && x.evidence) hasEvidence=true;
-        let added=false;
-        if(x.kind==='native')added=entries().some(e=>e.key===x.item.key && e.added);
-        else if(x.kind==='template')added=selected(ctx,x.item.key).length>0;
-        else added=(ctx.getMcp().enabledCompany||[]).includes(x.item.name);
+        const added=x.kind==='native' ? platforms.has(x.item.key) :
+          x.kind==='template' ? templates.has(x.item.key) : companies.has(x.item.name);
         x.card.classList.toggle('is-added',added);
-        const category=view.domain && x.access ? x.access : x.domain || x.item.category;
+        const category=x.domain || x.item.category;
         const risk=({__proto__:null,read:'只读',network:'网络访问'})[x.item.risk] || '可能写入';
         if (x.kind==='company' && ctx.state().error) x.label.textContent='重试保存';
         else if (added) x.label.textContent='已添加 · 管理';
-        else if (x.kind==='company') x.label.textContent='企业提供 · 待添加';
+        else if (x.kind==='company') x.label.textContent=tSegment('企业提供 · 待添加');
         else if (x.kind==='native') x.label.textContent='账号授权 · 待连接';
         else x.label.textContent=[category,risk,'待配置'].filter(Boolean).map(tSegment).join(' · ');
         if (x.info?.status==='disabled') {
@@ -783,8 +845,18 @@
         if (x.detail) x.card.setAttribute('aria-description',x.detail);
       });
       content.querySelector('[data-quality-note]').hidden=!expanded||!hasEvidence;
-      content.querySelector('[data-connector-results]').textContent=String(count);content.querySelector('[data-library-empty]').hidden=!!count;
-      content.querySelector('.connector-common-section').hidden=!count&&!view.domain&&!!content.querySelector('[data-connection-key]');
+      for (const group of content.querySelectorAll('[data-library-group]')) {
+        const count=counts[group.dataset.libraryGroup];
+        group.hidden=!count;
+        group.querySelector('[data-library-count]').textContent=String(count);
+      }
+      view.libraryMatches=counts.company+counts.personal;
+      content.querySelector('[data-company-unavailable]').hidden=!unavailable;
+      content.querySelector('[data-connector-results]').textContent=String(view.libraryMatches);
+      const empty=content.querySelector('[data-library-empty]');
+      empty.hidden=!!view.libraryMatches || unavailable;
+      const messages={company:'未找到匹配的企业连接器。',personal:'未找到匹配的个人连接器。'};
+      empty.textContent=tSegment(messages[view.provider] || '没有找到匹配的产品，试试其他名称，或使用连接地址添加。');
     }
     content._connectorLibrarySync=refresh;refresh();
   }

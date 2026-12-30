@@ -360,7 +360,7 @@ test('streaming chat avoids reparsing the whole Markdown transcript on every tok
   assert.match(renderer, /function _patchLiveStream\(list, snap, messages, tools\)/);
   assert.match(renderer, /if \(!mountedCardIds \|\| workCards\.every\([^\n]+\)\) \{\s*if \(_patchLiveStream\(list, ctx\._snap, allMessages, allTools\)\) \{[\s\S]*?return;\s*}/);
   assert.match(renderer, /ctx\._refreshTurnMetrics\?\.\(\)/);
-  assert.match(renderer, /liveStreamShape = ctx\._snap\.status === 'streaming'/);
+  assert.match(renderer, /if \(ctx\._snap\.status === 'streaming'\) \{[^}]*liveStreamShape = _streamStructure\([^;]+\);\s*} else liveStreamShape = null;/);
   assert.match(renderer, /ctx\._snap\.status !== 'streaming'/);
   assert.match(intent, /proposalFingerprintRef/);
   assert.match(intent, /proposalFingerprints/);
@@ -466,12 +466,14 @@ test('goal loop rail lives outside the composer without shrinking the input', ()
   assert.match(intentCss, /\.nqueue-goal-slot\s*>\s*\.wi-rail/);
 });
 
-test('long waits rotate truthful copy without institution promotion', () => {
+test('long waits rotate status messages without promotional copy or invented progress', () => {
   const chat = read('components', 'panels', 'panels-chat.js');
   const status = read('components', 'panels', 'panels-chat-status.js');
+  const { rotating } = require('../components/panels/panels-chat-status.js');
   assert.match(status, /setInterval\(refreshSlowStatus, 1200\)/);
-  assert.match(status, /\(stable \+ phase\) % 17 === 0/);
-  assert.match(status, /每一次高质量交付/);
+  assert.equal(rotating('chat', 14000), rotating('chat', 27999));
+  assert.notEqual(rotating('chat', 14000), rotating('chat', 28000));
+  assert.doesNotMatch(status, /每一次高质量交付|让个人经验成为团队能力|团队协作，让每次交付更稳|把经验沉淀成可复用的能力/);
   assert.doesNotMatch(status, /\d+%|预计.*(?:分钟|小时)/);
   assert.match(chat, /(?:ctx\.)?_stopSlowStatusTicker\(\);[\s\S]*(?:ctx\.)?_busy = false/);
 });

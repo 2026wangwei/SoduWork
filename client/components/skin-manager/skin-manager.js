@@ -207,9 +207,9 @@ function renderSkinCard(s, curId) {
     '</div>';
   } else {
     preview =
-    '<div class="skin-preview' + darkCls + '" style="background:' + s.bg + '">' +
-      '<div class="sp-bear" style="background:' + s.bearColor + '"></div>' +
-      '<div class="sp-tube" style="background:' + s.tubeColor + ';box-shadow:0 0 12px ' + ts.glow + '"></div>' +
+    '<div class="skin-preview' + darkCls + '" style="background:' + esc(s.bg) + '">' +
+      '<div class="sp-bear" style="background:' + esc(s.bearColor) + '"></div>' +
+      '<div class="sp-tube" style="background:' + esc(s.tubeColor) + ';box-shadow:0 0 12px ' + esc(ts.glow) + '"></div>' +
       '<span class="sp-char-label">' + esc(s.character) + '</span>' +
       "<span class=\"sp-tube-label\">" + esc(ts.name) + '</span>' +
       ownerBadge +

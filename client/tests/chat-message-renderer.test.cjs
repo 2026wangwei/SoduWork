@@ -118,6 +118,177 @@ test('completed reasoning and consecutive commands preserve the expandable card 
   assert.match(renderer._commandTimeline(snapshot, tools).tools[1].commandActivity.before, /aria-expanded="true"/);
 });
 
+function progressFixture(name, lines) {
+  const { renderer, sandbox, ctx } = setup();
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat-tools.js'), 'utf8'), sandbox);
+  const tools = lines.map((_, after) => ({ id: 'step-' + after, after, name, state: 'done',
+    args: name === 'bash' ? { command: 'fixture' } : { path: 'notes-' + after + '.md' } }));
+  const messages = lines.map((text, i) => ({ role: 'assistant', done: true, blocks: [
+    { kind: 'thinking', done: true, text: 'Reason ' + i },
+    { kind: 'text', done: true, text }, { kind: 'toolcall', toolCall: { id: tools[i].id } },
+  ] }));
+  const plan = options => renderer._commandTimeline({ messages }, tools, options);
+  return { tools, messages, plan, renderer, sandbox, ctx };
+}
+
+test('routine notes stay in chronological order under one visible introduction', () => {
+  for (const [name, lines] of [
+    ['read', ['先了解开发规范。', '继续读取图标设计、开发工作流、交付规范和双语配置文档。', '再读交付与双语规范，并查看校验脚本的用法。']],
+    ['write', ['页面外壳完成。现在写主题样式（暗色地牢风格 + 琥珀符文点缀）：',
+      '主题完成。接下来写双语字典模块（中英文全量 UI 文案）：', '字典完成。写游戏数据定义（敌人、物品、天赋、生成表）：']],
+    ['bash', ['先准备环境。', '继续运行命令。', '运行下一条命令。']],
+  ]) {
+    const { tools, messages, plan, renderer, sandbox } = progressFixture(name, lines);
+    for (const historicalPage of [false, true]) {
+      const view = plan({ historicalPage });
+      assert.deepEqual([...view.folded], [1, 2]);
+      assert.deepEqual(Array.from(view.tools, t => t.after), [0, 0, 0]);
+      const card = sandbox.ChatTools.batchHtml(view.tools, 'batch', true, renderer._toolHtml);
+      assert.ok(!card.includes(lines[0]));
+      const order = ['step-0', 'Reason 1', lines[1], 'step-1', 'Reason 2', lines[2], 'step-2'].map(s => card.indexOf(s));
+      assert.ok(order.every((value, i) => value >= 0 && (!i || value > order[i - 1])));
+      assert.deepEqual(tools.map(t => t.after), [0, 1, 2]);
+      assert.deepEqual(messages.map(m => m.blocks[1].text), lines);
+    }
+  }
+});
+
+test('a new design direction or a long series starts a fresh visible group', () => {
+  const { plan } = progressFixture('write', ['先写页面。', '页面外壳完成。现在写主题样式（改用暗色主题）：',
+    ...Array(10).fill('继续编写相关文件。')]);
+  assert.deepEqual([...plan().folded], [2, 3, 4, 5, 6, 7, 8, 9, 10]);
+});
+
+test('decisions, verification, questions, rich content and interrupted transitions stay visible', () => {
+  const { plan, messages, tools, ctx } = progressFixture('read', ['先查资料。', '继续读取文档。']);
+  const second = messages[1];
+  for (const line of ['继续读取文档，发现数据丢失风险。', '继续读取文档。决定采用离线模式。', '验证通过。',
+    '继续读取文档？', '继续读取 [文档](file.md)', '继续读取文档。\n下一步', '继续读取文档。<img>']) {
+    second.blocks[1].text = line;
+    assert.equal(plan().folded.size, 0, line);
+  }
+  second.blocks[1].text = '继续读取文档。';
+  for (const options of [{ boundaries: new Set([1]) }, { finals: new Set([1]) }]) assert.equal(plan(options).folded.size, 0);
+  for (const [object, field, value] of [[second, 'done', false], [second.blocks[1], 'done', false],
+    [second, 'attachments', [{}]], [second, 'sourceAgent', { agentId: 'other' }], [second, 'taskId', 'other'],
+    [tools[0], 'isError', true], [tools[1], 'state', 'running'], [tools[1], 'goalProgressCount', 2]]) {
+    const old = object[field];
+    object[field] = value;
+    assert.equal(plan().folded.size, 0, field);
+    object[field] = old;
+  }
+  ctx._openThink.add('1:0');
+  assert.equal(plan().folded.size, 0);
+  ctx._openThink.clear();
+  assert.deepEqual([...plan().folded], [1]);
+});
+
+test('three read batches of 2, 3 and 2 fold together until visible progress or a file change', () => {
+  const { renderer, sandbox } = setup();
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat-tools.js'), 'utf8'), sandbox);
+  const tools = [];
+  const messages = [2, 3, 2, 0, 1, 2, 1].map((count, after) => {
+    const blocks = [{ kind: 'thinking', text: 'Review ' + after, done: true }];
+    if (!count) blocks.push({ kind: 'text', text: 'Checking the SDK' });
+    for (let i = 0; i < count; i++) {
+      const id = 'doc-' + tools.length;
+      blocks.push({ kind: 'toolCall', id });
+      tools.push({ id, after, name: after === 6 ? 'write' : 'read', state: 'done', args: { path: id + '.md' } });
+    }
+    return { role: 'assistant', done: true, blocks };
+  });
+  for (const historicalPage of [false, true]) {
+    const plan = renderer._commandTimeline({ messages }, tools, { historicalPage });
+    assert.deepEqual([...plan.folded], [0, 1, 2, 4, 5]);
+    assert.deepEqual(Array.from(plan.tools, t => t.after), [0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 6]);
+    const parts = [];
+    sandbox.ChatTools.appendTimeline(parts, plan.tools.slice(0, 7), [], 'reads', false, renderer._toolHtml, new Set());
+    assert.equal(parts.length, 1);
+    assert.match(parts[0], /aria-expanded="false".*已读取内容.*7 项.*Review 0.*Review 1.*Review 2/s);
+    assert.equal(parts[0].match(/data-tool="doc-/g).length, 7);
+  }
+  tools[3].isError = true;
+  const plan = renderer._commandTimeline({ messages }, tools);
+  assert.equal(plan.tools[3].after, 1);
+  const parts = [];
+  sandbox.ChatTools.appendTimeline(parts, tools.slice(2, 5), [], 'parallel', false, t => t.id, new Set());
+  assert.equal(parts.length, 3);
+});
+
+test('file batches fold completed thoughts and keep progress, failures and live thinking visible', () => {
+  const { renderer, sandbox } = setup();
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat-tools.js'), 'utf8'), sandbox);
+  const messages = Array.from({ length: 8 }, (_, i) => ({
+    role: 'assistant', done: i !== 7, blocks: [{ kind: 'thinking', text: 'Thought ' + i, done: i !== 7 }],
+  }));
+  messages[2].blocks = [{ kind: 'text', text: 'Core ready' }];
+  const tools = [0, 1, 3, 4, 5, 6].map(after => ({
+    id: 'file-' + after, after, name: after === 6 ? 'edit' : 'write',
+    args: { path: 'module' + after + '.js' }, state: after === 4 ? 'error' : 'done',
+  }));
+  for (const historicalPage of [false, true]) {
+    const plan = renderer._commandTimeline({ status: 'streaming', messages }, tools, {
+      historicalPage, end: historicalPage ? 7 : 8,
+    });
+    assert.deepEqual([...plan.folded], [0, 1, 5, 6]);
+    assert.deepEqual(Array.from(plan.tools, t => t.after), [0, 0, 3, 4, 5, 5]);
+    const parts = [];
+    sandbox.ChatTools.appendTimeline(parts, plan.tools.slice(0, 2), [], 'message:0', false,
+      renderer._toolHtml, new Set());
+    assert.match(parts.join(''), /aria-expanded="false".*已写入文件.*2 项.*Thought 0.*file-0.*Thought 1.*file-1/s);
+    assert.doesNotMatch(parts.join(''), /Core ready|Thought 7/);
+  }
+  tools[1].phase = 'preparing';
+  assert.equal(renderer._commandTimeline({ messages }, tools).tools[1].after, 1);
+  for (const goal of [false, true]) {
+    const parts = [];
+    sandbox.ChatTools.appendTimeline(parts, tools.slice(2), [], 'shared', goal,
+      tool => '[' + tool.id + ']', new Set());
+    assert.ok(parts.some(part => part.includes('[file-4]') && !part.includes('ntool-batch')), 'parallel failure stays outside the collapsed batch');
+    assert.match(parts.join(''), /已修改文件.*2 项.*\[file-5\]\[file-6\]/s);
+  }
+});
+
+test('tool-only runs keep thoughts with their own task, source and goal phase', () => {
+  for (const name of ['read', 'write', 'bash']) {
+    const { plan, messages, tools } = progressFixture(name, ['', '', '', '']);
+    for (const message of messages) message.blocks.splice(1, 1);
+    const source = { agentId: 'pi', runId: 'same' };
+    for (const tool of tools) tool.sourceAgent = source;
+    for (const historicalPage of [false, true]) {
+      const check = () => {
+        const view = plan({ historicalPage });
+        assert.deepEqual(Array.from(view.tools, tool => tool.after), [0, 0, 2, 2]);
+        assert.deepEqual([...view.folded], [0, 1, 2, 3]);
+        assert.doesNotMatch(view.tools[1].commandActivity.after, /Reason 2/);
+        assert.match(view.tools[2].commandActivity.before, /Reason 2/);
+      };
+      messages.forEach((message, index) => { message.taskId = index < 2 ? 'a' : 'b'; });
+      check();
+      messages.forEach(message => { delete message.taskId; });
+      // Older transcripts may carry source only on the tool receipt.
+      tools.slice(2).forEach(tool => { tool.sourceAgent = { ...source, runId: 'second' }; });
+      check();
+      tools.slice(2).forEach(tool => { tool.sourceAgent = source; tool.goalProgressCount = 2; });
+      check();
+      tools.slice(2).forEach(tool => { delete tool.goalProgressCount; });
+      assert.deepEqual(Array.from(plan({ historicalPage }).tools, tool => tool.after), [0, 0, 0, 0]);
+    }
+  }
+});
+
+test('a standalone thought cannot bridge two runs of a different task', () => {
+  const { plan, messages, tools } = progressFixture('read', ['', '', '', '', '']);
+  messages.forEach((message, index) => {
+    message.taskId = index === 2 ? 'other' : 'a';
+    message.blocks = message.blocks.slice(0, 1);
+  });
+  tools.splice(2, 1);
+  const view = plan();
+  assert.deepEqual(Array.from(view.tools, tool => tool.after), [0, 0, 3, 3]);
+  assert.deepEqual([...view.folded], [0, 1, 3, 4]);
+});
+
 test('command cards respect expanded standalone reasoning, source changes and transcript gaps', () => {
   const { renderer, sandbox, ctx } = setup();
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat-tools.js'), 'utf8'), sandbox);
@@ -1738,7 +1909,7 @@ test('consecutive ordinary turns keep their original Agent after a switch', () =
   assert.doesNotMatch(list.innerHTML,/data-output-agent="opencode"/);
 });
 
-test('an older running collaborator updates its turn stack when it settles beyond the recent tool window', () => {
+test('older tools refresh crew and grouping beyond the recent tool window', () => {
   const { renderer, ctx, list, sandbox } = setupRender();
   sandbox.AgentBrand = require('../components/panels/agent-brand');
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/chat-crew.js'), 'utf8'), sandbox);
@@ -1771,6 +1942,24 @@ test('an older running collaborator updates its turn stack when it settles beyon
   assert.equal(writes, firstWrites + 1, 'settlement must refresh the crew even outside the last 40 tools');
   renderer._render();
   assert.equal(writes, firstWrites + 1, 'the unchanged settled snapshot resumes incremental rendering');
+
+  Object.defineProperty(collaborator, 'args', {
+    get() { throw Error('Older tool ownership must not inspect arguments'); },
+  });
+  collaborator.sourceAgent = { agentId: 'pi' };
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /agent-brand-qwen/);
+  collaborator.sourceAgent = { agentId: 'qwen' };
+  renderer._render();
+  assert.match(list.innerHTML, /agent-brand-qwen crew-sub/);
+  for (const change of [{ goalProgressCount: 3 }, { isError: true }]) {
+    const before = writes;
+    Object.assign(collaborator, change);
+    renderer._render();
+    assert.equal(writes, before + 1, 'older receipt changes invalidate the batch');
+    renderer._render();
+    assert.equal(writes, before + 1, 'unchanged receipts keep the streaming fast path');
+  }
 });
 
 

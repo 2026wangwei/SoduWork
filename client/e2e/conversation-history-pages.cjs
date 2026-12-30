@@ -52,30 +52,53 @@ app.whenReady().then(async () => {
   fs.mkdirSync(directory, { recursive: true });
   const attachment = path.join(profile, 'layout-note.txt');
   fs.writeFileSync(attachment, 'Synthetic attachment for historical prompt alignment.');
-  const rows = [['history-medium', 302], ['history-long', 2184]].map(([id, count]) => {
+  const rows = [['history-medium', 302], ['history-long', 2184], ['history-file', 805]].map(([id, count]) => {
     const entries = [{ type: 'session', id }];
     for (let index = 0; index < count; index++) {
       // The initial window starts inside the last turn of the medium archive.
       // Its user's saved timestamp is needed to display the final reply duration.
       const longTurn = id === 'history-medium' && index >= 200;
       const commandTurn = id === 'history-long' && index >= 143 && index <= 145;
-      const question = !commandTurn && (longTurn ? index === 200 : index % 2 === 0);
+      const fileTurn = id === 'history-long' && index >= 139 && index <= 141;
+      const reads = id === 'history-long' ? [2, 3, 2][index - 131] : 0;
+      const question = id === 'history-file' ? index === 0 :
+        !reads && !fileTurn && !commandTurn && (longTurn ? index === 200 : index % 2 === 0);
       const turn = longTurn ? 100 : Math.floor(index / 2);
       const elapsedMs = longTurn ? Math.round(23000 * (index - 200) / (count - 201)) : question ? 0 : 23000;
       const timestamp = Date.UTC(2026, 0, 1) + turn * 60000 + elapsedMs;
       let content = [{ type: 'text', text: marker(id, index) }];
       if (id === 'history-medium' && index === 2) content[0].text += ' Long prompt content.'.repeat(30);
-      if (id === 'history-medium' && index === 4) content[0].text = require('../main/pi-session/attachment-contract')
-        .augment(content[0].text, [{ path: attachment, name: 'layout-note.txt', type: 'text/plain' }]);
+      if (id === 'history-medium' && index === 4 || id === 'history-file' && !index)
+        content[0].text = require('../main/pi-session/attachment-contract')
+          .augment(content[0].text, [{ path: attachment, name: 'layout-note.txt', type: 'text/plain' }]);
       if (id === 'history-long' && index === 135) content = [{ type: 'thinking', thinking: 'Saved early reasoning' }];
       if (id === 'history-long' && index === 137)
         content.push({ type: 'toolCall', id: 'cancelled-edit', name: 'edit', arguments: { path: 'fixture.txt' } });
+      if (reads) content = [
+        { type: 'thinking', thinking: 'Reviewing notes ' + index },
+        { type: 'text', text: ['先了解交付要求。', '继续读取图标设计、开发工作流、交付规范和双语配置文档。',
+          '再读交付与双语规范，并查看校验脚本的用法。'][index - 131] },
+        ...Array.from({ length: reads }, (_, i) => ({ type: 'toolCall', id: 'read-' + index + '-' + i,
+          name: 'read', arguments: { path: 'notes-' + index + '-' + i + '.md' } })),
+      ];
+      if (fileTurn) content = [
+        { type: 'thinking', thinking: 'Preparing module ' + index },
+        { type: 'toolCall', id: 'write-' + index, name: 'write', arguments: { path: 'module' + index + '.js', content: 'export {}' } },
+      ];
       if (commandTurn) content = index === 144
         ? [{ type: 'thinking', thinking: 'Archived command reasoning' }]
         : [{ type: 'toolCall', id: 'command-' + index, name: 'bash', arguments: { command: 'fixture-command' } }];
       entries.push({ type: 'message', id: 'm' + index, parentId: index ? entries.at(-1).id : null,
         timestamp: new Date(timestamp).toISOString(), message: { role: question ? 'user' : 'assistant', timestamp,
           content, ...(question ? {} : { completedAt: timestamp, stopReason: 'stop' }) } });
+      if (reads) for (const call of content.filter(block => block.type === 'toolCall')) entries.push({
+        type: 'message', id: 'result-' + call.id, parentId: entries.at(-1).id,
+        message: { role: 'toolResult', toolName: 'read', toolCallId: call.id, timestamp,
+          content: [{ type: 'text', text: 'Notes for ' + call.id }], isError: false },
+      });
+      if (fileTurn) entries.push({ type: 'message', id: 'result-' + index, parentId: 'm' + index,
+        message: { role: 'toolResult', toolName: 'write', toolCallId: 'write-' + index, timestamp,
+          content: [{ type: 'text', text: 'Written' }], isError: false } });
       if (commandTurn && index !== 144) entries.push({ type: 'message', id: 'result-' + index, parentId: 'm' + index,
         message: { role: 'toolResult', toolName: 'bash', toolCallId: 'command-' + index, timestamp,
           content: [{ type: 'text', text: 'Fixture command receipt' }], isError: false } });
@@ -115,7 +138,7 @@ app.whenReady().then(async () => {
     if (nextOpen) { const wait = nextOpen; nextOpen = null; await wait(); }
     const view = await history.open(options.chatId, { historyPreview: true, allowContinuation: true });
     views.set(view.ref, view);
-    return require('../main/pi-session/open-reply').openReply(app, view);
+    return require('../main/pi-session/open-reply').openReply(app, view, { localReplica: view.localReplica });
   });
   ipcMain.handle('pi-session-release', async (_event, ref) => { await views.get(ref)?.close(); views.delete(ref); return { ok: true }; });
   ipcMain.handle('pi-session-snapshot', async (_event, ref, options = {}) => {
@@ -152,28 +175,143 @@ app.whenReady().then(async () => {
   // view without a send. Hold the second IPC to exercise the actual handoff.
   const desktop = require('../main/conversation/desktop-history-reader.cjs').create({ app, session, store,
     trusted: event => event.sender === win.webContents, cards: async () => ({ cards: [] }) });
-  ipcMain.handle('pi-session-read-local', (event, id, options) => desktop.request(event, id, options));
+  let devicePages = 0, interruptPrompt = false;
+  ipcMain.handle('pi-session-read-local', (event, id, options) => {
+    if (options?.messageLimit) devicePages++;
+    if (interruptPrompt && options?.messageEnd === 1) {
+      interruptPrompt = false;
+      return { ok: false, reason: 'Interrupted prompt read' };
+    }
+    return desktop.request(event, id, options);
+  });
   const pendingView = Promise.withResolvers();
   nextOpen = () => pendingView.promise;
   assert.equal(await js(`window.WorkspaceNavigation={consumeApplicationRoute:()=>true};
     NativeChat.enter('', 'history-medium', {passiveHistory:true, applicationRoute:{deviceHistory:true}})`), true);
   await until(contains(list, marker('history-medium', 301)), 'Device text is readable before the detail view resolves');
   assert.equal(await js('NativeChat.sessionInfo().devicePage'), true);
+  assert.equal(await js(contains(list, marker('history-medium', 200))), true, 'The plain device tail includes the split prompt');
   assert.equal(await js('!!document.querySelector("[data-device-details]")'), false);
   await js("document.querySelector('#nchatInput').focus()");
   await win.webContents.insertText('Next draft');
   pendingView.resolve();
+  await until('!NativeChat.sessionInfo().devicePage', 'The native view replaces the text preview');
   await until(contains('.nturn-summary', '23s'), 'The selected archive restores elapsed time without a click');
   assert.equal(nextOpen, null);
   assert.equal(await js("document.querySelector('#nchatInput').value"), 'Next draft');
   assert.equal(await js('!!document.querySelector("[data-device-details]")'), false);
+  // A question outside both the first and expanded window must appear once,
+  // including while an unrelated SQLite connection changes the database.
+  const [split] = store.register([{ id: 'split-turn', title: 'Split turn' }]);
+  const splitItems = [{ role: 'user', text: 'Split question', sentAt: 1000 },
+    ...Array.from({ length: 260 }, (_, i) => ({ role: 'assistant', text: 'Split step ' + i }))];
+  splitItems.at(-1).completedAt = 24000;
+  const guard = { expectedRevision: split.replicaRevision, expectedCatalogRevision: split.revision, expectedTransferId: '' };
+  store.saveConversationTranscript(split.id, splitItems, guard);
+  assert.equal(await js(`window.WorkspaceNavigation={consumeApplicationRoute:()=>true};
+    NativeChat.enter('', 'split-turn', {passiveHistory:true, applicationRoute:{deviceHistory:true}})`), true);
+  await until(contains(list, 'Split question'), 'The last question precedes the device tail');
+  const once = "document.querySelector('#nchatScroll').textContent.split('Split question').length === 2";
+  await until("Boolean(document.querySelector('#nchatList [data-turn-toggle][aria-expanded=false]'))", 'The single turn is folded');
+  const beforeScroll = devicePages;
+  await js(`(() => {
+    const status = document.querySelector('[data-history-status]');
+    window.historyNotices = [];
+    window.historyObserver = new MutationObserver(records => records.forEach(record =>
+      historyNotices.push(...Array.from(record.addedNodes, node => node.textContent))));
+    historyObserver.observe(status, { childList: true });
+  })()`);
+  await scrollEarlier();
+  await js(`document.querySelector('#nchatScroll').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }))`);
+  assert.equal(devicePages, beforeScroll, 'Wheel and Home at the first folded prompt do not request more rows');
+  assert.deepEqual(await js('historyNotices'), [], 'A collapsed first turn has no earlier conversation to load');
+  await js("document.querySelector('#nchatList [data-turn-toggle]').click()");
+  const writer = require('../main/conversation/replica-store.cjs').create(path.join(profile, 'history.sqlite'));
+  try {
+    writer.register([{ id: 'unrelated', title: 'Other' }]);
+    await scrollEarlier();
+    await until(contains(list, 'Split step 100'), 'The expanded page survives a separate write');
+    assert.equal(await js(once), true);
+    writer.register([{ id: 'unrelated', title: 'Other updated' }]);
+    await scrollEarlier();
+    await until(contains('.nchat-archive', 'Split step 20'), 'The cursor survives a separate write');
+    assert.equal(await js(once), true);
+    await scrollEarlier();
+    await until(contains('.nchat-archive', 'Split question'), 'The original question replaces the preview');
+    assert.deepEqual(await js('historyObserver.disconnect(); historyNotices'), [], 'Process paging never announces older dialogue');
+    assert.equal(await js(once), true);
+    await js("document.querySelector('.nchat-jump-latest').click()");
+    await until("document.querySelector('#nchatScroll').__soduworkScrollFollow.follow", 'Return from the split turn');
+    assert.equal(await js(once), true);
+  } finally { await writer.close(); }
+  // A folded process may hide the original, but copy must never report
+  // success for the shortened leading preview.
+  const [long] = store.register([{ id: 'long-prompt', title: 'Long prompt' }]);
+  const text = 'Split question ' + 'ab'.repeat(20000) + 'MIDDLE-SENTINEL' + 'cd'.repeat(20000);
+  store.saveConversationTranscript(long.id, [{ role: 'user', text, sentAt: 1000 }, ...splitItems.slice(-55)], {
+    expectedRevision: long.replicaRevision, expectedCatalogRevision: long.revision, expectedTransferId: '' });
+  assert.equal(await js("NativeChat.enter('', 'long-prompt', {passiveHistory:true, applicationRoute:{deviceHistory:true}})"), true);
+  const prompt = '[data-chat-node="history-prompt:0"]';
+  await until('Boolean(' + node(prompt + ' [data-load-prompt]') + ')', 'The incomplete prompt offers access to its original');
+  assert.equal(await js(contains(prompt, 'MIDDLE-SENTINEL')), false);
+  interruptPrompt = true;
+  await js(`Object.defineProperty(navigator, 'clipboard', { configurable: true,
+    value: { writeText: async value => { window.copied = value; } } });
+    document.querySelector('.nmsg.user [data-copy-message]').click()`);
+  const copy = node(prompt + ' [data-copy-message]');
+  await until('!' + copy + '.disabled', 'An unavailable original is retryable');
+  assert.equal(interruptPrompt, false);
+  assert.equal(await js('Boolean(window.copied || ' + copy + '.classList.contains("is-copied"))'), false);
+  const beforeCopy = devicePages;
+  await js(copy + '.click()');
+  await until("Boolean(window.copied)", 'Copy loads the original without scrolling');
+  assert.equal(await js('window.copied === ' + JSON.stringify(text)), true);
+  await scrollEarlier();
+  await until(contains(prompt, 'MIDDLE-SENTINEL'), 'Folded history restores the entire question');
+  assert.equal(devicePages - beforeCopy, 1, 'Copy and reveal share one bounded page read');
+  assert.equal(await js(node('[data-turn-toggle]') + ".getAttribute('aria-expanded')"), 'false');
   await js("delete window.WorkspaceNavigation; NativeChat.reset(); void 0");
 
-  for (const row of rows) {
+  // A top-edge read and a copy click can share a response. Replacing the
+  // preview footer must not drop the pending clipboard operation.
+  await js("window.copied = ''; window.WorkspaceNavigation = { consumeApplicationRoute: () => true }; void 0");
+  assert.equal(await js("NativeChat.enter('', 'long-prompt', {passiveHistory:true, applicationRoute:{deviceHistory:true}})"), true);
+  await until('Boolean(' + node(prompt + ' [data-load-prompt]') + ')', 'The reopened prompt starts as a preview');
+  const beforeRace = devicePages;
+  await js(`const viewport = document.querySelector('#nchatScroll');
+    viewport.scrollTop = 0;
+    viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
+    ${copy}.click()`);
+  await until(contains(prompt, 'MIDDLE-SENTINEL'), 'The overlapping scroll reveals the original');
+  await until("Boolean(window.copied)", 'A concurrent copy survives replacement of its button');
+  assert.equal(await js('window.copied === ' + JSON.stringify(text)), true);
+  assert.equal(devicePages - beforeRace, 1);
+  await js("delete window.WorkspaceNavigation; NativeChat.reset(); void 0");
+
+  const fileRow = rows[2];
+  assert.equal(await enter(fileRow.id), true);
+  await until('Boolean(' + node(prompt + ' [data-load-prompt]') + ')', 'The native preview defers attachments');
+  assert.equal(await js(contains(prompt, 'layout-note.txt')), false);
+  const beforeFile = reads.length;
+  await scrollEarlier();
+  await until(contains(prompt, 'layout-note.txt'), 'An authorized page restores the original input attachment');
+  assert.equal(await js('Boolean(' + node(prompt + ' [data-catt-message-file]') + ')'), true);
+  assert.equal(await js(node('[data-turn-toggle]') + ".getAttribute('aria-expanded')"), 'false');
+  assert.equal(reads.length - beforeFile, 1);
+  assert.equal(reads.at(-1).options.messageEnd, 1, 'Skip the intermediate process pages');
+  assert.equal(reads.at(-1).options.messageLimit, 1);
+  await js("document.querySelector('#nchatList [data-turn-toggle]').click()");
+  await scrollEarlier();
+  await until(contains(list, marker(fileRow.id, fileRow.count - 160)), 'A wider tail still starts after the user');
+  assert.equal(await js(contains(prompt, 'layout-note.txt')), true, 'Widening the same turn retains its authorized attachment');
+  assert.equal(await js("document.querySelectorAll('#nchatScroll .nmsg.user').length"), 1);
+  await js("NativeChat.reset()");
+
+  for (const row of rows.slice(0, 2)) {
     assert.equal(await enter(row.id), true);
     await until(contains(list, marker(row.id, row.count - 1)), 'Latest message visible');
     if (row.id === 'history-medium')
-      assert.equal(await js(contains(list, marker(row.id, 200))), false, 'The first screen omits the beginning of this turn');
+      assert.equal(await js(contains(list, marker(row.id, 200))), true, 'The first screen includes the split prompt');
     await until(contains('.nturn-summary', '23s'), 'Completed turn has its archived elapsed time');
     const region = '.nchat-archive', status = '[data-history-status]';
     const first = region + ' [data-history-index]';
@@ -190,6 +328,8 @@ app.whenReady().then(async () => {
       delayed.release({ ...snapshot, status: 'streaming' });
       await until(node(status) + '.textContent === ""', 'Older request completes');
       assert.equal(await js(contains(list, final.text)), true);
+      assert.equal(await js("document.querySelectorAll('#nchatList [data-chat-node^=\"history-prompt:\"]').length"), 0);
+      assert.equal(await js("document.querySelector('#nchatList').textContent.split('history-medium message 200.').length"), 2);
       assert.equal(await js('NativeChat.isBusy()'), false);
     }
     const liveStart = row.count - 160;
@@ -258,6 +398,26 @@ app.whenReady().then(async () => {
     await until(contains(first, marker(row.id, 104)), 'Nearest prior page is above the live transcript');
     assert.equal(await js(contains(region + ' > :last-child', '用时 23s')), true);
     assert.equal(await js(contains(region, 'Saved early reasoning')), true);
+    assert.deepEqual(await js(`(() => {
+      const card = document.querySelector('.nchat-archive [data-history-index="131"] .ntool-batch');
+      const button = card?.querySelector('[data-tool-group]');
+      const collapsed = button?.getAttribute('aria-expanded') === 'false';
+      const lead = card?.closest('[data-history-index]')?.innerText.includes('先了解交付要求。');
+      button?.click();
+      return { collapsed, lead, count: card?.querySelector('.ntool-batch-count')?.textContent,
+        notes: card?.querySelectorAll('[data-tool-node^="progress:"]').length,
+        thoughts: card?.querySelectorAll('[data-think]').length,
+        files: card?.querySelectorAll('[data-tool^="history-long:read-"]').length };
+    })()`), { collapsed: true, lead: true, count: '7 项', notes: 2, thoughts: 2, files: 7 });
+    assert.deepEqual(await js(`(() => {
+      const card = document.querySelector('.nchat-archive [data-history-index="139"] .ntool-batch');
+      const button = card?.querySelector('[data-tool-group]');
+      const collapsed = button?.getAttribute('aria-expanded') === 'false';
+      button?.click();
+      return { collapsed, opened: button?.getAttribute('aria-expanded') === 'true',
+        thoughts: card?.querySelectorAll('[data-think]').length,
+        files: card?.querySelectorAll('[data-tool^="history-long:write-"]').length };
+    })()`), { collapsed: true, opened: true, thoughts: 3, files: 3 });
     assert.deepEqual(await js(`(() => {
       const page = document.querySelector('.nchat-archive');
       const owners = [143, 144, 145].map(i => page.querySelector('[data-history-index="' + i + '"]'));

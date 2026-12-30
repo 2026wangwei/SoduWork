@@ -20,6 +20,7 @@
   let skillSync = null;
   let viewRevision = 0, loadRevision = 0;
   let loadFlight = null;
+  let connectorFlight = null;
   let catalogReady = false;
   const loadErrors = new Map();
   let skillEditRevision = 0, connectorEditRevision = 0;
@@ -179,7 +180,7 @@
     return flight;
   }
 
-  async function loadCurrent(onlySection) {
+  async function loadCurrent(onlySection, enteringConnections = false) {
     const revision = onlySection ? loadRevision : ++loadRevision;
     const skillEdits = skillEditRevision, connectorEdits = connectorEditRevision;
     function update(section) {
@@ -203,11 +204,27 @@
         }
         awaitingAccount.delete(section);
       }
+      if (section !== 'connections') return receive(section, fetch, apply);
+      // Reuse the connector read even if the rest of the panel is still loading.
+      if (connectorFlight?.revision === revision && connectorFlight.edits === connectorEdits) return connectorFlight.promise;
+      const selection = connectorSync?.state?.();
+      // Navigation must not retry a failed write. The user's selection and
+      // the explicit retry action remain visible until that write succeeds.
+      if (selection?.error || (enteringConnections && selection?.pending)) return;
+      const promise = receive(section, fetch, apply).finally(() => {
+        if (connectorFlight?.promise === promise) connectorFlight = null;
+      });
+      connectorFlight = { revision, edits: connectorEdits, promise };
+      return promise;
+    }
+    async function receive(section, fetch, apply) {
       const edited = () => section === 'connections' && connectorEdits !== connectorEditRevision;
       try {
         const value = await fetch();
         if (revision !== loadRevision || edited()) return;
-        loadErrors.delete(section);
+        const recovered = loadErrors.delete(section);
+        // Keep focus, menus and filter controls intact on an unchanged entry refresh.
+        if (enteringConnections && !recovered && mcp && JSON.stringify(value) === JSON.stringify(mcp)) return;
         apply(value);
       } catch (error) {
         const lostAccess = [401, 403].includes(Number(error?.status));
@@ -230,8 +247,8 @@
         if (tab === 'skills') skillController().refresh({ silent: true });
       }),
       read('connections', async () => {
-        if (connectorSync && !await connectorSync.flush()) throw new Error('请先重试保存连接器选择');
-        if (revision === loadRevision) return SoduWorkAPI.myMcpServers();
+        if (connectorSync?.state?.().saving && !await connectorSync.flush()) throw new Error('请先重试保存连接器选择');
+        if (revision === loadRevision && connectorEdits === connectorEditRevision) return SoduWorkAPI.myMcpServers();
       }, value => {
         connectorController().replace(value || { company: [], personal: [], enabledCompany: [] });
       }),
@@ -265,7 +282,7 @@
     if (!body) return;
     const root = panel();
     const restoreTabFocus = root.contains(document.activeElement) && document.activeElement.matches('.cap-tab');
-    const titles = { plugins: '我的插件', connections: '我的连接器', skills: '我的技能', market: '插件市场' };
+    const titles = { plugins: '我的插件', connections: '我的连接器', skills: '我的技能', market: '推荐' };
     body.innerHTML =
       '<div class="cap-shell cap-hub cap-tab-' + h(tab) + '">' +
         '<div class="cap-toolbar"><div class="cap-toolbar-inner">' +
@@ -296,12 +313,14 @@
         // user-facing destination.
         const nextTab = requestedTab === 'apps' || requestedTab === 'mcp' ? 'connections' : requestedTab;
         const enteredSkills = data && nextTab === 'skills' && tab !== 'skills';
+        const enteredConnections = nextTab === 'connections' && tab !== 'connections';
         viewRevision++; tab = nextTab;
         query = '';
         render();
         if (pluginSync) pluginSync.start(pluginSnapshot());
         skillController().sync();
         if (enteredSkills) skillController().refresh({ silent: true });
+        if (enteredConnections) void loadCurrent('connections', true);
       });
     });
     const search = document.getElementById('capSearch');
@@ -835,10 +854,8 @@
         '<a class="cap-skill-source" href="' + h(item.url) + '" data-skill-source="' + index + '"><b>' + h(item.name) +
         ' ↗</b><span>' + h(item.description) + '</span><small>' + h(item.url) + '</small></a>').join('') +
       '</div>',
-      '<button type="button" class="btn-mini" id="capSkillSourcesClose">关闭</button>' +
-      '<button type="button" class="btn-mini primary" id="capSkillSourcesImport">导入技能</button>');
+      '<button type="button" class="btn-mini" id="capSkillSourcesClose">关闭</button>');
     layer.querySelector('#capSkillSourcesClose').onclick = closeModal;
-    layer.querySelector('#capSkillSourcesImport').onclick = () => { closeModal(); chooseSkillPackage(); };
     layer.querySelectorAll('[data-skill-source]').forEach(link => {
       link.addEventListener('click', async event => {
         event.preventDefault();
@@ -883,6 +900,11 @@
       mcp, data, companyMcp, query, matches, h, ICON, sectionTitle, empty,
       isCurrent, clearSearch,
       refresh: () => isCurrent() && loadCurrent('connections'),
+      discardAndRefresh: () => {
+        if (!isCurrent() || !connectorController().discardFailed()) return;
+        connectorEditRevision++;
+        return loadCurrent('connections');
+      },
       onTagsSaved: (kind, id, tags, localRevision) => {
         connectorEditRevision++;
         connectorController().applyTags(kind, id, tags, localRevision);
@@ -930,7 +952,7 @@
     awaitingAccount.clear();
     loadRevision++; viewRevision++; connectorScope++;
     catalogReady = false; loadErrors.clear();
-    loadFlight = null; data = null; mcp = null; runtimeSkills = new Map(); runtimeRevision++; query = '';
+    loadFlight = null; connectorFlight = null; data = null; mcp = null; runtimeSkills = new Map(); runtimeRevision++; query = '';
     const body = document.getElementById('capBody'); if (body) body.textContent = '';
     panel()?.querySelector('.sch-head .cap-toolbar')?.remove();
     const count = document.getElementById('capHeadCount');

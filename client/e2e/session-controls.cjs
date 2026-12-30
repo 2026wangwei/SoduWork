@@ -72,6 +72,12 @@ if (typeof electron === 'string') {
     await until('gateResult===true');
     assert.equal(await js('document.querySelector("#nchatModeName").textContent'), '只读');
     assert.equal(await js('document.querySelector(".nchat-access-pending").hidden'), false);
+    assert.equal(await js(`(() => {
+      const fields = ['.nchat-access-pending', '.nchat-access-note'].map(selector => document.querySelector(selector));
+      const labels = fields.map(field => field.firstChild);
+      controls.render();
+      return labels.every((label, i) => label && fields[i].firstChild === label);
+    })()`), true, 'Unchanged permission labels keep their existing text nodes');
     report.cases.push('Live permission selection uses policy revision, waits for backend acknowledgement and labels the next-turn policy');
     await click('#nchatMode'); await click('[data-access-mode=full]');
     await js('waiters.shift()({ok:false,cancelled:true});void 0;'); await until('document.querySelector("#nchatMode").getAttribute("aria-busy")==="false"');

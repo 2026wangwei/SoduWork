@@ -16,6 +16,15 @@ test('skin settings no longer renders or auto-connects the cloud status bar', ()
   assert.equal(manager.includes('loadRemote(SKIN_REMOTE_ENDPOINT)'), false);
 });
 
+test('skin preview colors preserve quoted values inside their style attributes', () => {
+  const context = { window: { addEventListener() {} }, TUBE_STYLES: { glass: { glow: 'var(--glow, "gray")', name: 'Glass' } },
+    esc: text => String(text).replaceAll('&', '&amp;').replaceAll('"', '&quot;') };
+  require('node:vm').runInNewContext(manager, context);
+  const card = context.renderSkinCard({ id: 'sample', _remote: true, tube: 'glass', character: 'Sample',
+    bg: 'var(--bg, "blue")', bearColor: 'var(--bear, "lime")', tubeColor: 'var(--tube, "red")' });
+  for (const color of ['blue', 'lime', 'red', 'gray']) assert.ok(card.includes('&quot;' + color + '&quot;'));
+});
+
 test('retired bunny skin is not listed and old config falls back safely', () => {
   assert.equal(registry.includes("id:'bunny-cream'"), false);
   assert.match(store, /SkinRegistry\.migrateSkin/);

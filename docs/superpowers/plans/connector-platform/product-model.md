@@ -81,7 +81,7 @@ A regional read account, an after-sales account and a training database can shar
 | Origin | Official, third party, organization or individual | Derive origin from publication and installation evidence. A file proves the import channel only. Preserve unknown origin |
 | Execution location | Device, Hub or controlled remote host | Policy and driver determine where execution occurs. A remote target URL cannot establish the execution location. Remote extensions are future work |
 
-Filter the directory by domain and search by upstream method or action. These labels affect navigation only. Legacy `category`, `readOnly`, business evidence, agent discovery and saved permissions remain independent. Unknown tools retain their existing information. Tests compare all 59 definitions and 218 tools against the bundled files. Local and intranet tools is reserved. SQLite belongs to databases and analytics.
+Filter the directory by provider (All, Enterprise or Personal) and search by domain, access method or action. These labels affect navigation only. Legacy `category`, `readOnly`, business evidence, agent discovery and saved permissions remain independent. Unknown tools retain their existing information. Tests compare all 59 definitions and 218 tools against the bundled files. Local and intranet tools is reserved. SQLite belongs to databases and analytics.
 
 ### Classifying a bundled template
 

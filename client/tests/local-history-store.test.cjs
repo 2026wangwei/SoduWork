@@ -113,6 +113,31 @@ test('local keyset pages include private, task and card rows, exclude copies and
   assert.equal(next.localCatalog.items.find(item => item.id === 'private').deleted, true);
 });
 
+test('a split desktop turn seeks the last user in either text store without scanning assistant rows', t => {
+  const statements = [], prepare = DatabaseSync.prototype.prepare;
+  const spy = t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+    if (/^SELECT position FROM .*position BETWEEN/s.test(sql)) statements.push(sql);
+    return prepare.call(this, sql);
+  });
+  const { store, query } = fixture(t);
+  spy.mock.restore();
+  for (const table of ['conversation_transcript', 'local_history_text']) {
+    const [row] = store.register([{ id: table }]);
+    const messages = [user('Earlier'), reply('Done'), user('Latest'), ...Array.from({ length: 500 }, (_, i) => reply('Step ' + i))];
+    if (table === 'conversation_transcript') store.saveConversationTranscript(row.id, messages, guard(row));
+    else store.saveDeviceHistory(row.id, archive(messages), guard(row));
+    const page = store.localHistoryWindow(row.id, { desktopPreview: true });
+    assert.equal(page.userIndex, 2);
+    assert.equal(page.leadingPrompt.text, 'Latest');
+    assert.equal(store.localHistoryWindow(row.id, { before: 2 }).nextIsUser, true);
+    assert.equal(store.localHistoryWindow(row.id).userIndex, undefined, 'ordinary reads keep the bounded lookback');
+    const lookup = statements.find(sql => sql.includes('FROM ' + table + ' '));
+    assert.ok(lookup, table);
+    const plan = query('EXPLAIN QUERY PLAN ' + lookup, row.id, 0, page.start - 1);
+    assert.ok(plan.some(step => step.detail.includes(table + '_user_position')), JSON.stringify(plan));
+  }
+});
+
 test('SQLite worker pages display text in sequence by alias and invalidates cached generations', async t => {
   const { store } = fixture(t, createWorker);
   const [row] = await store.register([{ id: 'chat', historyAliasIds: ['old'] }]);

@@ -101,7 +101,12 @@ if (typeof electron === 'string') {
         {name:'qwen-plus',label:'通义千问 Plus',providerName:'阿里云百炼（通义）',keyFrom:'enterprise'},
         ...Array.from({length:10},(_,i)=>({name:'other-'+i,label:'推理模型 '+i,providerName:'其他服务商'}))];
       state.selection={name:models[0].name,model:models[0]};state.thinking={supported:true,canDisable:true,enabled:false};
-      window.thinkingCalls=[];soduWorkAPI.conversationSession.setThinking=async(ref,enabled)=>{thinkingCalls.push({ref,enabled});state.thinking.enabled=enabled;return{ok:true,thinking:state.thinking}};
+      window.thinkingCalls=[];
+      soduWorkAPI.conversationSession.setThinking=async(ref,enabled)=>{
+        thinkingCalls.push({ref,enabled});
+        const change=typeof enabled==='string' ? {level:enabled,enabled:true} : {enabled};
+        return {ok:true,thinking:{...state.thinking,...change}};
+      };
       controls.render();void 0;
     `);
     await open();
@@ -181,14 +186,29 @@ if (typeof electron === 'string') {
     assert.ok(await js(`Boolean(document.querySelector('[data-model-name="same-id"][data-model-provider="org"]'))`));
     await click(account);
     await until('document.querySelector("[data-effort-slider]")?.max === "3" && document.querySelector("[data-effort-label]")?.textContent === "auto"');
-    win.setContentSize(320, 480); await delay(150);
     await js('document.querySelector("[data-effort-slider]").focus()');
     await key('End');
     await until('thinkingCalls.at(-1)?.enabled === "maximumcomputationbudget"');
-    assert.ok(await js(`(()=>{const [first,last]=document.querySelectorAll('.cp-effort-endpoints span');
-      return first.scrollWidth<=first.clientWidth && last.scrollWidth<=last.clientWidth &&
-        first.getBoundingClientRect().right+3<=last.getBoundingClientRect().left})()`),
-      'Custom vendor effort labels fit on both ends of a narrow slider');
+    assert.ok(await js('document.activeElement.matches("[data-effort-slider]")'));
+    await click('.nmodel-button');
+    await until('document.querySelector(".nmodel-pop").hidden');
+    await open();
+    await until('document.querySelector("[data-effort-slider]")');
+    await click('[data-effort-reset]');
+    await until('thinkingCalls.at(-1)?.enabled === "auto"');
+    win.setContentSize(320, 480); await delay(150);
+    await js('document.querySelector("[data-effort-slider]").focus()');
+    for (const [keyCode, level] of [['End', 'maximumcomputationbudget'], ['Home', 'minimumcomputationbudget']]) {
+      await key(keyCode);
+      await until(`thinkingCalls.at(-1)?.enabled === "${level}"`);
+      assert.equal(await js('document.querySelector("[data-effort-label]").textContent'), level);
+      assert.ok(await js(`(() => {
+        const label = document.querySelector('[data-effort-label]');
+        const trigger = document.querySelector('[data-native-list]');
+        return label.scrollWidth <= label.clientWidth && trigger.scrollWidth <= trigger.clientWidth &&
+          trigger.getBoundingClientRect().bottom <= document.querySelector('[data-effort-slider]').getBoundingClientRect().top;
+      })()`), 'Long effort labels wrap above a narrow slider');
+    }
     win.setContentSize(1160, 820); await delay(150);
     assert.equal(await js('state.selection.name'), 'vendor::fixture-agent::same-id');
     await key('Escape'); await js('restoreModels()');

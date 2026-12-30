@@ -555,18 +555,19 @@
     const efforts = effortChoices(selectedModel);
     const modelLabel = selectedModel?.label || selected.modelName || tx(nativeDefault ? 'Codex 默认' : '选择模型');
     return '<div class="cp-effort-card' + (!efforts.length ? ' is-unavailable' : '') + '">' +
-        '<div class="cp-effort-heading"><span aria-hidden="true"></span>' +
-          '<button type="button" class="cp-native-model-trigger" data-native-list aria-label="' + escape(tx(pickerLabel)) + '" aria-description="' + escape(modelLabel) + '" title="' + escape(modelLabel) + '" aria-haspopup="dialog"><b data-effort-label>' + escape(effortLabel(selected.reasoningEffort) || tx('选择模型')) + '</b>' +
-          '<small><span class="cp-native-model-name">' + escape(modelLabel) + '</span><span aria-hidden="true"> ›</span></small></button>' +
-          '<button type="button" data-effort-reset aria-label="重置推理强度" title="重置推理强度"' + (!efforts.length ? ' disabled' : '') + '><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7a6.5 6.5 0 1 1-.3 5M4 3v4h4"/></svg></button></div>' +
+        '<div class="cp-effort-heading">' +
+          '<button type="button" data-effort-reset aria-label="重置推理强度" title="重置推理强度"' + (!efforts.length ? ' disabled' : '') + '><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7a6.5 6.5 0 1 1-.3 5M4 3v4h4"/></svg></button>' +
+          '<button type="button" class="cp-native-model-trigger" data-native-list aria-label="' + escape(tx(pickerLabel)) + '" aria-description="' + escape(modelLabel) + '" title="' + escape(modelLabel) + '" aria-haspopup="dialog">' +
+          '<small class="cp-native-model-name">' + escape(modelLabel) + '</small>' +
+          '<span class="cp-effort-value"><b data-effort-label>' + escape(effortLabel(selected.reasoningEffort) || tx('选择模型')) + '</b><span aria-hidden="true">›</span></span></button></div>' +
         '<div class="cp-effort-track"><div class="cp-effort-fill" aria-hidden="true"><div class="cp-effort-sparks">' +
           [8, 22, 39, 55, 72, 88].map((left, index) => '<span style="--spark-x:' + left + '%;--spark-y:' + (index % 2 ? 68 : 30) + '%;--spark-delay:-' + (index * .21) + 's"></span>').join('') +
           '</div></div><div class="cp-effort-stops" aria-hidden="true">' +
           efforts.map(() => '<span></span>').join('') + '</div>' +
           '<span class="cp-effort-thumb" aria-hidden="true"></span>' +
           '<input type="range" min="0" max="' + Math.max(0, efforts.length - 1) + '" step="1" value="' + Math.max(0, efforts.indexOf(selected.reasoningEffort)) +
-          '" data-effort-slider aria-label="推理强度" aria-valuetext="' + escape(effortLabel(selected.reasoningEffort) || tx('不可调节')) + '"' + (efforts.length < 2 ? ' disabled' : '') + '></div>' +
-        (efforts.length > 1 ? '<div class="cp-effort-endpoints" aria-hidden="true"><span>' + escape(effortLabel(efforts[0])) + '</span><span>' + escape(effortLabel(efforts.at(-1))) + '</span></div>' : '') + '</div>';
+          '" data-effort-slider aria-label="推理强度" aria-description="' + escape(efforts.map(effortLabel).join(' · ')) +
+          '" aria-valuetext="' + escape(effortLabel(selected.reasoningEffort) || tx('不可调节')) + '"' + (efforts.length < 2 ? ' disabled' : '') + '></div></div>';
   }
 
   function paintEffort() {
@@ -580,11 +581,9 @@
     const card = pop?.querySelector?.('.cp-effort-card');
     if (!card) return;
     const position = String(levels.length > 1 ? index / (levels.length - 1) : 0);
-    card.style.setProperty('--effort-fill', position);
     // The thumb follows the committed stop, not the raw pointer: every level
     // has a stable capture region, with a short transition when crossing it.
     card.style.setProperty('--effort-position', position);
-    card.classList.toggle('is-intense', index > 0 && index >= levels.length - 2);
     card.querySelectorAll('.cp-effort-stops span').forEach((dot, i) => dot.classList.toggle('is-reached', i < index));
     const slider = card.querySelector('[data-effort-slider]');
     slider.value = index;

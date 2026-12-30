@@ -234,7 +234,9 @@
   background:var(--action-primary,var(--cap-primary)); color:var(--action-on-primary,var(--cap-on-primary));
 }
 .cap-hub .cap-market .cap-market-hero .cap-dir-connect.primary:enabled:hover {
-  background:var(--action-primary,var(--accent-hover)); filter:brightness(.97);
+  /* A filter would confine the full-card ::after hit area to the button. */
+  background:var(--action-primary,var(--accent-hover));
+  box-shadow:inset 0 0 0 100px color-mix(in srgb,var(--cap-ink) 3%,transparent);
 }
 .cap-hub .cap-market .cap-dir-connect:disabled {
   color:var(--ink-4); background:var(--bg-2); cursor:default;

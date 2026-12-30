@@ -119,7 +119,12 @@
       observeGap?.disconnect(); observeGap = null;
       gap?.remove(); gap = null;
     }
+    let promptHolder, promptRead;
     function closeEarlier() {
+      if (promptHolder) {
+        archive.nextElementSibling?.prepend(promptHolder.firstElementChild);
+        promptHolder.remove(); promptHolder = null;
+      }
       removeGap(); archive?.remove(); archive = tail = null;
       publicationOwners.clear(); published.clear(); outputIndex = undefined;
     }
@@ -140,13 +145,14 @@
     function clear(id, scope) {
       const target = keyFor(id, scope);
       if (id && !target) return;
-      if (!target || target === binding?.key) { pageGeneration++; closeEarlier(); binding = null; }
+      if (!target || target === binding?.key) { pageGeneration++; closeEarlier(); binding = null; promptRead = null; }
       cache.clear(target);
     }
     global.addEventListener?.('soduwork-data-scope-changed', () => clear());
     function leave(id, scope) {
       const target = keyFor(id, scope);
       if (!target || target !== key()) return;
+      promptRead = null;
       cache.leave(target, scrollOf()?.__soduworkScrollFollow?.follow ? null : capture());
       binding = null;
     }
@@ -187,7 +193,7 @@
         return index < 0 ? snap.messages.length : index;
       };
       const timeline = ctx._commandTimeline?.(snap, inRange, {
-        start: localBoundary(start), end: localBoundary(end), historicalPage: true,
+        start: localBoundary(start), end: localBoundary(end), historicalPage: true, finals,
         boundaries: new Set([...reviewCards, ...workCards].map(card => card.index)),
       }) || { tools: global.ChatTools.groupConsecutiveCommands(inRange, snap.messages), folded: new Set() };
       for (const tool of timeline.tools) {
@@ -319,6 +325,7 @@
       return snap?.history?.messageIndices?.[first] ?? (Number(snap?.history?.messageStart) || 0) + first;
     }
     function alignEarlier(snap, first) {
+      if (promptRead && !promptRead.current()) promptRead = null;
       const next = revisionOf(snap);
       if (key() && next !== binding.revision) {
         pageGeneration++; binding.revision = next; binding.stale = false;
@@ -379,23 +386,87 @@
       page.style.containIntrinsicBlockSize = 'auto ' + page.getBoundingClientRect().height + 'px';
       page.style.contentVisibility = 'auto';
     }
-    async function readPage(end, current) {
-      const cached = cache.find(key(), revision(), h => h.messageEnd === end ||
+    async function readPage(end, current, promptOnly = false) {
+      const cached = !promptOnly && cache.find(key(), revision(), h => h.messageEnd === end ||
         (h.messageEnd > end && h.messageStart <= Math.max(0, end - 80)));
       if (cached) return cached;
       const version = revisionOf(ctx._snap), generation = pageGeneration;
-      const reply = await ctx._api().snapshot(ctx._ref, { messageEnd: end, messageLimit: 80, toolLimit: 160 });
+      const limit = promptOnly ? 1 : 80;
+      const reply = await ctx._api().snapshot(ctx._ref, { messageEnd: end, messageLimit: limit, toolLimit: limit * 2 });
       if (!current() || generation !== pageGeneration) return null;
       const snap = reply?.snapshot, history = snap?.history;
       if (!reply?.ok || history?.messageEnd !== end || !(history.messageStart < end))
-        throw Error(reply?.reason || tr('更早的对话暂时加载失败，请稍后重试'));
-      if (version && history.pageRevision && version !== history.pageRevision) {
+        throw Object.assign(Error(reply?.reason || tr('更早的对话暂时加载失败，请稍后重试')), {
+          code: reply?.notFound ? 'HISTORY_CHANGED' : reply?.code });
+      if (version && history.pageRevision && version !== history.pageRevision &&
+          !(snap.devicePage && history.validatedTailRevision === version)) {
         closeEarlier(); pageGeneration++;
         if (key()) { binding.stale = true; cache.enter(binding.key, ''); }
-        throw Error(tr('更早的对话暂时加载失败，请稍后重试'));
+        throw Object.assign(Error(tr('会话已变化，请重新打开')), { code: 'HISTORY_CHANGED' });
       }
-      cache.save(key(), revision(), snap);
+      if (!promptOnly) cache.save(key(), revision(), snap);
       return snap;
+    }
+    // A preview can outlive its original reader in the page cache. Keep the
+    // authorized message separate from that cache and scoped to this handle.
+    function loadedPrompt() {
+      return promptRead?.current() && promptRead.message;
+    }
+    async function readLeadingPrompt(bubble, action) {
+      const history = ctx._snap?.history, index = history?.leadingUserMessageIndex, preview = history?.leadingPrompt;
+      if (!ctx._ref || !ctx._snap?.localReplica || !preview || !Number.isSafeInteger(index) ||
+          index < 0 || bubble?.dataset.chatNode !== 'history-prompt:' + index) return;
+      if (!promptRead?.current()) {
+        const ref = ctx._ref, epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch, generation = pageGeneration;
+        // A wider tail replaces the history object. Retain the original only
+        // while the same handle still identifies the very same prompt.
+        const version = revisionOf(ctx._snap);
+        const sameView = () => {
+          if (ctx._ref !== ref || ctx._viewEpoch !== epoch || ctx._draftScopeEpoch !== scope) return false;
+          const next = ctx._snap?.history;
+          return next === history || (version && revisionOf(ctx._snap) === version && next.leadingPrompt &&
+            next.totalMessages === history.totalMessages && next.leadingUserMessageIndex === index &&
+            next.leadingUserSubmissionId === history.leadingUserSubmissionId && next.leadingPrompt.text === preview.text);
+        };
+        const current = () => sameView() && generation === pageGeneration;
+        const request = readPage(index + 1, current, true).then(async page => {
+          if (!page || !current()) return;
+          let message = page.messages[page.history.messageIndices.indexOf(index)];
+          const unavailable = () => Error(tr('消息暂时无法完整展开'));
+          if (page.history.totalMessages !== history.totalMessages || message?.role !== 'user') throw unavailable();
+          if (message.historyDisplayTruncated && page.devicePage) {
+            const full = await ctx._api().snapshot(ref, { expandMessage: index });
+            if (!current()) return;
+            if (!full?.ok || full.message?.position !== index || full.message.role !== 'user') throw unavailable();
+            message = full.message;
+          }
+          if (message.historyDisplayTruncated || typeof message.text !== 'string' ||
+              (!preview.historyDisplayTruncated && message.text !== preview.text) ||
+              (preview.attachmentsDeferred && !message.attachments?.length) ||
+              (history.leadingUserSubmissionId && message.submissionId !== history.leadingUserSubmissionId)) throw unavailable();
+          return message;
+        });
+        promptRead = { current, sameView, request };
+      }
+      const read = promptRead;
+      let message;
+      try { message = await read.request; }
+      catch (error) {
+        if (promptRead === read) promptRead = null;
+        if (read.sameView()) throw error;
+      }
+      if (!message || read !== promptRead || !read.current() || !bubble.isConnected) return;
+      if (action !== 'copy') {
+        read.message = message;
+        const html = ctx._historyMessageHtml({ messages: [message], history: { messageIndices: [index] } }, 0);
+        const next = global.ChatDomPatch.htmlFragment(html).firstElementChild;
+        next.dataset.chatNode = bubble.dataset.chatNode;
+        if (action === 'expand' || bubble.querySelector('.nuser-long[open]'))
+          next.querySelector('.nuser-long')?.setAttribute('open', '');
+        global.ChatDomPatch.patchContent(bubble, next);
+        global.ConversationAttachments?.hydrateMessageImages?.(bubble, { ref: ctx._ref, api: ctx._api() });
+      }
+      return message.text;
     }
     function mountPage(list, snap, start, end, prepend) {
       if (!archive) {
@@ -404,6 +475,17 @@
       }
       insertPage(pageMessages(snap, start, end), prepend);
       if (prepend) archive.dataset.historyStart = start;
+      // Move the same bubble above intervening pages. Detach it when the
+      // original prompt is in the archive, retaining it for a return to latest.
+      const prompt = list.querySelector('[data-chat-node^="history-prompt:"]');
+      if (prompt) {
+        promptHolder = document.createElement('div');
+        promptHolder.className = 'nchat-inner'; promptHolder.dataset.historyPromptHolder = '';
+        promptHolder.append(prompt);
+        archive.before(promptHolder);
+      }
+      if (promptHolder && start <= Number(promptHolder.firstElementChild.dataset.chatNode.split(':')[1]))
+        promptHolder.remove();
     }
     // Earlier pages share the scroll container, without replacing the live snapshot.
     async function openEarlier(end, current) {
@@ -611,7 +693,8 @@
       const absolute = ctx._snap?.history?.messageIndices?.[index] ?? (Number(ctx._snap?.history?.messageStart) || 0) + index;
       return restore({ follow: false, messageStart: absolute, anchor: { index: absolute, offset: 24 } }, current);
     }
-    return { bind, leave, resume, clear, rememberExpandedPage, capture, restore, revealSearchMatch, earliestLiveIndex, openEarlier, closeEarlier, alignEarlier };
+    return { bind, leave, resume, clear, rememberExpandedPage, capture, restore, revealSearchMatch,
+      earliestLiveIndex, openEarlier, closeEarlier, alignEarlier, readLeadingPrompt, loadedPrompt };
   }
   global.ChatReadingPosition = { create, createPageCache };
 })(window);

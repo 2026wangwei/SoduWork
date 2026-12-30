@@ -200,6 +200,13 @@
       pop.style.top = Math.max(12, Math.min(anchor.top - 9 - height, global.innerHeight - 12 - height)) + 'px';
     }
     on(global, 'resize', positionModels);
+    // Changing effort can wrap the label without resizing the window. Keep the
+    // slider in place through pointer drags and keyboard changes.
+    if (global.ResizeObserver) {
+      const resize = new global.ResizeObserver(positionModels);
+      resize.observe(pop);
+      lifecycle.signal.addEventListener('abort', () => resize.disconnect(), { once: true });
+    }
     function renderThinking(state) {
       const panel = pop.querySelector('.nmodel-thinking');
       if (!panel) return;

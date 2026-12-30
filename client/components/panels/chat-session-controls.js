@@ -8,6 +8,17 @@
   ];
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const text = source => global.SoduWorkI18n?.html ? global.SoduWorkI18n.html(source, source) : '<span>' + esc(source) + '</span>';
+  function setLabel(node, source) {
+    if (node.dataset.i18n === source) return;
+    if (source) {
+      node.dataset.i18n = node.dataset.i18nSource = source;
+      node.textContent = global.SoduWorkI18n?.t?.(source, source) || source;
+    } else {
+      delete node.dataset.i18n;
+      delete node.dataset.i18nSource;
+      node.textContent = '';
+    }
+  }
   function create(el, options) {
     const button = el.querySelector('#nchatMode'), label = el.querySelector('#nchatModeName');
     const badge = el.querySelector('#nchatRuntime'), brand = el.querySelector('#nchatRuntimeIcon'), name = el.querySelector('#nchatRuntimeName');
@@ -26,7 +37,7 @@
     button.disabled = false; button.classList.remove('muted');
     button.setAttribute('aria-haspopup', 'dialog'); button.setAttribute('aria-controls', pop.id); button.setAttribute('aria-expanded', 'false');
     const pendingMark = document.createElement('span'); pendingMark.className = 'nchat-access-pending'; pendingMark.hidden = true;
-    pendingMark.innerHTML = text('下一轮'); button.appendChild(pendingMark);
+    button.appendChild(pendingMark);
     let ref = '', lastIdentity = '', generation = 0, saving = false, request = null, destroyed = false, lastAgent = '', capabilityNotice = false;
     const api = () => global.soduWorkAPI && (global.soduWorkAPI.conversationSession || global.soduWorkAPI.piSession);
     function position() {
@@ -122,12 +133,12 @@
       button.setAttribute('aria-label', '本次会话权限：' + titleText);
       global.WorkComposer.permissionAppearance(button, { selectedMode, currentMode: mode, pending: !!state.nextAccessPolicy });
       const immediate = state.accessControl?.changeTakesEffect === 'current-turn';
-      pendingMark.innerHTML = text(immediate ? '切换中' : '下一轮');
+      setLabel(pendingMark, immediate ? '切换中' : '下一轮');
       const note = pop.querySelector('.nchat-access-note');
       const detail = info?.detail || (canSelect && (!state.draftOnly || state.devicePreview) &&
         (!state.devicePreview && immediate ? '本轮完成后按新权限继续。' : '新权限将在下一轮生效。'));
       note.hidden = !detail;
-      note.innerHTML = detail ? text(detail) : '';
+      setLabel(note, detail || '');
       pendingMark.hidden = !state.nextAccessPolicy;
       if (state.nextAccessPolicy) {
         const notice = immediate ? '切换中' : '下一轮生效';

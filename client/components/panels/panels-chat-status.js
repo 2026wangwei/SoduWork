@@ -104,22 +104,8 @@
   });
 
   const LONG_WORK_COPY = [
-    '正在核对这一轮的细节，已有工作会继续保留 · 可随时停止',
-    '复杂步骤仍在执行，SoduWork 正在等待真实工具结果 · 可随时停止',
-    '正在把文件、运行结果和交付说明收拢到一起 · 可随时停止',
-    '这一轮还没有结束，形成可交付结果后会立即告诉你 · 可随时停止',
-    '正在完成必要的检查，暂时不需要你反复操作 · 可随时停止',
-    '任务仍在稳步推进，完成后会把结果和依据一起交付 · 可随时停止',
-    '正在处理较耗时的步骤，当前现场与上下文都已保留 · 可随时停止',
-    '正在复核关键结果，避免把未验证的内容交到你手里 · 可随时停止',
-    '可以先喝口水，SoduWork 会继续守着这轮工作，有结果马上回来',
-    '复杂工作值得多一点耐心，愿你今天接下来的事情都顺利从容',
-    '正在把最后几处细节讲清楚，感谢你的耐心等待 · 可随时停止',
-    '这一步需要一些时间，愿接下来的每一步都清晰、可靠、顺利',
-  ];
-  const TEAM_WORK_COPY = [
-    '每一次高质量交付，都会成为团队下一次工作时可复用的经验',
-    '让个人经验成为团队能力，让成熟的工作方法在企业中持续复用',
+    '暂未收到新的执行结果，可随时停止',
+    '当前步骤用时较长，可随时停止',
   ];
 
   function seed(ref) {
@@ -136,17 +122,10 @@
 
   function rotating(ref, now) {
     const phase = Math.floor(Number(now || Date.now()) / 14000);
-    const stable = seed(ref);
-    if ((stable + phase) % 17 === 0) {
-      return tx(TEAM_WORK_COPY[(stable + phase) % TEAM_WORK_COPY.length]);
-    }
-    return tx(LONG_WORK_COPY[(stable + phase) % LONG_WORK_COPY.length]);
+    return tx(LONG_WORK_COPY[(seed(ref) + phase) % LONG_WORK_COPY.length]);
   }
 
   function work(snapshot, pending, ref, firstStage) {
-    if (!ref && firstStage === 'checking') return tx('正在读取执行选项…');
-    if (!ref && pending && firstStage === 'saving') return tx('正在保存…');
-    if (!ref && pending && firstStage === 'opening') return tx('正在准备对话');
     const snap = snapshot || {};
     const execution = snap.execution || {};
     if (!pending && waiting(snap)) return notice(snap.statusText || execution.controlled?.reason || '等待输入');
@@ -159,7 +138,7 @@
         return notice(reported);
       return tx('排队中') + (position > 0 ? ' · ' + tx('第 {count} 项').replace('{count}', () => String(position)) : '');
     }
-    if (!pending && waitingForStart(snap)) return Number(execution.startupWaitSince) > 0 &&
+    if (waitingForStart(snap, pending)) return Number(execution.startupWaitSince) > 0 &&
       Date.now() - Number(execution.startupWaitSince) >= 90000
       ? tx('执行环境启动时间较长，可停止后检查底座状态') : tx('等待启动');
     const harness = execution.harness || {};
@@ -170,12 +149,12 @@
       return tx('模型服务暂时异常，正在重连（' + snap.modelRetry.attempt + '/' + snap.modelRetry.max + '），已完成的工作会保留…');
     }
     if (execution.quality && execution.quality.phase === 'implementing') {
-      return tx('计划已经形成，正在完成实现与运行验证…');
+      return tx('正在按计划执行任务');
     }
     if (execution.quality && execution.quality.phase === 'repairing') {
       const focus = harness.focus && String(harness.focus.reason || '').trim();
       if (focus) return tx('正在定向修复：' + focus.slice(0, 58) + (focus.length > 58 ? '…' : ''));
-      return tx('复核发现交付缺口，正在自动补齐并重新验证…');
+      return tx('正在修复问题并重新验证');
     }
     if (execution.quality && execution.quality.phase === 'reviewing') {
       const score = harness.score;
@@ -183,7 +162,7 @@
         return tx('正在独立复核，当前质量 ' + Number(score.total) + '/' +
           Number(score.threshold || harness.qualityThreshold || 85) + '…');
       }
-      return tx('正在做交付复核，并补齐最后的缺口…');
+      return tx('正在核验执行结果');
     }
     if (execution.stalled) {
       const tools = global.ChatTools?.displayTools?.(snap) || snap.tools || [];
@@ -197,26 +176,22 @@
       return longWork(ref, execution);
     }
     if (execution.longRunning) {
-      const tools = global.ChatTools?.displayTools?.(snap) || snap.tools || [];
-      const running = [...tools].reverse().find((tool) => tool.state === 'running');
-      const view = running && global.ChatTools && global.ChatTools.render(running);
-      const elapsedSeconds = Math.max(1, Math.round(Number(
-        execution.tool && execution.tool.elapsedMs || 0) / 1000));
-      if (view) {
-        return [tx(view.title), tx(view.sub)].filter(Boolean).join(' ') +
-          tx('仍在运行（' + elapsedSeconds + ' 秒），进度会持续同步…');
-      }
+      const seconds = Math.round(Number(execution.tool?.elapsedMs) / 1000);
+      return Number.isFinite(seconds) && seconds > 0
+        ? tx('当前操作已持续 {seconds} 秒').replace('{seconds}', String(seconds))
+        : tx('任务仍在执行，请稍候');
     }
+    // One label throughout admission. A pending follow-up can still see the last turn's reply.
+    if ((!ref && firstStage === 'checking') ||
+        (pending && !execution.running && (snap.status !== 'streaming' || execution.waitingForStart))) return tx('正在准备本轮对话');
     if (global.ChatTools && global.ChatTools.status) return global.ChatTools.status(snap, pending);
     const tools = global.ChatTools?.displayTools?.(snap) || snap.tools || [];
     const running = [...tools].reverse().find((tool) => tool.state === 'running');
-    if (running) {
-      const view = global.ChatTools && global.ChatTools.render(running);
-      return view ? [tx(view.title), tx(view.sub)].filter(Boolean).join(' ') + '…' :
-        tx('正在执行 ' + (running.name || '工具') + '…');
-    }
-    const answered = (snap.messages || []).some((message) => message.role === 'assistant');
-    return answered ? tx('正在把结果讲清楚…') : tx('正在理解你的要求…');
+    if (running) return tx('正在等待执行结果');
+    const last = snap.messages?.at(-1);
+    if (last?.role === 'assistant' && last.blocks?.at(-1)?.kind === 'text') return tx('正在组织回复内容');
+    if (last?.role === 'assistant' && last.blocks?.at(-1)?.kind === 'thinking') return tx('正在梳理解决思路');
+    return tx('正在分析任务需求');
   }
 
   function waiting(snapshot) {
@@ -224,8 +199,17 @@
       snapshot?.pendingPermissions?.length || snapshot?.execution?.waitingPermission);
   }
 
-  function waitingForStart(snapshot) {
-    return snapshot?.status === 'queued' || snapshot?.execution?.waitingForStart === true;
+  function waitingForStart(snapshot, pending) {
+    // While the submitted bubble is still local, preparation owns both the clock
+    // and the indicator. A confirmed queue position always takes precedence.
+    return snapshot?.status === 'queued' || (!pending && snapshot?.execution?.waitingForStart === true);
+  }
+
+  // Streaming patches and a fresh render must choose the same status row.
+  function progressIndicator(snapshot, pending) {
+    if (waiting(snapshot)) return pending ? 'dot' : 'waiting';
+    if (waitingForStart(snapshot, pending) || snapshot?.modelRetry?.active || snapshot?.execution?.stalled) return 'dot';
+    return 'spark';
   }
 
   function activeCompletion(snapshot) {
@@ -315,6 +299,22 @@
     }, 0);
   }
 
+  const spark = '<span class="nstatus-spark" aria-hidden="true">' +
+    '<svg viewBox="0 0 32 32" fill="currentColor" focusable="false">' +
+    '<path transform="translate(13.08 18.05)" d="M-.95-11.36 C-.73-12.59 .73-12.59 .95-11.36 C2.14-4.78 4.37-2.27 10.88-.95 C12.11-.7 12.11 .7 10.88 .95 C4.37 2.27 2.14 4.78 .95 11.36 C.73 12.59 -.73 12.59 -.95 11.36 C-2.14 4.78 -4.37 2.27 -10.88 .95 C-12.11 .7 -12.11 -.7 -10.88 -.95 C-4.37 -2.27 -2.14 -4.78 -.95 -11.36Z"/>' +
+    '<path transform="translate(25.13 6.78)" d="M-.57-5.1 Q0-6.48 .57-5.1 C1.24-2.22 2.04-1.31 4.93-.54 Q6.37 0 4.93 .54 C2.04 1.31 1.24 2.22 .57 5.1 Q0 6.48 -.57 5.1 C-1.24 2.22 -2.04 1.31 -4.93 .54 Q-6.37 0 -4.93 -.54 C-2.04 -1.31 -1.24 -2.22 -.57 -5.1Z"/>' +
+    '</svg></span>';
+
+  function updateCopy(copy, text) {
+    if (copy.textContent === text) return;
+    copy.textContent = text;
+    if (copy.previousElementSibling?.classList.contains('nstatus-spark') &&
+        global.matchMedia?.('(prefers-reduced-motion: no-preference) and (forced-colors: none)').matches &&
+        !copy.getAnimations().some(animation => animation.id === 'nstatus-change')) {
+      copy.animate([{ opacity: .55 }, { opacity: 1 }], { id: 'nstatus-change', duration: 170, easing: 'ease-out' });
+    }
+  }
+
   function createThinking(read) {
     let thinkingTimer = 0;
     let thinkingStartedAt = 0;
@@ -328,10 +328,6 @@
     let slowStatusSlot = -1;
     let estimateRef = "", feedbackAt = 0;
     const tokenEstimates = new Map();
-    const promos = [
-      '团队协作，让每次交付更稳',
-      '把经验沉淀成可复用的能力',
-    ];
     const state = () => (typeof read === 'function' ? read() : {}) || {};
     const escape = (value) => {
       const current = state();
@@ -497,16 +493,9 @@
       const live = observed == null ? local : (thinkingStartedAt ? Math.max(observed, local) : observed);
       return Math.max(thinkingElapsedMs, live);
     }
-    function displayText(elapsed, baseText) {
-      const current = state();
-      const base = String(baseText == null
-        ? (typeof current.workStatus === 'function' ? current.workStatus() : work(current.snap, current.pending, current.ref))
-        : baseText).trim();
-      if (current.snap?.status === 'queued' || !current.pending && (waiting(current.snap) || waitingForStart(current.snap))) return base;
-      if (Number(elapsed || 0) < 12000) return base;
-      const slot = Math.floor((Number(elapsed || 0) - 12000) / 14000);
-      const promo = tx(promos[slot % promos.length]);
-      return promo && base ? base + ' · ' + promo : base;
+    function displayText(current) {
+      return String(typeof current.workStatus === 'function'
+        ? current.workStatus() : work(current.snap, current.pending, current.ref)).trim();
     }
     function refreshStatusCopy() {
       const current = state();
@@ -514,12 +503,12 @@
       const status = doc && doc.querySelector('#nchatList [data-chat-node="runtime-status"]');
       const copy = status && status.querySelector('.nstatus-copy');
       if (!copy) return;
-      copy.textContent = displayText(elapsedMs());
+      updateCopy(copy, displayText(current));
       copy.classList.remove('swap');
     }
     function metricsHtml(busy, savedRecoveryEnded = false) {
       const current = state();
-      if (current.snap?.status === 'queued' || !current.pending && waitingForStart(current.snap)) {
+      if (waitingForStart(current.snap, current.pending)) {
         const label = current.snap.status === 'queued' ? '排队中' : '等待启动';
         return '<div data-chat-node="turn-metrics" class="nturn-metrics" aria-label="' + escape(tx('当前工作统计')) + '">' +
           '<span class="nstatus-metric"><span data-thinking-label>' + tx(label) + '</span> ' +
@@ -578,10 +567,13 @@
           (newChatLabel || reopen || reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL' ? ' nstatus-history-reason' : '') + '">' +
           notices.map(label).join('<br>') + '</span>' + action + '</div>';
       }
-      if (!current.pending && waiting(current.snap)) return '<div data-chat-node="runtime-status" class="nstatus show">' +
+      const progress = progressIndicator(current.snap, current.pending);
+      if (progress === 'waiting') return '<div data-chat-node="runtime-status" class="nstatus show">' +
         '<span class="nstatus-copy">' + escape(work(current.snap, '', current.ref)) + '</span></div>';
+      // busy includes the submitted prompt before the first runtime snapshot.
+      const indicator = busy && progress === 'spark' ? spark : '<span class="ndot"></span>';
       return '<div data-chat-node="runtime-status" class="nstatus' + (busy ? ' show' : '') + '">' +
-        '<span class="ndot"></span><span class="nstatus-copy">' + escape(displayText(elapsedMs())) + '</span></div>';
+        indicator + '<span class="nstatus-copy">' + escape(displayText(current)) + '</span></div>';
     }
     function stopThinkingClock() {
       const current = state();
@@ -603,7 +595,7 @@
       const status = doc && doc.querySelector('#nchatList [data-chat-node="runtime-status"]');
       if (!thinkingStartedAt) return;
       const metrics = doc && doc.querySelector('#nchatList [data-chat-node="turn-metrics"]');
-      const elapsed = current.snap?.status === 'queued' || !current.pending && waitingForStart(current.snap)
+      const elapsed = waitingForStart(current.snap, current.pending)
         ? queueElapsedMs(current) : elapsedMs();
       const elapsedNode = metrics?.querySelector('[data-thinking-elapsed]');
       const tokenNode = metrics?.querySelector('[data-thinking-tokens]');
@@ -614,7 +606,7 @@
       if (tokenNode) tokenNode.textContent = tokens.known || tokens.initial ? tokenText(tokens.value) : '—';
       const statusCopy = status?.querySelector('.nstatus-copy');
       if (statusCopy && (!((current.snap && current.snap.execution) || {}).stalled || waitingForStart(current.snap))) {
-        statusCopy.textContent = displayText(elapsed);
+        updateCopy(statusCopy, displayText(current));
       }
     }
     function syncThinkingClock(active) {
@@ -672,9 +664,8 @@
       const doc = current.document || global.document;
       const copy = doc && doc.querySelector('#nchatList [data-chat-node="runtime-status"] .nstatus-copy');
       if (!copy) return;
-      const base = global.ChatStatus && typeof global.ChatStatus.rotating === 'function'
+      copy.textContent = global.ChatStatus && typeof global.ChatStatus.rotating === 'function'
         ? global.ChatStatus.rotating(current.ref) : (typeof current.workStatus === 'function' ? current.workStatus() : tx('正在处理'));
-      copy.textContent = displayText(elapsedMs(), base);
       copy.classList.remove('swap');
       void copy.offsetWidth;
       copy.classList.add('swap');
@@ -698,7 +689,7 @@
   }
 
   const api = { notice, longWork, rotating, work, runtimeBusy, canStopGeneration, needsWorkspaceRelocation,
-    canSendHistoryDraft, canReopenHistory, createThinking,
+    canSendHistoryDraft, canReopenHistory, createThinking, progressIndicator, updateCopy,
     outputTokens: usageValue, estimateOutput };
   global.ChatStatus = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

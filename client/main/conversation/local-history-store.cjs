@@ -24,6 +24,10 @@ const external = [
   ...['location', 'locationMode'].map(name => "coalesce(json_extract(data,'$." + name + "'),0) NOT IN (0,'','local')"),
 ].join(' OR ');
 
+// Both compact text encoders serialize role first. Keep this predicate identical
+// for the partial indexes and lookups, including pre-upgrade history rows.
+const userRow = `substr(data,1,14)='{"role":"user"'`;
+
 // Snapshot-only conversations get a rebuildable text index on their next
 // native save, never a desktop-wide migration or a write from the read path.
 // A join retires a segment without deleting its native snapshot.
@@ -42,6 +46,8 @@ const schema = `
     replica TEXT NOT NULL REFERENCES local_history_version(replica) ON DELETE CASCADE,
     position INTEGER NOT NULL, digest TEXT NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY(replica,position)) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS conversation_transcript_user_position ON conversation_transcript(replica,position) WHERE ${userRow};
+  CREATE INDEX IF NOT EXISTS local_history_text_user_position ON local_history_text(replica,position) WHERE ${userRow};
   CREATE TABLE IF NOT EXISTS local_history_plain(
     replica TEXT PRIMARY KEY REFERENCES local_history_version(replica) ON DELETE CASCADE,
     digest TEXT NOT NULL);
@@ -113,10 +119,10 @@ function pageReader(db, table) {
     CASE WHEN item.position=0 THEN '' ELSE (SELECT digest FROM ${table}
       WHERE replica=item.replica AND position=item.position-1) END AS prior
     FROM ${table} item WHERE item.replica=? AND item.position<? ORDER BY item.position DESC LIMIT ?`);
-  // The compact text encoders put role first. Bound the search for an optional
-  // turn anchor even on a conversation with a very long run of assistant rows.
-  const user = db.prepare(`SELECT position FROM ${table} WHERE replica=? AND position BETWEEN ? AND ?
-    AND substr(data,1,14)='{"role":"user"' ORDER BY position DESC LIMIT 1`);
+  // A single split turn can have thousands of assistant rows between prompts.
+  // SQLite can prefer the snapshot table's primary key and walk the entire range.
+  const user = db.prepare(`SELECT position FROM ${table} INDEXED BY ${table}_user_position
+    WHERE replica=? AND position BETWEEN ? AND ? AND ${userRow} ORDER BY position DESC LIMIT 1`);
   const size = db.prepare(`SELECT octet_length(data) AS bytes FROM ${table} WHERE replica=? AND position=?`);
   function* entries(id, end, limit, legacy) {
     let position = end;
@@ -134,15 +140,18 @@ function pageReader(db, table) {
     }
     if (position !== Math.max(0, end - limit)) throw Error('Missing conversation text');
   }
-  return (id, total, before, limit, expand, legacy) => {
+  return (id, total, before, limit, expand, legacy, preview) => {
     const end = Math.min(before ?? total, total);
     const page = pageOf(id, total, end, entries(id, end, limit, legacy), expand);
     if (page.start && page.items[0]?.role === 'assistant') {
-      page.userIndex = user.get(id, Math.max(0, page.start - 64), page.start - 1)?.position;
+      // Only the desktop tail needs the actual question for a split last turn.
+      const prompt = preview && !before && !page.items.some(item => item.role === 'user');
+      page.userIndex = user.get(id, prompt ? 0 : Math.max(0, page.start - 64), page.start - 1)?.position;
       if (page.userIndex !== undefined && size.get(id, page.userIndex)?.bytes <= MAX_PAGE_BYTES) {
         try {
           const [anchor] = entries(id, page.userIndex + 1, 1, legacy);
           page.turnStartedAt = presentation(anchor).sentAt;
+          if (prompt && anchor.role === 'user') page.leadingPrompt = { role: 'user', text: anchor.text };
         } catch { /* An off-page anchor is optional. */ }
       }
     }
@@ -291,7 +300,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
     }, false);
   }
 
-  function localHistoryWindow(id, { limit: requested, before, ifRevision, expand = false } = {}) {
+  function localHistoryWindow(id, { limit: requested, before, ifRevision, expand = false, desktopPreview = false } = {}) {
     if (typeof expand !== 'boolean' || (expand && !before)) throw Error('Invalid message expansion');
     const limit = expand ? 1 : bounded(requested, 40, 2000) || 40;
     bounded(before, undefined, Number.MAX_SAFE_INTEGER);
@@ -307,10 +316,11 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
       const indexed = header && header.digest === digest ? header : undefined;
       const hasDetails = digest ? plain.get(row.id)?.digest !== digest || (last?.digest ?? null) !== indexed?.checkpoint
         : Boolean(row.path || row.cwd || row.runtimeConversationId || row.deviceHistory);
-      const pageRevision = hash('', JSON.stringify([
-        workspace.get().value, row.id, row.revision, row.replicaRevision, externalVersion.get().data_version,
-        last?.position, last?.digest, last?.presentation, digest, indexed?.checkpoint, indexed?.total, hasDetails,
-      ]));
+      const identity = [workspace.get().value, row.id, row.revision, row.replicaRevision];
+      const content = [last?.position, last?.digest, last?.presentation, digest, indexed?.checkpoint, indexed?.total, hasDetails];
+      const pageRevision = hash('', JSON.stringify([...identity, externalVersion.get().data_version, ...content]));
+      // A stale desktop reader may revalidate a fresh page only for this same transcript.
+      const guard = desktopPreview ? { transcriptRevision: hash('', JSON.stringify([...identity, ...content])) } : {};
       if (!expand && ifRevision === pageRevision) return { row, pageRevision, unchanged: true };
 
       let damaged = false;
@@ -337,7 +347,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
       const fromTranscript = () => {
         try {
           return { row, pageRevision, hasDetails, source: 'transcript', ...modelFields(indexed), ...(damaged ? { partial: true } : {}),
-            ...transcriptPage(row.id, last.position + 1, before, limit, expand, legacy) };
+            ...guard, ...transcriptPage(row.id, last.position + 1, before, limit, expand, legacy, desktopPreview) };
         } catch {
           damaged = true;
         }
@@ -353,7 +363,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
       if (indexed?.total > 0) {
         try {
           return { row, pageRevision, hasDetails, source: 'snapshot', indexed: true, ...modelFields(indexed),
-            partial: !!indexed.partial, ...snapshotPage(row.id, indexed.total, before, limit, expand, legacy) };
+            partial: !!indexed.partial, ...guard, ...snapshotPage(row.id, indexed.total, before, limit, expand, legacy, desktopPreview) };
         } catch {
           damaged = true;
         }
@@ -371,6 +381,8 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
             const page = pageOf(row.id, visible.length, end, recent, expand);
             const userIndex = visible.findLastIndex((item, i) => i < page.start && item.role === 'user');
             return { row, pageRevision, hasDetails, source: 'snapshot', ...page, ...snapshotModel(body), partial: incomplete(body),
+              ...guard, ...(desktopPreview && !before && userIndex >= 0 && !page.items.some(item => item.role === 'user')
+                ? { leadingPrompt: { role: 'user', text: visible[userIndex].text } } : {}),
               userIndex: userIndex < 0 ? undefined : userIndex, turnStartedAt: visible[userIndex]?.presentation.sentAt,
               nextIsUser: visible[end]?.role === 'user' };
           }

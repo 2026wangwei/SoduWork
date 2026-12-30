@@ -43,6 +43,11 @@
       editsDuringSave = null;
       epoch++; pending.clear(); running = null; error = ''; base = value || {company: [], personal: [], enabledCompany: []}; emit();
     }
+    function discardFailed() {
+      if (running || !error) return false;
+      reset(base);
+      return true;
+    }
     function toggle(kind, id) {
       const current = view();
       if (kind === 'company' ? !(current.company || []).some(x => x.name === id) : !current.personal.some(x => x.id === id)) return;
@@ -82,7 +87,7 @@
       });
       emit(); return running;
     }
-    return {view, state, replace, reset, toggle, flush, applyTags, applyName};
+    return {view, state, replace, reset, discardFailed, toggle, flush, applyTags, applyName};
   }
   global.SoduWorkConnectorSelection = {create};
 })(typeof window === 'undefined' ? globalThis : window);

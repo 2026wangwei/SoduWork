@@ -28,6 +28,81 @@ async function fill(selector,value){
 const count=()=>js('document.querySelectorAll("[data-connection-key]").length');
 const modalClosed=()=>js('!document.querySelector("#capModalLayer")||document.querySelector("#capModalLayer").hidden');
 async function shot(name){await delay(160);fs.writeFileSync(path.join(out,name+'.png'),(await win.webContents.capturePage()).toPNG());}
+const selectProvider=key=>page(key=>{
+ const filter=document.querySelector('[data-library-provider]');
+ filter.value=key;
+ filter.dispatchEvent(new Event('change'));
+ return [...filter.options].map(option=>option.textContent);
+},key);
+async function checkEnterpriseDirectory(){
+ const before=await js('selectionWrites');
+ const visible=selector=>page(selector=>!!document.querySelector(selector)?.getClientRects().length,selector);
+ const published='[data-company-connect="new-company"]';
+ assert.deepEqual(await selectProvider('company'),['全部','企业','个人']);
+ assert.equal(await js('document.querySelector("#companyProvider [data-library-count]").textContent'),'2');
+ assert.ok(await visible('#companyConnectors'));
+ assert.equal(await visible('#personalConnectors'),false);
+ await selectProvider('personal');
+ assert.equal(await visible('#companyConnectors'),false);
+ assert.ok(await visible('[data-platform-connect]'));
+ assert.ok(await visible('[data-template]'));
+ assert.ok(await page(()=>{
+   const list=document.getElementById('commonConnectors');
+   list.scrollTop=list.scrollHeight;
+   return list.scrollTop>0;
+ }));
+ await selectProvider('');
+ assert.equal(await js('document.getElementById("commonConnectors").scrollTop'),0);
+ assert.ok(await visible('#companyConnectors'));
+ await selectProvider('personal');
+ await fill('#capSearch','CRM');
+ assert.equal(await visible('[data-company-connect="company-2"]'),false);
+ assert.equal(await js('document.querySelector("[data-library-empty]").textContent'),'未找到匹配的个人连接器。');
+ await selectProvider('');
+ assert.ok(await visible('[data-company-connect="company-2"]'));
+ assert.equal(await visible('[data-connections-empty]'),false);
+ await fill('#capSearch','企业提供');
+ assert.ok(await visible('[data-company-connect="company-2"]'));
+ await click('[data-cap-tab=plugins]');
+ await page(()=>{
+   connectionData.company.push({id:'new-company',name:'Deployment',description:'Deploy projects',type:'http'});
+ });
+ await click('[data-cap-tab=connections]');
+ await wait('document.querySelector("#companyProvider [data-library-count]")?.textContent==="3"');
+ assert.ok(await visible(published));
+ assert.equal(await js('document.querySelector("[data-company-connect=new-company] em").textContent'),'企业提供 · 待添加');
+ assert.equal(await count(),5);
+ await selectProvider('company');
+ await fill('#capSearch','Deployment');
+ await page(()=>{
+   window.normalList=SoduWorkAPI.myMcpServers;
+   SoduWorkAPI.myMcpServers=async()=>({companyUnavailable:true,company:[],enabledCompany:[],personal:structuredClone(connectionData.personal)});
+ });
+ await click('.connector-refresh');
+ await wait('document.querySelector("[data-company-unavailable]")?.hidden===false');
+ assert.equal(await visible(published),false);
+ assert.equal(await visible('[data-library-empty]'),false);
+ assert.equal(await visible('[data-connections-empty]'),false);
+ await shot('enterprise-retry');
+ await fill('#capSearch','');
+ assert.ok(await visible('[data-connection-key="personal:figma-1"]'));
+ await fill('#capSearch','Deployment');
+ await page(()=>{SoduWorkAPI.myMcpServers=normalList;delete window.normalList;});
+ await click('[data-company-retry]');
+ await wait('document.querySelector("[data-company-unavailable]")?.hidden===true');
+ assert.ok(await visible(published));
+ assert.equal(await js('document.querySelector("[data-library-provider]").value'),'company');
+ assert.equal(await js('document.querySelector("#capSearch").value'),'Deployment');
+ await shot('enterprise-filter');
+ await page(()=>{connectionData.company.pop();});
+ await click('.connector-refresh');
+ await wait('!document.querySelector("[data-company-connect=new-company]")');
+ assert.equal(await js('document.querySelector("[data-library-empty]").textContent'),'未找到匹配的企业连接器。');
+ assert.equal(await js('selectionWrites'),before);
+ await fill('#capSearch','');
+ await selectProvider('');
+ report.checks.push('Provider groups, tab refresh and partial Hub failures preserve local accounts and require explicit selection');
+}
 async function checkAccountIdentity() {
  await page(async () => {
    window.beforeIdentity = structuredClone(connectionData);
@@ -87,6 +162,13 @@ async function checkAccountIdentity() {
  assert.equal(await shownTemplate('own'),false);
  assert.equal(await shownTemplate('team'),true);
  await fill('#capSearch','');
+ await selectProvider('company');
+ for (const id of ['team','joint','listed','old']) assert.equal(await shownTemplate(id),true,id);
+ assert.equal(await shownTemplate('own'),false);
+ await selectProvider('personal');
+ assert.equal(await shownTemplate('team'),false);
+ assert.equal(await shownTemplate('own'),true);
+ await selectProvider('');
  await page(async () => {
    window.SoduWorkCreation=window.beforeGuide;
    delete window.beforeGuide;
@@ -407,7 +489,7 @@ async function checkCreationEntries() {
 async function checkCatalogQuality() {
  await page(async()=>{
    closeCapabilityPanel();
-   for (const src of ['theme/buttons.css', 'theme/box-theme.css', 'core/skin-registry.js']) {
+   for (const src of ['theme/box-theme.css', 'core/skin-registry.js']) {
      await new Promise((resolve,reject)=>{
        const el=document.createElement(src.endsWith('.js')?'script':'link');
        if(el.tagName==='LINK'){el.rel='stylesheet';el.href=src;} else el.src=src;
@@ -447,7 +529,7 @@ async function checkCatalogQuality() {
    await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true});
    await js('document.getElementById("commonConnectorsHeading").focus()');
    for(const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type,keyCode:'Tab'});
-   await wait('document.activeElement===document.querySelector("[data-library-domain]")');
+   await wait('document.activeElement===document.querySelector("[data-library-provider]")');
    assert.ok(await js('document.activeElement.matches(":focus-visible") && parseFloat(getComputedStyle(document.activeElement).outlineWidth)>0'));
    await js('document.querySelector("[data-template=connector-approved]").focus()');
    for(const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type,keyCode:'Tab'});
@@ -462,31 +544,28 @@ async function checkCatalogQuality() {
    assert.ok(skins.length>=7 && skins.some(s=>s.id==='box-biz') && skins.every(s=>s.focus&&s.readable),JSON.stringify(skins));
  } finally {win.webContents.debugger.detach();}
  await shot('catalog-quality');
- const selectDomain=key=>page(key=>{
-   const filter=document.querySelector('[data-library-domain]');
-   filter.value=key;
-   filter.dispatchEvent(new Event('change'));
-   return [...filter.options].map(item=>item.value);
- },key);
- assert.deepEqual(await selectDomain('数据库与分析'),['','知识与文件','数据库与分析']);
+ await selectProvider('personal');
+ assert.equal(await shown('testdata'),true);
+ assert.equal(await shown('google-drive'),true);
+ assert.equal(await js('document.querySelector("[data-template=connector-testdata] .connector-library-action").textContent'),
+   '数据库与分析 · 可能写入 · 待配置');
+ assert.match(await js('document.querySelector("[data-template=connector-testdata]").title'),/数据库与分析.*原生驱动.*查询检索.*管理与高影响操作.*可能写入/);
+ await fill('#capSearch','数据库与分析');
  assert.equal(await shown('testdata'),true);
  assert.equal(await shown('google-drive'),false);
- assert.equal(await js('document.querySelector("[data-template=connector-testdata] .connector-library-action").textContent'),
-   '原生驱动 · 可能写入 · 待配置');
- assert.match(await js('document.querySelector("[data-template=connector-testdata]").title'),/数据库与分析.*原生驱动.*查询检索.*管理与高影响操作.*可能写入/);
  await fill('#capSearch','REST API');
+ assert.equal(await shown('google-drive'),true);
+ await selectProvider('company');
  assert.equal(await shown('google-drive'),false);
- await selectDomain('');
+ await selectProvider('');
  assert.equal(await shown('google-drive'),true);
  await fill('#capSearch','管理与高影响操作');
  assert.equal(await shown('testdata'),true);
  assert.equal(await shown('approved'),false);
+ await fill('#capSearch','个人提供');
+ assert.equal(await shown('retired'),false);
  await fill('#capSearch','');
- await selectDomain('数据库与分析');
- await click('[data-library-expand]');
- assert.equal(await js('document.querySelector("[data-library-domain]").value'),'');
- await click('[data-library-expand]');
- report.checks.push('领域筛选与接入方式、操作类别检索可以组合，收起时清空筛选，写入提示保持独立');
+ report.checks.push('Provider filtering composes with domain, access and action search without exposing unlisted templates');
  for(const id of ['runway','kling','retired','figma']){
    await fill('#capSearch',id);
    await wait('document.querySelector("'+card(id)+'").getClientRects().length>0');
@@ -507,7 +586,7 @@ async function checkCatalogQuality() {
  await click('#capModalCancel');
  report.checks.push('业务验证与账号检查分离，紧凑目录仅突出经验证的内置工具，搜索可定位隐藏项，停用后可管理旧账号，七套主题键盘焦点可见');
 }
-async function checkDomainDirectory() {
+async function checkProviderDirectory() {
  const records=require('../../skills/mcp-tools/connectors/taxonomy.json').providers;
  const providers=path.join(__dirname,'../../skills/mcp-tools/connectors/providers');
  const ids=fs.readdirSync(providers).filter(file=>file.endsWith('.json')).map(file=>file.slice(0,-5));
@@ -521,17 +600,19 @@ async function checkDomainDirectory() {
      quality:{status:evidence?.disabled?'disabled':status,
        listed:evidence?.listed!==false,verifiedTools:[],pilotTools}};
  });
- await page(async rows=>{
+ const scripts=Array.from(fs.readFileSync(path.join(__dirname,'../desk.html'),'utf8')
+   .matchAll(/<script src="(core\/(?:locales\/[^"]+|i18n(?:-dom)?)\.js)"/g),match=>match[1]);
+ await page(async (rows,scripts)=>{
    closeCapabilityPanel();
    catalog.mcpTemplates=rows;
-   for(const src of ['core/locales/builtin-ui.js','core/i18n.js']){
+   for(const src of scripts){
      await new Promise((resolve,reject)=>{
        const script=document.createElement('script');
        script.src=src;script.onload=resolve;script.onerror=()=>reject(Error(src));document.head.append(script);
      });
    }
- },rows);
- const expected=rows.filter(item=>item.taxonomy?.domain==='data' && item.quality.listed).map(item=>item.providerId).sort();
+ },rows,scripts);
+ const expected=rows.filter(item=>item.quality.listed).map(item=>item.providerId).sort();
  for (const locale of ['zh-CN','en-US','ja-JP','ko-KR']) {
    win.setContentSize(locale==='zh-CN'?1180:390,840);await delay(80);
    await page(async locale=>{
@@ -539,30 +620,104 @@ async function checkDomainDirectory() {
      SoduWorkI18n.setLocale(locale,{persist:false,broadcast:false});
      await SoduWorkCapabilities.openConnectorDirectory();
    },locale);
-   await wait('document.querySelector("[data-library-domain]")?.options.length>2');
-   if (await js('document.querySelector("[data-library-domain]").hidden')) await click('[data-library-expand]');
+   await wait('document.querySelector("[data-library-provider]")?.options.length>2');
+   await selectProvider('personal');
    const result=await page(()=>{
-     const filter=document.querySelector('[data-library-domain]');
-     filter.value='数据库与分析';
-     filter.dispatchEvent(new Event('change'));
+     const filter=document.querySelector('[data-library-provider]');
      document.getElementById('commonConnectorsHeading').scrollIntoView({block:'start'});
      const ids=[...document.querySelectorAll('[data-template]:not([hidden])')].filter(el=>el.closest('[data-connector-library]'))
        .map(el=>el.dataset.template.slice('connector-'.length)).sort();
-     return {ids,label:filter.selectedOptions[0].textContent,translated:SoduWorkI18n.translateText(filter.value),
+     return {ids,labels:[...filter.options].map(item=>item.textContent),
+       translated:['全部','企业','个人'].map(value=>SoduWorkI18n.translateText(value)),
        fits:filter.getBoundingClientRect().right<=innerWidth && document.documentElement.scrollWidth<=innerWidth+1};
    });
    assert.deepEqual(result.ids,expected,locale);
-   assert.equal(result.label,result.translated);
+   assert.deepEqual(result.labels,result.translated);
    assert.ok(result.fits,locale);
-   if (locale==='zh-CN') await shot('database-domain');
+   if (locale==='en-US') {
+     assert.equal(result.labels[1],'Enterprise');
+     await selectProvider('company');
+     for(const label of ['Enterprise','Provided by company']) {
+       await fill('#capSearch',label);
+       assert.ok(await js('!!document.querySelector("[data-company-connect]:not([hidden])")'),label);
+     }
+   }
+   if (locale==='zh-CN') await shot('personal-provider');
  }
- report.checks.push('全量内置目录按领域筛选，中英日韩标签与窄屏布局');
+ report.checks.push('Provider filters across the bundled catalog, four locales and narrow layouts');
 }
 async function expandMine(){
  if(await js('document.querySelector("[data-mine-expand]")?.getAttribute("aria-expanded")==="false"'))await click('[data-mine-expand]');
 }
+async function checkEmptyLayout(){
+ await win.loadFile(path.join(__dirname,'fixtures/connector-directory.html'),{search:'empty'});
+ await click('[data-cap-tab=connections]');
+ await wait('document.querySelector("[data-connections-empty]:not([hidden])")');
+ assert.equal(await js('document.querySelector("[data-library-expand]").getAttribute("aria-expanded")'),'true');
+ // A native window can be capped at the host monitor's work area.
+ win.webContents.enableDeviceEmulation({screenPosition:'desktop',viewSize:{width:2560,height:1404},scale:1});
+ await wait('innerWidth===2560&&innerHeight===1404');
+ const layout=await page(()=>{
+   const empty=document.querySelector('[data-connections-empty]');
+   const grid=document.getElementById('commonConnectors');
+   const content=document.getElementById('capContent');
+   const {top,bottom}=grid.getBoundingClientRect();
+   const cards=[...grid.querySelectorAll('.connector-library-card:not([hidden])')];
+   const visible=cards.map(card=>card.getBoundingClientRect()).filter(r=>r.top>=top&&r.bottom<=bottom);
+   const rows=new Set(visible.map(r=>r.top)).size;
+   const gap=content.getBoundingClientRect().bottom-bottom;
+   grid.scrollTop=grid.scrollHeight;
+   const last=cards.at(-1).getBoundingClientRect();
+   return {empty:empty.offsetHeight,rows,gap,pageOverflow:content.scrollHeight-content.clientHeight,
+     reached:grid.scrollTop>0&&last.top>=top&&last.bottom<=bottom+1};
+ });
+ assert.ok(layout.empty>0&&layout.empty<180,JSON.stringify(layout));
+ assert.ok(layout.rows>=8&&layout.gap>=0&&layout.gap<=24&&layout.pageOverflow<=1&&layout.reached,JSON.stringify(layout));
+ await fill('#capSearch','工具');
+ assert.equal(await js('document.getElementById("commonConnectors").scrollTop'),0,'Search starts at the first result');
+ win.webContents.disableDeviceEmulation();
+ report.checks.push('大屏空态紧凑，连接器目录默认展开并填满剩余高度，搜索后回到顶部');
+}
+async function checkLargeDirectory(){
+ await win.loadFile(path.join(__dirname,'fixtures/connector-directory.html'));
+ await wait('document.querySelector("[data-cap-tab=connections]")');
+ await page(()=>{
+   for(let i=0;i<95;i++) connectionData.personal.push({id:'extra-'+i,name:'Fixture account '+i,
+     type:'http',storage:'local',enabled:true,canEdit:true,canDelete:true});
+ });
+ await click('[data-cap-tab=connections]');
+ await wait('document.querySelectorAll("[data-connection-key]").length===100');
+ const row='[data-connection-key="personal:extra-94"]';
+ const card='[data-template="fixture-47"]';
+ for(const [selector,control] of [[row,row+' .connector-manage'],[card,card]]){
+   assert.ok(await page((selector,control)=>{
+     const item=document.querySelector(selector);
+     const grid=item.closest('#myConnections,#commonConnectors');
+     const deferred=getComputedStyle(item).contentVisibility==='auto';
+     const target=document.querySelector(control);
+     target.focus();
+     return deferred && document.activeElement===target && grid.scrollTop>0;
+   },selector,control),'Offscreen entries must be keyboard accessible without paging');
+ }
+ await click(row+' summary');
+ await wait('document.querySelector("#myConnections .connector-menu-body:popover-open")');
+ await click(row+' summary');
+ await fill('#capSearch','Fixture account 94');
+ assert.equal(await count(),1);
+ assert.ok(await page(row=>document.querySelector(row+' summary').getClientRects().length>0,row));
+ assert.equal(await js('selectionWrites'),0);
+ assert.deepEqual(await js('errors'),[]);
+ report.checks.push('Offscreen accounts and templates remain focusable, searchable and actionable in a large directory');
+}
 async function checkFoldLimits(){
  const before = await js('selectionWrites');
+ win.webContents.enableDeviceEmulation({screenPosition:'desktop',viewSize:{width:1180,height:1404},scale:1});
+ await wait('innerHeight===1404');
+ await click('[data-mine-expand]');
+ await click('[data-library-expand]');
+ assert.equal(await js('document.querySelectorAll("#personalConnectors .connector-library-card:not([hidden])").length'),12);
+ assert.equal(await js('document.querySelectorAll("#companyConnectors .connector-library-card:not([hidden])").length'),2);
+ assert.equal(await js('document.querySelectorAll("[data-quality]:not([hidden])").length'),0);
  for (const total of [12,13,18]) {
    await page(total => {
      const content = document.querySelector('#capContent');
@@ -578,19 +733,25 @@ async function checkFoldLimits(){
    await click(total===12?'[data-mine-expand]':'[data-mine-more]');
    assert.equal(await count(),total);
    await click('#commonConnectors .connector-overflow');
-   for (const id of ['myConnections','commonConnectors']) {
-     const metrics=await page(id=>{
-       const grid=document.getElementById(id);
-       grid.scrollTop=grid.scrollHeight;
-       const last=[...grid.children].filter(node=>!node.hidden).at(-1);
-       return {scrolled:grid.scrollTop>0, rows:Math.round(grid.clientHeight/last.offsetHeight),
-         reached:Math.abs(grid.getBoundingClientRect().bottom-last.getBoundingClientRect().bottom)<2};
-     },id);
-     assert.deepEqual(metrics,{scrolled:id==='commonConnectors'||total>12,rows:4,reached:true});
-   }
+   const metrics=await page(()=>{
+     const grid=document.getElementById('myConnections');
+     const common=document.getElementById('commonConnectors');
+     const heading=document.getElementById('commonConnectorsHeading');
+     const top=heading.getBoundingClientRect().top;
+     common.scrollTop=100;
+     grid.scrollTop=grid.scrollHeight;
+     const mineTop=grid.scrollTop;
+     const kept=common.scrollTop===100;
+     common.scrollTop=common.scrollHeight;
+     const last=[...grid.children].filter(node=>!node.hidden).at(-1);
+     return {scrolled:grid.scrollTop>0, rows:Math.round(grid.clientHeight/last.offsetHeight),
+       independent:kept&&grid.scrollTop===mineTop&&common.scrollTop>100&&heading.getBoundingClientRect().top===top,
+       reached:Math.abs(grid.getBoundingClientRect().bottom-last.getBoundingClientRect().bottom)<2};
+   });
+   assert.deepEqual(metrics,{scrolled:total>12,rows:4,independent:true,reached:true});
    await click('[data-mine-expand]');
    assert.equal(await count(),12);
-   assert.ok(await js('document.querySelector("#commonConnectors").scrollTop>0'));
+   assert.equal(await js('document.querySelectorAll("#commonConnectors .connector-library-card:not([hidden])").length'),55);
    await click('[data-library-expand]');
    await page(total=>{
      const content=document.querySelector('#capContent');
@@ -599,15 +760,16 @@ async function checkFoldLimits(){
    },total);
    assert.equal(await count(),5);
  }
+ win.webContents.disableDeviceEmulation();
  assert.equal(await js('selectionWrites'),before);
- report.checks.push('The two four-row grids scroll independently at the 12/13/18 boundaries without selection writes');
+ report.checks.push('大屏已添加列表最多四行，12、13、18 个连接时上下独立滚动，收起不修改连接');
 }
 async function checkGeometry(width,columns){
  await expandMine();
  win.setContentSize(width,780);await delay(80);
  if(await js('document.querySelector("[data-library-expand]").getAttribute("aria-expanded")==="false"'))await click('[data-library-expand]');
  const geometry=await page(()=>{
-  const mine=document.querySelector('[data-my-connections]'),common=document.querySelector('[data-connector-library]');
+  const mine=document.querySelector('[data-my-connections]'),common=document.getElementById('commonConnectors');
   const grid=el=>({columns:getComputedStyle(el).gridTemplateColumns.split(' ').length,
    fits:el.scrollWidth<=el.clientWidth+1,ownScroll:el.scrollHeight>el.clientHeight+1&&/auto|scroll/.test(getComputedStyle(el).overflowY),
    cards:[...el.children].filter(x=>!x.hidden).map(x=>{const r=x.getBoundingClientRect();return{left:r.left,right:r.right};})});
@@ -615,49 +777,40 @@ async function checkGeometry(width,columns){
   for(let el=common.parentElement;el;el=el.parentElement){
    if(el.scrollHeight>el.clientHeight+1&&/auto|scroll/.test(getComputedStyle(el).overflowY))scrollParents.push(el.id||el.className);
   }
-  return{width:innerWidth,documentWidth:document.documentElement.scrollWidth,mine:grid(mine),common:grid(common),scrollParents,
+  return{width:innerWidth,documentWidth:document.documentElement.scrollWidth,mine:grid(mine),common:grid(common),
+   groups:[...common.querySelectorAll('.connector-library-grid')].map(grid),scrollParents,
    ordered:mine.getBoundingClientRect().bottom<=common.getBoundingClientRect().top,
    noSeparateSearch:!document.querySelector('[data-connector-search]')};
  });
  assert.equal(geometry.mine.columns,columns,JSON.stringify(geometry));
- assert.equal(geometry.common.columns,columns,JSON.stringify(geometry));
+ assert.equal(geometry.groups.length,2);
+ for(const group of geometry.groups) assert.equal(group.columns,columns,JSON.stringify(geometry));
  assert.ok(geometry.ordered&&geometry.noSeparateSearch,JSON.stringify(geometry));
  assert.ok(geometry.documentWidth<=geometry.width+1,JSON.stringify(geometry));
- for(const grid of [geometry.mine,geometry.common]){
+ for(const grid of [geometry.mine,geometry.common,...geometry.groups]){
   assert.ok(grid.fits,JSON.stringify(geometry));
-  assert.equal(grid.ownScroll, grid.cards.length > 4 * columns, JSON.stringify(geometry));
+  assert.equal(grid.ownScroll, grid===geometry.common || (grid===geometry.mine && grid.cards.length > 2 * columns), JSON.stringify(geometry));
   assert.ok(grid.cards.every(card=>card.left>=0&&card.right<=geometry.width+1),JSON.stringify(geometry));
  }
- assert.deepEqual(geometry.scrollParents,['capContent'],'Only the shared catalog should scroll outside the two grids: '+JSON.stringify(geometry));
- await page(()=>{document.querySelector('#capContent').scrollTo({top:0,behavior:'instant'});});
- await wait('document.querySelector("[data-connection-choice]").getBoundingClientRect().top>=document.querySelector("#capContent").getBoundingClientRect().top-1');
+ assert.deepEqual(geometry.scrollParents,[],'No page scroll around the two lists: '+JSON.stringify(geometry));
  if(width===1180||width===390)await shot('connections-'+(width===1180?'wide':'narrow'));
  if(width===1180){
   await fill('#capSearch','客户服务');
   assert.equal(await js('document.querySelector(".connector-common-section").hidden'),true);
- }
+ } else await js('document.getElementById("commonConnectors").scrollTop=200');
  await click('#capAddButton');
  assert.equal(await js('document.querySelector("#capSearch").value'),'');
  assert.equal(await js('document.querySelector(".connector-common-section").hidden'),false);
  assert.equal(await modalClosed(),true,'添加连接应定位页面常用区，不另开目录弹层');
- await wait('document.querySelector("[data-connector-library]").getBoundingClientRect().top<innerHeight&&document.querySelector("#capContent").scrollTop>0');
- // Do not resize the window halfway through a smooth scroll to the library.
- await page(async()=>{
-  const el=document.querySelector('#capContent');
-  let position,stable=0;
-  for(let i=0;i<45 && stable<3;i++){
-   await new Promise(resolve=>setTimeout(resolve,30));
-   stable=position===el.scrollTop?stable+1:0;
-   position=el.scrollTop;
-  }
- });
- const located=await page(()=>{const content=document.querySelector('#capContent');const grid=document.querySelector('[data-connector-library]').getBoundingClientRect();return{scroll:content.scrollTop,top:grid.top,bottom:grid.bottom,height:innerHeight};});
- assert.ok(located.scroll>0&&located.top<located.height&&located.bottom>0,JSON.stringify(located));
+ await wait('document.activeElement.id==="commonConnectorsHeading"');
+ assert.equal(await js('document.getElementById("commonConnectors").scrollTop'),0);
  if(width===1180||width===390)await shot('catalog-'+(width===1180?'wide':'narrow'));
- report.checks.push('列表与服务目录共用页面滚动，目录显示 '+columns+' 列：'+width+'px');
+ report.checks.push('两区独立滚动，添加连接定位常用区首项，目录显示 '+columns+' 列：'+width+'px');
 }
 app.whenReady().then(async()=>{try{
  win=new BrowserWindow({show:false,width:1180,height:850,webPreferences:{contextIsolation:true,nodeIntegration:false,offscreen:true,backgroundThrottling:false}});
+ await checkEmptyLayout();
+ await checkLargeDirectory();
  await win.loadFile(path.join(__dirname,'fixtures/connector-directory.html'));
  await wait('document.querySelector("[data-cap-tab=connections]")');await click('[data-cap-tab=connections]');
  await wait('document.querySelectorAll("[data-connection-key]").length===5&&document.querySelectorAll(".connector-library-card").length===55');
@@ -668,8 +821,12 @@ app.whenReady().then(async()=>{try{
  assert.ok(initial.titles[0].startsWith('我的连接器')&&initial.titles[1].startsWith('连接器目录'),JSON.stringify(initial));
  assert.equal(await modalClosed(),true);
  report.checks.push('页面直接展示我的连接器与连接器目录，原生和企业来源正确且飞书去重');
- assert.equal(await js('document.querySelectorAll(".connector-library-card:not([hidden])").length'),12);
- assert.equal(await js('document.querySelectorAll("[data-quality]:not([hidden])").length'),0);
+ assert.equal(await js('document.querySelector("[data-mine-expand]").getAttribute("aria-expanded")'),'true');
+ assert.equal(await js('document.querySelectorAll(".connector-library-card:not([hidden])").length'),55);
+ assert.deepEqual(await page(()=>[...document.querySelectorAll('[data-quality]:not([hidden])')].map(card=>card.dataset.template).sort()),
+   ['connector-figma','connector-google-drive']);
+ assert.equal(await js('document.querySelectorAll("#companyConnectors .connector-library-card:not([hidden])").length'),2);
+ await checkEnterpriseDirectory();
  await checkFoldLimits();
  await click('[data-connection-choice]');await click('[data-connection-group=disabled]');
  assert.equal(await count(),1);assert.equal(await js('document.querySelector(".connector-quick").textContent'),'启用');
@@ -699,7 +856,7 @@ app.whenReady().then(async()=>{try{
  const names=await js('[...document.querySelectorAll(".connector-row-name")].map(el=>el.textContent)');
  assert.deepEqual(names,await js(JSON.stringify(names)+'.sort((a,b)=>a.localeCompare(b))'));
  await page(()=>{const sort=document.querySelector('[data-connection-order]');sort.value='default';sort.dispatchEvent(new Event('change'));});
- report.checks.push('常用服务默认精简展示，筛选按账号状态区分');
+ report.checks.push('常用服务默认展开，筛选按账号状态区分');
  await fill('#capSearch','Figma');
  assert.equal(await count(),1);assert.equal(await js('document.querySelectorAll(".connector-library-card:not([hidden])").length'),1);
  assert.equal(await js('[...document.querySelectorAll(".connector-library-card")].filter(card=>card.getClientRects().length).length'),1);
@@ -723,10 +880,28 @@ app.whenReady().then(async()=>{try{
  await js('failSelection=false;holdSelection=true');await click('[data-company-connect="company-2"]');
  await js('document.querySelector("[data-company-connect=\\"company-2\\"]").click()');
  await wait('!!finishSelection');assert.equal(await js('selectionWrites'),2);
- await js('holdSelection=false;finishSelection()');
+ await page(()=>{
+   connectionData.company.push({id:'company-extra',name:'Legacy',type:'http'});
+   holdSelection=false;
+   finishSelection();
+ });
  await wait('document.querySelector("[data-company-connect=\\"company-2\\"] .connector-library-action").textContent==="已添加 · 管理"');
  assert.equal(await js('connectionData.enabledCompany.filter(x=>x==="CRM").length'),1);assert.equal(await count(),6);
  report.checks.push('企业添加失败可原位重试，重复点击不增加写入或重复连接');
+ await wait('document.querySelector("#companyProvider [data-library-count]").textContent==="3"');
+ await page(()=>{
+   connectionData.company.pop();
+   window.saveSelection=SoduWorkAPI.selectMcpServers;
+   SoduWorkAPI.selectMcpServers=async () => { selectionWrites++; throw Object.assign(Error('Removed'),{status:409}); };
+ });
+ await click('[data-company-connect=company-extra]');
+ await wait('document.querySelector("[data-discard-selection]").checkVisibility()');
+ await click('[data-discard-selection]');
+ await wait('!document.querySelector("[data-company-connect=company-extra]")');
+ assert.equal(await js('selectionWrites'),3);
+ assert.equal(await count(),6);
+ await js('SoduWorkAPI.selectMcpServers=saveSelection; delete window.saveSelection');
+ report.checks.push('A changed directory returned by a save is shown immediately and a rejected selection can be discarded');
  await js('window.beforeRow=document.querySelector("[data-connection-key=\\"personal:figma-1\\"]");window.beforeCatalog=document.querySelector("[data-template=connector-figma]")');
  await expandMine();
  await click('[data-connection-key="personal:figma-1"] summary');await click('[data-toggle-mcp="figma-1"]');
@@ -793,7 +968,7 @@ app.whenReady().then(async()=>{try{
  await fill('#capSearch','');assert.equal(await count(),8);
  assert.equal(await js('document.querySelector("[data-template=connector-figma] .connector-library-action").textContent'),'已添加 · 管理');
  report.checks.push('新账号完成预检、探测与保存后同步回流两区，原有连接不被替换');
- await click('[data-library-expand]');
+ if(await js('document.querySelector("[data-library-expand]").getAttribute("aria-expanded")==="false"'))await click('[data-library-expand]');
  await click('[data-template=connector-figma]');await wait('document.querySelectorAll(".connector-account-choice").length===2');
  await click('.connector-account-choice');await wait('document.querySelector("#capMcpName").value==="Figma 工作账号"');
  await click('#capModalCancel');report.checks.push('多个账号可选择管理，原有账号仍可访问');
@@ -801,7 +976,7 @@ app.whenReady().then(async()=>{try{
  await checkSystemCopyDeletion();
  await checkCreationEntries();
  await checkCatalogQuality();
- await checkDomainDirectory();
+ await checkProviderDirectory();
  assert.deepEqual(await js('errors'),[]);report.ok=true;
 }catch(error){
  report.error=error.stack;if(win){report.runtimeErrors=await js('errors');await shot('failure');}

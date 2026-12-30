@@ -219,9 +219,28 @@ if (typeof electron === 'string') {
     };
     const motion = value => win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',
       { features: [{ name: 'prefers-reduced-motion', value }] });
+    const checkMarketHover = async (selector, skinId) => {
+      const send = (method, params) => win.webContents.debugger.sendCommand(method, params);
+      const { root } = await send('DOM.getDocument');
+      const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector });
+      // Hold hover steady so a shrinking hit area cannot clear it before the assertion.
+      await send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] });
+      try {
+        assert.ok(await js(`(() => {
+          const button = document.querySelector(${JSON.stringify(selector)});
+          const card = button.closest('.cap-market-row').getBoundingClientRect();
+          return document.elementFromPoint(card.left + card.width / 2, card.top + card.height / 3) === button;
+        })()`), selector + ' must keep the cover clickable on hover');
+        if (skinId === 'box-biz') await checkAction(selector, skinId);
+      } finally {
+        await send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] });
+      }
+    };
     await win.loadFile(desk, { query: { panel: 'workspace', view: 'create' } });
     await until('window.fixtureReady');
     win.webContents.debugger.attach('1.3');
+    await win.webContents.debugger.sendCommand('DOM.enable');
+    await win.webContents.debugger.sendCommand('CSS.enable');
     // Keep the offscreen document focused when another desktop window is active.
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
     await motion('reduce');
@@ -284,6 +303,7 @@ if (typeof electron === 'string') {
         assert.deepEqual(result.surface, result.expected, label);
         assert.deepEqual(result.content, ['rgba(0, 0, 0, 0)', 'none'], label);
         await checkAction(tab === 'market' ? '.cap-market-hero .primary' : '#capAddButton', id);
+        if (tab === 'market') await checkMarketHover('.cap-market-hero.sw-rec-current button.primary', id);
         if (tab === 'skills') {
           const track = await js(`(() => {
             const on = getComputedStyle(document.querySelector('.cap-skill-card .cap-dir-switch.on'));
@@ -318,19 +338,16 @@ if (typeof electron === 'string') {
         await until('document.getElementById("capRecordSearch")?.checkVisibility()');
         await click('#capModalClose');
       } else if (tab === 'connections') {
-        await click('[data-library-expand]');
-        await checkRows('.connector-library-grid:not(.compact)');
-        await js('document.querySelector("#commonConnectorsHeading").scrollIntoView({ block: "start" })');
+        await until('document.querySelector(".connector-connections:not(.compact)")');
+        await checkRows('#personalConnectors:not(.compact)');
         await capture('connections-expanded');
         await click('[data-library-expand]');
         await until('document.querySelector(".connector-library-grid.compact")');
-        await js('document.getElementById("capContent").scrollTop = 0');
         await click('[data-connection-choice]');
         await click('[data-connection-group=attention]');
         assert.match(await js('document.getElementById("capContent").innerText'), /Gmail/);
         await click('[data-connection-choice]');
         await click('[data-connection-group=all]');
-        await click('[data-mine-expand]');
         await click('.connector-row-menu summary');
         await click('[data-edit-connection-tags]');
         for (const id of skins) {
@@ -365,8 +382,22 @@ if (typeof electron === 'string') {
         })()`));
         await click('#capSkillHelp');
         assert.ok(await js('!document.querySelector("#capModalLayer").classList.contains("cap-hub-drawer")'));
-        await until('document.querySelector("#capSkillSourcesImport")');
+        await until('document.querySelector("#capSkillSourcesClose")');
+        assert.equal(await js('document.querySelectorAll("#capModalLayer [data-skill-source]").length'), 2);
+        assert.ok(await js('!document.querySelector("#capSkillSourcesImport")'));
         await click('#capSkillSourcesClose');
+        // Exercise the remaining menu entry without opening a native dialog on CI.
+        await win.webContents.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
+        try {
+          await click('#capAddMore');
+          await click('#capAddMenu [data-cap-add=skill-import]');
+          const picker = 'document.querySelector(\'input[type=file][accept*=".skill"]\')';
+          await until(picker);
+          await js(picker + '.dispatchEvent(new Event("cancel"))');
+          assert.ok(await js('!' + picker));
+        } finally {
+          await win.webContents.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false });
+        }
         await click('.cap-skill-scope');
         await click('[data-skill-scope=personal]');
         await click('[data-skill-enabled-only]');
@@ -468,29 +499,37 @@ if (typeof electron === 'string') {
         await click('.sw-rec-play');
         await until('document.querySelector(".sw-rec-play")?.title === "Resume slideshow"');
         await js("SoduWorkI18n.setLocale('zh-CN'); void 0");
+        const heading = 'document.querySelector(".cap-tab-market .cap-hub-heading h1")';
         for (const count of [0, 1, 2, 3, 4]) {
           await js(`window.fixtureData.pluginCatalog.items.filter(item => item.pluginId.startsWith('example-'))
             .forEach((item, index) => { item.marketPolicy.featured = index < ${count}; });
             window.dispatchEvent(new Event('soduwork-plugin-policy'));void 0`);
+          if (!count) {
+            await until('!document.querySelector(".cap-market-hero")');
+            assert.ok(await js('!' + heading + '.getClientRects().length'));
+            assert.ok(await js('!document.querySelector(".cap-market-static,.cap-market-carousel,.sw-rec")'));
+            assert.ok(await js('document.querySelector(".cap-market .cap-hub-tools").getBoundingClientRect().top - ' +
+              'document.querySelector("#capContent").getBoundingClientRect().top < 32'));
+            assert.deepEqual(await js(grid), Array.from({ length: 7 }, (_, i) => 'example-' + i));
+            await click('[data-market-available]');
+            assert.ok((await js(grid)).includes('example-0'));
+            await click('[data-market-available]');
+            assert.ok(await js('!document.querySelector(".cap-market-hero")'));
+            continue;
+          }
+          await until('document.querySelectorAll(".cap-market-hero.is-featured").length === ' + count);
+          assert.ok(await js(heading + '.getClientRects().length'));
+          assert.equal(await js(heading + '.textContent'), '推荐');
           if (count === 4) {
             await until('document.querySelectorAll(".sw-rec-dot").length === 4');
             continue;
           }
-          if (!count) {
-            const fallback = '.cap-market-results .cap-market-static [data-cap-market-open="example-0"]';
-            await until('document.querySelector(' + JSON.stringify(fallback) + ')');
-            assert.ok(!(await js(grid)).includes('example-0'));
+          await checkMarketHover('.cap-market-static button.primary');
+          if (count === 1) {
             const name = await js('document.querySelector(".cap-market-static b").textContent');
-            await click(fallback);
+            await click('.cap-market-static [data-cap-market-open="example-0"]');
             await until('document.querySelector("#capModalTitle")?.textContent.includes(' + JSON.stringify(name) + ')');
             await click('#capModalClose');
-            await click('[data-market-available]');
-            assert.ok(await js('!document.querySelector(".cap-market-hero")'));
-            assert.ok((await js(grid)).includes('example-0'));
-            await click('[data-market-available]');
-            await until('document.querySelector(' + JSON.stringify(fallback) + ')');
-          } else {
-            await until('document.querySelectorAll(".cap-market-static .cap-market-hero.is-featured").length === ' + count);
           }
           assert.ok(await js(`(() => {
             const grid = document.querySelector('.cap-market-static');
@@ -498,7 +537,7 @@ if (typeof electron === 'string') {
             const bounds = grid.getBoundingClientRect();
             const gap = parseFloat(getComputedStyle(grid).columnGap);
             const width = (bounds.width - gap * 2) / 3;
-            return cards.length === ${count || 1} && !document.querySelector('.cap-market-carousel,.sw-rec') && cards.every((card, index) => {
+            return cards.length === ${count} && !document.querySelector('.cap-market-carousel,.sw-rec') && cards.every((card, index) => {
               const box = card.getBoundingClientRect();
               const art = card.querySelector('.cap-market-art').getBoundingClientRect();
               const title = card.querySelector('b').getBoundingClientRect();

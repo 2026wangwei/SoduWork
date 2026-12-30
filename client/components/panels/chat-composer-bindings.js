@@ -630,6 +630,15 @@ function _pluginConversationContext(ctx) {
   return priorConversationText ? { priorConversationText } : {};
 }
 
+  async function loadPrompt(button, action) {
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    try { return await ctx._readLeadingPrompt(button.closest('.nmsg.user'), action); }
+    catch {
+      if (button.isConnected) global.petSay?.(global.SoduWorkI18n?.translateText?.('消息暂时无法完整展开') || '消息暂时无法完整展开');
+    } finally { if (button.isConnected) button.disabled = false; }
+  }
+
 function bindHistoryScroll(el) {
     const scroll = el.querySelector('#nchatScroll');
     const status = el.querySelector('[data-history-status]');
@@ -646,6 +655,12 @@ function bindHistoryScroll(el) {
       const history = ctx._snap?.history || {};
       const archive = scroll.querySelector('.nchat-archive');
       const end = Number(archive?.dataset.historyStart ?? ctx._earliestLiveIndex);
+      // Only process rows should stay hidden behind a folded duration.
+      // A short, complete first prompt still needs no extra read.
+      const firstPrompt = scroll.querySelector('[data-chat-node="history-prompt:0"]');
+      if (firstPrompt && !archive && scroll.querySelector('#nchatList [data-turn-toggle][aria-expanded="false"]'))
+        return loadPrompt(firstPrompt.querySelector('[data-load-prompt]'), 'restore');
+      if (ctx._snap?.localReplica && end === 0 && history.messageStart === 0) return;
       const page = Number.isSafeInteger(history.messageEnd) && end > 0 && ctx._openEarlierPage;
       const nextSize = nextMessageWindowSize(ctx._messageWindowSize);
       const atLimit = nextSize <= ctx._messageWindowSize;
@@ -653,7 +668,7 @@ function bindHistoryScroll(el) {
       pending = current;
       scroll.__soduworkScrollFollow?.pause?.();
       const tr = value => global.SoduWorkI18n?.translateText?.(value) || value;
-      status.textContent = tr('正在加载更早记录…');
+      status.textContent = firstPrompt ? '' : tr('正在加载更早记录…');
       let error = '';
       try {
         // Keep one expanded, interactive live window. Older cursor reads must
@@ -666,7 +681,8 @@ function bindHistoryScroll(el) {
           const before = ctx._snap;
           const got = await api.snapshot(ref, { messageLimit: nextSize, toolLimit: nextSize * 2 });
           if (!current()) return;
-          if (!got?.ok || !got.snapshot) throw Error(got?.reason);
+          if (!got?.ok || !got.snapshot) throw Object.assign(Error(got?.reason), {
+            code: got?.notFound ? 'HISTORY_CHANGED' : got?.code });
           if (ctx._snap === before) { snapshot = mergeDevicePageSnapshot(ctx._snap, got.snapshot); break; }
           // Prefer a newer publication if it already covers the expanded window.
           if (ctx._snap?.history?.messageLimit >= nextSize) { snapshot = ctx._snap; break; }
@@ -685,8 +701,8 @@ function bindHistoryScroll(el) {
           const same = el.querySelector('#nchatList > [data-message-owner="' + messageOwner + '"]');
           if (same) scroll.scrollTop += same.getBoundingClientRect().top - offset;
         }
-      } catch {
-        error = tr('更早的对话暂时加载失败，请稍后重试');
+      } catch (cause) {
+        error = tr(cause?.code === 'HISTORY_CHANGED' ? '会话已变化，请重新打开' : '更早的对话暂时加载失败，请稍后重试');
       } finally {
         if (pending === current) {
           pending = null;
@@ -1118,6 +1134,13 @@ function _bind(el) {
       e.preventDefault(); e.target.click();
     });
     function handleMessageContent(e, historyPage) {
+      const prompt = !historyPage && e.target.closest('[data-chat-node^="history-prompt:"]');
+      const load = prompt && prompt.querySelector('[data-load-prompt]');
+      if (load && (load.contains(e.target) || e.target.closest('.nuser-long > summary'))) {
+        e.preventDefault();
+        void loadPrompt(load, 'expand');
+        return true;
+      }
       if (ctx._snap?.devicePage && !historyPage) {
         const button = e.target.closest('[data-device-expand]');
         if (button) {
@@ -1152,15 +1175,24 @@ function _bind(el) {
         else void ConversationAttachments.openMessageFile(attachmentFile, options);
         return true;
       }
-      const copyMessage = e.target.closest('[data-copy-message]');
+      let copyMessage = e.target.closest('[data-copy-message]');
       if (copyMessage) {
         const afterBlock = Number(copyMessage.getAttribute('data-copy-after-block') ?? -1);
         const sources = Array.from(copyMessage.closest('.nmsg.ai')?.querySelectorAll('.ntext .nmd') || [])
           .filter(source => afterBlock < 0 || Number(source.closest('.ntext')?.dataset.block) > afterBlock);
-        const value = sources.length ? sources.map(source => source.innerText).join('\n\n') : (copyMessage.getAttribute('data-copy-message') || '');
+        let value = sources.length ? sources.map(source => source.innerText).join('\n\n') : (copyMessage.getAttribute('data-copy-message') || '');
         const html = sources.map(source => source.innerHTML).join('<br><br>');
-        copyMessage.disabled = true;
         (async () => {
+          if (load?.dataset.loadPrompt === 'text') {
+            const ref = ctx._ref, epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch;
+            value = await loadPrompt(copyMessage, 'copy');
+            if (typeof value !== 'string' || !prompt.isConnected || ctx._ref !== ref ||
+                ctx._viewEpoch !== epoch || ctx._draftScopeEpoch !== scope) return;
+            // Restoring the same prompt while copying can replace its footer.
+            copyMessage = prompt.querySelector('[data-copy-message]');
+            if (!copyMessage) return;
+          }
+          copyMessage.disabled = true;
           let ok = false;
           try {
             if (html && navigator.clipboard?.write && global.ClipboardItem) {
@@ -1260,7 +1292,7 @@ function _bind(el) {
         if (action) void global.ChatDeliveries?.handle(action, ctx._api(), page.ref);
         return;
       }
-      if (!event.target.closest('.nchat-archive') || handleMessageContent(event) || openMarkdownLink(event)) return;
+      if (!event.target.closest('.nchat-archive,[data-history-prompt-holder]') || handleMessageContent(event) || openMarkdownLink(event)) return;
       if (handleLibraryAction(event.target)) return;
       if (handleDeliveryAction(event.target)) return;
       const preview = outputPreviewButton(event.target);
