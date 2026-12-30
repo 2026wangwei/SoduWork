@@ -420,8 +420,13 @@ html[data-flow-visible] #cpTask .cp-box:focus-within::after{opacity:1}
 .wc-screenshot-hide:hover{background:var(--bg-3);color:var(--ink)}
 .wc-screenshot-hide>svg{width:16px;height:16px}
 .wc-more-section{margin-top:5px}
-/* Reserve the list while loading so the controls stay under the pointer. */
-.wc-more-plugins>.wc-more-loading{min-height:170px}
+/* Keep file and screenshot actions available. Reveal creation and plugin
+   actions together so the first catalog response cannot move a button. */
+.cp-more-pop:has(.wc-more-loading)>[data-creation-menu]{display:none}
+.cp-more-pop:has(.wc-more-loading)>.wc-more-section>.wc-more-section-head{display:none}
+.wc-more-plugins>.wc-more-loading{min-height:170px;text-align:center}
+.wc-candidate-menu:has(>.nplugin-state.loading){height:100%}
+.wc-candidate-menu>.nplugin-state.loading{display:grid;place-items:center;box-sizing:border-box;height:100%}
 .wc-more-section-head b{font-weight:inherit}
 .wc-more-section-head button{appearance:none;border:0;padding:0;background:transparent;color:var(--ink-3);font:inherit;cursor:pointer}
 .wc-more-section-head button:hover{color:var(--accent)}

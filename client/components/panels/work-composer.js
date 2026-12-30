@@ -561,6 +561,12 @@
 
   function bindMoreKeyboard(button, popup, close) {
     if (!button || !popup) return;
+    // Both composers share the slash and + catalog. Prime it after an account
+    // or policy change, without waiting for a click or touching the draft.
+    const prime = () => { void loadMenuPlugins(false, 5000).catch(() => {}); };
+    button.addEventListener('pointerenter', prime);
+    button.addEventListener('focus', prime);
+    button.closest?.('.work-composer')?.querySelector('.wc-input')?.addEventListener('focus', prime);
     button.setAttribute('aria-haspopup', 'dialog');button.setAttribute('aria-controls', popup.id);
     popup.setAttribute('role', 'dialog');
     if (!popup.hasAttribute('aria-label')) popup.setAttribute('aria-label', '添加内容与插件');
