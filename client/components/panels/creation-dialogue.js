@@ -14,19 +14,31 @@
   const cancelOnlyKeys = new WeakMap();
   let session;
 
-  function turn(ctx, allowLeading = false) {
+  function turn(ctx, allowLeading = false, explain = false) {
     const snap = ctx._snap, rows = snap?.messages || [];
     const index = rows.findLastIndex(row => row.role === 'user');
     const user = rows[index];
-    if (!ctx._ref || !snap || ctx._pending || ctx._localQueue?.length || snap.pendingUi ||
-        snap.pendingPermissions?.length || snap.history?.messageEnd < snap.history?.totalMessages ||
-        !rows.slice(index + 1).some(row => row.role === 'assistant') || creator.restricted(ctx) ||
-        global.ChatDeliveries?.isSettled(snap) === false) return;
+    if (!ctx._ref || !snap || creator.restricted(ctx) || snap.history?.messageEnd < snap.history?.totalMessages) {
+      if (explain) notify('请在当前对话打开最新成果');
+      return;
+    }
+    if (snap.pendingUi || snap.pendingPermissions?.length) {
+      if (explain) notify('请先处理对话中的待确认事项');
+      return;
+    }
+    if (ctx._pending || ctx._localQueue?.length || !rows.slice(index + 1).some(row => row.role === 'assistant') ||
+        global.ChatDeliveries?.isSettled(snap) === false) {
+      if (explain) notify('本轮对话尚未就绪，请稍后再检查成果');
+      return;
+    }
     // Manual plugin review needs a stable turn identity, never an inferred user prompt.
     const history = snap.history;
     if (!user && !(allowLeading && rows[0]?.role === 'assistant' && history?.messageStart > 0 &&
         history.messageEnd === history.totalMessages && history.messageEnd > history.messageStart &&
-        typeof history.leadingUserSubmissionId === 'string' && history.leadingUserSubmissionId.trim())) return;
+        typeof history.leadingUserSubmissionId === 'string' && history.leadingUserSubmissionId.trim())) {
+      if (explain) notify('无法确认这份成果对应的提问，请重新打开原对话后再试');
+      return;
+    }
     const id = user ? user.submissionId || user.sentAt || history?.messageIndices?.[index] || index
       : history.leadingUserSubmissionId;
     return { user, key: JSON.stringify([ctx._ref, ctx._viewEpoch, ctx._draftScopeEpoch, id]) };
@@ -624,11 +636,12 @@
       return true;
     }
     const artifact = entry.artifact;
-    const latest = turn(ctx, manual && entry.kind === 'plugin');
-    if (!latest || !list || !card || draft.ref !== ctx._ref || !draft.revision || !draft.target) {
+    if (!list || !card || draft.ref !== ctx._ref || !draft.revision || !draft.target) {
       if (manual) notify('请在当前对话打开最新成果');
       return true;
     }
+    const latest = turn(ctx, manual && entry.kind === 'plugin', manual);
+    if (!latest) return true;
     if (active(ctx)) {
       session.root.scrollIntoView({ block: 'nearest' });
       return true;

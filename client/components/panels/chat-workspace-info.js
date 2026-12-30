@@ -263,6 +263,11 @@
       .replace(/^cmd(?:\.exe)?\s+\/[ck]\s+/i, '')
       .replace(/^(?:cd|chdir|set-location)\s+[^;&|\r\n]+(?:&&|;)\s*/i, '')
       .replace(/^(\w+)\.(?:exe|cmd)\s+/i, '$1 ');
+    // A preview or help request does not establish that the operation ran.
+    // Keep quoted URLs intact and ignore flags belonging to a later command.
+    const invocation = command.match(/^(?:[^"';&|\r\n]|"[^"]*"|'[^']*')*/)[0];
+    if (/(?:^|\s)["']?(?:--help|--version|--dry-run(?:=true)?|-h|-V|\/\?)["']?(?:\s|$)/.test(invocation))
+      return '正在等待执行结果';
     const node = command.match(/^node\s+("[^"]+"|'[^']+'|[^\s"']+)(?:\s+([\w-]+))?/i);
     if (node) {
       const script = baseName(node[1].replace(/["']/g, '')).toLowerCase();

@@ -610,7 +610,6 @@
       retry.disabled = refresh.disabled = refresh.hasAttribute('aria-busy') || !!ctx.state().pending;
     }
     content._connectorRefreshState = updateRefresh;
-    mountLibrary(content,ctx);
     sync(content,ctx.getMcp(),ctx.state());
     const off=platform()?.subscribe?.(()=>{if(!content.isConnected||!content.querySelector('[data-my-connections]'))return;content._connectorUpdate();content._connectorLibrarySync?.();ctx.onPlatformChanged?.();});
     const menuEvents=new AbortController();
@@ -634,7 +633,8 @@
   function sync(root,mcp,state={}) {
     if(!root?._connectorContext)return;
     root._connectorRefreshState?.();
-    root._connectorLibrarySync?.();
+    if (root._connectorLibrarySync) root._connectorLibrarySync();
+    else mountLibrary(root,root._connectorContext);
     root._connectorUpdate?.();const el=root.querySelector('.cap-connector-save');
     if (el) {
       el.hidden=!state.pending&&!state.error;
@@ -805,10 +805,14 @@
     holder.append(more);
     function refresh(){
       if(!current())return;
-      if (publicationKey(ctx.getMcp())!==publication) return mountLibrary(content,ctx);
+      const mcp=ctx.getMcp();
+      if (publicationKey(mcp)!==publication) return mountLibrary(content,ctx);
       const needle=String(ctx.query||'').trim().toLowerCase();
       const counts={company:0,personal:0};
-      const unavailable=ctx.getMcp().companyUnavailable===true;
+      const unavailable=mcp.companyUnavailable===true;
+      const templates=new Set((mcp.personal||[]).map(item=>item.templateKey));
+      const companies=new Set(mcp.enabledCompany||[]);
+      const platforms=new Set(entries().filter(item=>item.added).map(item=>item.key));
       const expanded=!!needle || !!view.provider || !compact.size || expandable && view.expanded;
       holder.classList.toggle('compact',!expanded);
       more.hidden=expanded||!expandable;
@@ -823,10 +827,8 @@
         x.card.hidden=!match || (x.source==='personal' && !expanded && !compact.has(x));
         if(match) counts[x.source]++;
         if (!x.card.hidden && x.evidence) hasEvidence=true;
-        let added=false;
-        if(x.kind==='native')added=entries().some(e=>e.key===x.item.key && e.added);
-        else if(x.kind==='template')added=selected(ctx,x.item.key).length>0;
-        else added=(ctx.getMcp().enabledCompany||[]).includes(x.item.name);
+        const added=x.kind==='native' ? platforms.has(x.item.key) :
+          x.kind==='template' ? templates.has(x.item.key) : companies.has(x.item.name);
         x.card.classList.toggle('is-added',added);
         const category=x.domain || x.item.category;
         const risk=({__proto__:null,read:'只读',network:'网络访问'})[x.item.risk] || '可能写入';

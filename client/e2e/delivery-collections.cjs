@@ -115,7 +115,9 @@ if (typeof electron === 'string') {
     downloads.length = 0;
     await click('[data-delivery-reveal]'); assert.equal(locations.at(-1).file, path.join(sessions['single-session'].cwd, '报告.md'));
     assert.equal(downloads.length, 0);
+    await js(`window.saveGlyph = document.querySelector('[data-delivery-retry] svg'); void 0;`);
     await click('[data-delivery-retry]'); await until(`document.querySelector('[data-delivery-status]').textContent.includes('已保存')`);
+    assert.equal(await js(`saveGlyph.isConnected && saveGlyph === document.querySelector('[data-delivery-retry] svg')`), true);
     assert.equal(await js('document.querySelector("[data-delivery-retry]").hidden'), false);
     assert.equal(await js('document.querySelector("[data-delivery-retry] .ndelivery-action-label").textContent'), "已保存到资料库");
     assert.equal(await js('document.querySelectorAll("[data-delivery-open]").length'), 0);

@@ -189,6 +189,53 @@ function pageSnapshot(start, revision) {
     messageIndices: [start], pageRevision: revision, pageBytes: 100 }, messages: [{ text: 'm' + start }] };
 }
 
+test('a deferred prompt may only copy a complete original from the same page, account and view', async () => {
+  for (const change of ['scope', 'view', 'revision', 'truncated', 'submission', 'missing attachment', 'expand', 'success']) {
+    const { ctx, reading } = setup();
+    const bubble = { isConnected: true, dataset: { chatNode: 'history-prompt:0' } };
+    ctx._snap = { localReplica: true, history: { pageRevision: 'v1', totalMessages: 220, leadingUserMessageIndex: 0,
+      leadingUserSubmissionId: 'original', leadingPrompt: { role: 'user', text: 'excerpt', historyDisplayTruncated: true } } };
+    const page = pageSnapshot(0, change === 'revision' ? 'v2' : 'v1');
+    page.history.totalMessages = 220;
+    page.messages = [{ role: 'user', text: 'full text', submissionId: change === 'submission' ? 'other' : 'original',
+      historyDisplayTruncated: change === 'truncated' }];
+    if (change === 'missing attachment') ctx._snap.history.leadingPrompt.attachmentsDeferred = true;
+    if (change === 'expand') { page.devicePage = true; page.messages[0].historyDisplayTruncated = true; }
+    const response = Promise.withResolvers();
+    ctx._api = () => ({ snapshot: (_, options) => {
+      if (options.expandMessage === 0) return { ok: true, message: { role: 'user', position: 0, text: 'full text', submissionId: 'original' } };
+      assert.equal(options.messageLimit, 1);
+      return response.promise;
+    } });
+    const copy = reading.readLeadingPrompt(bubble, 'copy');
+    if (change === 'scope') ctx._draftScopeEpoch++;
+    if (change === 'view') ctx._viewEpoch++;
+    response.resolve({ ok: true, snapshot: page });
+    if (change === 'success' || change === 'expand') assert.equal(await copy, 'full text');
+    else if (change === 'scope' || change === 'view') assert.equal(await copy, undefined);
+    else await assert.rejects(copy);
+    assert.equal(ctx._snap.history.leadingPrompt.text, 'excerpt', 'Copy never modifies the preview cache');
+  }
+});
+
+test('a deferred attachment always uses the current handle instead of a cached page', async () => {
+  const { ctx, reading } = setup();
+  ctx._snap = { localReplica: true, history: { pageRevision: 'v1', totalMessages: 220, leadingUserMessageIndex: 0,
+    leadingPrompt: { role: 'user', text: 'question', attachmentsDeferred: true } } };
+  const page = pageSnapshot(0, 'v1');
+  page.history.totalMessages = 220;
+  reading.bind('chat', 'scope');
+  reading.rememberExpandedPage(page);
+  let calls = 0;
+  ctx._api = () => ({ snapshot: async () => {
+    calls++;
+    return { ok: true, snapshot: { ...page, messages: [{ role: 'user', text: 'question', attachments: [{ name: 'note' }] }] } };
+  } });
+  const bubble = { isConnected: true, dataset: { chatNode: 'history-prompt:0' } };
+  assert.equal(await reading.readLeadingPrompt(bubble, 'copy'), 'question');
+  assert.equal(calls, 1);
+});
+
 test('returning with an unchanged preview revision reuses bounded message data only', () => {
   const cache = setup().global.ChatReadingPosition.createPageCache();
   const source = { ...pageSnapshot(4, 'v1'), accessControl: { private: true } };

@@ -138,7 +138,7 @@
     if (execution) keys.push(['delivery', '验收与交付']);
     if (task.canViewExecution !== false) keys.push(['activity', '活动记录']);
     tabs.hidden = editing || keys.length < 2;
-    if (editing) { tabs.innerHTML = ''; activityRequest++; return; }
+    if (editing) { tabs.textContent = ''; activityRequest++; return; }
     const signature = keys.map(([key]) => key).join();
     if (tabs.dataset.keys !== signature || !tabs.firstChild) {
       tabs.innerHTML = keys.map(([key, text]) =>

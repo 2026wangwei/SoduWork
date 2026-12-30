@@ -67,6 +67,8 @@
     get rich() { return rich; },
     get _alignEarlier() { return _readingPosition?.alignEarlier; },
     get _openEarlierPage() { return _readingPosition?.openEarlier; },
+    get _readLeadingPrompt() { return _readingPosition?.readLeadingPrompt; },
+    get _loadedPrompt() { return _readingPosition?.loadedPrompt?.(); },
     get _rememberExpandedPage() { return _readingPosition?.rememberExpandedPage; },
     get _bindHistoryReading() { return _readingPosition?.bind; },
     get _earliestLiveIndex() { return _readingPosition?.earliestLiveIndex(); },

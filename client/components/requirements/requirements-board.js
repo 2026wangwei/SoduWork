@@ -32,7 +32,7 @@
     } catch (_) {}
     Object.assign(state, R.viewSettings(saved), { limits: {}, drag: '', movingId: '', pending: false, busy: false, signature: '', year: null, month: null, onlyOverdue: false }); hideMenu();
     panel()?.querySelectorAll('[popover]').forEach(menu => { if (menu.matches(':popover-open')) menu.hidePopover(); });
-    const filters = panel()?.querySelector('#rqFilters'); if (filters) filters.innerHTML = '';
+    const filters = panel()?.querySelector('#rqFilters'); if (filters) filters.textContent = '';
   }
   function persist() {
     if (viewBeforeReview || !identity || identity.endsWith('@unbound') || identity !== storageKey()) return;

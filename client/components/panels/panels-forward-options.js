@@ -919,13 +919,11 @@ async function _fwdCarry(tid) {
   if (count) pieces.push(count + ' 个附件');
   if (document.getElementById('fwdFoot') !== foot ||
       _fwdTaskId !== carryTask || _fwdTab !== carryTab || _fwdLoadSeq !== carrySeq) return;
-  if (carryTab === 'ai') {
-    foot.innerHTML = '<span>会带过去：需求标题' + (pieces.length ? ' · ' + esc(pieces.join(' · ')) : '') +
-      '</span>';
-  } else {
-    foot.innerHTML = '<span>需求及' + (pieces.length ? esc(pieces.join('、')) : '全部信息') +
-      '会一起转到对方 SoduWork</span>';
-  }
+  const summary = document.createElement('span');
+  summary.textContent = carryTab === 'ai'
+    ? '会带过去：需求标题' + (pieces.length ? ' · ' + pieces.join(' · ') : '')
+    : '需求及' + (pieces.length ? pieces.join('、') : '全部信息') + '会一起转到对方 SoduWork';
+  foot.replaceChildren(summary);
 }
 
 function _fwdHidePreview() {

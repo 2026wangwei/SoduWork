@@ -205,6 +205,13 @@
     return snapshot?.status === 'queued' || (!pending && snapshot?.execution?.waitingForStart === true);
   }
 
+  // Streaming patches and a fresh render must choose the same status row.
+  function progressIndicator(snapshot, pending) {
+    if (waiting(snapshot)) return pending ? 'dot' : 'waiting';
+    if (waitingForStart(snapshot, pending) || snapshot?.modelRetry?.active || snapshot?.execution?.stalled) return 'dot';
+    return 'spark';
+  }
+
   function activeCompletion(snapshot) {
     const execution = snapshot?.execution;
     const queue = execution?.turnQueue;
@@ -560,13 +567,11 @@
           (newChatLabel || reopen || reasonCode === 'HISTORY_UNCONFIRMED_USER_TAIL' ? ' nstatus-history-reason' : '') + '">' +
           notices.map(label).join('<br>') + '</span>' + action + '</div>';
       }
-      if (!current.pending && waiting(current.snap)) return '<div data-chat-node="runtime-status" class="nstatus show">' +
+      const progress = progressIndicator(current.snap, current.pending);
+      if (progress === 'waiting') return '<div data-chat-node="runtime-status" class="nstatus show">' +
         '<span class="nstatus-copy">' + escape(work(current.snap, '', current.ref)) + '</span></div>';
-      const snap = current.snap;
       // busy includes the submitted prompt before the first runtime snapshot.
-      const live = busy && !waitingForStart(snap, current.pending) && !waiting(snap) &&
-        !snap?.modelRetry?.active && !snap?.execution?.stalled;
-      const indicator = live ? spark : '<span class="ndot"></span>';
+      const indicator = busy && progress === 'spark' ? spark : '<span class="ndot"></span>';
       return '<div data-chat-node="runtime-status" class="nstatus' + (busy ? ' show' : '') + '">' +
         indicator + '<span class="nstatus-copy">' + escape(displayText(current)) + '</span></div>';
     }
@@ -684,7 +689,7 @@
   }
 
   const api = { notice, longWork, rotating, work, runtimeBusy, canStopGeneration, needsWorkspaceRelocation,
-    canSendHistoryDraft, canReopenHistory, createThinking, updateCopy,
+    canSendHistoryDraft, canReopenHistory, createThinking, progressIndicator, updateCopy,
     outputTokens: usageValue, estimateOutput };
   global.ChatStatus = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

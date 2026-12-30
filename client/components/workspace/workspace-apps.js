@@ -43,6 +43,16 @@
       more.type = 'button';
       more.className = 'ws-rec-more';
       more.setAttribute('aria-controls', slot.id);
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      const circle = document.createElementNS(ns, 'circle');
+      circle.setAttribute('cx', '12');
+      circle.setAttribute('cy', '12');
+      circle.setAttribute('r', '9.5');
+      svg.append(circle, document.createElementNS(ns, 'path'));
+      more.append(svg);
       slot.after(more);
     }
     const bottom = rail.querySelector('.ws-rail-bottom');
@@ -67,8 +77,9 @@
       more.setAttribute('aria-expanded', String(expanded));
       more.title = tr(expanded ? '收起' : '查看更多');
       more.setAttribute('aria-label', more.title);
-      more.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/>' +
-        (expanded ? '<path d="m8 14 4-4 4 4"/>' : '<path d="M8 12h.2m3.7 0h.2m3.7 0h.2"/>') + '</svg>';
+      const glyph = more.querySelector('path');
+      const path = expanded ? 'm8 14 4-4 4 4' : 'M8 12h.2m3.7 0h.2m3.7 0h.2';
+      if (glyph.getAttribute('d') !== path) glyph.setAttribute('d', path);
     };
     more.onclick = () => { expanded = !expanded; update(); };
     update();

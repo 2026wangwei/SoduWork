@@ -249,6 +249,46 @@ test('file batches fold completed thoughts and keep progress, failures and live 
   }
 });
 
+test('tool-only runs keep thoughts with their own task, source and goal phase', () => {
+  for (const name of ['read', 'write', 'bash']) {
+    const { plan, messages, tools } = progressFixture(name, ['', '', '', '']);
+    for (const message of messages) message.blocks.splice(1, 1);
+    const source = { agentId: 'pi', runId: 'same' };
+    for (const tool of tools) tool.sourceAgent = source;
+    for (const historicalPage of [false, true]) {
+      const check = () => {
+        const view = plan({ historicalPage });
+        assert.deepEqual(Array.from(view.tools, tool => tool.after), [0, 0, 2, 2]);
+        assert.deepEqual([...view.folded], [0, 1, 2, 3]);
+        assert.doesNotMatch(view.tools[1].commandActivity.after, /Reason 2/);
+        assert.match(view.tools[2].commandActivity.before, /Reason 2/);
+      };
+      messages.forEach((message, index) => { message.taskId = index < 2 ? 'a' : 'b'; });
+      check();
+      messages.forEach(message => { delete message.taskId; });
+      // Older transcripts may carry source only on the tool receipt.
+      tools.slice(2).forEach(tool => { tool.sourceAgent = { ...source, runId: 'second' }; });
+      check();
+      tools.slice(2).forEach(tool => { tool.sourceAgent = source; tool.goalProgressCount = 2; });
+      check();
+      tools.slice(2).forEach(tool => { delete tool.goalProgressCount; });
+      assert.deepEqual(Array.from(plan({ historicalPage }).tools, tool => tool.after), [0, 0, 0, 0]);
+    }
+  }
+});
+
+test('a standalone thought cannot bridge two runs of a different task', () => {
+  const { plan, messages, tools } = progressFixture('read', ['', '', '', '', '']);
+  messages.forEach((message, index) => {
+    message.taskId = index === 2 ? 'other' : 'a';
+    message.blocks = message.blocks.slice(0, 1);
+  });
+  tools.splice(2, 1);
+  const view = plan();
+  assert.deepEqual(Array.from(view.tools, tool => tool.after), [0, 0, 3, 3]);
+  assert.deepEqual([...view.folded], [0, 1, 3, 4]);
+});
+
 test('command cards respect expanded standalone reasoning, source changes and transcript gaps', () => {
   const { renderer, sandbox, ctx } = setup();
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/panels-chat-tools.js'), 'utf8'), sandbox);
@@ -1869,7 +1909,7 @@ test('consecutive ordinary turns keep their original Agent after a switch', () =
   assert.doesNotMatch(list.innerHTML,/data-output-agent="opencode"/);
 });
 
-test('an older running collaborator updates its turn stack when it settles beyond the recent tool window', () => {
+test('older tools refresh crew and grouping beyond the recent tool window', () => {
   const { renderer, ctx, list, sandbox } = setupRender();
   sandbox.AgentBrand = require('../components/panels/agent-brand');
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/panels/chat-crew.js'), 'utf8'), sandbox);
@@ -1902,6 +1942,24 @@ test('an older running collaborator updates its turn stack when it settles beyon
   assert.equal(writes, firstWrites + 1, 'settlement must refresh the crew even outside the last 40 tools');
   renderer._render();
   assert.equal(writes, firstWrites + 1, 'the unchanged settled snapshot resumes incremental rendering');
+
+  Object.defineProperty(collaborator, 'args', {
+    get() { throw Error('Older tool ownership must not inspect arguments'); },
+  });
+  collaborator.sourceAgent = { agentId: 'pi' };
+  renderer._render();
+  assert.doesNotMatch(list.innerHTML, /agent-brand-qwen/);
+  collaborator.sourceAgent = { agentId: 'qwen' };
+  renderer._render();
+  assert.match(list.innerHTML, /agent-brand-qwen crew-sub/);
+  for (const change of [{ goalProgressCount: 3 }, { isError: true }]) {
+    const before = writes;
+    Object.assign(collaborator, change);
+    renderer._render();
+    assert.equal(writes, before + 1, 'older receipt changes invalidate the batch');
+    renderer._render();
+    assert.equal(writes, before + 1, 'unchanged receipts keep the streaming fast path');
+  }
 });
 
 

@@ -328,6 +328,10 @@ test('paged review still requires a settled latest page, matching chat and submi
     assert.equal(open(), true);
     assert.equal(reviews.length, 0, mode);
     assert.equal(f.notices.length, 1, mode);
+    if (mode === 'missing') assert.match(f.notices[0], /无法确认.*提问/);
+    if (mode === 'permissions') assert.match(f.notices[0], /待确认/);
+    if (['pending', 'running', 'queue'].includes(mode)) assert.match(f.notices[0], /本轮对话/);
+    if (['foreign', 'older'].includes(mode)) assert.equal(f.notices[0], '请在当前对话打开最新成果');
   }
 });
 

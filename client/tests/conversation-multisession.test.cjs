@@ -360,7 +360,7 @@ test('streaming chat avoids reparsing the whole Markdown transcript on every tok
   assert.match(renderer, /function _patchLiveStream\(list, snap, messages, tools\)/);
   assert.match(renderer, /if \(!mountedCardIds \|\| workCards\.every\([^\n]+\)\) \{\s*if \(_patchLiveStream\(list, ctx\._snap, allMessages, allTools\)\) \{[\s\S]*?return;\s*}/);
   assert.match(renderer, /ctx\._refreshTurnMetrics\?\.\(\)/);
-  assert.match(renderer, /liveStreamShape = ctx\._snap\.status === 'streaming'/);
+  assert.match(renderer, /if \(ctx\._snap\.status === 'streaming'\) \{[^}]*liveStreamShape = _streamStructure\([^;]+\);\s*} else liveStreamShape = null;/);
   assert.match(renderer, /ctx\._snap\.status !== 'streaming'/);
   assert.match(intent, /proposalFingerprintRef/);
   assert.match(intent, /proposalFingerprints/);
