@@ -42,7 +42,7 @@
 
 配置[桌面端本机账号登录](../hub-backend/CONNECTOR_OAUTH.md#桌面端本机账号登录)后，Gmail、Google Drive、Outlook、OneDrive、SharePoint 和 Teams 支持在系统浏览器中完成只读授权。客户端负责续期和核对账号。提示重新登录时请使用原账号，其他账号请新增连接。如需通过 Gmail 发信，请另建连接并填写有发送权限的令牌，开启写入并逐封确认。
 
-例如，发送 `连接 MySQL，主机=db.example.com，端口=3306，用户=report，库名=orders，只读`。请把示例值换成你的配置。如果只缺密码，等桌面端询问后直接回复即可。**只想验证连接时，请在首条请求中写明“只测试”。** 否则，必填项、读写方式和所需的写入范围明确后，桌面端会自动试连，通过后保存并启用。
+例如，发送 `连接 MySQL，主机=db.example.com，端口=3306，用户=report，库名=orders，只读`。请把示例值换成你的配置。如果只缺密码，等桌面端询问后直接回复，单独回复的密码按原文处理。**只想验证连接时，在配置请求中写明“只测试”或“不保存”。** 希望测试通过后再决定，可以说“等我确认再保存”。补齐字段或选择读写方式不会解除这个要求。未指定时，必填项、读写方式和所需的写入范围明确后，桌面端会自动试连，通过后保存并启用。
 
 可以把多个带字段名的值写在同一行，也可以分行填写。MySQL、PostgreSQL、MongoDB 和 Redis 还支持可识别的连接串。一次只指定一个目标。要更正某一项，可以说“端口改成 3307”。测试失败时可以回复“重试”。如果有匹配的账号，按提示复用已有连接或新增连接。复用会保留原有配置。
 
@@ -53,6 +53,8 @@
 同一开关还会为「连接器快速配置」添加[离线声明生成器](../docs/superpowers/plans/connector-platform/authoring.zh-CN.md)。明确要求创作可移植只读声明时，可以使用已脱敏的 OpenAPI JSON 或 MCP 工具记录。单工具试验只支持已确认仅需个人密钥的服务。资料不能进入模型上下文时，请在本机生成并检查声明，再手动导入。
 
 要在普通 Pi 对话中验证读取，另设置 `SODUWORK_CONNECTOR_READS=1` 和 `SODUWORK_CONNECTOR_BINDINGS=1`，按[只读授权指南](../docs/superpowers/plans/connector-platform/bindings.zh-CN.md)配置独立策略并确认授权。`SODUWORK_CHAT_CONNECTOR_READS=0` 优先关闭该路径。[六个内置只读试点](../docs/superpowers/plans/connector-platform/builtins.zh-CN.md)还需 `SODUWORK_CONNECTOR_BUILTIN_READS=1`，在「可复用的本机连接」添加声明，再单独授权。
+
+可以直接问“上周还有几条没关的缺陷？”，也可用 `#slot` 指定连接。匹配到多个已授权连接时，选择本次使用的一个，取消即停止。等待期间如果账号或候选连接变化，本次选择会失效，桌面端不会自动切换到另一个账号。
 
 连接器目录按[业务验收记录](../docs/superpowers/plans/connector-platform/quality.zh-CN.md)区分已验证、试验中、待验证和目录已停用。账号检查结果单独显示。默认收起的模板可按名称搜索。
 

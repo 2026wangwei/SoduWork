@@ -81,6 +81,17 @@ for (const [reason, retire] of Object.entries({
   assert.equal(f.state.cleanups, 1);
 });
 
+test('reader descriptors are portable schema copies and provide no execution capability', () => {
+  const tools = require('../main/connector-platform/agent-tools.cjs');
+  const first = tools.descriptors();
+  assert.deepEqual(tools.methods, ['search', 'describe', 'call', 'result']);
+  assert.deepEqual(first.map(item => item.method), tools.methods);
+  assert.deepEqual(JSON.parse(JSON.stringify(first)), first);
+  first[0].parameters.properties.query.maxLength = 1;
+  assert.equal(tools.descriptors()[0].parameters.properties.query.maxLength, 256);
+  assert.throws(() => tools.input('unknown', {}), /UNSUPPORTED/);
+});
+
 test('only the original Pi wrapper may redeem one validated tool call in the current turn', async () => {
   const queue = {};
   const ctx = { opts: { resolveAgentReader() {} }, accessPolicy: { mode: 'standard', revision: 1 },
@@ -207,7 +218,9 @@ function latest(body) {
   return JSON.parse(typeof content === 'string' ? content : content.find(block => block.type === 'text').text);
 }
 
-test('ordinary Pi turn discovers, describes, reads and retrieves a page through worker RPC', { timeout: 60000 }, async t => {
+for (const multiple of [false, true]) test(multiple
+  ? 'Pi resumes the original request through worker RPC after a desktop account choice'
+  : 'ordinary Pi turn discovers, describes, reads and retrieves a page through worker RPC', { timeout: 60000 }, async t => {
   const target = { slot: 'orders', tool: 'list_orders' };
   const steps = [['search', { query: 'orders' }], ['describe', target], ['call', { ...target, args: { limit: 1 } }]];
   const f = await worker(t, (index, body) => index === 3 ? ['result', { resultRef: latest(body).value?.resultRef }] : steps[index]);
@@ -224,25 +237,57 @@ test('ordinary Pi turn discovers, describes, reads and retrieves a page through 
     instanceId: 'private-instance', revision: '1', slot: target.slot, caller: 'chat', driver: spec.driver, policyRevision: '1' };
   const decision = { ...pins, fields: { list_orders: ['status'] }, expiresAt: Date.now() + 60000,
     approved: true, reviewRevision: 'r1' };
-  service.bind({ ...pins, signal, current: () => true,
+  const binding = { ...pins, signal, current: () => true,
     review: { ...decision, readOnly: true, reviewer: 'fixture' },
     consent: { ...decision, grantRevision: 'g1' },
     async execute({ tool, args }) {
       calls.push({ tool, args });
       return { orders: [{ id: 7891234, status: 'OK', privateField: 'operator-only' }] };
     },
-  });
+  };
+  if (multiple) {
+    const other = { slot: 'warehouse', instanceId: 'other-private-instance' };
+    service.bind({ ...binding, ...other, review: { ...binding.review, ...other }, consent: { ...binding.consent, ...other },
+      execute: async () => assert.fail('unexpected account') });
+  }
+  service.bind(binding);
+  const checkpoint = require('../main/conversation/connector-checkpoint.cjs');
+  const prompts = [], replies = [];
+  const interact = checkpoint.create({ app: f.app, identityOf: () => f.identity, openingConnection: owner,
+    getHandle: () => f.bridge.get(ref), timeout: 5000, publish(handle) {
+      const question = checkpoint.project(handle, {}).pendingUi;
+      if (!question) return;
+      prompts.push({ question, requests: f.requests.length });
+      const answer = { action: 'select', requestId: question.requestId };
+      replies.push(checkpoint.answer(handle, { ...answer, key: 'orders' }).ok);
+      const key = question.options.find(item => item.name === '#orders')?.key;
+      replies.push(checkpoint.answer(handle, { ...answer, key }).ok);
+      replies.push(checkpoint.answer(handle, { ...answer, key }).ok);
+    } });
   const resolve = require('../main/connector-platform/read-host.cjs').options({
-    app: f.app, identity: f.identity, getHandle: () => f.bridge.get(ref), allowed: () => true, service: () => service,
+    app: f.app, identity: f.identity, interact, getHandle: () => f.bridge.get(ref), allowed: () => true, service: () => service,
     identityOf: () => f.identity, signalOf: () => signal,
   });
   const session = await f.open(ref, resolve);
+  session.attachedWindow = {};
   // A business request can also match the public search classifier. The
   // prepared connector must keep the turn, including all four tool calls.
   const prompt = '查询最新模型的订单状态';
   assert.equal(require('../main/conversation/freshness.cjs').classify(prompt).kind, 'web');
   const result = await session.send(prompt, [], { interactiveConnectors: true, submissionId: 'first-turn' });
   assert.equal(result.ok, true, result.reason);
+  assert.deepEqual(replies, multiple ? [false, true, false] : []);
+  assert.equal(prompts.length, multiple ? 1 : 0);
+  if (multiple) {
+    const [{ question, requests }] = prompts;
+    assert.equal(requests, 0);
+    assert.deepEqual(question.options.map(item => item.name), ['#warehouse', '#orders']);
+    assert.equal(question.reader, true);
+    assert.ok(!JSON.stringify(question).includes(prompt));
+    assert.doesNotMatch(JSON.stringify(question), /private-instance|install-1/);
+    assert.ok(JSON.stringify(f.requests[0].messages).includes(prompt));
+    for (const item of question.options) assert.ok(!JSON.stringify(f.requests).includes(item.key));
+  }
   assert.equal(f.requests.length, 5);
   assert.deepEqual(audit, ['search', 'describe', 'call', 'result']);
   assert.deepEqual(calls, [{ tool: target.tool, args: { limit: 1 } }]);

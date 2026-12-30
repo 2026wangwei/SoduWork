@@ -548,6 +548,37 @@ test('removing Quick Setup during a host confirmation keeps the original one-tim
   assert.deepEqual(answers, [{ ref: 'local', method: 'connector', requestId: 'one', action: 'approve' }]);
 });
 
+test('reader selection uses the native question and sends only a matched key for the current prompt', () => {
+  for (const mode of ['click', 'type', 'unknown', 'cancel', 'account', 'timeout']) {
+    const f = fixture({ studio: false }), answers = [], anchor = {};
+    f.ctx._mount = () => ({ querySelector: query => query === '.nbox' ? anchor : undefined });
+    f.ctx._api = () => ({ answerUi: async (_, data) => { answers.push({ ...data }); return { ok: true }; } });
+    let active;
+    f.window.SoduWorkQuestions = { askUserQuestion(options) {
+      active = options;
+      return { close: () => options.onCancel() };
+    } };
+    f.ctx._snap.pendingUi = { method: 'connector', requestId: 'reader', kind: 'select', reader: true, title: 'Choose',
+      options: [{ key: 'opaque-1', name: '#east' }, { key: 'opaque-2', name: '#west' }] };
+    f.sync(false);
+    assert.equal(active.anchor, anchor);
+    assert.deepEqual(Array.from(active.questions[0].options, item => item.label), ['#east', '#west']);
+    assert.equal(active.questions[0].allowCustom, true);
+    assert.equal(active.validateReply('west'), undefined);
+    for (const input of ['we', 'east west', 'opaque-1', 'custom-answer']) assert.ok(active.validateReply(input));
+    if (mode === 'cancel') active.onCancel();
+    if (mode === 'account') f.changeOwner();
+    if (mode === 'timeout') f.timeout();
+    active.onAnswer({ connection: { click: '#west', type: 'west' }[mode] || 'custom-answer' });
+    active.onAnswer({ connection: '#east' });
+    const answer = { method: 'connector', requestId: 'reader' };
+    if (['click', 'type'].includes(mode)) assert.deepEqual(answers, [{ ...answer, action: 'select', key: 'opaque-2' }]);
+    else if (['cancel', 'unknown'].includes(mode)) assert.deepEqual(answers, [{ ...answer, action: 'cancel' }]);
+    else assert.deepEqual(answers, []);
+    assert.doesNotMatch(JSON.stringify([f.root, f.ctx._snap.messages]), /custom-answer|opaque-|#west/);
+  }
+});
+
 test('host owns selection, pause, resume and retry without depending on Quick Setup', () => {
   for (const mode of ['missing', 'disabled', 'replaced']) {
     const f = fixture({ studio: mode !== 'missing' }), answers = [];

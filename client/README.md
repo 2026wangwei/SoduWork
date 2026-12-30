@@ -42,7 +42,7 @@ To move an editable **Legacy Hub connection** to this computer, open it in **My 
 
 With [desktop sign-in configured](../hub-backend/CONNECTOR_OAUTH.en.md#desktop-account-login), Gmail, Google Drive, Outlook, OneDrive, SharePoint and Teams support read-only sign-in in your default browser. The desktop refreshes access and verifies the account. If asked to reconnect, use the original account. Create a separate connection for another account. To send Gmail messages, use a separate connection with a token that permits sending, enable writes and confirm each message.
 
-For a database, try `Connect to MySQL host=db.example.com port=3306 user=report database=orders read only`. Replace the example settings with yours. If only the password is missing, reply to that prompt. To check connectivity without saving, include `test only` in the initial request. Otherwise the desktop tests and saves the connection when it has the required settings, access mode and any write scopes.
+For a database, try `Connect to MySQL host=db.example.com port=3306 user=report database=orders read only`. Replace the example settings with yours. If only the password is missing, reply to that prompt. A standalone password reply is taken literally. Include `test only` or `do not save` in your setup request to run a check without saving. Use `wait for my confirmation` to decide after testing. Supplying missing fields or choosing an access mode keeps that choice in effect. Otherwise the desktop tests and saves the connection when it has the required settings, access mode and any write scopes.
 
 Use labeled fields on one or more lines. MySQL, PostgreSQL, MongoDB and Redis also accept supported connection strings. Specify one target at a time. You can correct a field with `port=3307` or say `retry` after a failed test. When an existing account matches, choose whether to reuse it or add a separate connection. Reuse leaves the existing settings intact.
 
@@ -53,6 +53,8 @@ To try the experimental [read-only declaration importer](../docs/superpowers/pla
 The same switch adds an [offline declaration generator](../docs/superpowers/plans/connector-platform/authoring.md) to Connector Quick Setup. Explicitly request a portable read-only declaration from redacted OpenAPI JSON or an MCP tool record. The single-tool pilot covers services confirmed to require only a personal key. If documentation must stay outside model context, generate and inspect the declaration locally and import it manually.
 
 To test a read in ordinary Pi chat, also set `SODUWORK_CONNECTOR_READS=1` and `SODUWORK_CONNECTOR_BINDINGS=1`. Follow the [read grant guide](../docs/superpowers/plans/connector-platform/bindings.md) to configure independent policy and consent. `SODUWORK_CHAT_CONNECTOR_READS=0` disables this route. The [six bundled read pilots](../docs/superpowers/plans/connector-platform/builtins.md) also require `SODUWORK_CONNECTOR_BUILTIN_READS=1`. Add a definition under “Available local connections”, then grant access separately.
+
+Ask a question such as “How many defects are open?” or name the connection with `#slot`. If several authorized connections match, choose one for this request. Cancel to stop. A change to the account or matching connections while the prompt is open invalidates the choice. The desktop will not silently switch to another account.
 
 The connector directory shows [business acceptance](../docs/superpowers/plans/connector-platform/quality.md) separately from account checks. Search by name to find templates hidden from the default list.
 

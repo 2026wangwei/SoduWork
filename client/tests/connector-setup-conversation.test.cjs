@@ -163,6 +163,100 @@ test('a legacy database address retains an explicit no-save request across catal
   assert.match(f.last(), /未保存/);
 });
 
+test('no-save survives a complete paste, deferred lookup and a later access answer', async () => {
+  for (const phrase of ['先测一下，暂时别保存', '先试试，不要存', 'test only', 'do not save']) {
+    const direct = fixture();
+    await direct.start(full + ' 只读 ' + phrase);
+    assert.equal(direct.probes[0].env.MYSQL_PASSWORD, 'fixture-only');
+    assert.equal(direct.saves.length, 0, phrase);
+    const f = fixture();
+    const text = '连接 MySQL mysql://demo@db.invalid/orders 请帮我检查，' + phrase;
+    const request = f.window.SoduWorkConnectorChat.request(text, {});
+    assert.equal(typeof request.readInput, 'function');
+    await f.window.SoduWorkConnectorChat.start(f.flow, request);
+    await f.reply('密码=fixture-only 只读');
+    assert.equal(f.probes.length, 1, f.displayed.join('\n'));
+    assert.equal(f.saves.length, 0, phrase);
+    assert.match(f.last(), /未保存/);
+  }
+});
+
+test('a fresh target and permission corrections never promote a probe into a save', async () => {
+  const f = fixture();
+  await f.start('连接 MySQL 主机=old.invalid 先试试，不要存');
+  await f.reply('新增 MySQL 主机=db.invalid 账号=demo 读写');
+  await f.reply('库名=orders 密码=fixture-only 只读');
+  assert.equal(f.probes.length, 1, f.displayed.join('\n'));
+  assert.equal(f.probes[0].env.MYSQL_HOST, 'db.invalid');
+  assert.equal(f.saves.length, 0);
+});
+
+test('a requested confirmation uses the last verified configuration exactly once', async () => {
+  const f = fixture();
+  await f.start(full + ' 先测一下，等我确认再保存');
+  await f.reply('只读');
+  assert.equal(f.probes.length, 1);
+  assert.equal(f.saves.length, 0);
+  assert.match(f.last(), /确认保存/);
+  await f.reply('只读');
+  assert.equal(f.probes.length, 1);
+  assert.equal(f.saves.length, 0);
+  await f.reply('端口改成3307');
+  await f.reply('密码=fixture-next');
+  assert.equal(f.probes.length, 2);
+  assert.equal(f.saves.length, 0);
+  assert.match(f.last(), /确认保存/);
+  await f.reply('确认保存');
+  assert.equal(f.probes.length, 2);
+  assert.equal(f.saves.length, 1);
+  assert.equal(f.saves[0].env.MYSQL_PORT, '3307');
+  assert.equal(f.saves[0].env.MYSQL_PASSWORD, 'fixture-next');
+  assert.doesNotMatch(f.displayed.join('\n'), /fixture|db\.invalid/);
+});
+
+test('an unresolved save question cannot be answered by a permission choice', async () => {
+  const f = fixture();
+  await f.start(full + ' 是否保存？');
+  await f.reply('只读');
+  assert.equal(f.probes.length, 0);
+  assert.equal(f.saves.length, 0);
+  assert.match(f.last(), /只测试连接/);
+  await f.reply('不要存');
+  assert.equal(f.probes.length, 1);
+  assert.equal(f.probes[0].env.MYSQL_PASSWORD, 'fixture-only');
+  assert.equal(f.saves.length, 0);
+});
+
+test('service setup preserves multiword options, deferred confirmation and labeled token edits', async () => {
+  for (const [initial, answers, confirm] of [
+    ['Connect to Gmail read only TOKEN=fixture-only test only', []],
+    ['Connect to Gmail read only TOKEN=fixture-only test only.', []],
+    ['连接 Gmail 只读 TOKEN=fixture-only 先试试，不要存', []],
+    ['连接 Gmail TOKEN=fixture-only 等我确认再保存', ['只读'], true],
+    ['连接 Gmail 只读', ['令牌=fixture-only 先测一下，暂时别保存']],
+    ['连接 Gmail 只读', ['令牌=fixture-only 等我确认再保存'], true],
+    ['连接 Gmail 只读 TOKEN=fixture-only 要保存吗？', ['只测试']],
+  ]) {
+    const f = fixture();
+    const request = f.window.SoduWorkConnectorSetupConversation.serviceRequest(initial);
+    assert.ok(request);
+    assert.doesNotMatch(JSON.stringify(request), /fixture-only/);
+    await f.window.SoduWorkConnectorChat.start(f.flow, request);
+    for (const answer of answers) await f.reply(answer);
+    assert.equal(f.probes.length, 1, f.displayed.join('\n'));
+    assert.equal(f.probes[0].env.GOOGLE_ACCESS_TOKEN, 'fixture-only');
+    assert.equal(f.saves.length, 0);
+    if (confirm) {
+      await f.reply('只读');
+      assert.equal(f.saves.length, 0);
+      await f.reply('确认保存');
+      assert.equal(f.probes.length, 1);
+      assert.equal(f.saves.length, 1);
+    }
+    assert.doesNotMatch(f.displayed.join('\n'), /fixture-only/);
+  }
+});
+
 test('supplying a missing database does not replace the selected host, port or account', async () => {
   const f = fixture();
   await f.start('连接 MySQL 主机=db.invalid 账号=demo 密码=fixture-only');

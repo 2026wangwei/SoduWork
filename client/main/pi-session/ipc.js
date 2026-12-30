@@ -1423,6 +1423,10 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
         accessConsent?.assertValid();
         workspaces.check(workspaceBinding, cwd);
         checkOwnerModel();
+        const connectorContext = {
+          app, openingConnection, identityOf: sendIdentityOf || identityOf, getHandle: () => session.get(ref),
+          publish: handle => _publish(BrowserWindow, handle, { kind: 'changed' }, _uiWindow.snapshot(handle)),
+        };
         return session.open({
         ...(ownerModelReplacement ? { ownerModelReplacement: true } : {}),
         workspaceBinding, scratchWorkRoot, accessConversationId: opts.chatId,
@@ -1446,13 +1450,12 @@ function install({ app, ipcMain, BrowserWindow, identityOf, sendIdentityOf, capa
           onResolved: (submissionId, items) => require('./skill-failure-context.cjs').prepared(session.get(ref), submissionId, items) }),
         ...(typeof connectorReaderOptions === 'function' && !spec.readOnly && !spec.taskRef && !requirementBot && !work.first &&
           !newAutomation && !editSource && !continuationGrant ? {
-          createConnectorReader: connectorReaderOptions({ app, identity, getHandle: () => session.get(ref),
+          createConnectorReader: connectorReaderOptions({ app, identity, getHandle: connectorContext.getHandle,
+            interact: require('../conversation/connector-checkpoint.cjs').create(connectorContext),
             allowed: liveSkills.allowsConnectors }),
         } : {}),
         resolveConnectors: require('./connector-turn.cjs').resolver({
-          app, identity, identityOf: sendIdentityOf || identityOf, ref, openingConnection,
-          getHandle: () => session.get(ref), isActive: handle => _isActive(handle),
-          publish: handle => _publish(BrowserWindow, handle, { kind: 'changed' }, _uiWindow.snapshot(handle)),
+          ...connectorContext, identity, ref, isActive: handle => _isActive(handle),
           allowed: liveSkills.allowsConnectors, selectedSkills: spec.selectedSkills,
         }),
         taskRef: spec.taskRef, taskTitle: spec.taskTitle,

@@ -3,6 +3,7 @@
 const { connectionScope } = require('../platform-connections/runtime.cjs');
 const { cachedIdentity } = require('../conversation/requirement-context');
 const { isDeepStrictEqual } = require('node:util');
+const { randomUUID } = require('node:crypto');
 const { approvalSignal } = require('../agent-runtime/process-reader.cjs');
 const { attachReader } = require('../agent-runtime/process-grants');
 
@@ -11,11 +12,11 @@ const enabled = () => process.env.SODUWORK_CONNECTOR_READS === '1' &&
 
 // Mint a fresh resolver per native segment. A logical chat may change runtime
 // without changing its public ref. A retired segment cannot borrow its successor.
-function options({ app, identity, getHandle, allowed, service, browser, reserved = () => false, identityOf = cachedIdentity,
+function options({ app, identity, getHandle, allowed, service, browser, interact, reserved = () => false, identityOf = cachedIdentity,
   signalOf = require('../device-auth').lifetimeSignal }) {
   let owner;
   try { owner = connectionScope(identity); } catch { return; }
-  return ({ adapterId, getNative }) => {
+  return ({ adapterId, supportsReader, getNative }) => {
     function eligible(handle, native) {
       if (!handle || !native || handle.adapterId !== adapterId || handle.nativeSessionId !== native.sessionId ||
           connectionScope(identityOf(app)) !== owner) throw Error('SCOPE_DENIED');
@@ -29,7 +30,7 @@ function options({ app, identity, getHandle, allowed, service, browser, reserved
       const reads = service();
       return reads ? reads.matches(owner, text) === true : reserved(owner, text);
     }
-    if (adapterId !== 'pi') return { matchConnectorReader: matches };
+    if (supportsReader !== true) return { matchConnectorReader: matches };
 
     const history = require('./read-continuation.cjs').create();
     let issuedTurn;
@@ -108,13 +109,54 @@ function options({ app, identity, getHandle, allowed, service, browser, reserved
               return { code: 'SCOPE_DENIED' };
             });
         }
+        const window = handle.attachedWindow;
+        let approval, selection;
+        const valid = () => {
+          if (!current()) return false;
+          if (!approval) return true;
+          const state = native.snapshot();
+          return !approval.aborted && issuedTurn === turnId && service() === reads &&
+            handle.attachedWindow === window && !window.isDestroyed?.() && !state.execution?.queueImmediate?.pending &&
+            !state.activePlugins?.length && isDeepStrictEqual(state.modelSelection, selection);
+        };
+        async function choose(slots, pending) {
+          // Reserve the queue entry before yielding. Only this desktop prompt
+          // can translate an opaque answer into a slot from the original set.
+          issuedTurn = turnId;
+          approval = approvalSignal(native, turnId);
+          selection = structuredClone(snapshot.modelSelection);
+          const waiting = AbortSignal.any([pending, approval]);
+          while (valid() && !waiting.aborted) {
+            const options = slots.map(slot => ({ name: '#' + slot, key: randomUUID() }));
+            const answer = await interact({ provider: 'connector', kind: 'select', reader: true,
+              title: '这次使用哪个连接？', options }, { text, submissionId }, waiting);
+            if (!valid() || waiting.aborted) return;
+            if (answer?.action === 'resume') continue;
+            if (answer?.action === 'cancel') return null;
+            if (answer?.action !== 'select') return;
+            const index = options.findIndex(item => item.key === answer.key);
+            return slots[index];
+          }
+        }
+        function finish(grant) {
+          if (grant?.cancelled) return { cancelled: true };
+          if (!grant?.reader) return { code: grant?.code || 'SCOPE_DENIED',
+            ...(grant?.reason ? { reason: grant.reason } : {}) };
+          try {
+            if (valid()) {
+              issuedTurn = turnId;
+              return attachReader(grant, native.ref, recipient, approval);
+            }
+          } catch { /* An expired session cannot claim a pending grant. */ }
+          grant.cleanup();
+          return { code: 'SCOPE_DENIED' };
+        }
         const grant = dependency
           ? reads.openAgent({ owner, sessionId, turnId, current, signal,
             principal: dependency.principal, slot: dependency.slot, definition: dependency.definition, tool: dependency.tool })
-          : reads.open({ caller: 'chat', owner, text, sessionId, turnId, current, signal, continuation });
-        if (!grant?.reader) return { code: grant?.code || 'SCOPE_DENIED' };
-        issuedTurn = turnId;
-        return attachReader(grant, native.ref, recipient);
+          : reads.open({ caller: 'chat', owner, text, sessionId, turnId, current: valid, signal, continuation,
+            choose: window && submissionId && typeof interact === 'function' ? choose : undefined });
+        return grant instanceof Promise ? grant.then(finish) : finish(grant);
       },
     };
   };

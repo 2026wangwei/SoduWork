@@ -436,9 +436,10 @@
       compact() { compact = true; },
       prompt: (title, onText, options = [], cancellable = true) =>
         show(title, '', options, onText, cancellable, { plain: true }),
-      // Local setup answers stay with this creator turn. Reuse the same
-      // expiry, cleanup and owner checks as the other single-use prompts.
-      questions: !request && global.SoduWorkQuestions?.askUserQuestion ? (options, done) => {
+      // Local setup and reader choices share this turn's expiry, ownership
+      // and cleanup. A question can never approve an operation.
+      questions: (!request || request.kind === 'select' && request.reader === true) &&
+        global.SoduWorkQuestions?.askUserQuestion ? (options, done) => {
         show('', '', [], null, true, { review(dismiss) {
           let live = true;
           const dialog = global.SoduWorkQuestions.askUserQuestion({

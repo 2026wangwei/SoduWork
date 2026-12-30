@@ -3,7 +3,7 @@
 const { randomUUID } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const owners = new WeakMap();
-const methods = Object.freeze(['search', 'describe', 'call', 'result']);
+const { methods } = require('../connector-platform/agent-tools.cjs');
 const denied = () => ({ ok: false, code: 'SCOPE_DENIED', action: 'stop' });
 
 // Desktop approval can be waiting before a reader has an encoded lease.

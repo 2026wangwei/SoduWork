@@ -18,7 +18,7 @@
   function matches(request) {
     if (endpoint(request)) return true;
     if (global.SoduWorkConnectorSetupConversation?.serviceRequest(request)) return true;
-    if (/^(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(?:(?:只|仅|先)?(?:测试|验证)|配置|设置|连接|接入|连上|添加|新增|创建|新建)|connect\b)/i.test(request) &&
+    if (/^(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(?:(?:只|仅|先)?(?:测试|验证|测一下|试试)|配置|设置|连接|接入|连上|添加|新增|创建|新建)|connect\b)/i.test(request) &&
         global.SoduWorkConnectorSetupLanguage?.parse(request)?.provider) return true;
     const address = request.search(/\b(?:jdbc:)?(?!https?:)[a-z][\w.+-]{0,63}:\/\//i);
     const first = (address < 0 ? request : request.slice(0, address)).split(/[，,。！!\n#]/, 1)[0].trim();
@@ -85,7 +85,8 @@
     const database = Object.hasOwn(names, id) && names[id];
     if (!database && !kind && /^(?:添加|新增|新建|创建|设置)$/.test(action)) return;
     if (global.CreationCredentials.sensitiveSubmission(target)) return;
-    return localRequest(database || '企业服务', [], { name: database || target });
+    const intent = global.SoduWorkConnectorSetupLanguage?.restriction(text);
+    return localRequest(database || '企业服务', [], { name: database || target, ...(intent && { intent }) });
   }
   function localRequest(name, tags, request) {
     const labels = global.SoduWorkConnectorTags;
@@ -177,10 +178,11 @@
       start(flow, draft, text, state, user) {
         const local = global.SoduWorkCreation.takeSubmission?.(state, user);
         // A generated artifact must never choose where pasted credentials go.
-        if (local?.input?.takePassword) return global.SoduWorkConnectorChat.start(flow, local);
+        if (local?.input?.takePassword || local?.exactTemplate) return global.SoduWorkConnectorChat.start(flow, local);
         const input = local?.input || global.SoduWorkDatabaseInput?.read(text, state?.templateKey);
         const readInput = local?.readInput || global.SoduWorkDatabaseInput?.deferred?.(text);
-        return global.SoduWorkConnectorChat.start(flow, { ...draft, input, readInput,
+        const intent = local?.intent || global.SoduWorkConnectorSetupLanguage?.restriction(text);
+        return global.SoduWorkConnectorChat.start(flow, { ...draft, input, readInput, ...(intent && { intent }),
           tags: input?.tags || global.SoduWorkConnectorTags?.suggest(text) });
       },
     },

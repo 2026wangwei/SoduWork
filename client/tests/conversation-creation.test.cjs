@@ -436,6 +436,9 @@ test('test-only setup projects no fields to chat, including file and HTTP databa
       { PG_HOST: 'db.invalid', PG_USER: 'viewer', PG_DATABASE: 'orders' }],
     ['sqlite', '只测试 SQLite，文件路径="/tmp/local data.db" 只读', { SQLITE_PATH: '/tmp/local data.db' }],
     ['sqlite', '只测试 SQLite /tmp/local data.db 只读', { SQLITE_PATH: '/tmp/local data.db' }],
+    ['sqlite', '先测一下 SQLite /tmp/local data.db 只读，暂时别保存', { SQLITE_PATH: '/tmp/local data.db' }],
+    ['mysql', '先试试 MySQL 地址=db.invalid 账号=viewer 密码=fixture-only 只读，不要存',
+      { MYSQL_HOST: 'db.invalid', MYSQL_USER: 'viewer' }],
     ['redis', '只测试 Redis db.invalid 密码=fixture-only 只读', { REDIS_HOST: 'db.invalid' }],
     ['clickhouse', '只测试 ClickHouse https://db.invalid:8443 用户名=viewer 密码=fixture-only 库名=orders 只读',
       { CH_URL: 'https://db.invalid:8443', CH_USER: 'viewer', CH_DATABASE: 'orders' }],
@@ -456,6 +459,33 @@ test('test-only setup projects no fields to chat, including file and HTTP databa
     assert.doesNotMatch(JSON.stringify([state, text, f.notices, ...f.cache]), /fixture-only|db\.invalid|viewer|orders|local data/);
     assert.doesNotMatch(JSON.stringify(input), /fixture-only/);
     if (provider !== 'sqlite') assert.equal(typeof input.takePassword, 'function');
+  }
+});
+
+test('setup restrictions survive a one-use local projection without entering IPC or draft storage', () => {
+  const { check } = require('../main/pi-session/creation-turn.cjs');
+  for (const [raw, intent] of [
+    ['Connect to Gmail read only TOKEN=fixture-only test only', 'test'],
+    ['连接 Gmail 令牌=fixture-only 等我确认再保存', 'wait'],
+    ['连接 MySQL mysql://demo@db.invalid/orders 帮我检查，先测一下，暂时别保存', 'test'],
+    ['先试试 MySQL，主机=db.invalid，密码=fixture-only，不要存', 'test'],
+    ['连接 MySQL 用户名=demo 密码=fixture-only 要保存吗？', 'ask'],
+  ]) {
+    const f = databaseFixture();
+    for (const file of ['../../core/connector-brand', 'connector-setup-dialogue'])
+      vm.runInNewContext(read(file), { window: f.window, URL });
+    const state = f.api.prepare(f.ctx, raw, []);
+    assert.equal(state?.kind, 'connector');
+    const text = f.api.submission(state, raw);
+    assert.match(text, /^连接「(?:MySQL|gmail)」$/i);
+    assert.doesNotMatch(JSON.stringify([state, text, f.notices, ...f.cache]), /fixture-only|db\.invalid|demo|orders/);
+    assert.equal(check(['local:mcp-studio'], {}, raw, {})?.ok, false);
+    f.api.bindSubmission(state, 'local', 1);
+    const user = { text, submissionId: 'local' };
+    const request = f.api.takeSubmission(state, user);
+    assert.equal(request.input?.intent || request.intent, intent);
+    assert.doesNotMatch(JSON.stringify(request), /fixture-only/);
+    assert.equal(f.api.takeSubmission(state, user), undefined);
   }
 });
 
@@ -559,6 +589,7 @@ test('ordinary credential drafts stay in memory and connection settings stay out
   for (const text of ['host=db.invalid port=5432 user=fixture', '用户=fixture IP=192.0.2.17 端口=27017',
     '连接 MySQL host=db.invalid password=;#privateFragment', '连接 MySQL\ndb.invalid:3306\nMYSQL_PASSWORD=;#privateFragment',
     '只测试 SQLite，文件路径="/tmp/local data.db" 只读', '只测试 SQLite /tmp/partial',
+    '先测一下 SQLite /tmp/partial', '先试试 SQLite /tmp/partial', '仅验证 ClickHouse https://db.invalid:8443',
     '只测试 ClickHouse https://db.invalid:8443', '设置 Elasticsearch，地址是https://db.invalid:9243',
     '新增 Redis，主机是localhost', '配置 MySQL 读写 写入范围=orders', '请帮我连接一个 MySQL，账号是viewer 端口是3307',
     'SQLITE_PATH=/tmp/partial', 'CH_URL=https://db.invalid:8443', 'ES_URL=https://db.invalid:9243',
@@ -724,6 +755,7 @@ test('help text passes without turning connector configuration into chat', () =>
   for (const text of ['密码是什么？', '解释 token 是如何验证的', '怎么连接 JDBC？', '如何从数据库查询用户 ID？',
     '密码改成什么？', '怎么配置 SQLite 只读模式？', 'MySQL 用户 ID 是什么？', '测试 MySQL，用户 ID 怎么查询？',
     '读写', '只读', '重试', '只测试', '开启 TLS', 'MySQL 读写性能怎么样？', '测试 Redis 读写性能', '连接「MySQL」 #生产',
+    '先测一下 Redis 读写性能', '先试试 SQLite 能不能处理这个问题？', '怎么验证 MySQL 是否保存？',
     'OAuth token is required', '请总结 https://docs.example.invalid/mcp 的接入文档']) {
     assert.equal(credentials.sensitiveSubmission(text), false, text);
     assert.equal(f.api.submission(undefined, text), text);

@@ -47,14 +47,20 @@ function skill(app, identity, names, checked) {
   }
 }
 
-function failure(code) {
+function failure(code, detail) {
+  const ambiguity = {
+    MISSING_TARGET: '指定的连接不可用，请核对连接名称后重试。',
+    DUPLICATE_SLOT: '多个账号使用相同的连接名称，请区分名称后重试。',
+    MULTIPLE_MATCHES: '有多个可用连接匹配，请先明确目标连接。',
+  };
   const reasons = {
     UNSUPPORTED: '当前运行时无法隔离本轮连接器工具，请切换到支持的运行时。',
-    AMBIGUOUS_TARGET: '有多个可用连接匹配，请先明确目标连接。',
+    AMBIGUOUS_TARGET: Object.hasOwn(ambiguity, detail) ? ambiguity[detail] : ambiguity.MULTIPLE_MATCHES,
     SCOPE_DENIED: '无法确认本轮连接器权限，请重新核对账号和授权。',
   };
   const key = Object.hasOwn(reasons, code) ? code : 'SCOPE_DENIED';
   return { ok: false, notSent: true, code: key,
+    ...(key === 'AMBIGUOUS_TARGET' && Object.hasOwn(ambiguity, detail) ? { detail } : {}),
     failureKind: 'connector-reader', retrySafe: false, reason: reasons[key] };
 }
 

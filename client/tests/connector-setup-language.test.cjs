@@ -84,7 +84,8 @@ test('missing identity discards the secret, while an explicit password answer ca
 
 test('a lone password answer stays opaque even if it resembles an instruction or URI', () => {
   const context = { plan: plan('postgres'), values: { PG_HOST: 'db.invalid', PG_USER: 'viewer' }, field: 'PG_PASSWORD' };
-  for (const raw of ['读写', '保存', '  含 空格  ', '关闭TLS', '全部资源', '#private', 'MySQL', 'redis://remote.invalid/1']) {
+  for (const raw of ['读写', '保存', '  含 空格  ', '关闭TLS', '全部资源', '#private', 'MySQL', 'redis://remote.invalid/1',
+    '先测一下，暂时别保存', '等我确认再保存', 'test only', '是否保存？']) {
     const input = parse(raw, context);
     assert.equal(input.provider, 'postgres');
     assert.equal(input.access, undefined);
@@ -101,6 +102,16 @@ test('a lone password answer stays opaque even if it resembles an instruction or
   assert.equal(combined.intent, 'test');
   assert.equal(combined.scopes.SQL_QUERY_TABLES, 'a');
   assert.equal(combined.takePassword(context.plan, context.values, 'PG_PASSWORD'), 'fixture');
+});
+
+test('legacy private pastes separate a trailing restriction from the destination-bound password', () => {
+  for (const [phrase, intent] of [['先测一下，暂时别保存', 'test'], ['等我确认再保存', 'wait'], ['保存吗？', 'ask']]) {
+    const input = window.SoduWorkDatabaseInput.privatePaste(
+      '连接 MySQL\nhost=db.invalid\nuser=viewer\npassword=fixture-only ' + phrase);
+    assert.equal(input.intent, intent);
+    assert.equal(input.takePassword(plan('mysql'), input.values, 'MYSQL_PASSWORD'), 'fixture-only');
+    assert.doesNotMatch(JSON.stringify(input), /fixture-only/);
+  }
 });
 
 test('access, TLS and save intent are optional, independent and never inferred from a negated request', () => {

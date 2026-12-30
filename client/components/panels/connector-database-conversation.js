@@ -32,7 +32,7 @@
   function start({ flow, plan, values, input, tags, options, transport, testLabel, preparePlan, replace, reuseAction }) {
     const service = global.SoduWorkConnectorChatService;
     const scopes = config().databaseScopes;
-    let revision = 0, access, tls, intent, preferred = input?.name, missing = [], needScope = false;
+    let revision = 0, access, tls, intent = options.intent, preferred = input?.name, missing = [], needScope = false;
     let needsPassword = false, checkExtra = false, awaitingChoice = !options.copyFrom && !options.dependency && plan.existing.length > 0;
     let collecting = true;
     const field = key => plan.fields.find(item => item.key === key);
@@ -61,7 +61,7 @@
         : '请说明允许的操作和范围，例如“新增范围=orders 修改范围=items”。未指定的操作保持关闭。'));
       if (checkExtra) lines.push(t('连接串中有未应用的参数。请补充需要的设置，或回复“忽略额外参数”。'));
       if (missing.some(item => item.secret)) lines.push(t('配置回复在本机处理，不进入模型对话。'));
-      if (!hint && !missing.length && !needScope && !checkExtra && access)
+      if (intent === 'ask' || !hint && !missing.length && !needScope && !checkExtra && access)
         lines.push(t('要只测试连接，还是测试后保存？'));
       return prompt(plan.name + '\n' + lines.filter(Boolean).join('\n'));
     }
@@ -70,7 +70,7 @@
         checkExtra = false;
         return update({});
       }
-      const single = missing.length === 1 && (access || !plan.canAllowWrites || intent === 'test') &&
+      const single = missing.length === 1 && intent !== 'ask' && (access || !plan.canAllowWrites || intent === 'test') &&
         !needScope && !checkExtra ? missing[0] : undefined;
       const edit = /^修改配置[\s，,：:]+(\S[\s\S]*)$/.exec(text);
       const context = { plan, values, field: edit ? undefined : single };
@@ -89,6 +89,10 @@
         if (parts.length) delta = { credentials: Object.fromEntries(parts.map(([item, value]) => [item.key, value])) };
       }
       if (!delta || delta.invalid) {
+        if (!opaque || edit) {
+          const restriction = global.SoduWorkConnectorSetupLanguage.restriction(text);
+          if (restriction) intent = restriction;
+        }
         revision++;
         return ask(delta?.invalid || invalid);
       }
@@ -147,7 +151,8 @@
       const turn = ++revision;
       if (!flow.current()) return;
       if (delta.provider && delta.provider !== plan.database || delta.invalid) return ask(delta.invalid || mismatch);
-      if (delta.intent && delta.intent !== 'retry') intent = delta.intent;
+      if (['test', 'wait', 'ask'].includes(delta.intent) || delta.intent === 'save' && intent !== 'wait')
+        intent = delta.intent;
       // A connectivity probe does not need a persistent write grant. Keep
       // read selectors so the caller can still test a specific table.
       if (intent === 'test') {
@@ -240,7 +245,7 @@
         !(access === 'write' ? common.every(key => values[key]) : changes.some(key => values[key]));
       missing = [...plan.fields.filter(item => !item.secret && item.required && !item.default && !values[item.key]),
         ...credentials()];
-      if (issue || hint || missing.length || needScope || checkExtra || !access && intent !== 'test' ||
+      if (issue || hint || missing.length || needScope || checkExtra || intent === 'ask' || !access && intent !== 'test' ||
           options.localOnly && initial) return ask(issue || hint);
       return execute(turn);
     }
@@ -261,6 +266,25 @@
         return ask([service.errorMessage(verified) || t('测试未通过，请检查连接信息。'), t(retryHint)].join(' '));
       }
       if (intent === 'test') return flow.finish(testLabel(verified), t('仅测试，未保存连接。'), true);
+      if (intent === 'wait') {
+        const confirm = () => flow.prompt(testLabel(verified) + '\n' +
+          t('尚未保存。回复“确认保存”后保存并启用，或回复“不保存”。也可以修改配置。'), text => {
+          if (!current(turn)) return;
+          const answer = text.trim().replace(/[。.!！]$/, '');
+          const choice = global.SoduWorkConnectorSetupLanguage.option(answer);
+          if (choice?.length === answer.length && choice.key === 'access' && choice.value === access) return confirm();
+          if (choice?.length === answer.length && choice.key === 'intent') {
+            if (choice.value === 'save') return save(++revision, apply, verified);
+            if (choice.value === 'test') return flow.finish(testLabel(verified), t('仅测试，未保存连接。'), true);
+            return confirm();
+          }
+          return reply(text);
+        });
+        return confirm();
+      }
+      return save(turn, apply, verified);
+    }
+    async function save(turn, apply, verified) {
       flow.busy('正在保存并启用连接…');
       const result = await apply('save');
       if (!current(turn)) return;

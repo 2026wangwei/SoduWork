@@ -29,16 +29,18 @@
     ['access', 'custom', /^自定义(?:权限|范围|读写范围)?/],
     ['tls', true, /^(?:(?:开启|使用|启用|打开)\s*(?:TLS|SSL)|(?:TLS|SSL)\s*(?:[=：:]\s*)?(?:开启|启用|是|true|on))/i],
     ['tls', false, /^(?:(?:关闭|禁用|不用)\s*(?:TLS|SSL)|(?:TLS|SSL)\s*(?:[=：:]\s*)?(?:关闭|禁用|否|false|off))/i],
-    ['intent', 'test', /^(?:(?:只|仅|先)?(?:测试|验证)(?:一下)?(?:连接|连通性)?(?:不保存)?|(?:不要|不用|不需要|不|暂不|先不)保存(?:连接)?|test only)/i],
+    ['intent', 'wait', /^(?:(?:等|待|需要|经过)?我(?:的)?确认(?:之后|以后|后)?(?:再|才)?保存(?:连接)?|wait for (?:my )?confirmation(?: before saving)?|ask me before saving)/i],
+    ['intent', 'test', /^(?:(?:只|仅|先)?(?:(?:测试|验证)(?:一下)?|测一下|试试|试一下)(?:连接|连通性)?(?:不保存)?|(?:暂时|暂|先)?(?:不要|不用|不需要|不|别)(?:自动)?(?:保存|存储|存)(?:连接)?|test[ -]+only|(?:do not|don['’]t|never) (?:auto[ -]?)?save)/i],
     ['intent', 'retry', /^(?:重试|再试一次|重新测试|retry)/i],
     ['intent', 'save', /^(?:测试(?:通过)?后保存|测试并保存|(?:直接|确认|并)?保存(?:连接)?|save)/i],
+    ['intent', 'ask', /^(?:[\u4e00-\u9fff]{0,20}(?:保存|存储|要不要存)[\u4e00-\u9fff]{0,12}|(?:should (?:I|we) |maybe )?save)[?？]?/i],
     ['fresh', true, /^(?:新增|新建|添加|创建)(?:一个)?(?:新)?(?:连接)?/],
     ['WRITE_SCOPE', '*', /^全部资源/],
   ];
-  const separator = /^[\s,，。;；、]+/;
-  const boundary = /^(?:$|[\s,，。;；、])/;
+  const separator = /^[\s,，。;；、!！]+/;
+  const boundary = /^(?:$|[\s,，。;；、!！])/;
   const assignment = /^(?:[ \t]*(?:[:：=]|改成|改为|换成|换为|设置为|设成|设为|是|为|叫|is\b)[ \t]*|[ \t]+)/i;
-  const prefix = /^(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(连接|接入|连上|添加|新增|创建|新建|配置|设置|(?:只|仅|先)?(?:测试|验证))|connect\b(?: to\b)?)\s*(?:一个|我的)?\s*/i;
+  const prefix = /^(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(连接|接入|连上|添加|新增|创建|新建|配置|设置|(?:只|仅|先)?(?:测试|验证|测一下|试试))|connect\b(?: to\b)?)\s*(?:一个|我的)?\s*/i;
   const blocked = '请只指定一个连接目标，并明确要调整的配置。';
   const conflict = '同一项配置出现了不同的选择，请明确保留哪一个。';
   const wildcard = '请明确列出范围。如果确实需要全部，请输入“全部资源”。';
@@ -48,9 +50,56 @@
     const head = text.replace(/^(?:(?:权限|访问模式|模式)\s*(?:[:：=]|改成|改为|设置为|是|为)?\s*|改成|改为|换成|设为|请|并且|并)\s*/, '');
     for (const [key, value, pattern] of options) {
       const match = pattern.exec(head);
-      if (match && boundary.test(head.slice(match[0].length)))
-        return { key, value, length: text.length - head.length + match[0].length };
+      if (!match) continue;
+      const end = match[0].length + (head[match[0].length] === '.' ? 1 : 0);
+      if (boundary.test(head.slice(end))) return { key, value, length: text.length - head.length + end };
     }
+  }
+
+  // A request to test first and then wait is one operation. An affirmative
+  // save alongside a restriction is a conflict, never implicit consent.
+  function mergeIntent(previous, next) {
+    if (!previous || previous === next || previous === 'retry') return next;
+    if (next === 'retry') return previous;
+    if ([previous, next].includes('save')) return;
+    return [previous, next].includes('ask') ? 'ask' : 'wait';
+  }
+
+  // Legacy parsers can skip words. Only recover restrictions from such input,
+  // never permission to persist. Callers must keep opaque replies out of here.
+  function restriction(text) {
+    const command = prefix.exec(text.trimStart());
+    let intent = /(?:测试|验证|测一下|试试)$/.test(command?.[1]) ? 'test' : undefined;
+    let consumed = 0;
+    for (const match of text.matchAll(/[^\s，,。;；、!！]+/g)) {
+      if (match.index < consumed) continue;
+      const choice = option(text.slice(match.index));
+      if (choice?.key === 'intent' && choice.value !== 'retry') {
+        consumed = match.index + choice.length;
+        intent = mergeIntent(intent, choice.value);
+        if (!intent) return 'ask';
+      }
+    }
+    return intent === 'save' ? undefined : intent;
+  }
+
+  // Only a labeled paste can include a trailing instruction. Keep the scan
+  // linear even when a paste has many repeated commands and an unknown tail.
+  function intentTail(text) {
+    let start, end = 0, intent;
+    for (const gap of text.matchAll(/[\s,，。;；、]+/g)) {
+      if (gap.index < end) continue;
+      const offset = gap.index + gap[0].length;
+      const choice = option(text.slice(offset));
+      if (choice?.key !== 'intent' || choice.value === 'retry') continue;
+      if (end !== gap.index || !intent) {
+        start = gap.index;
+        intent = undefined;
+      }
+      intent = mergeIntent(intent, choice.value) || 'ask';
+      end = offset + choice.length;
+    }
+    return intent && !text.slice(end).replace(separator, '') ? { text: text.slice(0, start), intent } : { text };
   }
 
   function fieldLabel(text, keys) {
@@ -150,7 +199,7 @@
       /^(?:(?:url\s*[:：=]\s*)?((?:jdbc:)?[a-z][\w.+-]*:\/\/[^\s，。；、]+)|([\w.-]+:(?!\/\/)[^\s，。；、]+@[^\s，。；、]+))/i.exec(body);
     if (named || address) {
       if (/^(?:新增|新建|添加|创建)$/.test(command?.[1])) result.fresh = true;
-      if (/(?:测试|验证)$/.test(command?.[1])) result.intent = 'test';
+      if (/(?:测试|验证|测一下|试试)$/.test(command?.[1])) result.intent = 'test';
     }
     if (address) {
       const raw = address[1] || address[2];
@@ -177,8 +226,13 @@
       if (choice) {
         const { key, value, length } = choice;
         const target = key === 'WRITE_SCOPE' ? (result.scopes ||= Object.create(null)) : result;
-        if (key in target && target[key] !== value) return fail(conflict);
-        target[key] = value;
+        if (key === 'intent') {
+          result.intent = mergeIntent(result.intent, value);
+          if (!result.intent) return fail(conflict);
+        } else {
+          if (key in target && target[key] !== value) return fail(conflict);
+          target[key] = value;
+        }
         rest = rest.slice(length);
         continue;
       }
@@ -253,5 +307,5 @@
     return Object.freeze(result);
   }
 
-  global.SoduWorkConnectorSetupLanguage = Object.freeze({ parse });
+  global.SoduWorkConnectorSetupLanguage = Object.freeze({ parse, option, mergeIntent, restriction, intentTail });
 })(window);

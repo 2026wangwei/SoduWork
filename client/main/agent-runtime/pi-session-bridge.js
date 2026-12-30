@@ -233,7 +233,14 @@ function createPiSessionBridge(options) {
     // and the desktop authorization grant stay with the logical conversation.
     const { deviceHistoryRecovery, deviceContinuationGrant, createConnectorReader, ...nativeOptions } = legacyOptions;
     let native;
-    if (createConnectorReader) Object.assign(nativeOptions, createConnectorReader({ adapterId, getNative: () => native }));
+    if (createConnectorReader) {
+      // Only a host-installed adapter with native turn isolation can receive a
+      // reader. Catalog entries and runner capability claims are insufficient.
+      const supportsReader = registry.get(adapterId) === piAdapter &&
+        registry.describe(adapterId)?.capabilities.some(item =>
+          item.id === CAPABILITIES.CONNECTOR_READER && item.level === 'native' && item.version === 1);
+      Object.assign(nativeOptions, createConnectorReader({ adapterId, supportsReader, getNative: () => native }));
+    }
     if (deviceHistoryRecovery) {
       nativeOptions.startDeviceSegment = true;
       nativeOptions.accessConversationId = deviceHistoryRecovery.row.id;

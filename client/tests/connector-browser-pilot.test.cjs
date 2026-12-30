@@ -214,7 +214,7 @@ test('Cordis reload, plugin disable, model changes and opt-out revoke existing a
       execution: { turnQueue: queue }, modelSelection: { activeModel }, accessPolicy: { revision: 2, mode: 'standard' },
     }) };
     const factory = host.desktop(context)({ ...f.options, identity: f.identity, getHandle: () => session, allowed: () => true });
-    const invoke = factory({ adapterId: 'pi', getNative: () => native }).resolveAgentReader;
+    const invoke = factory({ adapterId: 'pi', supportsReader: true, getNative: () => native }).resolveAgentReader;
     const open = () => { queue.activeQueueId = randomUUID(); return invoke({ text: query, submissionId: '' }); };
     const first = await open();
     assert.ok(first.reader);

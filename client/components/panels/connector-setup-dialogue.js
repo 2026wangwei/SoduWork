@@ -5,7 +5,7 @@
   const clean = value => String(value || '').trim().replace(/[。.!！]$/, '').toLowerCase();
   const vocabulary = {
     read: ['只读', '仅查询'], write: ['读写', '允许写入'], probe: ['测试', '测试连接'],
-    save: ['确认保存', '保存', '启用', '保存并启用'], retry: ['重试', '重新试一次'],
+    save: ['确认保存', '保存', '启用', '保存并启用', 'save'], retry: ['重试', '重新试一次'],
     new: ['添加新连接', '新增', '新建'], edit: ['重新配置'], oauth: ['登录', '登录授权'],
   };
   function option(options, answer) {
@@ -19,9 +19,7 @@
   // A catalog label, generated connector or document cannot claim them.
   function serviceRequest(text, state) {
     if (state?.assetId || text.length > 50000) return;
-    const testOnly = text.trim().match(/^(?:请)?(?:只测试|仅测试|测试)\s*「?([a-z][a-z0-9_-]{0,62})」?(?:连接器)?$/i);
-    if (testOnly) text = '连接 ' + testOnly[1] + ' 只测试';
-    const command = text.trim().match(/^(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?(只测试|仅测试|测试|连接|接入|连上|配置|新增|添加|connect\b(?: to\b)?)\s*「?([a-z][a-z0-9_-]{0,62})」?(?:账号|连接器)?[\s，,]+(.+)$/is);
+    const command = text.trim().match(/^(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?((?:只|仅|先)?(?:测试|验证|测一下|试试)|连接|接入|连上|配置|新增|添加|connect\b(?: to\b)?)\s*「?([a-z][a-z0-9_-]{0,62})」?(?:账号|连接器)?(?:[\s，,]+(.+))?$/is);
     if (!command) return;
     const name = global.SoduWorkConnectorTags.service(command[2], { atStart: true, atEnd: true });
     const key = 'connector-' + name;
@@ -29,25 +27,30 @@
         /^(?:dingtalk|wecom|feishu)$/.test(name) || state?.templateKey && state.templateKey !== key ||
         global.SoduWorkConnectorConfig.setup({ key })?.kind === 'database') return;
     const request = { name, exactTemplate: key };
-    if (/测试$/.test(command[1])) request.intent = 'test';
+    if (/(?:测试|验证|测一下|试试)$/.test(command[1])) request.intent = 'test';
+    if (!command[3] && !request.intent) return;
     if (/^(?:添加|新增)$/.test(command[1])) request.fresh = true;
-    const words = command[3].split(/[\s，,；;]+/);
+    const language = global.SoduWorkConnectorSetupLanguage;
+    let rest = command[3] || '';
     const fields = new Map();
-    for (const word of words) {
-      if (!word) continue;
-      const part = word.match(/^([a-z][a-z0-9_-]{0,62}|访问令牌|令牌|密钥|账号|邮箱)(?:=|:|：|是|为)(\S+)$/i);
+    for (let count = 0; (rest = rest.replace(/^[\s，,；;。！!、]+/, '')); count++) {
+      if (count > 40) return;
+      const part = rest.match(/^([a-z][a-z0-9_-]{0,62}|访问令牌|令牌|密钥|账号|邮箱)(?:=|:|：|是|为)([^\s，,；;。、]+)/i);
       if (part) {
         const id = part[1].toUpperCase();
         if (fields.has(id) || /^(?:ALLOW_WRITES|ENABLED_TOOLS|__PROTO__|PROTOTYPE|CONSTRUCTOR)$/.test(id)) return;
         fields.set(id, part[2]);
+        rest = rest.slice(part[0].length);
         continue;
       }
-      const parsed = global.SoduWorkConnectorSetupLanguage.parse(word);
-      if (!parsed || !parsed.intent && !parsed.access || parsed.access === 'custom' || parsed.intent === 'retry') return;
-      for (const type of ['access', 'intent']) if (parsed[type]) {
-        if (request[type] && request[type] !== parsed[type]) return;
-        request[type] = parsed[type];
-      }
+      const choice = language.option(rest);
+      if (!choice || !['access', 'intent'].includes(choice.key) || ['custom', 'retry'].includes(choice.value)) return;
+      if (choice.key === 'intent') {
+        request.intent = language.mergeIntent(request.intent, choice.value);
+        if (!request.intent) return;
+      } else if (request.access && request.access !== choice.value) return;
+      else request.access = choice.value;
+      rest = rest.slice(choice.length);
     }
     if (fields.size) request.takeFields = (template, plan) => {
       try {
@@ -71,13 +74,14 @@
     };
     return request;
   }
-  function parts(text, fields, single) {
+  function parts(text, fields, single, onIntent) {
     if (!fields.length) return [];
     if (single && /^https?:\/\//i.test(text)) return [[single, text]];
     const escape = value => value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
     const keys = new Map();
     for (const field of fields) {
-      for (const name of [field.key, field.label, t(field.label)].filter(Boolean)) {
+      const aliases = onIntent && /(?:^|_)TOKEN$/.test(field.key) ? ['TOKEN', '令牌', '访问令牌'] : [];
+      for (const name of [field.key, field.label, t(field.label), ...aliases].filter(Boolean)) {
         const key = name.toLowerCase();
         if (keys.has(key) && keys.get(key) !== field) keys.set(key, null);
         else keys.set(key, field);
@@ -92,7 +96,14 @@
     for (const [index, match] of found.entries()) {
       const field = keys.get(match[1].toLowerCase());
       if (!field || seen.has(field.key)) return [];
-      const value = text.slice(match.index + match[0].length, found[index + 1]?.index).trim();
+      let value = text.slice(match.index + match[0].length, found[index + 1]?.index).trim();
+      if (onIntent) {
+        const tail = global.SoduWorkConnectorSetupLanguage.intentTail(value);
+        if (tail.intent) {
+          onIntent(tail.intent);
+          value = tail.text;
+        }
+      }
       if (!value) return [];
       seen.add(field.key);
       result.push([field, value]);
@@ -114,7 +125,7 @@
       }, options);
       return say();
     }
-    function form(title, detail, { fields, check, submit, prefill, explicitEdit }, options = []) {
+    function form(title, detail, { fields, check, submit, prefill, explicitEdit, onIntent }, options = []) {
       const data = Object.create(null);
       for (const field of fields) data[field.key] = prefill?.(field.key) ?? field.default ?? '';
       const clear = () => { for (const key of Object.keys(data)) delete data[key]; };
@@ -140,7 +151,7 @@
           requested.some(item => item.secret) && t('配置回复在本机处理，不进入模型对话。'),
           other.length && t('也可以回复') + '“' + other.map(item => t(item.label)).join('”或“') + '”。']
           .filter(Boolean).join('\n'), text => {
-          const updates = parts(text, fields, single);
+          const updates = parts(text, fields, single, onIntent);
           if (!updates.length) return next({ message: '请在每项前写明名称，例如“账号为 demo”。' });
           for (const [field, value] of updates) {
             if (!field.secret && global.CreationCredentials?.sensitiveSubmission?.(value))

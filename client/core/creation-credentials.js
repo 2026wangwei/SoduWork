@@ -55,14 +55,14 @@
   // Draft recovery and IPC run before (or without) the renderer's catalog.
   // Recognize concrete input even while the last field is still being typed.
   // Access words in ordinary discussion or in a public header are not a setup.
-  const databaseStart = /^\s*(?:(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(连接|接入|连上|添加|新增|创建|新建|配置|设置|只测试|仅测试|测试)|connect\b(?: to\b)?)\s*(?:(?:一个|我的)\s*)?)?「?(mysql|postgres(?:ql)?|pg|mongo(?:db)?|redis|sqlite|clickhouse|elasticsearch)」?(?:数据库|连接器)?(?=$|[\s，,；;、：]|:(?!\/\/))/i;
+  const databaseStart = /^\s*(?:(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(连接|接入|连上|添加|新增|创建|新建|配置|设置|(?:只|仅|先)?(?:测试|验证|测一下|试试))|connect\b(?: to\b)?)\s*(?:(?:一个|我的)\s*)?)?「?(mysql|postgres(?:ql)?|pg|mongo(?:db)?|redis|sqlite|clickhouse|elasticsearch)」?(?:数据库|连接器)?(?=$|[\s，,；;、：]|:(?!\/\/))/i;
   const settingLabel = /(?:^|[\s,，;；、])(?:把)?(?:主机(?:地址|名)?|服务器(?:地址)?|地址|IP地址|端口号?|用户名?|登录账号|账号|帐号|账户|密码|口令|数据库(?:用户|主机|密码|名称|名)?|库名?|认证库|文件路径|文件|路径|host(?:name)?|ip|port|user(?:name)?|login|pwd|password|passwd|db|database|dbname|authSource|url|path)(?:[ \t]*(?:改成|改为|换成|换为|设置为|设为|设成|是|为|\bis\b)[ \t]*|[ \t]+)\S/iu;
   function localDatabaseInput(value, setup) {
     if (/(?:^|[\s,，;；、])(?:SQLITE_PATH|ES_URL|CH_URL)\s*[:=：]\s*\S/i.test(value)) return true;
     const start = databaseStart.exec(value);
     if (!start) return false;
     const body = value.slice(start[0].length).replace(/^[\s，,；;、：:]+/, '');
-    if (!body) return /测试$/.test(start[1]);
+    if (!body) return /(?:测试|验证|测一下|试试)$/.test(start[1]);
     // A lone password assignment has no destination. The ordinary chat
     // redactor can hide it, while creator, file and draft checks stay strict.
     if (/^(?:密码|口令|password|passwd|pwd)[ \t]*[:=：][ \t]*(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s,，;；、]+)$/i.test(body)) return false;

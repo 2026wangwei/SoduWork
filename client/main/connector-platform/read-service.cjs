@@ -118,16 +118,41 @@ function create({ directory, registry, authority = 'local', now = Date.now, enab
     return available;
   }
 
-  function open({ owner, caller, sessionId, turnId, current: valid, signal, text, continuation }) {
+  function open({ owner, caller, sessionId, turnId, current: valid, signal, text, continuation, choose }) {
     if (closed || caller !== 'chat' || !id(sessionId) || !id(turnId) ||
         !(signal instanceof AbortSignal) || signal.aborted || !current(valid)) return { code: 'SCOPE_DENIED' };
     const matches = candidates(owner, text, continuation?.prior);
     if (matches?.length === 0) return null;
-    if (matches?.length !== 1) return { code: 'AMBIGUOUS_TARGET' };
-    const [binding] = matches;
-    if (binding.blocked) return { code: 'SCOPE_DENIED' };
-    return openReader({ binding, sessionId, turnId, signal, now, audit, continuation,
+    if (!matches) return { code: 'AMBIGUOUS_TARGET', reason: 'MISSING_TARGET' };
+    if (matches.some(binding => binding.blocked)) return { code: 'SCOPE_DENIED' };
+    const issue = binding => openReader({ binding, sessionId, turnId, signal, now, audit, continuation,
       current: () => current(valid) && binding.live() });
+    if (matches.length === 1) return issue(matches[0]);
+    // The host sees only public labels. Never offer indistinguishable accounts
+    // or accept a slot supplied by the model as proof of a user's selection.
+    const bySlot = new Map(matches.map(binding => [binding.slot, binding]));
+    if (bySlot.size !== matches.length) return { code: 'AMBIGUOUS_TARGET', reason: 'DUPLICATE_SLOT' };
+    if (typeof choose !== 'function') return { code: 'AMBIGUOUS_TARGET', reason: 'MULTIPLE_MATCHES' };
+    return selectAccount();
+
+    async function selectAccount() {
+      const pending = AbortSignal.any([signal, ...matches.map(binding => binding.lifetime)]);
+      const denied = { code: 'SCOPE_DENIED' };
+      try {
+        if (pending.aborted || !current(valid)) return denied;
+        const slot = await choose([...bySlot.keys()], pending);
+        if (pending.aborted || !current(valid)) return denied;
+        if (slot === null) return { cancelled: true };
+        const selected = bySlot.get(slot);
+        if (!selected) return denied;
+        // Re-resolve the original intent. A replaced account can retain its
+        // public name, and an expired account can leave just one other match.
+        const live = candidates(owner, text, continuation?.prior);
+        if (live?.length !== matches.length || !live.every(item => matches.includes(item)) ||
+            pending.aborted || !current(valid)) return denied;
+        return issue(selected);
+      } catch { return denied; }
+    }
   }
 
   // Non-chat readers live under this Cordis service as well. A replacement

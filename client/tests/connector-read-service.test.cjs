@@ -156,6 +156,52 @@ test('multiple accounts require a distinct slot and cannot share references', as
   assert.equal(f.requests.length, 1);
 });
 
+function another(f, slot = 'office', instanceId = 'second') {
+  const b = f.binding, pins = { slot, instanceId };
+  return f.service.bind({ ...b, ...pins, review: { ...b.review, ...pins }, consent: { ...b.consent, ...pins } });
+}
+
+test('only multiple distinguishable live matches can enter account selection', t => {
+  const f = setup(t);
+  const choose = t.mock.fn();
+  f.service.bind(f.binding);
+  f.open({ choose }).cleanup();
+  another(f);
+  f.open({ text: '查 #office 产品', choose }).cleanup();
+  const ambiguous = reason => ({ code: 'AMBIGUOUS_TARGET', reason });
+  assert.deepEqual(f.open(), ambiguous('MULTIPLE_MATCHES'));
+  assert.deepEqual(f.open({ text: '查 #missing 产品', choose }), ambiguous('MISSING_TARGET'));
+  another(f, 'office', 'duplicate');
+  assert.deepEqual(f.open({ choose }), ambiguous('DUPLICATE_SLOT'));
+  assert.equal(choose.mock.callCount(), 0);
+});
+
+test('a pending choice cannot grant a stale or newly substituted account', async t => {
+  for (const change of ['expiry', 'logout', 'replace', 'new', 'revoke', 'close', 'forged']) {
+    const f = setup(t);
+    f.service.bind(f.binding);
+    const revoke = another(f);
+    const answer = Promise.withResolvers();
+    let pending;
+    const grant = f.open({ choose(slots, signal) {
+      assert.deepEqual(slots, ['matrix', 'office']);
+      pending = signal;
+      return answer.promise;
+    } });
+    assert.equal(pending.aborted, false);
+    if (change === 'expiry') f.state.now = f.binding.review.expiresAt;
+    if (change === 'logout') f.identity.abort();
+    if (change === 'replace') another(f);
+    if (change === 'new') another(f, 'other', 'third');
+    if (change === 'revoke') revoke();
+    if (change === 'close') f.service.close();
+    if (['logout', 'replace', 'revoke', 'close'].includes(change)) assert.equal(pending.aborted, true);
+    answer.resolve(change === 'forged' ? 'other' : 'office');
+    assert.deepEqual(await grant, { code: 'SCOPE_DENIED' }, change);
+    assert.equal(f.requests.length, 0);
+  }
+});
+
 test('malformed requests, forged identities, cursors and wrong reference kinds never dispatch', async t => {
   const f = setup(t);
   f.service.bind(f.binding);
@@ -288,7 +334,7 @@ test('an unavailable service cannot revive the old reader after rollback', async
   assert.equal((await reader.result(page.value.resultRef)).code, 'SCOPE_DENIED');
 });
 
-test('a second acquisition cannot reset the Pi budget or reuse a prior native segment', async t => {
+function nativeReader(t, interact) {
   const { options } = require('../main/connector-platform/read-host.cjs');
   const { connectionScope } = require('../main/platform-connections/runtime.cjs');
   const identity = { clientId: 'device', hub: 'https://example.invalid',
@@ -298,14 +344,19 @@ test('a second acquisition cannot reset the Pi budget or reuse a prior native se
   const owner = connectionScope(identity);
   for (const row of [f.binding, f.binding.consent, f.binding.review]) row.owner = owner;
   f.service.bind(f.binding);
-  const logical = { adapterId: 'pi', sessionId: 'public', nativeSessionId: 'initial' };
+  const logical = { adapterId: 'pi', sessionId: 'public', nativeSessionId: 'initial', attachedWindow: {} };
   const queue = { activeQueueId: 'active', activeSubmissionId: 'submission' };
   const native = { sessionId: 'initial', ref: 'first', inFlight: () => true,
     snapshot: () => ({ execution: { turnQueue: queue }, accessPolicy: { revision: 1, mode: 'standard' } }) };
-  const factory = options({ identity, identityOf: () => identity, signalOf: () => f.identity.signal,
+  const factory = options({ interact, identity, identityOf: () => identity, signalOf: () => f.identity.signal,
     getHandle: () => logical, service: () => f.service, allowed: () => true });
-  const { resolveAgentReader } = factory({ adapterId: 'pi', getNative: () => native });
+  const { resolveAgentReader } = factory({ adapterId: 'pi', supportsReader: true, getNative: () => native });
   const request = { text, submissionId: 'submission' };
+  return { f, factory, native, logical, queue, resolveAgentReader, request };
+}
+
+test('a second acquisition cannot reset the Pi budget or reuse a prior native segment', async t => {
+  const { f, logical, queue, resolveAgentReader, request } = nativeReader(t);
   const { reader } = resolveAgentReader(request);
   assert.equal((await reader.search('产品')).ok, true);
   assert.equal(resolveAgentReader(request).code, 'SCOPE_DENIED');
@@ -315,6 +366,65 @@ test('a second acquisition cannot reset the Pi budget or reuse a prior native se
   logical.nativeSessionId = 'reopened';
   assert.equal((await replacement.reader.call(product)).code, 'SCOPE_DENIED');
   assert.deepEqual(f.requests, []);
+});
+
+test('discovery-only adapters must await the host before using the legacy resolver', async t => {
+  const { prepare } = require('../main/pi-session/connector-turn.cjs');
+  const legacy = t.mock.fn();
+  for (const value of [true, undefined, false]) {
+    const result = await prepare({ matchConnectorReader: async () => value, resolveConnectors: legacy },
+      undefined, [], { text: '查询最近的邮件', turn: { interactiveConnectors: true, submissionId: 'one' } });
+    assert.equal(result.blocked?.code, value === false ? undefined : 'UNSUPPORTED');
+    assert.equal(legacy.mock.callCount(), value === false ? 1 : 0);
+  }
+});
+
+test('cancelling, switching or superseding the desktop choice never falls back or issues a second grant', async t => {
+  const { prepare } = require('../main/pi-session/connector-turn.cjs');
+  for (const mode of ['cancel', 'window', 'turn', 'revision', 'stopped', 'noninteractive', 'unsupported']) {
+    const answer = Promise.withResolvers();
+    let question, signal;
+    const { f, logical, native, factory, queue, resolveAgentReader, request } = nativeReader(t, (view, turn, waiting) => {
+      question = view;
+      signal = waiting;
+      assert.deepEqual(turn, request);
+      return answer.promise;
+    });
+    another(f);
+    const legacy = t.mock.fn();
+    const unavailable = factory({ adapterId: 'pi', getNative: () => native });
+    assert.equal(unavailable.resolveAgentReader, undefined);
+    if (mode === 'noninteractive') logical.attachedWindow = null;
+    const resolver = mode === 'unsupported' ? unavailable : { resolveAgentReader };
+    const prepared = prepare({ ...resolver, resolveConnectors: legacy }, undefined, [], {
+      text, turn: { interactiveConnectors: true, submissionId: request.submissionId },
+    });
+    if (['noninteractive', 'unsupported'].includes(mode)) assert.equal(question, undefined);
+    else {
+      assert.equal(resolveAgentReader(request).code, 'SCOPE_DENIED');
+      if (mode === 'window') logical.attachedWindow = {};
+      if (mode === 'turn') queue.activeQueueId = 'next';
+      if (mode === 'revision') {
+        const snapshot = native.snapshot();
+        snapshot.accessPolicy.revision++;
+        native.snapshot = () => snapshot;
+      }
+      if (mode === 'stopped') {
+        const session = { handle: native, state: { data: { state: native.snapshot() } } };
+        require('../main/agent-runtime/process-reader.cjs').channel(new Map([[native.ref, session]]), () => true)
+          .invalidate(native.ref);
+        assert.equal(signal.aborted, true);
+      }
+      answer.resolve(mode === 'cancel' ? { action: 'cancel' } : { action: 'select', key: question.options[0].key });
+    }
+    const { blocked } = await prepared;
+    assert.equal(blocked.notSent, true);
+    if (mode === 'cancel') assert.equal(blocked.cancelled, true);
+    else if (mode === 'noninteractive') assert.equal(blocked.detail, 'MULTIPLE_MATCHES');
+    else assert.equal(blocked.code, mode === 'unsupported' ? 'UNSUPPORTED' : 'SCOPE_DENIED');
+    assert.equal(legacy.mock.callCount(), 0);
+    assert.equal(f.requests.length, 0);
+  }
 });
 
 test('the existing chat rollback switch takes precedence over the experimental opt-in', t => {

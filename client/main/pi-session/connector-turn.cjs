@@ -69,13 +69,20 @@ function userText(options, turn, text) {
 }
 
 function matchesReader(options, turn, text) {
-  if (options?.connectorTransport !== 'runner' || typeof options.matchConnectorReader !== 'function') return false;
+  if (typeof options?.matchConnectorReader !== 'function') return false;
   const query = ordinaryText(options, turn, text, []);
-  return Boolean(query && options.matchConnectorReader(query) === true);
+  if (!query) return false;
+  try {
+    // A worker can receive an RPC proxy for discovery. Only an explicit
+    // miss may continue to another resolver, even for an async callback.
+    const match = options.matchConnectorReader(query);
+    if (typeof match?.then === 'function') return match.then(value => value !== false, () => true);
+    return match !== false;
+  } catch { return true; }
 }
 
-function rejected(code) {
-  return { cleanup() {}, blocked: require('./connector-recipient.cjs').failure(code) };
+function rejected(code, reason) {
+  return { cleanup() {}, blocked: require('./connector-recipient.cjs').failure(code, reason) };
 }
 
 function recipientText(options, turn, text, plugins, recipient) {
@@ -89,8 +96,8 @@ async function prepare(options, cancelled = () => false, excludeServers = [],
     { text = '', turn = {}, plugins = [], recipient } = {}) {
   // A matched new binding never falls back to the legacy CLI, even if it
   // vanished while the runtime was preparing the same submission.
-  if (options?.connectorTransport === 'runner') {
-    if (recipient || options.connectorReaderMatched || matchesReader(options, turn, text)) return rejected('UNSUPPORTED');
+  if (options?.connectorTransport === 'runner' || typeof options?.matchConnectorReader === 'function') {
+    if (recipient || options.connectorReaderMatched || await matchesReader(options, turn, text)) return rejected('UNSUPPORTED');
   } else if (typeof options?.resolveAgentReader === 'function') {
     const query = recipient ? recipientText(options, turn, text, plugins, recipient) : ordinaryText(options, turn, text, plugins);
     if (query && !cancelled() && (!recipient || !excludeServers.length)) {
@@ -101,7 +108,10 @@ async function prepare(options, cancelled = () => false, excludeServers = [],
       if (lease !== null) {
         if (!lease?.reader || typeof lease.cleanup !== 'function') {
           if (typeof lease?.cleanup === 'function') lease.cleanup();
-          return rejected(lease?.code);
+          if (lease?.cancelled) return { cleanup() {}, blocked: {
+            ok: true, cancelled: true, manualStop: true, notSent: true, reason: '已取消选择连接，原消息尚未发出。',
+          } };
+          return rejected(lease?.code, lease?.reason);
         }
         let released = false;
         const cleanup = () => { if (!released) { released = true; lease.cleanup(); } };

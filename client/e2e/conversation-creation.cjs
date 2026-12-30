@@ -763,6 +763,19 @@ if (typeof electron === 'string') {
     await prompt(null, 'finished');
     assert.deepEqual(await js('mailTest.calls'), []);
     assert.equal(await js('fixtureData.myMcpServers.personal.length'), 0);
+    const token = await credential('GOOGLE_ACCESS_TOKEN');
+    await finishSetup('Connect to Gmail read only TOKEN=' + token + ' test only');
+    assert.match(await prompt(null, 'finished'), /未保存/);
+    assert.deepEqual(await js('mailTest.calls.map(row => row.op)'), ['preflight', 'probe']);
+    await js('mailTest.calls.length = 0');
+    await say('连接 Gmail 令牌=' + token + ' 等我确认再保存', /只读/);
+    await say('只读', /确认启用|确认后会保存/);
+    await finishSetup('不保存');
+    assert.match(await prompt(null, 'finished'), /未保存/);
+    assert.deepEqual(await js('mailTest.calls.map(row => row.op)'), ['preflight', 'probe']);
+    assert.equal(await js('mailTest.leaked() || fixtureData.myMcpServers.personal.length > 0'), false);
+    assert.equal(await js('submitted.length'), count);
+    await js('mailTest.calls.length = 0');
     await say('连接「Gmail」', /只读/);
     await capture('gmail-permissions');
     await say('只读', /凭据|令牌|Token/i);
@@ -903,7 +916,7 @@ if (typeof electron === 'string') {
     assert.match(missing, /库名|数据库/);
     assert.match(missing, /用户|账号/);
     const key = await credential('PG_PASSWORD');
-    await say('主机=db.example.invalid 库名=sample_orders 账号=reader 密码=' + key + ' 只测试，不保存', /没有收到数据库实测结果|未验证/);
+    await say('主机=db.example.invalid 库名=sample_orders 账号=reader 密码=' + key + ' 先测一下，暂时别保存', /没有收到数据库实测结果|未验证/);
     await say('重试', /认证失败/);
     assert.equal(await js('mailTest.leaked() || mailTest.calls.some(row => row.op === "save")'), false);
     await finishSetup('库名改成sample_corrected 密码=' + key + ' 保存');

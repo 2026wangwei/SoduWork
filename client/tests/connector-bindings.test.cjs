@@ -173,7 +173,7 @@ test('disabled and reloaded readers retain named routing without reusing a grant
       accessPolicy: { revision: 1, mode: 'standard' } }) };
   const readers = f.reader({ identity: f.state.identity, identityOf: f.identityOf,
     signalOf: f.signalOf, allowed: () => true, getHandle: () => handle });
-  const pi = readers({ adapterId: 'pi', getNative: () => native });
+  const pi = readers({ adapterId: 'pi', supportsReader: true, getNative: () => native });
   let legacy = 0;
   const prepare = text => require('../main/pi-session/connector-turn.cjs').prepare({
     ...pi, resolveConnectors: async () => { legacy++; return null; },
@@ -403,7 +403,8 @@ async function graph(t, grant = true) {
   const native = { sessionId: 'native', ref: 'fixture-chat', inFlight: () => true,
     snapshot: () => ({ execution: { turnQueue: queue }, accessPolicy }) };
   const { resolveAgentReader } = f.reader({ app: f.state.app, identity: f.state.identity, identityOf: f.identityOf,
-    signalOf: f.signalOf, getHandle: () => logical, allowed: () => true })({ adapterId: 'pi', getNative: () => native });
+    signalOf: f.signalOf, getHandle: () => logical, allowed: () => true })({
+    adapterId: 'pi', supportsReader: true, getNative: () => native });
   const calls = [], products = [], results = new Map();
   const flags = {};
   let count = 0, proof;

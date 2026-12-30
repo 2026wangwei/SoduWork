@@ -264,7 +264,7 @@
       const secret = global.CreationCredentials.sensitiveSubmission(text);
       if (secret && canStart && (!kind || kind === 'connector') && enabled('connector') &&
           !files?.length && !state?.key && !(ctx.creationStarter && global.ComposeExecution?.value?.() === 'cloud') &&
-          /^\s*(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(?:连接|接入|连上|添加|新增|创建|新建|配置|设置|只测试|仅测试|测试)|connect\b)/i.test(text)) {
+          /^\s*(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(?:连接|接入|连上|添加|新增|创建|新建|配置|设置|(?:只|仅|先)?(?:测试|验证|测一下|试试))|connect\b)/i.test(text)) {
         const connector = registry.get('connector');
         projection = registry.read(() => connector.projectPrivate?.(text, { kind: 'connector' }));
         if (projection) kind = 'connector';

@@ -65,13 +65,6 @@
     return (adapter, templateKey) => adapter.read(text, templateKey);
   }
 
-  // Legacy pastes tolerate unrecognized prose. A catalog lookup must never
-  // turn an explicit test-only request into an automatic save.
-  function testOnly(text) {
-    return /^(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?(?:只|仅|先)?(?:测试|验证)(?!通过后保存|后保存|并保存)/.test(text.trimStart()) ||
-      /(?:^|[\s，,。;；、])(?:(?:只|仅|先)?(?:测试|验证)(?:一下)?(?:连接|连通性)?|(?:不要|不用|不需要|不|暂不|先不)保存(?:连接)?|test only)(?=$|[\s，,。;；、!！])/i.test(text);
-  }
-
   function extract(text, templateKey, providers, schemes) {
     if (!publicInput(text)) return;
     const addresses = [...text.matchAll(uri)];
@@ -146,8 +139,9 @@
     // Keep hostnames, database names, query strings and usernames out of suggested tags.
     const explicit = labelsApi?.safe(labelsApi.setupHashtags(text)) || [];
     const tags = explicit.length ? explicit : named ? labelsApi.suggest(first, named) : [];
+    const intent = global.SoduWorkConnectorSetupLanguage?.restriction(text);
     return { provider, requested: requested || provider, values, ignored, uri: !!address, tags,
-      ...(testOnly(text) && { intent: 'test' }) };
+      ...(intent && { intent }) };
   }
 
   const fieldLabel = /^([\w\u4e00-\u9fff]+)\s*[:：=]\s*/;
@@ -163,6 +157,8 @@
   // destination and keep the password out of the ordinary parser and tags.
   function privatePaste(text, templateKey) {
     if (typeof text !== 'string' || text.length > 50000) return;
+    const tail = global.SoduWorkConnectorSetupLanguage?.intentTail(text);
+    if (tail?.intent) text = tail.text;
     const lines = text.trim().split(/\r\n?|\n/).map(line => line.trim()).filter(Boolean);
     const prefix = /^(?:(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?再?(?:连接|接入|连上|添加|新增|创建|新建|配置|设置)|connect\b(?: to\b)?)\s*/i;
     const first = lines[0]?.replace(prefix, '');
@@ -257,7 +253,7 @@
     // to the catalog default unless explicitly supplied. Only a URI implies SRV.
     if (!address && input.provider === 'mongodb' && setup.srv) input.values[setup.srv] = 'false';
     input.tags = tags;
-    if (testOnly(text)) input.intent = 'test';
+    if (tail?.intent) input.intent = tail.intent;
     Object.freeze(input.values);
     input.takePassword = passwordReader(input.provider, setup, input.values, password);
     if (!input.takePassword) return;

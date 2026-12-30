@@ -17,6 +17,7 @@ const CAPABILITIES = Object.freeze({
   MODEL_SELECT: 'model.select',
   SKILLS: 'skills',
   MCP: 'mcp',
+  CONNECTOR_READER: 'connector.turn-reader',
   WORKSPACE: 'workspace',
   NATIVE_EVENTS: 'runtime.native-events',
 });

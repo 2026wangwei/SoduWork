@@ -55,6 +55,8 @@
     if (!/^[\p{L}\d][\p{L}\d .+_/-]{0,63}$/u.test(name) || global.CreationCredentials.contains(name)) return;
     const tags = labels?.suggest(text, provider);
     const hints = tags?.length ? { tags } : {};
+    const restriction = global.SoduWorkConnectorSetupLanguage?.restriction(text);
+    if (restriction) hints.intent = restriction;
     if (/^(钉钉|dingtalk)$/i.test(name)) return { platform: 'dingtalk', ...hints };
     if (/^(飞书|feishu)$/i.test(name)) return { platform: 'feishu', ...hints };
     if (/^(企业微信|wecom)$/i.test(name)) return { platform: 'wecom', ...hints };
@@ -149,6 +151,7 @@
 
   async function start(flow, { input, readInput, ...options }) {
     flow = global.SoduWorkConnectorSetupConversation?.wrap(flow) || flow;
+    if (input?.intent) options.intent = input.intent;
     flow.compact?.();
     if (options.platform) return platform(flow, options);
     let tags = options.tags || [];
@@ -227,9 +230,10 @@
           const answer = global.SoduWorkConnectorSetupLanguage.parse(text);
           const probe = choices.find(item => item.id === 'probe');
           const access = choices.find(item => item.id === answer?.access);
-          if (!answer?.provider && !answer?.invalid && answer?.intent === 'test' && (probe || access || !plan?.unknownScope)) {
-            options.intent = 'test';
-            const next = probe || access || choices.find(item => item.id === 'read');
+          if (!answer?.provider && !answer?.invalid && ['test', 'wait', 'ask'].includes(answer?.intent)) {
+            options.intent = answer.intent;
+            const next = probe || access || answer.intent === 'test' && !plan?.unknownScope &&
+              choices.find(item => item.id === 'read');
             if (next) return next.run();
           }
           return askSetup(title, detail, choices);
@@ -389,6 +393,7 @@
         plan = result;
         if (readInput && plan.databaseInput && !options.runtime && !options.dependency) {
           input = readInput(plan.databaseInput, plan.database);
+          if (input?.intent) options.intent = input.intent;
           if (input) tags = input.tags;
         }
         readInput = undefined;
@@ -407,7 +412,7 @@
             replace: next => { plan = next; }, reuseAction,
           });
         }
-        if (flow.natural && options.localOnly && !plan.managed && !plan.system && !plan.unknownScope &&
+        if (flow.natural && options.localOnly && !options.intent && !plan.managed && !plan.system && !plan.unknownScope &&
             !plan.canAllowWrites && !plan.oauth && !plan.fields.some(item => item.required && !item.default)) {
           return flow.ask(plan.name, t('要只测试连接，还是测试后保存？'), [
             action('test', '只测试', () => { options.intent = 'test'; return chooseAccount(); }),
@@ -630,6 +635,9 @@
         action('limited-resources', '按资源限制权限', () => collect(proceed)),
       ]);
     }
+    function restrictSave(intent) {
+      if (intent !== 'save') options.intent = intent;
+    }
     function collect(afterScopes) {
       if (options.takeFields) {
         const supplied = options.takeFields(templateKey, plan);
@@ -721,6 +729,7 @@
         plan.allowWrites && setup.writeHint && t(setup.writeHint),
         canPaste && t('填写主机地址，或粘贴不含密码的数据库连接串。')), {
         fields: card,
+        onIntent: options.runtime ? undefined : restrictSave,
         check: data => parse(data).problem,
         submit(data) {
           const { filled, source, mismatch } = parse(data);
@@ -782,6 +791,7 @@
         needsLocalCa() && t('当前 Hub 的本机 TLS 连接需要 CA 证书。'),
         gmailHint()), {
         explicitEdit: reenter,
+        onIntent: options.runtime ? undefined : restrictSave,
         fields: secrets.map(field => ({ ...field, paste: text => global.SoduWorkConnectorConfig.credentialPaste(field.key, text) })),
         prefill: key => values[key] ?? input?.takePassword?.(plan, values, key),
         check(data) {
@@ -908,22 +918,31 @@
       return { ...result, name: plan.name };
     }
     async function test() {
+      if (flow.natural && options.intent === 'ask') {
+        return flow.ask(plan.name, t('要只测试连接，还是测试后保存？'), [
+          action('test', '只测试', () => { options.intent = 'test'; return test(); }, ['不保存', 'test only']),
+          action('save', '测试后保存', () => { options.intent = 'save'; return test(); }),
+        ]);
+      }
       flow.busy('正在测试连接…', true);
       try {
         const result = await execute('probe');
         if (!flow.current()) return;
         if (options.intent === 'test') return flow.finish(testLabel(result), t('仅测试，未保存连接。'));
-        if (automaticTest() && !plan.unknownScope && !plan.system && result.authenticationTested) return save();
-        if (resumeRead) {
+        const waiting = options.intent === 'wait';
+        if (!waiting && automaticTest() && !plan.unknownScope && !plan.system && result.authenticationTested) return save();
+        if (!waiting && resumeRead) {
           if (result.authenticationTested !== true) return flow.finish('账号或权限验证未通过', '', false);
           return save();
         }
-        if (options.runtime && oauth && plan.oauth?.pinned && result.authenticationTested)
+        if (!waiting && options.runtime && oauth && plan.oauth?.pinned && result.authenticationTested)
           return save();
         const confirm = () => askSetup(join(plan.name, testLabel(result)),
           join(tlsStatus(), scope(), queryStatus(), readStatus(),
             plan.database ? t('确认后将在本机加密保存并启用连接。实际权限以数据库为准。') : t('确认后会保存到当前 Hub 并启用。')), [
             action('save', '确认启用', save, ['确认保存并启用', '保存并启用', 'enable'], true),
+            ...(waiting ? [action('test', '不保存', () => flow.finish(testLabel(result), t('仅测试，未保存连接。')),
+              ['只测试', 'test only'])] : []),
             ...changeDetails(),
             ...(!options.reconnectId || independent ? [action('tags', '编辑标签', () => editLabels(flow, tags, next => { tags = next; return confirm(); }))] : []), edit,
           ]);

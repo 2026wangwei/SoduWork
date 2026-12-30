@@ -72,7 +72,8 @@ function session(shell, state) {
   const native = { ref: 'chat', sessionId: handle.nativeSessionId, inFlight: () => true,
     snapshot: () => ({ execution: { turnQueue: queue }, accessPolicy }) };
   const opts = shell.reader({ app: state.app, identity: state.identity, identityOf: shell.identityOf,
-    signalOf: shell.signalOf, getHandle: () => handle, allowed: () => true })({ adapterId: 'pi', getNative: () => native });
+    signalOf: shell.signalOf, getHandle: () => handle, allowed: () => true })({
+    adapterId: 'pi', supportsReader: true, getNative: () => native });
   const ctx = { opts, accessPolicy, handle, inFlight: true, activePluginIds: [], turnQueue: { active: () => queue },
     resources: { resourceLoader: { getExtensions: () => ({ extensions: [] }) } },
     liveAccess: { changing: () => false }, accessChanges: { pending: () => false } };
