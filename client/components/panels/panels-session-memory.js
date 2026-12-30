@@ -285,7 +285,9 @@
       '<label>标题<input name="title" maxlength="240" required value="' + esc(current.title) + '"></label>' +
       '<div class="cmem-association"><label>项目<select data-project>' +
       optionRows(choices.projects || [], current.projectId, 'name', '不关联项目') + '</select></label>' +
-      '<label>Git 工程<select data-repo></select></label></div>' +
+      '<label>Git 工程<select data-repo>' +
+      optionRows((choices.repos || []).filter(r => !current.projectId || r.projectId === current.projectId),
+        current.repoId, 'name', '不关联工程') + '</select></label></div>' +
       '<details class="cmem-task-link"><summary>关联任务（可选）</summary><div class="cmem-association">' +
       '<label>查找任务<input data-task-search type="search" maxlength="120" placeholder="按任务标题搜索"></label>' +
       '<label>任务<select data-task>' + optionRows(choices.tasks || [], current.taskId, 'title', '不关联任务') +
@@ -346,8 +348,6 @@
       }
     });
     const repoSelect = form.querySelector('[data-repo]');
-    repoSelect.innerHTML = optionRows((choices.repos || []).filter(r => !current.projectId || r.projectId === current.projectId),
-      current.repoId, 'name', '不关联工程');
     form.querySelector('[data-project]').addEventListener('change', () => {
       repoSelect.value = ''; form.querySelector('[data-task]').value = ''; associations();
     });
