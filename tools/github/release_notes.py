@@ -288,24 +288,21 @@ def model_notes(ctx, tag, changes):
     raw = re.sub(r"https?://[^\s\"<>]+", "[URL]", raw)
     body = {"model": model, "max_tokens": max_tokens, "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": raw}],
             "response_format": {"type": "json_object"}}
-    if provider.is_openrouter(endpoint):
-        body["provider"] = {"max_price": {"prompt": 0, "completion": 0, "request": 0}}
-    request = urllib.request.Request(endpoint, data=json.dumps(body).encode(),
-              headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
+
     opener = urllib.request.build_opener(NoRedirect)
-    provider.ensure_free_openrouter(model, endpoint, opener)
-    provider.log_event("request", provider="openrouter" if provider.is_openrouter(endpoint) else "configured-service",
-                       timeout_seconds=timeout, max_tokens=max_tokens)
     try:
-        with opener.open(request, timeout=timeout) as response:
+        with provider.open_model_request(opener, endpoint, key, body, timeout) as response:
             provider.log_event("response", http_status=response.status if hasattr(response, "status") else 200)
             payload = response.read(500001)
         require(len(payload) <= 500000, "Model response exceeds byte limit", stage="response_json")
         reply = parse_json(payload, "response_json")
         require(isinstance(reply, dict), "Response must be an object", stage="response_envelope")
+        if provider.is_openrouter(endpoint) and reply.get("model"):
+            provider.log_event("response_model", actual_model=provider.safe_model(reply["model"]))
         provider.log_usage(reply.get("usage"))
         require(isinstance(reply.get("choices"), list) and len(reply["choices"]) > 0
                 and isinstance(reply["choices"][0], dict), "Missing response choice",
@@ -321,8 +318,6 @@ def model_notes(ctx, tag, changes):
                 "Missing text content", stage="response_envelope", path="choices[0].message.content")
         result = parse_json(message["content"], "content_json")
         require(key not in json.dumps(result), "Model output contained a credential", stage="model_schema")
-    except urllib.error.HTTPError as error:
-        raise provider.classify_http(error) from error
     except (OSError, urllib.error.URLError) as error:
         raise provider.ModelUnavailable("transport_error") from error
     require(isinstance(result, dict) and set(result) == {"locales", "sources"},

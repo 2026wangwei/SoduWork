@@ -137,16 +137,18 @@ function register({ app, ipcMain, BrowserWindow, root, identityOf, authenticated
   ipcMain.handle('release-notes-release', event => {
     if (allowed(event)) { claims.get(event.sender.id)?.service.release(event.sender.id); claims.delete(event.sender.id); }
   });
-  const targets = new Map();
   return { list: async locale => (await get(locale)).data,
-    async forVersion(number, locale, targetChannel = channel) {
+    async forVersion(number, locale, targetChannel = channel, expectedScope) {
       if (!parseVersion(number) || !['stable', 'beta'].includes(targetChannel)) return null;
-      const key = targetChannel + '/' + number;
-      if (!targets.has(key)) targets.set(key, require('./release-notes-source.cjs').createSource({
-        directory, root, version: number, channel: targetChannel, identityOf: async () => identityOf(app),
-        authenticatedIdentityOf: () => authenticatedIdentityOf(app) }));
-      const data = await targets.get(key).list(locale);
-      return data.releases.find(row => row.version === number) || null;
+      const { scopeOf, createSource } = require('./release-notes-source.cjs');
+      if (!expectedScope || scopeOf(identityOf(app), targetChannel) !== expectedScope) return null;
+      const target = createSource({ directory, root, version: number, channel: targetChannel, targetOnly: true,
+        identityOf: async () => identityOf(app), authenticatedIdentityOf: () => authenticatedIdentityOf(app) });
+      const data = await target.list(locale);
+      if (data.scope !== expectedScope) return null;
+      return data.releases.find(row => row.version === number && row.summary.trim() &&
+        (!row.channel || row.channel === targetChannel) &&
+        (row.locale === locale || (row.fallback && ['en-US', 'und'].includes(row.locale)))) || null;
     } };
 
 }

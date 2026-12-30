@@ -197,9 +197,16 @@
         '<circle class="update-ring-track" cx="18" cy="18" r="15"/>' +
         '<circle class="update-ring-value" cx="18" cy="18" r="15" pathLength="100"/>' +
         '<path class="update-ring-glyph" d="M18 11v12m-4-4 4 4 4-4"/></svg>';
-      badge.addEventListener('click', () => {
+      badge.addEventListener('click', async () => {
         mount(); notice.hidden = !notice.hidden; dismissedKey = notice.hidden ? currentKey : '';
         badge.setAttribute('aria-expanded', String(!notice.hidden)); paintNotice();
+        if (notice.hidden || !global.soduWorkAPI?.clientUpdateStatus) return;
+        // Opening the notice refreshes expired notes even after progress events stop.
+        const before = status;
+        try {
+          const latest = await global.soduWorkAPI.clientUpdateStatus();
+          if (!notice.hidden && status === before && latest) present(latest, badge);
+        } catch (_) { /* Keep the current offer visible when IPC is unavailable. */ }
       });
     }
     badge.hidden = !view.visible; badge.disabled = false;

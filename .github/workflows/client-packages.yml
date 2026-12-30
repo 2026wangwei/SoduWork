@@ -253,6 +253,7 @@ jobs:
       version: ${{ steps.receipt.outputs.version }}
       previous: ${{ steps.receipt.outputs.previous }}
       source_commit: ${{ steps.receipt.outputs.source_commit }}
+      notes_sha256: ${{ steps.receipt.outputs.notes_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -283,6 +284,8 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               assert re.fullmatch(r'[a-f0-9]{40}', receipt['sha'])
               print('source_commit=' + receipt['sha'], file=output)
+              assert re.fullmatch(r'[a-f0-9]{64}', receipt['releaseNotesSha256'])
+              print('notes_sha256=' + receipt['releaseNotesSha256'], file=output)
               for key in ('version', 'previous'):
                   assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', receipt[key])
                   print(f'{key}={receipt[key]}', file=output)
@@ -300,6 +303,7 @@ jobs:
     uses: ./.github/workflows/promote-client.yml
     with:
       source_commit: ${{ needs.promotion-inputs.outputs.source_commit }}
+      stage_notes_sha256: ${{ needs.promotion-inputs.outputs.notes_sha256 }}
       target: ${{ matrix.target }}
       version: ${{ needs.promotion-inputs.outputs.version }}
       previous: ${{ needs.promotion-inputs.outputs.previous }}

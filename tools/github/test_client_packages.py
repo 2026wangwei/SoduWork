@@ -297,6 +297,9 @@ class ClientPackagesTests(unittest.TestCase):
             packages.export_package_notes(self.ctx, folder, output)
             self.assertIn("unavailable", summary.read_text())
             self.assertEqual(fingerprint(output), manifest["assets"][0])
+            with patch.dict(os.environ, {"SODUWORK_UPGRADE_FROM": "1.0.0"}):
+                with self.assertRaisesRegex(ValueError, "Publishing requires localized release notes"):
+                    packages.export_package_notes(self.ctx, folder, output)
 
     def test_published_notes_reuse_original_prose_and_provenance_without_claiming_original_build(self):
         folder, record, manifest = self.published_inputs()
@@ -392,6 +395,9 @@ class ClientPackagesTests(unittest.TestCase):
     def test_workflow_only_uploads_actions_artifacts_and_reuses_native_quality_gates(self):
         workflow = (packages.ROOT / ".github/workflows/client-packages.yml").read_text()
         native = (packages.ROOT / ".github/workflows/client-native.yml").read_text()
+        promotion = (packages.ROOT / ".github/workflows/promote-client.yml").read_text()
+        self.assertIn("name: release-notes", promotion)
+        self.assertLess(promotion.index("publish_release_notes.py --check-only"), promotion.index("node tools/github/promote-client.cjs"))
         self.assertEqual(workflow.count("notes_baseline: ${{ needs.preflight.outputs.notes_baseline }}"), 2)
         self.assertNotIn("inputs.notes_baseline != ''", workflow)
         for text in ["workflow_dispatch:", "needs: [preflight, quality, security]",

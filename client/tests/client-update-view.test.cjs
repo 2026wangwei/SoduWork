@@ -109,7 +109,8 @@ test('only eligible macOS DMGs offer automatic installation and a restart', () =
   assert.equal(describe({ ...deferred, macDmg: false }).installAction, '');
 });
 
-test('a newly deferred macOS update error reopens a dismissed notice once', () => {
+function noticeFixture(bridge) {
+  const body = {}, notes = { dataset: {}, querySelector: key => key === 'summary' ? {} : body };
   const close = { addEventListener(type, fn) { this[type] = fn; } };
   const detail = {}, action = { addEventListener() {} };
   const notice = {
@@ -118,15 +119,45 @@ test('a newly deferred macOS update error reopens a dismissed notice once', () =
       if (selector === '[data-update-close]') return close;
       if (selector === '[data-update-detail]') return detail;
       if (selector === '[data-update-action]') return action;
-      if (selector === '[data-update-progress]' || selector === '[data-update-notes]') return null;
+      if (selector === '[data-update-notes]') return notes;
+      if (selector === '[data-update-progress]') return null;
       return { addEventListener() {} };
     },
   };
-  const sandbox = {};
+  const sandbox = { soduWorkAPI: bridge };
   vm.runInNewContext(fs.readFileSync(require.resolve('../components/settings/client-update-view.js'), 'utf8'), {
     window: sandbox, document: { createElement: () => notice, body: { appendChild() {} } },
   });
-  const { present } = sandbox.ClientUpdateView;
+  return { present: sandbox.ClientUpdateView.present, close, action, detail, notice, body, notes };
+}
+
+test('reopening the update badge refreshes notes without overwriting a newer status', async () => {
+  const offer = { state: 'deferred', targetVersion: '1.2.3' };
+  const replies = [Promise.resolve({ ...offer, releaseNotes: 'Now available' }), Promise.resolve(offer)];
+  const late = Promise.withResolvers();
+  replies.push(late.promise);
+  const { present, notes, body } = noticeFixture({ clientUpdateStatus: () => replies.shift() });
+  const badge = { dataset: {}, classList: { add() {}, remove() {} }, setAttribute() {},
+    addEventListener(type, fn) { this[type] = fn; },
+    querySelector() { return this.innerHTML && { classList: { toggle() {} }, style: { setProperty() {} } }; } };
+  present(offer, badge);
+  assert.equal(notes.hidden, true);
+  await badge.click(); // Close without fetching.
+  assert.equal(replies.length, 3);
+  await badge.click();
+  assert.equal(body.textContent, 'Now available');
+  await badge.click(); await badge.click();
+  assert.equal(notes.hidden, true);
+  await badge.click();
+  const opening = badge.click();
+  present({ ...offer, targetVersion: '1.2.4', releaseNotes: 'Newer' }, badge);
+  late.resolve({ ...offer, releaseNotes: 'Outdated' });
+  await opening;
+  assert.equal(body.textContent, 'Newer');
+});
+
+test('a newly deferred macOS update error reopens a dismissed notice once', () => {
+  const { present, close, action, detail, notice } = noticeFixture();
   const offer = { macDmg: true, macAutoInstall: true, targetVersion: '1.2.3', state: 'deferred' };
   present(offer);
   assert.equal(action.textContent, '重启并安装');

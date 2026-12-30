@@ -171,7 +171,7 @@ These are authenticated workflow downloads, not permanent public download links.
 The workflow has no Release-writing permission and never changes existing Release
 assets. Keep each environment's artifacts in a separate directory.
 
-Deployment remains outside this build workflow. Reuse the official same-version
+For manual deployment after a build-only run, follow these steps. Reuse the official same-version
 Hub image with the target environment's database, storage and service configuration.
 Verify migration/rollback readiness and deploy the Hub before enabling new clients.
 Verify the downloaded installer hashes, then upload one `installer` multipart file
@@ -182,7 +182,9 @@ the [backend guide](../hub-backend/README.md#register-client-installers); publis
 do not supply a manifest. Existing offline-signed `bundle` uploads remain supported.
 Review all intended platform records, then enable each with
 `PATCH /api/v1/admin/client-releases/<id>` and `{"enabled": true}`. Verify public
-downloads, signatures and the old client's update API. Preserve old records and
+downloads, signatures and the old client's update API. Publish the target version's
+[localized notes](#user-facing-release-notes) and verify them with an activated
+device before reporting success. Preserve old records and
 rollback evidence. Keep deployment credentials and update-signing private keys on
 the deployment side; this workflow needs no Hub credentials. Same-version packages
 do not trigger an automatic upgrade. Old separate CN/Global installation identities
@@ -246,9 +248,12 @@ Source-only and Hub-only diagnostic builds do not generate desktop notes.
 
 For OpenRouter, generation requires a `:free` model or `openrouter/free`. Before
 inference, the job checks the public model catalog and verifies zero pricing,
-including request fees. Missing prices, conditional pricing, catalog failures,
-missing models or nonzero prices leave notes empty without sending an inference
-request. OpenRouter requests also set zero provider price limits for prompt,
+including request fees. If a configured `:free` model is missing from the catalog
+or the inference endpoint returns HTTP 404, the job tries `openrouter/free`
+once on the same endpoint. Both routes must pass the same price checks before
+use. Set `RELEASE_NOTES_MODEL=openrouter/free` to use the router directly.
+Missing prices, conditional prices, catalog failures and nonzero prices stop
+generation. No other provider or key is tried. OpenRouter requests also set zero provider price limits for prompt,
 completion and request charges. The check applies to the main, EU and US
 OpenRouter endpoints; other configured services keep their existing request format.
 
@@ -273,7 +278,7 @@ needed, it directs maintainers to allow a free model/provider in OpenRouter and
 update the repository variable `RELEASE_NOTES_MODEL` before starting a new run.
 
 The JSON contains Chinese, English, Japanese and Korean prose with matching
-section/item IDs and commit provenance. A single model call selects up to five
+section/item IDs and commit provenance. The model selects up to five
 title-supported changes, prioritizing data loss/overwrite/corruption fixes, broken
 core workflows, everyday usability, then build/deployment options. Each item uses
 one natural sentence about a main user change with at most two closely related
@@ -297,17 +302,34 @@ inventory. The draft body uses its English prose. Job retries reuse the original
 artifact, including an empty one; changing content requires a new candidate run
 or a separate presentation-only backfill. Publishing never regenerates notes.
 
-When deploying accepted installers to a Hub, consume `release-notes.json`, not
-GitHub's entire Release body. With a deployment-side admin token in environment
-variable `RELEASE_NOTES_HUB_TOKEN`, publish after enabling a matching installer:
+For a manual deployment, download the target build's `release-notes` artifact.
+Validate it before enabling installers. An unavailable artifact blocks deployment.
+If packaging already completed with empty notes, prepare and validate a reviewed
+record for that same version and source. Keep the original build evidence intact.
 
 ```sh
+python tools/github/publish_release_notes.py --check-only --file release-notes.json
+```
+
+Set `RELEASE_NOTES_HUB_TOKEN` on the deployment machine to a publisher token
+with `client.update` permission. Check for conflicting edits before activation.
+Run the second command after enabling a matching installer.
+
+```sh
+python tools/github/publish_release_notes.py --check-only --file release-notes.json --hub https://hub.example.com
 python tools/github/publish_release_notes.py --file release-notes.json --hub https://hub.example.com
 ```
 
 This updates only the version's localized presentation metadata with revision
-checking, then verifies the signed installer catalog is unchanged. An unavailable
-artifact is skipped. Do not copy Candidate markers, download links or checksums
+checking, then verifies the signed installer catalog is unchanged. A repeat with
+identical published text only verifies the existing record. Review any differing
+draft or published content and pass `--expected-revision N` to authorize its
+replacement at that exact revision. Read back `/api/v1/client-release-notes`
+with an activated test device for every supported locale and platform.
+The update preview fetches notes for the verified target version. It falls back
+to the original signed text when no translation is available. Clients that only
+display signed prose in the preview can still read the backfill in release history
+after updating. Do not copy Candidate markers, download links or checksums
 into signed `notes` as a fallback; use empty signed prose when no validated
 content exists. Keep Hub credentials outside GitHub build jobs. Existing versions
 can be backfilled from their reviewed JSON without rebuilding or resigning assets.
@@ -345,16 +367,16 @@ Run **On-demand client packages** on the protected maintenance branch whose seri
 
 Leave `notes_baseline` empty for `stage`, `aws`, `intranet` or `all` on the matching protected maintenance branch. Preflight reuses published notes for a tagged stable version. For an untagged version it selects the latest published desktop ancestor using the **Draft release** rules. An optional `notes_baseline` without the leading v must match that ancestor. Preflight verifies the published manifest, then uses reviewed `docs/releases/X.Y.Z.json` if present or generates and validates four translations once with the Draft release provider. Every native job receives the resolved baseline and the same target notes. A failed provider or invalid evidence stops new-version builds before signing. The notes baseline may differ from the installed version used for upgrade tests. Update version files and native acceptance baselines first.
 
-Building alone is the default. To promote, set `publish=true` and `upgrade_from` to the installed stable version. Stage uploads all six accepted files, enables them, checks public downloads and signed device updates, and installs both live arm64 DMGs on macOS with one test profile. Stage can start as soon as its four native builds finish. After stage acceptance, dispatch **On-demand client packages** again on the same protected branch and commit. Set `promote_run_id` to the original Actions run ID (the numeric ID in its URL), and `artifact_label` to `aws`, `intranet` or `all`. The second dispatch checks the stage upgrade and selected target jobs and reads the original signed installers. Keep the maintenance branch at the accepted commit through promotion. A failed activation can leave some files enabled; retry the failed jobs against the same accepted run. Existing rows must match immutable file metadata. Inspect each environment's publication artifact and activation status before declaring the rollout complete.
+Building alone is the default. To promote, set `publish=true` and `upgrade_from` to the installed stable version. Stage uploads all six accepted files, enables them, checks public downloads and signed device updates, and installs both live arm64 DMGs on macOS with one test profile. Stage can start as soon as its four native builds finish. The promotion job validates the release-notes artifact against every native receipt before activation. After activation the online publisher uses the same scoped Hub credentials to publish the translations. Both online and offline paths verify all four languages through the device API before recording the notes digest in the publication receipt. After stage acceptance, dispatch **On-demand client packages** again on the same protected branch and commit. Set `promote_run_id` to the original Actions run ID (the numeric ID in its URL), and `artifact_label` to `aws`, `intranet` or `all`. The second dispatch checks the stage upgrade and selected target jobs and reads the original signed installers. Keep the maintenance branch at the accepted commit through promotion. A failed activation can leave some files enabled; retry the failed jobs against the same accepted run. Existing rows must match immutable file metadata. Inspect each environment's publication artifact and activation status before declaring the rollout complete.
 
 Configure the following once before the first promotion:
 
 - Set distinct repository variables `SODUWORK_STAGE_HUB_URL`, `SODUWORK_AWS_HUB_URL` and `SODUWORK_INTRANET_HUB_URL`. Configure the three deployment environments `client-release-stage`, `client-release-aws` and `client-release-intranet` with deployment branch restrictions. Keep the existing `public-release` reviewer and signing configuration.
 - For a Hub with online signing, set the environment secret `CLIENT_RELEASE_UPLOAD_TOKEN` to a release publisher credential, or configure a scoped service account in `CLIENT_RELEASE_USER` and `CLIENT_RELEASE_PASSWORD` for login at deployment time. Stage also needs read access to its enabled previous arm64 installer. Keep previous releases available through verification. Hosted macOS runners must be able to access the stage download API.
-- For a private network, set the repository variable `CLIENT_INTRANET_PROMOTION_RUNNER` to a release runner label with network access (equivalent variables exist for stage and AWS). Restrict private runner access to the trusted promotion workflow. For a site using an approved offline signer/activation procedure, configure environment variable `CLIENT_SITE_PUBLISHER` in GitHub deployment environment variables with the absolute path of that installed executable. It receives one JSON file with target, origin, source SHA, version, previous version, run ID and six verified local files with their digests. It must stage the complete signed inventory, reject conflicts, enable it idempotently and emit JSON with `ok: true`. On stage it must also return `baseline` with the previous enabled arm64 DMG's release ID (`id`), version, size and SHA-256. Site credentials and signer material stay on the trusted operator. The workflow still verifies public downloads and signed OTA responses independently.
+- For a private network, set the repository variable `CLIENT_INTRANET_PROMOTION_RUNNER` to a release runner label with network access (equivalent variables exist for stage and AWS). Restrict private runner access to the trusted promotion workflow. For a site using an approved offline signer/activation procedure, configure environment variable `CLIENT_SITE_PUBLISHER` in GitHub deployment environment variables with the absolute path of that installed executable. It receives one JSON file with target, origin, source SHA, version, previous version, run ID, six verified local files and `releaseNotes` containing the absolute `file` path and `sha256` digest. It must verify the files and notes, stage the complete signed inventory, reject conflicts, enable installers idempotently, publish the localized notes and emit JSON with `ok: true`. On stage it must also return `baseline` with the previous enabled arm64 DMG's release ID (`id`), version, size and SHA-256. Site credentials and signer material stay on the trusted operator. The workflow still verifies public downloads and signed OTA responses independently.
 - Set each environment's `CLIENT_UPDATE_PROBES` secret to JSON mapping `win32-x64-exe`, `darwin-arm64-dmg`, `darwin-x64-dmg`, `linux-x64-deb`, `linux-x64-rpm` and `linux-x64-tar.gz` to objects containing `old` and `current` credentials. Each credential can be an object with the activated device ID in `device` and its enrollment key in `key`; the job renews a short-lived session through the normal Hub API. A current device token is also accepted. Use separate authorized test devices so pending update attempts cannot affect another format or the same-version check.
 
-For an existing successful Draft release, select `artifact_label=all` and enter the successful Draft release workflow run ID in `draft_run_id`. Leave `notes_baseline` empty. The package workflow checks the manifest, its originating run and its source commit on the selected maintenance branch. It uses the draft’s release notes, including its explicit unavailable status. An environment whose default Hub matches the original installation receipts reuses the signed installer bytes. Other environments build and test installers at the draft’s exact commit. Stage rollout and production promotion use the environment package run ID.
+For an existing successful Draft release, select `artifact_label=all` and enter the successful Draft release workflow run ID in `draft_run_id`. Leave `notes_baseline` empty. The package workflow checks the manifest, its originating run and its source commit on the selected maintenance branch. Build-only runs preserve the draft’s notes even if marked unavailable. A rollout with `publish=true` rejects unavailable notes in preflight. An environment whose default Hub matches the original installation receipts reuses the signed installer bytes. Other environments build and test installers at the draft’s exact commit. Stage rollout and production promotion use the environment package run ID.
 
 ## Desktop release handoff for a new Codex session
 
@@ -364,7 +386,7 @@ Use the operator's own GitHub login with repository write access and permission 
 2. Open **Actions → On-demand client packages → Run workflow**, choose the protected branch and enter `artifact_label=all`. Leave the custom Hub URL and patch SHA empty. Leave `notes_baseline` empty to detect the published ancestor automatically. Check existing runs for the same SHA before dispatch.
 3. For installers only, leave `publish=false`. For a rollout with stage acceptance, set `publish=true` and set `upgrade_from` to the currently installed stage version at build dispatch. This produces the stage publication and upgrade evidence required for later promotion. A build-only run cannot subsequently supply that evidence.
 4. Record the Actions run ID and commit. Check all four native jobs per requested target and the six installers per environment. For stage publication also check the stage receipt and live upgrade result. Report failures by job and step. Rerun only failed jobs when appropriate.
-5. Wait for the release owner's stage sign-off. On the same protected branch and commit, dispatch the same workflow with `promote_run_id` set to the original stage-verified run ID and `artifact_label` set to the approved production targets. Confirm the download page and signed update checks for each target before reporting publication.
+5. Wait for the release owner's stage sign-off. On the same protected branch and commit, dispatch the same workflow with `promote_run_id` set to the original stage-verified run ID and `artifact_label` set to the approved production targets. Confirm the download page, signed update checks and four localized release notes for each target before reporting publication.
 
 **Copy into Codex**
 
