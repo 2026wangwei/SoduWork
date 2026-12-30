@@ -57,6 +57,7 @@ from .schedule_run_contracts import (
     begin_run,
     claim_run,
     clean_required_capabilities,
+    cloud_handoff_for_run,
     derive_run_state,
     error_text,
     is_local_model_reference,
@@ -392,8 +393,9 @@ async def _notify_failure(session: AsyncSession, s, out: dict) -> None:
     _FAIL_NOTIFIED[key] = (hash(error), now)
     text = "⏰自动化「%s」没能启动：%s" % (
         (s.title or "定时任务")[:60], error[:200])
-    hint = _failure_hint(error)
-    if hint:
+    if out.get("unconfirmed"):
+        text = "⏰自动化「%s」执行状态待核对，请勿重复启动" % (s.title or "定时任务")[:60]
+    elif hint := _failure_hint(error):
         text += " " + hint
     try:
         from ..realtime import hub
@@ -401,6 +403,64 @@ async def _notify_failure(session: AsyncSession, s, out: dict) -> None:
         await hub.publish(s.owner_client_id, message, user_id=client.user_ref or "")
     except Exception as exc:  # noqa: BLE001 - 推送失败不影响结算
         log.warning("推送自动化失败通知失败：%s", type(exc).__name__)
+
+
+def _cloud_result(run, result, request_id, title, runner_id, runner_kind, host):
+    """Transfer responsibility to the durable cloud request, even before Runner confirms."""
+    pending = result.get("phase", "committed") != "committed"
+    run.receipt = {
+        **(run.receipt or {}), "executionMode": CLOUD_PROTOCOL,
+        "conversationId": request_id, "conversationTitle": title,
+        "taskId": result.get("taskId", ""), "ref": result.get("ref", ""),
+        "targetRunnerId": runner_id, "targetRunnerKind": runner_kind,
+        "phase": "cloud_pending" if pending else "cloud",
+    }
+    return {"ok": True, "executionMode": CLOUD_PROTOCOL, "conversationId": request_id,
+            "taskId": result.get("taskId", ""), "conversationTitle": title,
+            "runnerId": runner_id, "host": host, "cloudPending": pending}
+
+
+async def _recover_cloud_result(session, run):
+    # Recovery is observational. The cloud submission worker owns any safe replay.
+    handoff = await cloud_handoff_for_run(session, run)
+    if handoff is None:
+        return None
+    from .conversation_handoffs import public
+    result = public(handoff)
+    target = result["target"]
+    outcome = _cloud_result(run, result, handoff.transfer_id, run.receipt.get("conversationTitle", ""),
+                            target["runnerId"], target["runnerKind"], target["host"])
+    await session.flush()
+    return outcome
+
+
+async def _recover_legacy_retry(session, plan, key):
+    """A previous Hub may already have queued a retry after a lost cloud reply."""
+    plan = await schedule_timing.locked_schedule(session, plan.id)
+    if (plan is None or not plan.enabled or not plan.next_retry_at
+            or trigger_identity(plan, "retry") != key):
+        return {"ok": True, "deduplicated": True, "staleTiming": True}
+    if not (plan.last_run_at and plan.retry_count):
+        return None
+    # The old settlement wrote last_run_at between the attempt's start and
+    # finish. Never infer ownership from the latest task or from message text.
+    table = models.AiScheduleRun
+    runs = await session.scalars(select(table).where(
+        table.schedule_id == plan.id, table.owner_client_id == plan.owner_client_id,
+        table.owner_user_id == plan.owner_user_id, table.trigger.in_(("timer", "retry")),
+        table.attempt == plan.retry_count, table.state == "failed", table.task_id == "",
+        table.started_at <= plan.last_run_at, table.finished_at >= plan.last_run_at,
+    ).with_for_update().execution_options(populate_existing=True))
+    for run in runs:
+        if not schedule_timing.matches(plan, run) or (run.receipt or {}).get("executionMode"):
+            continue
+        outcome = await _recover_cloud_result(session, run)
+        if outcome is not None:
+            schedule_timing.settle(plan, run, outcome)
+            apply_attempt_outcome(run, outcome)
+            return {"ok": True, "deduplicated": True, "scheduleRunId": run.id,
+                    "scheduleRunState": run.state}
+    return None
 
 
 async def execute_one(session: AsyncSession, s, trigger: str = "timer",
@@ -426,6 +486,11 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
     normalize_conversation_schedule(s)
     if getattr(s, "every", "") == "once" and trigger != "manual" and not s.enabled:
         return {"ok": True, "deduplicated": True, "scheduleRunState": "paused"}
+    if trigger == "retry" and idempotency_key.startswith("retry:") and s.next_retry_at:
+        restored = await _recover_legacy_retry(session, s, idempotency_key)
+        if restored is not None:
+            return restored
+    claimed = True
     if idempotency_key:
         run, claimed = await claim_run(session, s, trigger, idempotency_key)
         if trigger == "manual" and not claimed:
@@ -507,10 +572,16 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
     stamp = (run.receipt or {}).get("scheduledAt") if timer else None
     scheduled_at = datetime.fromisoformat(stamp) if stamp else None
     conversation_title = automation_conversation_title(s, run.started_at)
+    # A previous Hub may have committed the handoff but crashed before linking it.
+    # Resolve that identity before live preflight can reject or reroute the target.
+    automatic = trigger in ("timer", "retry") and bool(idempotency_key)
+    existing_cloud = await _recover_cloud_result(session, run) if not claimed else None
     try:
         # Use the original admission time on crash recovery. An on-time
         # claim may already have an external handoff, even after a restart.
-        if scheduled_at is not None and schedule_timing.missed_window(scheduled_at, run.started_at):
+        if existing_cloud is not None:
+            out = existing_cloud
+        elif scheduled_at is not None and schedule_timing.missed_window(scheduled_at, run.started_at):
             out = {"ok": False, "code": "AUTOMATION_WINDOW_MISSED"}
         else:
             out = await run_one(session, s, who=who, schedule_run_id=run_id,
@@ -518,6 +589,14 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
     except Exception as exc:  # noqa: BLE001 - the receipt must survive adapter failures
         log.exception("自动化启动异常：schedule=%s run=%s", schedule_id, run_id)
         out = {"ok": False, "error": str(exc)[:300]}
+        if automatic:
+            # Discard the failed transaction. A durable handoff prevents a new
+            # retry identity even when its final acknowledgement is still missing.
+            await session.rollback()
+            run = await session.get(models.AiScheduleRun, run_id, populate_existing=True)
+            if run is None or run.state != "starting":
+                return {"ok": True, "deduplicated": True, "scheduleRunId": run_id}
+            out = await _recover_cloud_result(session, run) or out
         if trigger == "manual":
             out["code"] = MANUAL_UNCONFIRMED
             if idempotency_key:
@@ -587,6 +666,22 @@ async def execute_one(session: AsyncSession, s, trigger: str = "timer",
             "scheduleRunState": run.state}
 
 
+async def _cloud_dispatch_rejected(session, handoff):
+    """Only an exact, definitive rejection ends a submitted request before commit."""
+    if handoff.phase != "prepared":
+        return False
+    if not handoff.submitted_at:
+        return True
+    from . import ai_exec, conversation_handoffs
+    event = await session.scalar(select(models.TaskEvent).where(
+        models.TaskEvent.task_id == handoff.task_id,
+        models.TaskEvent.kind.in_(ai_exec.KINDS_DISPATCH_STATE),
+    ).order_by(models.TaskEvent.at.desc(), models.TaskEvent.id.desc()).limit(1))
+    return (event is not None and event.kind == ai_exec.EV_DISPATCH_FAILED
+            and (event.detail or {}).get("attemptId") == conversation_handoffs.dispatch_id(handoff)
+            and not event.detail.get("retryable", False))
+
+
 async def reconcile_runs(session: AsyncSession, *, schedule_id: str = "",
                          owner_client_id: str = "", owner_user_id: str | None = None,
                          after_id: str = "", limit: int = _RECONCILE_BATCH_SIZE) -> list:
@@ -624,6 +719,18 @@ async def reconcile_runs(session: AsyncSession, *, schedule_id: str = "",
     from ..conversation_handoff_models import ConversationHandoff
     for item in active:
         receipt = dict(item.receipt or {})
+        if receipt.get("executionMode") == CLOUD_PROTOCOL and receipt.get("phase") == "cloud_pending":
+            handoff = await cloud_handoff_for_run(session, item)
+            if handoff is None or handoff.task_id != item.task_id:
+                continue
+            if handoff.phase == "committed":
+                item.receipt = {**receipt, "phase": "cloud", "ref": (handoff.receipt or {}).get("ref", "")}
+                item.state = "running"
+            elif handoff.phase == "aborted" or await _cloud_dispatch_rejected(session, handoff):
+                item.state = "cancelled" if handoff.phase == "aborted" else "failed"
+                item.error = handoff.error or "云端请求未启动，请检查原会话"
+                item.finished_at = now
+            continue
         if item.state == "starting" and not receipt.get("executionMode"):
             handoff = await manual_cloud_handoff(session, item)
             if handoff is not None and handoff.phase == "committed":
@@ -655,6 +762,7 @@ async def reconcile_runs(session: AsyncSession, *, schedule_id: str = "",
     # failure notifications retain the real remote reason.
     cloud_runs = [item for item in active
                   if dict(item.receipt or {}).get("executionMode") == CLOUD_PROTOCOL
+                  and (item.receipt or {}).get("phase") != "cloud_pending"
                   and str(item.task_id or "")]
     if cloud_runs:
         from . import tasks as task_service
@@ -886,20 +994,10 @@ async def run_one(session: AsyncSession, s, who: str = "SoduWork（定时）",
                     **request, 'text': legacy_instruction, 'userText': legacy_instruction,
                 }, [], device_bound=device_bound, pinned_desktop=pinned_desktop)
             await session.refresh(run)
-            receipt = dict(run.receipt or {})
-            receipt.update({
-                'executionMode': CLOUD_PROTOCOL, 'conversationId': request_id,
-                'conversationTitle': conversation_title,
-                'taskId': result.get('taskId', ''), 'ref': result.get('ref', ''),
-                'targetRunnerId': runner.id, 'targetRunnerKind': runner_kind,
-                'phase': 'cloud',
-            })
-            run.receipt = receipt
+            outcome = _cloud_result(run, result, request_id, conversation_title,
+                                    runner.id, runner_kind, runner.host)
             await session.flush()
-            return {'ok': True, 'executionMode': CLOUD_PROTOCOL,
-                    'conversationId': request_id, 'taskId': result.get('taskId', ''),
-                    'conversationTitle': conversation_title,
-                    'runnerId': runner.id, 'host': runner.host}
+            return outcome
     # Normalize legacy rows before selecting the execution adapter.  This is
     # deliberately repeated at the dispatch boundary so an old database row
     # cannot route one more run through the task/workflow engine.
@@ -937,7 +1035,6 @@ async def tick(session: AsyncSession, *, after_run_id: str = "") -> dict:
     for schedule_id in schedule_ids:
         lease = None
         identity = ""
-        entered_execute = False
         # Include timing and lease acquisition in the per-plan boundary: an old
         # malformed row or transient lease error must not starve later owners.
         try:
@@ -958,7 +1055,6 @@ async def tick(session: AsyncSession, *, after_run_id: str = "") -> dict:
             if fresh_identity != identity:
                 # Another owner completed the stale occurrence before this lease was acquired.
                 continue
-            entered_execute = True
             out = await execute_one(
                 session, s, trigger=fresh_trigger, idempotency_key=fresh_identity)
             await session.commit()
@@ -968,25 +1064,19 @@ async def tick(session: AsyncSession, *, after_run_id: str = "") -> dict:
         except Exception as exc:  # noqa: BLE001
             log.exception("定时派活单条异常：schedule=%s", schedule_id)
             await session.rollback()
-            # Pre-claim infrastructure errors have not consumed an occurrence.
-            # Keep its clock and retry budget intact so the same identity resumes.
+            # Infrastructure errors can also occur while reading or settling
+            # a committed handoff. Keep the occurrence key until it can be
+            # reconciled. Only execute_one may consume the retry budget.
             try:
                 s = await session.get(models.AiSchedule, schedule_id)
                 if s is None:
                     continue
                 await session.refresh(s)
-                claimed = None
-                if entered_execute and identity:
-                    claimed = await session.scalar(select(models.AiScheduleRun.id).where(
-                        models.AiScheduleRun.idempotency_key == identity).limit(1))
-                if getattr(s, "every", "") == "once" or claimed is None:
-                    # Unclaimed work remains due. Once plans also preserve their
-                    # durable claim until recovery verifies any external effects.
-                    s.last_error = str(exc)[:300]
-                else:
-                    apply_outcome(s, {"ok": False, "error": str(exc)[:300]})
+                unconfirmed = lease is not None
+                error = "执行状态待核对，请勿重复启动" if unconfirmed else str(exc)[:300]
+                s.last_error = error
                 await session.commit()
-                await _notify_failure(session, s, {"error": str(exc)[:300]})
+                await _notify_failure(session, s, {"error": error, "unconfirmed": unconfirmed})
             except Exception:  # noqa: BLE001
                 await session.rollback()
             continue

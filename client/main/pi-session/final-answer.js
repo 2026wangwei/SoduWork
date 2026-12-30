@@ -8,11 +8,14 @@ async function runOnce(value, retry) {
   let finalSession = null;
   let unsubscribe = null;
   try {
+    const signal = value.goalTurn?.signal;
+    signal?.throwIfAborted();
     const sdk = value.sdk;
     if (!sdk || !sdk.SessionManager || typeof sdk.SessionManager.inMemory !== 'function') {
       throw new Error('in-memory finalizer session is unavailable');
     }
     const resources = await value.resourceFactory([goalFinalizer.systemPrompt()]);
+    signal?.throwIfAborted();
     const created = await sdk.createAgentSession({
       model: value.model,
       modelRuntime: value.runtime,
@@ -26,9 +29,7 @@ async function runOnce(value, retry) {
     });
     finalSession = created.session;
     const accumulator = stream.create();
-    unsubscribe = finalSession.subscribe((event) => {
-      try { accumulator.push(event); } catch (error) { /* isolated presenter */ }
-    });
+    unsubscribe = require('./goal-helper.cjs').attach(finalSession, accumulator, value.goalTurn);
     await finalSession.prompt(goalFinalizer.prompt(
       value.goal,
       value.reviewed,
@@ -57,6 +58,7 @@ async function compose(options) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const raw = await runOnce(value, attempt > 0);
+      value.goalTurn?.signal.throwIfAborted();
       const structured = goalFinalizer.normalize(raw, outputs);
       const gate = goalFinalizer.qualityGate(raw, structured, status, facts);
       if (gate.ok) {
@@ -70,6 +72,7 @@ async function compose(options) {
       }
       rejected.push(...gate.reasons);
     } catch (error) {
+      value.goalTurn?.signal.throwIfAborted();
       rejected.push(String(error && error.message || error));
     }
   }

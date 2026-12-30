@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import automation_models, models
+from app.conversation_handoff_models import ConversationHandoff
 from app.services import schedule_content, schedule_conversations, schedule_installation, schedules
 
 
@@ -27,7 +28,7 @@ class NativeScheduleAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(engine.dispose)
         async with engine.begin() as connection:
             for table in (models.Client, models.AiSchedule, models.AiSchedulePlanVersion,
-                          models.AiScheduleRun, models.ScheduleInstallationReset,
+                          models.AiScheduleRun, models.ScheduleInstallationReset, ConversationHandoff,
                           automation_models.ResourceLease, automation_models.RunnerNode):
                 await connection.run_sync(table.__table__.create)
         self.factory = async_sessionmaker(engine, expire_on_commit=False)

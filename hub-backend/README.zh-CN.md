@@ -167,6 +167,10 @@ curl --fail --silent --show-error -H "Authorization: Bearer $HUB_TOKEN" "$HUB_UR
 
 ## 排查派活排队
 
+排查云端自动化时，请先核对运行记录及其原始交接回执。Hub 根据归属账号、设备以及由计划 ID 和运行 ID 生成的交接 ID 关联两者。应答丢失后继续核对原请求。处于 `cloud_pending` 的记录会等待云端恢复服务确认，请勿通过再次启动来检查进度。云端受理前的失败仍可按计划配置重试。
+
+客户端调用 `POST /tasks/{tid}/ai-stop` 时可以在 JSON 请求体中传入 `expectedRef`。如果当前执行记录已变化，Hub 在停止前返回 HTTP 409。旧客户端可以省略该字段。
+
 Runner 首次接收派活时会在日志中记录执行引用和队列位置。任务排队期间，
 `GET /api/v1/tasks/{tid}/ai-status` 可返回 `runner.waitReason`。
 `resource_pressure` 表示资源准入策略暂停启动新任务。

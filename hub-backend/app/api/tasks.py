@@ -1423,6 +1423,7 @@ async def ai_stop_task(
     tid: str,
     client: Client = Depends(current_client),
     session: AsyncSession = Depends(get_session),
+    expectedRef: Annotated[str | None, Body(embed=True, strict=True)] = None,
 ):
     """Stop the current round when the executor supports cancellation. Local processes can be
     stopped; managed noninteractive executions may have no cancellation API.
@@ -1438,6 +1439,8 @@ async def ai_stop_task(
     ref = await _dispatch_ref(session, tid)
     if not ref:
         raise HTTPException(status_code=409, detail="这条需求还没交给 AI")
+    if expectedRef is not None and ref != expectedRef:
+        raise HTTPException(status_code=409, detail="原执行会话已变化，请刷新后重试")
     ctx = await ai_exec.load(session)
     r = await _aio.to_thread(ai_exec.stop_sync, ctx, ref)
     if not r.get("ok"):

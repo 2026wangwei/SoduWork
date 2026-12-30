@@ -58,6 +58,20 @@ test('closed and title-only file cards never highlight or diff, including hot an
   const edit = tools.render({ name: 'edit', args: { path: 'a.js', oldText: 'old', newText: 'new' } });
   assert.equal(count.diff, 0); assert.match(edit.body, /oldnew/); assert.equal(count.diff, 1);
 });
+test('truncated history loads only verified deferred receipts', async () => {
+  const { tools, ctx, count, full, details } = harness();
+  const tool = { ...generic(), historyDetailsTruncated: true, result: 'bounded tail' };
+  ctx._snap.tools = [tool];
+  full.set(tool.id, { id: tool.id, name: tool.name, state: 'done', result: 'complete receipt' });
+  ctx._openTool.add(tool.id);
+  const fallback = { ...tool, detailVersion: undefined, detailsDeferred: false };
+  assert.match(details.bodyHtml(ctx, fallback, tools.render(fallback)), /bounded tail/);
+  assert.equal(count.requests, 0);
+  details.bodyHtml(ctx, tool, tools.render(tool));
+  await tick();
+  assert.match(details.bodyHtml(ctx, tool, tools.render(tool)), /complete receipt/);
+  assert.equal(count.requests, 1);
+});
 test('generic summaries do not serialize large args or process results until expanded', () => {
   const { tools, renderer } = harness();
   const tool = { id: 'generic', name: 'inspect', args: { toJSON() { throw Error('unexpected JSON'); } }, state: 'error' };

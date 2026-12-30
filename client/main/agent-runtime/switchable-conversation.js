@@ -118,7 +118,7 @@ function resumeOptions({ ownerModelReplacement, ...options }) {
     contextPrompts: [...(options.contextPrompts || []), row.deviceHistoryComplete
       ? require('../conversation/device-history-handover.cjs').brief(row.prefix, { row: row.deviceHistoryContext || row,
         cwd: row.cwd, attachments: row.deviceHistoryContext?.attachments || row.historyRecovery?.attachments || [] })
-      : segments.brief(row.prefix)] } };
+      : segments.brief(row.prefix, row.cwd)] } };
 }
 function create({ raw: initial, options, restored, openNative, disposeNative, probe, catalog, changed,
   verifyRecoveredTurn, checkpointRetiringRunner }) {
@@ -353,7 +353,7 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         retainedHistoryId: '', retainedExecutionFailure: false,
         intent: '', mode: '', goal: '', acceptance: '', accessPolicy: policy, readOnly: policy?.mode === 'readonly',
         activePluginIds: before.activePlugins || [],
-        contextPrompts: [...(options.contextPrompts || []), segments.brief(before)] };
+        contextPrompts: [...(options.contextPrompts || []), segments.brief(before, raw.cwd)] };
       candidate = await openNative({ ...nextOptions, identity });
       await selection.validate?.();
       if (closed || busy(raw)) throw Error(closed ? '会话已关闭，本次切换已取消' : BUSY);

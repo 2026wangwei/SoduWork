@@ -360,7 +360,7 @@ function createPiSessionBridge(options) {
             contextPrompts: [...(openOptions.contextPrompts || []), restored.deviceHistoryComplete
               ? require('../conversation/device-history-handover.cjs').brief(prefix, { row: restored.deviceHistoryContext || restored,
                 cwd: legacyOptions.cwd, attachments: restored.deviceHistoryContext?.attachments || restored.historyRecovery?.attachments || [] })
-              : runtimeSegments.brief(prefix)] };
+              : runtimeSegments.brief(prefix, legacyOptions.cwd)] };
           opened = await openNative(legacyOptions);
           record = opened.record;
           for (const binding of error.taskBindings || []) {
