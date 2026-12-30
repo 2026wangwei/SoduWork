@@ -7,6 +7,7 @@ on:
       version: {type: string, required: true}
       source_commit: {type: string}
       build_run_id: {type: string}
+      stage_notes_sha256: {type: string}
       previous: {type: string, required: true}
 
 permissions:
@@ -29,16 +30,28 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ inputs.build_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+          name: release-notes
+          path: release-evidence
+      - name: Validate localized release notes before deployment
+        run: python tools/github/publish_release_notes.py --check-only --file release-evidence/release-notes.json
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           run-id: ${{ inputs.build_run_id || github.run_id }}
           github-token: ${{ github.token }}
           pattern: client-${{ inputs.version }}-${{ inputs.target }}-*-${{ inputs.build_run_id || github.run_id }}
           path: accepted
-      - name: Verify, activate and probe the six accepted installers
+      - name: Verify, activate and probe installers and localized release notes
         env:
           PACKAGE_SOURCE_COMMIT: ${{ inputs.source_commit || github.sha }}
           ACCEPTED_RUN_ID: ${{ inputs.build_run_id || github.run_id }}
+          STAGE_NOTES_SHA256: ${{ inputs.stage_notes_sha256 }}
           TARGET: ${{ inputs.target }}
           VERSION: ${{ inputs.version }}
           PREVIOUS: ${{ inputs.previous }}

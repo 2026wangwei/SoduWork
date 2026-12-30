@@ -11,6 +11,7 @@ const { Readable, Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 
 const contract = require('./client-update-contract');
+const preview = require('./release-notes-update.cjs');
 const installLayout = require('./install-layout');
 
 const TEXT = {
@@ -102,9 +103,9 @@ async function _atomicJson(file, value) {
 function _publicState() {
   if (!runtime) return { state: 'idle', currentVersion: '' };
   const out = { ...runtime.status };
-  // Only expose notes from the manifest already verified by check(). Never
-  // expose the download URL, signature or a server's unsigned manual fallback.
+  // Localized text is presentation only. Keep the signed text as the offline fallback.
   out.releaseNotes = typeof out.manifest?.notes === 'string' ? out.manifest.notes : '';
+  preview.present(runtime, out);
   if (_isMacDmg(out.manifest)) out.macDmg = true;
   else if (!out.macDmg) delete out.macDmg;
   delete out.installerPath;
@@ -138,12 +139,19 @@ function _macBundlePath() {
 }
 function _set(patch) {
   runtime.status = require('./client-update-progress').advance(runtime.status, patch);
+  return _broadcastStatus();
+}
+function refreshReleaseNotes() {
+  if (runtime?.status.manifest) _broadcastStatus();
+}
+function _broadcastStatus() {
+  const status = _publicState();
   try {
     for (const win of runtime.BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) win.webContents.send('client-update-status', _publicState());
+      if (!win.isDestroyed()) win.webContents.send('client-update-status', status);
     }
   } catch (_) { /* status is still queryable */ }
-  return _publicState();
+  return status;
 }
 function _trust() {
   // Self-hosted builds use the distributor's bundled trust file. Never load
@@ -423,29 +431,37 @@ async function _promptInstall(interactive) {
     return _publicState();
   }
 
-
-
   if (!interactive && !manifest.mandatory) {
     await _report('downloaded', 100, { detail: { silent: true } });
     return _publicState();
+  }
+  if (interactive) {
+    const offer = runtime.status;
+    await preview.waitForPrompt(runtime);
+    if (runtime.installPromise) return runtime.installPromise;
+    // An install request can finish, fail or be cancelled while the preview loads.
+    if (runtime.status !== offer || !['downloaded', 'deferred'].includes(offer.state)) return _publicState();
   }
   const parent = runtime.getWindow && runtime.getWindow();
   const currentVersion = String(runtime.app.getVersion() || '').trim();
   const macDmg = _isMacDmg(manifest);
   const manualDmg = macDmg && !runtime.status.macAutoInstall;
   const macSteps = manualDmg ? MAC_INSTALL_STEPS : MAC_AUTO_STEPS;
-  const options = {
+  const notes = _publicState().releaseNotes;
+  const options = require('./native-locale.cjs').dialogOptions({
     type: 'info', title: 'SoduWork 已准备好更新',
     message: `SoduWork ${currentVersion} → ${manifest.version}`,
     detail: ['新版本已下载并通过安全校验，但尚未安装。',
-      macDmg ? macSteps : '', manifest.notes || (macDmg ? '' : '安装后将自动重新启动。')]
+      macDmg ? macSteps : '', macDmg || notes ? '' : '安装后将自动重新启动。']
       .filter(Boolean).join('\n'),
     buttons: [manualDmg ? MAC_INSTALL_ACTION : '重启并安装', '稍后提醒'],
     defaultId: macDmg ? 1 : 0, cancelId: 1, noLink: true,
-  };
+  });
+  // These lines are already localized content, not interface translation keys.
+  if (notes) options.detail += '\n' + notes;
   const answer = parent && !parent.isDestroyed()
-    ? await runtime.dialog.showMessageBox(parent, require("./native-locale.cjs").dialogOptions(options))
-    : await runtime.dialog.showMessageBox(require("./native-locale.cjs").dialogOptions(options));
+    ? await runtime.dialog.showMessageBox(parent, options)
+    : await runtime.dialog.showMessageBox(options);
   // Another window may have requested installation while the dialog was open.
   if (runtime.installPromise) return runtime.installPromise;
   if (!['downloaded', 'deferred'].includes(runtime.status.state)) return _publicState();
@@ -478,7 +494,7 @@ async function check(options = {}) {
       targetVersion: '', manifest: null, installerPath: '', blockers: [], waitingSince: '', macAutoInstall: false });
     const current = runtime.app.getVersion();
     const query = await require('./update-target.cjs').query(current, { exec: runtime.linuxExec });
-    const { data } = await _json('/api/v1/client-updates/check?' + query.toString());
+    const { data, id } = await _json('/api/v1/client-updates/check?' + query.toString());
     if (!data.hasUpdate) return _set({ state: 'current', currentVersion: current, progress: 100 });
     if (data.manualInstallRequired) {
       // Old clients may not know a rotated signing key. This branch only
@@ -500,6 +516,7 @@ async function check(options = {}) {
     }
     _set({ attemptId: data.attemptId,
       targetVersion: data.manifest && data.manifest.version || '' });
+    preview.bind(runtime, manifest, id, refreshReleaseNotes);
     _set({ state: 'available', currentVersion: current, targetVersion: manifest.version,
       macAutoInstall: _isMacDmg(manifest) && _canReplaceMac(),
       attemptId: data.attemptId, manifest, progress: 0, totalBytes: manifest.artifact.size });
@@ -1143,6 +1160,6 @@ function install({
 }
 
 module.exports = {
-  check, confirmPending, install, installDownloaded, resolveBlocker, macLaunchGate,
+  check, confirmPending, install, installDownloaded, resolveBlocker, macLaunchGate, refreshReleaseNotes,
   _updateHelperScript, _launchUpdateHelper, _verifyInstaller, _friendlyUpdateError,
 };

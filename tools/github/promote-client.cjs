@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const { openAsBlob } = require('node:fs');
+const { createHash } = require('node:crypto');
 const path = require('node:path');
 const execFile = require('node:util').promisify(require('node:child_process').execFile);
 const contract = require('../ci/release-artifacts.cjs');
@@ -11,7 +12,32 @@ const { verifyDownload } = require('../ci/release-transfer.cjs');
 const { validateManifest, newer } = require('../../client/main/client-update-contract.js');
 const trust = require('../../client/update-trust.json');
 
-async function inventory(root, ctx) {
+async function loadNotes(file, ctx, stageDigest) {
+  const bytes = await fs.readFile(file);
+  const record = JSON.parse(bytes);
+  assert.ok(record.version === ctx.version && record.repository === ctx.repository &&
+    record.channel === 'stable' && record.status !== 'unavailable', 'Missing or mismatched stable release notes');
+  assert.deepEqual(Object.keys(record.locales).sort(), ['en-US', 'ja-JP', 'ko-KR', 'zh-CN']);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  if (ctx.target !== 'stage') assert.equal(sha256, stageDigest, 'Release notes differ from the verified stage deployment');
+  return { file: path.resolve(file), sha256, record };
+}
+
+function verifyNotesBinding(receipt, notes) {
+  const { record, sha256 } = notes;
+  const check = receipt.acceptance;
+  // A native rebuild may reuse notes from an earlier published commit. A patch
+  // instead carries its own notes alongside the previous release's history.
+  let proof = receipt.patchBaseVersion ? check.patchReleaseNotes : check.publishedReleaseNotes;
+  if (receipt.draftRunId) {
+    proof = { version: receipt.version, sourceCommit: receipt.commit, runId: receipt.draftRunId, sha256: check.releaseNotesSha256 };
+  }
+  assert.ok(proof && proof.sha256 === sha256 && proof.version === record.version &&
+    proof.runId === record.runId && proof.sourceCommit === record.sourceCommit,
+  'Release notes differ from native acceptance');
+}
+
+async function inventory(root, ctx, notes) {
   const items = [];
   for (const shard of ['windows', 'macos-arm64', 'macos-x64', 'linux']) {
     const folder = path.join(root, ['client', ctx.version, ctx.target, shard, ctx.runId].join('-'));
@@ -21,6 +47,7 @@ async function inventory(root, ctx) {
       r.commit === ctx.sha && r.runId === ctx.runId && r.artifactLabel === ctx.target &&
       r.defaultHubUrl === ctx.origin && check.ok === true && check.defaultHubUrl === ctx.origin &&
       check.sourceCommit === ctx.sha && String(check.pipelineId) === (r.draftRunId || ctx.runId), 'Package identity mismatch');
+    verifyNotesBinding(r, notes);
     const expected = shard.startsWith('macos-') ? contract.expected('macos').filter(a => a.arch === shard.slice(6)) : contract.expected(shard);
     assert.deepEqual(check.artifacts.map(a => a.name).sort(), expected.map(a => a.name).sort());
     for (const item of expected) {
@@ -36,9 +63,14 @@ async function inventory(root, ctx) {
   return items;
 }
 
-async function publish(ctx, items, connect = connection) {
+async function publish(ctx, items, notes, connect = connection, execute = execFile) {
   const remote = await connect();
   assert.equal(remote.url, ctx.origin);
+  const publishNotes = (...args) => execute('python',
+    [path.join(__dirname, 'publish_release_notes.py'), '--file', notes.file, '--hub', ctx.origin,
+      '--sha256', notes.sha256, ...args],
+    { env: { ...process.env, RELEASE_NOTES_HUB_TOKEN: remote.token }, timeout: 180000 });
+  await publishNotes('--check-only');
   const catalog = (await remote.request('/api/v1/admin/client-releases')).releases;
   const stable = catalog.filter(r => r.channel === 'stable');
   const ids = [];
@@ -71,6 +103,7 @@ async function publish(ctx, items, connect = connection) {
     const reply = await remote.request('/api/v1/admin/client-releases/' + encodeURIComponent(id), 'PATCH', { enabled: true });
     assert.ok(matches(reply.release, items[index], ctx, 'stable') && reply.release.enabled);
   }
+  await publishNotes();
   return baseline;
 }
 
@@ -101,7 +134,20 @@ async function deviceSession(origin, credential) {
   return result.session;
 }
 
-async function probe(ctx, item, devices, trustedKeys = trust) {
+async function probeNotes(ctx, item, session, notes) {
+  for (const [locale, content] of Object.entries(notes.record.locales)) {
+    const query = new URLSearchParams({ current: ctx.version, version: ctx.version, channel: 'stable',
+      platform: item.platform, arch: item.arch, locale });
+    const result = await json(ctx.origin + '/api/v1/client-release-notes?' + query, { Authorization: 'Device ' + session });
+    const [row] = result.releases;
+    assert.ok(result.currentVersion === ctx.version && result.releases.length === 1 && row.version === ctx.version &&
+      row.channel === 'stable' && row.locale === locale && row.fallback === false && row.revision > 0,
+    'Missing localized release notes for ' + locale);
+    assert.deepEqual({ summary: row.summary, sections: row.sections }, content, 'Published release notes differ for ' + locale);
+  }
+}
+
+async function probe(ctx, item, devices, notes, trustedKeys = trust) {
   const info = await json(ctx.origin + publicRoutes(item)[0]);
   const data = item.platform === 'linux' ? info.formats[item.format] :
     item.platform === 'darwin' ? info.arches[item.arch] : info;
@@ -122,7 +168,9 @@ async function probe(ctx, item, devices, trustedKeys = trust) {
     m.artifact.name === item.name && m.artifact.sha256 === item.sha256 && m.artifact.size === item.size);
   await verifyDownload(ctx.origin + m.artifact.url, item, { fetcher: (url, options) =>
     fetch(url, { ...options, headers: { Authorization: 'Device ' + session } }) });
-  assert.equal((await check(ctx.version, await deviceSession(ctx.origin, devices.current))).hasUpdate, false);
+  const current = await deviceSession(ctx.origin, devices.current);
+  assert.equal((await check(ctx.version, current)).hasUpdate, false);
+  await probeNotes(ctx, item, current, notes);
   return { name: item.name, id: m.releaseId, sha256: item.sha256, size: item.size, version: ctx.version };
 }
 
@@ -134,7 +182,8 @@ async function main() {
   assert.ok(ctx.origin.startsWith('https://') && ctx.origin === e.SODUWORK_RELEASE_HUB_URL.replace(/\/$/, ''));
   assert.equal(ctx.version, require('../../client/package.json').version);
   assert.ok(newer(ctx.version, ctx.previous));
-  const items = await inventory('accepted', ctx);
+  const notes = await loadNotes('release-evidence/release-notes.json', ctx, e.STAGE_NOTES_SHA256);
+  const items = await inventory('accepted', ctx, notes);
   let probes;
   try { probes = JSON.parse(e.SODUWORK_UPDATE_PROBES); }
   catch { throw new Error('Configure valid CLIENT_UPDATE_PROBES JSON for this environment'); }
@@ -154,18 +203,20 @@ async function main() {
   if (e.SITE_PUBLISHER) {
     // Site-owned offline operators implement the same verified inventory contract.
     assert.ok(path.isAbsolute(e.SITE_PUBLISHER));
-    await contract.write('release-evidence/promotion-input.json', { ...ctx, items: items.map(i => ({ ...i, file: path.resolve(i.file) })) });
+    await contract.write('release-evidence/promotion-input.json', { ...ctx,
+      releaseNotes: { file: notes.file, sha256: notes.sha256 },
+      items: items.map(i => ({ ...i, file: path.resolve(i.file) })) });
     const out = await execFile(e.SITE_PUBLISHER, [path.resolve('release-evidence/promotion-input.json')],
       { timeout: 45 * 60000 }).catch(() => { throw new Error('Site publisher failed; check its private operator log'); });
     const receipt = JSON.parse(out.stdout);
     assert.equal(receipt.ok, true);
     baseline = receipt.baseline;
   } else {
-    baseline = await publish(ctx, items);
+    baseline = await publish(ctx, items, notes);
   }
   const releases = [];
-  for (const item of items) releases.push(await probe(ctx, item, probes[[item.platform, item.arch, item.format].join('-')]));
-  await contract.write('release-evidence/publication.json', { ...ctx, releases, baseline });
+  for (const item of items) releases.push(await probe(ctx, item, probes[[item.platform, item.arch, item.format].join('-')], notes));
+  await contract.write('release-evidence/publication.json', { ...ctx, releases, baseline, releaseNotesSha256: notes.sha256 });
 }
-module.exports = { inventory, probe, publish, deviceSession };
+module.exports = { inventory, probe, publish, deviceSession, loadNotes, verifyNotesBinding, probeNotes };
 if (require.main === module) main().catch(err => { console.error(err.code || err.name, err.message.split('\n')[0]); process.exitCode = 1; });

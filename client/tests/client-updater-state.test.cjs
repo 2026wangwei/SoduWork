@@ -65,7 +65,7 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
     },
     mandatory: false,
     minVersion: options.minVersion || '',
-    notes: 'Updater state regression',
+    notes: options.notes ?? 'Updater state regression',
     publishedAt: '2026-08-12T12:00:00Z',
     keyId: options.unknownKey ? 'rotated-state-test-key' : 'state-test-key',
   };
@@ -91,6 +91,9 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
   const originalFetch = global.fetch;
   global.fetch = async (url, requestOptions = {}) => {
     const target = String(url);
+    if (options.notesResponse && target.includes('/client-release-notes?')) {
+      return options.notesResponse(new URL(target), requestOptions);
+    }
     if (target.includes('/client-updates/check?')) {
       checkRequests.push(new URL(target));
       if (options.checkResponse) return options.checkResponse();
@@ -144,9 +147,14 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
     quit: options.quit || (() => assert.fail('defer path must not quit the app')),
     relaunch: options => relaunches.push(options),
   });
+  const id = { hub: 'https://hub.test', clientId: 'state-client', session: 'session' };
+  const handlers = {};
+  const ipcMain = { handle: (name, handler) => { handlers[name] = handler; } };
+  const notes = options.notesResponse && require('../main/release-notes').register({
+    app, ipcMain, root: appPath, identityOf: () => id, authenticatedIdentityOf: async () => id,
+  });
   updater.install({
-    app,
-    ipcMain: { handle: () => {} },
+    app, ipcMain, releaseNotesOf: notes?.forVersion,
     dialog: { showMessageBox: async (...args) => {
       dialogs.push(args.at(-1));
       prompts += 1;
@@ -156,9 +164,7 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
     BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: {
       send(channel, state) { assert.equal(channel, 'client-update-status'); states.push(state); },
     } }] },
-    identityOf: async () => ({
-      hub: 'https://hub.test', clientId: 'state-client', session: 'session',
-    }),
+    identityOf: async () => id,
     getWindow: () => null,
     localWorkloads: options.localWorkloads || (() => options.local || { safe: true, blockers: [] }),
     setLocalDrain: (value, reason) => { drains.push(Boolean(value)); options.setLocalDrain?.(value, reason); },
@@ -183,6 +189,7 @@ async function fixture(deferredTarget = '1.2.13', options = {}) {
     manifest,
     root,
     updateRoot,
+    status: () => handlers['client-update-status'](),
     prompts: () => prompts,
     dialogs,
     drains,
@@ -221,6 +228,90 @@ test('Windows self-hosted beta downloads, verifies and hands off a newer beta fo
       assert.equal((await updater.installDownloaded()).state, 'installing');
       assert.equal(launches, 1);
     } finally { await ctx.restore(); }
+  });
+});
+
+test('a verified update with empty signed prose requests localized notes for its exact target', async () => {
+  await withPlatform('win32', async () => {
+    const requests = [];
+    const ctx = await fixture('other', { notes: '', download: true,
+      notesResponse(url, options) {
+        requests.push({ url, options });
+        const locale = url.searchParams.get('locale');
+        return Response.json({ currentVersion: '1.2.13', nextOffset: null, releases: [
+          { version: '1.2.12', locale, summary: 'Prior', sections: [] },
+          { version: '1.2.13', channel: 'beta', locale, summary: 'Other channel', sections: [] },
+          { version: '1.2.13', channel: 'stable', locale, summary: locale,
+            sections: [{ title: 'Changes', items: [{ text: 'New' }] }] },
+        ] });
+      },
+    });
+    try {
+      const status = await updater.check({ interactive: true });
+      assert.equal(requests.length, 1);
+      const { url, options } = requests[0];
+      assert.equal(url.origin, 'https://hub.test');
+      assert.equal(options.headers.Authorization, 'Device session');
+      assert.equal(options.redirect, 'error');
+      assert.equal(url.searchParams.get('current'), ctx.manifest.version);
+      assert.equal(url.searchParams.get('version'), ctx.manifest.version);
+      assert.equal(url.searchParams.get('channel'), ctx.manifest.channel);
+      assert.equal(status.releaseNotes, 'zh-CN\nChanges\n• New');
+      assert.ok(ctx.dialogs[0].detail.includes(status.releaseNotes));
+      assert.equal(ctx.manifest.notes, '');
+      assert.ok(!ctx.states.some(row => 'manifest' in row || 'scope' in row || 'signal' in row));
+      require('../main/native-locale.cjs').setLocale('ko-KR');
+      updater.refreshReleaseNotes();
+      assert.equal(ctx.states.at(-1).releaseNotes, '');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(ctx.states.at(-1).releaseNotes, 'ko-KR\nChanges\n• New');
+      assert.equal(ctx.status().releaseNotes, ctx.states.at(-1).releaseNotes);
+      assert.equal(requests.length, 2);
+      ctx.manifest.notes = 'tampered';
+      assert.equal((await updater.check()).releaseNotes, '');
+      assert.equal(requests.length, 2);
+    } finally { await ctx.restore(); }
+  });
+});
+
+test('a cached installer shares its pending preview with the native prompt', async () => {
+  await withPlatform('win32', async () => {
+    const pending = Promise.withResolvers(), ready = Promise.withResolvers();
+    let calls = 0;
+    const ctx = await fixture('other', {
+      notesResponse: () => { calls++; return pending.promise; },
+      reportResponse: body => { if (body.state === 'downloaded') setImmediate(ready.resolve); },
+    });
+    try {
+      const check = updater.check({ interactive: true });
+      await ready.promise;
+      assert.equal(ctx.prompts(), 0);
+      pending.resolve(Response.json({ currentVersion: '1.2.13', nextOffset: null, releases: [
+        { version: '1.2.13', locale: 'zh-CN', summary: 'Just published', sections: [] },
+      ] }));
+      await check;
+      assert.equal(calls, 1);
+      assert.match(ctx.dialogs[0].detail, /Just published/);
+      assert.equal(ctx.artifactRequests.length, 0);
+    } finally { pending.resolve(null); await ctx.restore(); }
+  });
+});
+
+test('a separate install can complete during the preview wait without another prompt', async () => {
+  await withPlatform('win32', async () => {
+    const pending = Promise.withResolvers(), ready = Promise.withResolvers();
+    const ctx = await fixture('other', {
+      notesResponse: () => pending.promise, launchHelper: async () => {},
+      reportResponse: body => { if (body.state === 'downloaded') setImmediate(ready.resolve); },
+    });
+    try {
+      const check = updater.check({ interactive: true });
+      await ready.promise;
+      assert.equal((await updater.installDownloaded()).state, 'installing');
+      pending.resolve(new Response(null, { status: 403 }));
+      assert.equal((await check).state, 'installing');
+      assert.equal(ctx.prompts(), 0);
+    } finally { pending.resolve(null); await ctx.restore(); }
   });
 });
 

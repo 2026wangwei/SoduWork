@@ -184,7 +184,7 @@ require('./main/device-direct-install.cjs').install({ app, ipcMain, BrowserWindo
   deviceAuth: _deviceAuth, getRendererRoot: rendererRoot, conversation: _ordinaryConversations, session: _piSessions });
 const _macUpdateLaunch = _clientUpdater.macLaunchGate(app);
 _clientUpdater.install({ app, ipcMain, dialog: require('electron').dialog, BrowserWindow,
-  macLaunch: _macUpdateLaunch,
+  macLaunch: _macUpdateLaunch, releaseNotesOf: _releaseNotes.forVersion,
   shell: require('electron').shell,
   identityOf: _sessionIdentity, getWindow: () => _desktopOverlay.window,
   beforeExit: (reason) => _lifecycleDiagnostics.setExitReason(reason),
@@ -888,6 +888,7 @@ ipcMain.on('client-locale', (_event, locale) => {
   if (_clientLocale === value) return;
   _clientLocale = value;
   _nativeMessages.setLocale(value);
+  _clientUpdater.refreshReleaseNotes();
   require('./main/agent-runtime/process-session').setLocale(value);
   _workspaceTitlebar.refreshMenu();
   if (tray && !tray.isDestroyed()) {
