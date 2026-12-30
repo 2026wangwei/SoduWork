@@ -98,8 +98,32 @@ test('split native turns expose only the prompt and public plugin badges outside
   assert.deepEqual(history.messageIndices, [150]);
   assert.equal(messages.length, 1);
   assert.equal(history.leadingPrompt.plugins[0].name, 'Builder');
+  assert.equal(history.leadingPrompt.attachmentsDeferred, true);
+  assert.equal(history.leadingPrompt.attachments, undefined);
   assert.doesNotMatch(JSON.stringify(history), /private/);
   await view.close();
+});
+
+test('requesting one original prompt authorizes its attachments only for that reader', async () => {
+  const { previewRef } = require('../main/pi-session/attachment-contract');
+  const file = { name: 'note.txt', previewRef: previewRef('inputs/note.txt') };
+  const prompt = { role: 'user', text: 'Question', attachments: [file] };
+  const view = await create({ row: { id: 'native', deviceHistory: true }, historyPreview: true,
+    readWindow: async (limit, end) => {
+      if (end === undefined) return { start: 225, end: 226, total: 226, userIndex: 120,
+        leadingPrompt: prompt, items: [{ role: 'assistant', text: 'Done' }] };
+      assert.equal(limit, 1);
+      assert.equal(end, 121);
+      return { start: 120, end, total: 226, pageRevision: 'revision', items: [prompt] };
+    } });
+  const tail = view.snapshot();
+  assert.equal(view.hasPresentedInputAttachment(file.previewRef), false);
+  const original = await view.loadHistory({ messageLimit: 1, messageEnd: 121 });
+  assert.equal(view.hasPresentedInputAttachment(file.previewRef), true);
+  assert.equal(original.history.pageRevision, undefined);
+  assert.equal(view.snapshot(), tail);
+  await view.close();
+  assert.equal(view.hasPresentedInputAttachment(file.previewRef), false);
 });
 
 test('an indexed page beginning inside a turn carries its submission without reading prior pages', async () => {

@@ -591,6 +591,10 @@
   }
 
   function historyOmission(message) {
+    if (message === ctx._snap?.history?.leadingPrompt && (message.historyDisplayTruncated || message.attachmentsDeferred)) {
+      return '<button type="button" class="sw-btn nchat-history-gap" data-load-prompt="' +
+        (message.historyDisplayTruncated ? 'text' : 'attachments') + '">' + ctx.esc(uiText('展开完整消息')) + '</button>';
+    }
     if (message.historyDisplayTruncated && ctx._snap?.devicePage && Number.isSafeInteger(message.position)) {
       return '<button type="button" class="sw-btn nchat-history-gap" data-device-expand="' + message.position +
         '">' + ctx.esc(uiText('展开完整消息')) + '</button>';
@@ -601,7 +605,9 @@
 
   function userMessageHtml(message, goal = {}, deliveryUnconfirmed = false) {
     const { text, attachments, plugins, sentAt } = message;
-    const footer = _messageFooter({ role: 'user', sentAt, deliveryUnconfirmed }, text);
+    // A deferred prompt can fetch its original on copy. Never offer an excerpt as a complete message.
+    const canCopy = !message.historyDisplayTruncated || message === ctx._snap?.history?.leadingPrompt;
+    const footer = _messageFooter({ role: 'user', sentAt, deliveryUnconfirmed }, canCopy ? text : '');
     const files = global.ConversationAttachments ? ConversationAttachments.messageHtml(attachments) : '';
     const badges = pluginBadges?.html(plugins) || (plugins || []).map(item => '<span class="nmessage-plugin"><span class="nmessage-plugin-label">' + ctx.esc(item.name || item.key || 'Plugin') + '</span></span>').join('');
     const tail = (badges ? '<div class="nmessage-plugins">' + badges + '</div>' : '') + files + historyOmission(message) + footer;
@@ -1217,7 +1223,7 @@
     // This display-only bubble never becomes a message owner or a tool anchor.
     if (ctx._snap.localReplica && atHistoryEnd && latestUser < messageStart && !ctx._pending &&
         !list.previousElementSibling?.classList.contains('nchat-archive')) {
-      const prompt = latestUser >= 0 ? allMessages[latestUser] : history.leadingPrompt;
+      const prompt = latestUser >= 0 ? allMessages[latestUser] : ctx._loadedPrompt || history.leadingPrompt;
       const position = latestUser >= 0 ? history.messageIndices?.[latestUser] : history.leadingUserMessageIndex;
       if (prompt?.role === 'user' && Number.isSafeInteger(position)) {
         parts.push(userHtml(prompt, 'history-prompt:' + position));

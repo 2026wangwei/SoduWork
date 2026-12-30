@@ -630,6 +630,15 @@ function _pluginConversationContext(ctx) {
   return priorConversationText ? { priorConversationText } : {};
 }
 
+  async function loadPrompt(button, action) {
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    try { return await ctx._readLeadingPrompt(button.closest('.nmsg.user'), action); }
+    catch {
+      if (button.isConnected) global.petSay?.(global.SoduWorkI18n?.translateText?.('消息暂时无法完整展开') || '消息暂时无法完整展开');
+    } finally { if (button.isConnected) button.disabled = false; }
+  }
+
 function bindHistoryScroll(el) {
     const scroll = el.querySelector('#nchatScroll');
     const status = el.querySelector('[data-history-status]');
@@ -646,10 +655,11 @@ function bindHistoryScroll(el) {
       const history = ctx._snap?.history || {};
       const archive = scroll.querySelector('.nchat-archive');
       const end = Number(archive?.dataset.historyStart ?? ctx._earliestLiveIndex);
-      // A split first turn already shows the beginning of the conversation.
-      // Its omitted rows belong to the process behind the duration toggle.
+      // Only process rows should stay hidden behind a folded duration.
+      // A short, complete first prompt still needs no extra read.
       const firstPrompt = scroll.querySelector('[data-chat-node="history-prompt:0"]');
-      if (firstPrompt && !archive && scroll.querySelector('#nchatList [data-turn-toggle][aria-expanded="false"]')) return;
+      if (firstPrompt && !archive && scroll.querySelector('#nchatList [data-turn-toggle][aria-expanded="false"]'))
+        return loadPrompt(firstPrompt.querySelector('[data-load-prompt]'), 'restore');
       if (ctx._snap?.localReplica && end === 0 && history.messageStart === 0) return;
       const page = Number.isSafeInteger(history.messageEnd) && end > 0 && ctx._openEarlierPage;
       const nextSize = nextMessageWindowSize(ctx._messageWindowSize);
@@ -1124,6 +1134,13 @@ function _bind(el) {
       e.preventDefault(); e.target.click();
     });
     function handleMessageContent(e, historyPage) {
+      const prompt = !historyPage && e.target.closest('[data-chat-node^="history-prompt:"]');
+      const load = prompt && prompt.querySelector('[data-load-prompt]');
+      if (load && (load.contains(e.target) || e.target.closest('.nuser-long > summary'))) {
+        e.preventDefault();
+        void loadPrompt(load, 'expand');
+        return true;
+      }
       if (ctx._snap?.devicePage && !historyPage) {
         const button = e.target.closest('[data-device-expand]');
         if (button) {
@@ -1158,15 +1175,24 @@ function _bind(el) {
         else void ConversationAttachments.openMessageFile(attachmentFile, options);
         return true;
       }
-      const copyMessage = e.target.closest('[data-copy-message]');
+      let copyMessage = e.target.closest('[data-copy-message]');
       if (copyMessage) {
         const afterBlock = Number(copyMessage.getAttribute('data-copy-after-block') ?? -1);
         const sources = Array.from(copyMessage.closest('.nmsg.ai')?.querySelectorAll('.ntext .nmd') || [])
           .filter(source => afterBlock < 0 || Number(source.closest('.ntext')?.dataset.block) > afterBlock);
-        const value = sources.length ? sources.map(source => source.innerText).join('\n\n') : (copyMessage.getAttribute('data-copy-message') || '');
+        let value = sources.length ? sources.map(source => source.innerText).join('\n\n') : (copyMessage.getAttribute('data-copy-message') || '');
         const html = sources.map(source => source.innerHTML).join('<br><br>');
-        copyMessage.disabled = true;
         (async () => {
+          if (load?.dataset.loadPrompt === 'text') {
+            const ref = ctx._ref, epoch = ctx._viewEpoch, scope = ctx._draftScopeEpoch;
+            value = await loadPrompt(copyMessage, 'copy');
+            if (typeof value !== 'string' || !prompt.isConnected || ctx._ref !== ref ||
+                ctx._viewEpoch !== epoch || ctx._draftScopeEpoch !== scope) return;
+            // Restoring the same prompt while copying can replace its footer.
+            copyMessage = prompt.querySelector('[data-copy-message]');
+            if (!copyMessage) return;
+          }
+          copyMessage.disabled = true;
           let ok = false;
           try {
             if (html && navigator.clipboard?.write && global.ClipboardItem) {
@@ -1266,7 +1292,7 @@ function _bind(el) {
         if (action) void global.ChatDeliveries?.handle(action, ctx._api(), page.ref);
         return;
       }
-      if (!event.target.closest('.nchat-archive') || handleMessageContent(event) || openMarkdownLink(event)) return;
+      if (!event.target.closest('.nchat-archive,[data-history-prompt-holder]') || handleMessageContent(event) || openMarkdownLink(event)) return;
       if (handleLibraryAction(event.target)) return;
       if (handleDeliveryAction(event.target)) return;
       const preview = outputPreviewButton(event.target);
