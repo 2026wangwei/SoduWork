@@ -4,7 +4,11 @@
 
 # SoduWork connector architecture for agents and programs
 
-**Independent applications and trusted plugins call database connectors directly.** The [direct SDK 0.4.0](../../../../tools/connector-runtime/README.md) takes only connection settings. The caller controls business permissions, confirmation and submission. The database account or filesystem controls access to the target. Discovery lists every supported tool. It gives no assurance that the account can run it. Move any 0.1.x restrictions to the caller or database account before upgrading.
+Use the [candidate builder](../../../../tools/connector-delivery/README.md) to verify the author kit and SDK together. An app can use `describeConnection(driver)` for database field definitions and `validateConfig(driver, env)` for local checks. Ask only for missing or invalid fields and collect secrets locally. Never send configuration values to the model. A live connection still depends on the target.
+
+When a SQLite, MySQL or PostgreSQL tool advertises `transaction`, the caller can use `tx.call("query_sql", args)` to inspect pending changes. A query failure ends the transaction and prevents commit. Transactional PostgreSQL queries currently exclude tables with row-level security enabled.
+
+**Independent applications and trusted plugins call database connectors directly.** The [direct SDK 0.5.0](../../../../tools/connector-runtime/README.md) takes only connection settings. The caller controls business permissions, confirmation and submission. The database account or filesystem controls access to the target. Discovery lists every supported tool. It gives no assurance that the account can run it. Move any 0.1.x restrictions to the caller or database account before upgrading.
 
 The caller controls transactions for SQLite, PostgreSQL and MySQL. Since 0.3.0, use `begin()` followed by explicit commit or rollback, or `autocommit(change)` for one independent change. Direct `db.call("database_change", change)` requests for these drivers are rejected. SoduWork continues to commit each approved operation separately.
 

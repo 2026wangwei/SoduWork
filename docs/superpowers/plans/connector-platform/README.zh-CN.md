@@ -1,8 +1,12 @@
 # 面向 Agent 的 SoduWork 连接器架构与重构方案
 
+使用[候选包构建命令](../../../../tools/connector-delivery/README.zh-CN.md)一起验证作者工具和直连 SDK。应用可调用 `describeConnection(driver)` 获取数据库字段定义，调用 `validateConfig(driver, env)` 在本机检查缺项和格式。只向用户补问缺失项或出错项，凭据由本机直接接收。不要向模型传递配置值。实际连接成功与否仍由目标系统决定。
+
+在 SQLite、MySQL 或 PostgreSQL 事务内，若工具声明的执行方式包含 `transaction`，调用方可用 `tx.call("query_sql", args)` 查看本次未提交的变更。查询失败后事务终止，不能继续提交。事务内的 PostgreSQL 查询暂不支持启用行级安全策略的表。
+
 **本轮交付**包括[统一直连开发包](../../../../tools/connector-sdk/README.zh-CN.md)、[REST 与 HTTP MCP 直连](../../../../tools/connector-network-runtime/README.zh-CN.md)、[逐项验收顺序](builtin-governance.md)和[兼容性验证](verification.md)。可移植声明继续使用 `v1alpha1`。历史里程碑中的冻结、只读和审批说明限于所列的宿主及声明版本。
 
-**独立部署的即用服务端和可信插件可直连数据库连接器。** [直连 SDK 0.4.0](../../../../tools/connector-runtime/README.zh-CN.md) 只接收连接配置。调用方负责业务授权、确认和提交，数据库账号或文件系统决定目标访问权限。工具清单列出驱动支持的全部能力，执行时仍可能因账号权限不足而被拒绝。从 0.1.x 升级前，先将原有限制移至调用方或数据库账号。
+**独立部署的即用服务端和可信插件可直连数据库连接器。** [直连 SDK 0.5.0](../../../../tools/connector-runtime/README.zh-CN.md) 只接收连接配置。调用方负责业务授权、确认和提交，数据库账号或文件系统决定目标访问权限。工具清单列出驱动支持的全部能力，执行时仍可能因账号权限不足而被拒绝。从 0.1.x 升级前，先将原有限制移至调用方或数据库账号。
 
 SQLite、PostgreSQL 和 MySQL 的事务由调用方决定。自 0.3.0 起，调用方须选择 `begin()` 后显式提交或回滚，或用 `autocommit(change)` 单独提交一次变更。旧版直接调用 `db.call("database_change", change)` 会被拒绝。SoduWork 对已批准的操作仍逐项提交。
 

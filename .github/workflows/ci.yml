@@ -390,6 +390,7 @@ jobs:
           export CONNECTOR_CONTRACT_PYTHON="$RUNNER_TEMP/connector-contract/bin/python"
           "$CONNECTOR_CONTRACT_PYTHON" -m pip install 'jsonschema==4.25.1'
           "$CONNECTOR_CONTRACT_PYTHON" -B tools/contracts/connector-read/test_build_author_kit.py
+          "$CONNECTOR_CONTRACT_PYTHON" -I -B -S tools/connector-delivery/test_delivery.py
           "$CONNECTOR_CONTRACT_PYTHON" -I -B tools/contracts/connector-read/builtin_inventory.py --check
           "$CONNECTOR_CONTRACT_PYTHON" -I -B -S tools/contracts/connector-read/builtin_governance.py --check
           "$CONNECTOR_CONTRACT_PYTHON" -I -B -S tools/contracts/connector-read/test_builtin_governance.py

@@ -6,9 +6,9 @@
 
 [统一调用入口](../../../../tools/connector-sdk/README.zh-CN.md) · [Unified SDK](../../../../tools/connector-sdk/README.md) · [逐项验收 / Review order](builtin-governance.md)
 
-统一包 0.1.0 组合数据库 0.4.0 和网络 0.1.0。独立部署的即用服务端与可信插件自行决定权限、确认、事务和重试。目标系统按实际账号执行。SoduWork 宿主保留自己的 Agent 审批。声明沿用 `soduwork.connector/v1alpha1`。工具发现和本地配置检查无法证明实际账号可用。
+统一包 0.2.0 组合数据库 0.5.0 和网络 0.1.0。独立部署的即用服务端与可信插件自行决定权限、确认、事务和重试。目标系统按实际账号执行。SoduWork 宿主保留自己的 Agent 审批。声明沿用 `soduwork.connector/v1alpha1`。工具发现和本地配置检查无法证明实际账号可用。
 
-The unified 0.1.0 release bundles database 0.4.0 and network 0.1.0. Standalone servers and trusted plugins own authorization, prompts, transaction decisions and retries. The target enforces account privileges. SoduWork retains its own agent approvals. Declarations use `soduwork.connector/v1alpha1`. Discovery and local checks cannot establish account access.
+The unified 0.2.0 candidate bundles database 0.5.0 and network 0.1.0. Standalone servers and trusted plugins own authorization, prompts, transaction decisions and retries. The target enforces account privileges. SoduWork retains its own agent approvals. Declarations use `soduwork.connector/v1alpha1`. Discovery and local checks cannot establish account access.
 
 | 范围 / Scope | 结果与限制 / Evidence and limits |
 |---|---|
@@ -17,6 +17,16 @@ The unified 0.1.0 release bundles database 0.4.0 and network 0.1.0. Standalone s
 | 作者 / Author | 解压作者包后用合成资料新建设备校准、停用与采购申请工具。两次离线模拟每轮 34 项。另用解压的统一包调用三项工具并核对返回字段。受管 PPM 无个人凭据回退。An automated exercise reproduced 34 checks twice. Three new tools ran through the extracted SDK. The managed PPM draft was rejected before dispatch. External developer trials and vendor access remain open. |
 | 网页 / Browser | PPM 与 ERP 合成页面在 Chrome for Testing 中各正常回放 50 次、按预期停止 35 次。未访问真实站点。Synthetic pages only, with 50 successful reads and 35 expected stops per site. |
 | 内置 / Bundled | 59 个连接器、221 个工具。合成和驱动验证不改变人工业务验收状态。The 59 providers and 221 tools retain their individual review status. |
+
+### 独立交付复测 · Standalone delivery checks
+
+使用[候选包命令](../../../../tools/connector-delivery/README.zh-CN.md)从同一提交构建两份 ZIP。工具检查重复构建、解压后的示例和校验清单。解压 SDK 后可用 `python3 -I -B connector-runtime/doctor.py sqlite` 检查本机环境。用 `describeConnection` 读取七种数据库的配置字段，用 `validateConfig` 检查缺项。MySQL 示例只缺密码时，报告只给出字段名和敏感标记。
+
+The [candidate builder](../../../../tools/connector-delivery/README.md) checks reproducible archives, extracted examples and checksums. The offline runtime diagnostic validates Python and module availability. The SDK reports missing or invalid fields for all seven databases. Configuration checks never establish connectivity or grant access.
+
+在 SQLite、MySQL 8.4.13 和 PostgreSQL 16.2 的临时实例上，Node 和 Python 调用方均可在原事务内用 `query_sql` 核对未提交值。另一连接仍读到旧值，查询后可继续写入并显式提交或回滚。事务内查询失败会终止该事务。PostgreSQL 事务内查询不支持开启行级安全策略的表。
+
+On all three engines, the Node and Python tests observed pending changes from the original transaction while another connection still saw committed values. The caller could write again before committing or rolling back. A failed query ended the transaction. Transactional PostgreSQL queries exclude tables with row-level security enabled.
 
 ### 发布、撤销与查询复测 · Publication, withdrawal and query checks
 

@@ -12,7 +12,7 @@ This page covers the product model after P1.9, including direct database access 
 | Independently deployed app | The application authorizes the user and decides when to save or cancel | Application server → direct SDK → database driver |
 | Trusted plugin | The plugin applies its business rules | Plugin process → direct SDK → database driver |
 
-The [standalone SDK 0.4.0](../../../../tools/connector-runtime/README.md) and Runner share driver code, input validation and result handling. Trusted code selects the adapter. Tool arguments cannot change callers.
+The [standalone SDK 0.5.0](../../../../tools/connector-runtime/README.md) and Runner share driver code, input validation and result handling. Trusted code selects the adapter. Tool arguments cannot change callers.
 
 - **Direct calls** use the caller’s connection settings and database identity. The SDK has no authorization settings or implicit grants. Discovery describes everything the driver supports. Applications and plugins decide whether to make each call. The database or filesystem enforces actual access. Before upgrading from 0.1.x, move existing restrictions into application code or database grants. A plugin that only appends events can reject deletion before calling the SDK.
 - **Hosted calls** retain saved tool and resource restrictions. The host adapter enforces Agent confirmation and uses its own credentials. Hosted pages, fixed plugin bindings, skills and automation receive no additional write rights. Future DSH and Cordis changes belong in the host adapter.
