@@ -88,6 +88,20 @@ test('a partial archived turn keeps its own saved send time in the first window'
   assert.deepEqual(summary.project(snap, new Set([last - 2, last])).map(turn => turn.elapsedMs), [2000, null]);
   await view.close();
 });
+test('split native turns expose only the prompt and public plugin badges outside the page', async () => {
+  const view = await create({ row: { id: 'split', deviceHistory: true }, historyPreview: true,
+    readWindow: async () => ({ start: 150, end: 151, total: 151, userIndex: 4,
+      leadingPrompt: { role: 'user', text: 'Make a game', attachments: [{ path: 'private' }],
+        plugins: [{ pluginId: 'builder', name: 'Builder', token: 'private' }] },
+      items: [{ role: 'assistant', text: 'Delivered' }] }) });
+  const { messages, history } = view.snapshot();
+  assert.deepEqual(history.messageIndices, [150]);
+  assert.equal(messages.length, 1);
+  assert.equal(history.leadingPrompt.plugins[0].name, 'Builder');
+  assert.doesNotMatch(JSON.stringify(history), /private/);
+  await view.close();
+});
+
 test('an indexed page beginning inside a turn carries its submission without reading prior pages', async () => {
   const view = await create({ row: { id: 'indexed' }, read() { throw Error('unexpected prior-page read'); },
     readWindow: async () => ({ start: 130, end: 131, total: 131, userIndex: 0, userSubmissionId: 'original', userInstallOnly: true,

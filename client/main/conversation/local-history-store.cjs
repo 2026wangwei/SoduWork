@@ -134,15 +134,18 @@ function pageReader(db, table) {
     }
     if (position !== Math.max(0, end - limit)) throw Error('Missing conversation text');
   }
-  return (id, total, before, limit, expand, legacy) => {
+  return (id, total, before, limit, expand, legacy, preview) => {
     const end = Math.min(before ?? total, total);
     const page = pageOf(id, total, end, entries(id, end, limit, legacy), expand);
     if (page.start && page.items[0]?.role === 'assistant') {
-      page.userIndex = user.get(id, Math.max(0, page.start - 64), page.start - 1)?.position;
+      // Only the desktop tail needs the actual question for a split last turn.
+      const prompt = preview && !before && !page.items.some(item => item.role === 'user');
+      page.userIndex = user.get(id, prompt ? 0 : Math.max(0, page.start - 64), page.start - 1)?.position;
       if (page.userIndex !== undefined && size.get(id, page.userIndex)?.bytes <= MAX_PAGE_BYTES) {
         try {
           const [anchor] = entries(id, page.userIndex + 1, 1, legacy);
           page.turnStartedAt = presentation(anchor).sentAt;
+          if (prompt && anchor.role === 'user') page.leadingPrompt = { role: 'user', text: anchor.text };
         } catch { /* An off-page anchor is optional. */ }
       }
     }
@@ -291,7 +294,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
     }, false);
   }
 
-  function localHistoryWindow(id, { limit: requested, before, ifRevision, expand = false } = {}) {
+  function localHistoryWindow(id, { limit: requested, before, ifRevision, expand = false, desktopPreview = false } = {}) {
     if (typeof expand !== 'boolean' || (expand && !before)) throw Error('Invalid message expansion');
     const limit = expand ? 1 : bounded(requested, 40, 2000) || 40;
     bounded(before, undefined, Number.MAX_SAFE_INTEGER);
@@ -307,10 +310,11 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
       const indexed = header && header.digest === digest ? header : undefined;
       const hasDetails = digest ? plain.get(row.id)?.digest !== digest || (last?.digest ?? null) !== indexed?.checkpoint
         : Boolean(row.path || row.cwd || row.runtimeConversationId || row.deviceHistory);
-      const pageRevision = hash('', JSON.stringify([
-        workspace.get().value, row.id, row.revision, row.replicaRevision, externalVersion.get().data_version,
-        last?.position, last?.digest, last?.presentation, digest, indexed?.checkpoint, indexed?.total, hasDetails,
-      ]));
+      const identity = [workspace.get().value, row.id, row.revision, row.replicaRevision];
+      const content = [last?.position, last?.digest, last?.presentation, digest, indexed?.checkpoint, indexed?.total, hasDetails];
+      const pageRevision = hash('', JSON.stringify([...identity, externalVersion.get().data_version, ...content]));
+      // A stale desktop reader may revalidate a fresh page only for this same transcript.
+      const guard = desktopPreview ? { transcriptRevision: hash('', JSON.stringify([...identity, ...content])) } : {};
       if (!expand && ifRevision === pageRevision) return { row, pageRevision, unchanged: true };
 
       let damaged = false;
@@ -337,7 +341,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
       const fromTranscript = () => {
         try {
           return { row, pageRevision, hasDetails, source: 'transcript', ...modelFields(indexed), ...(damaged ? { partial: true } : {}),
-            ...transcriptPage(row.id, last.position + 1, before, limit, expand, legacy) };
+            ...guard, ...transcriptPage(row.id, last.position + 1, before, limit, expand, legacy, desktopPreview) };
         } catch {
           damaged = true;
         }
@@ -353,7 +357,7 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
       if (indexed?.total > 0) {
         try {
           return { row, pageRevision, hasDetails, source: 'snapshot', indexed: true, ...modelFields(indexed),
-            partial: !!indexed.partial, ...snapshotPage(row.id, indexed.total, before, limit, expand, legacy) };
+            partial: !!indexed.partial, ...guard, ...snapshotPage(row.id, indexed.total, before, limit, expand, legacy, desktopPreview) };
         } catch {
           damaged = true;
         }
@@ -371,6 +375,8 @@ function create({ db, exact, transaction, bounded, project, projectPage, readCat
             const page = pageOf(row.id, visible.length, end, recent, expand);
             const userIndex = visible.findLastIndex((item, i) => i < page.start && item.role === 'user');
             return { row, pageRevision, hasDetails, source: 'snapshot', ...page, ...snapshotModel(body), partial: incomplete(body),
+              ...guard, ...(desktopPreview && !before && userIndex >= 0 && !page.items.some(item => item.role === 'user')
+                ? { leadingPrompt: { role: 'user', text: visible[userIndex].text } } : {}),
               userIndex: userIndex < 0 ? undefined : userIndex, turnStartedAt: visible[userIndex]?.presentation.sentAt,
               nextIsUser: visible[end]?.role === 'user' };
           }

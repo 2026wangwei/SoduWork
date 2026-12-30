@@ -646,6 +646,11 @@ function bindHistoryScroll(el) {
       const history = ctx._snap?.history || {};
       const archive = scroll.querySelector('.nchat-archive');
       const end = Number(archive?.dataset.historyStart ?? ctx._earliestLiveIndex);
+      // A split first turn already shows the beginning of the conversation.
+      // Its omitted rows belong to the process behind the duration toggle.
+      const firstPrompt = scroll.querySelector('[data-chat-node="history-prompt:0"]');
+      if (firstPrompt && !archive && scroll.querySelector('#nchatList [data-turn-toggle][aria-expanded="false"]')) return;
+      if (ctx._snap?.localReplica && end === 0 && history.messageStart === 0) return;
       const page = Number.isSafeInteger(history.messageEnd) && end > 0 && ctx._openEarlierPage;
       const nextSize = nextMessageWindowSize(ctx._messageWindowSize);
       const atLimit = nextSize <= ctx._messageWindowSize;
@@ -653,7 +658,7 @@ function bindHistoryScroll(el) {
       pending = current;
       scroll.__soduworkScrollFollow?.pause?.();
       const tr = value => global.SoduWorkI18n?.translateText?.(value) || value;
-      status.textContent = tr('正在加载更早记录…');
+      status.textContent = firstPrompt ? '' : tr('正在加载更早记录…');
       let error = '';
       try {
         // Keep one expanded, interactive live window. Older cursor reads must
@@ -666,7 +671,8 @@ function bindHistoryScroll(el) {
           const before = ctx._snap;
           const got = await api.snapshot(ref, { messageLimit: nextSize, toolLimit: nextSize * 2 });
           if (!current()) return;
-          if (!got?.ok || !got.snapshot) throw Error(got?.reason);
+          if (!got?.ok || !got.snapshot) throw Object.assign(Error(got?.reason), {
+            code: got?.notFound ? 'HISTORY_CHANGED' : got?.code });
           if (ctx._snap === before) { snapshot = mergeDevicePageSnapshot(ctx._snap, got.snapshot); break; }
           // Prefer a newer publication if it already covers the expanded window.
           if (ctx._snap?.history?.messageLimit >= nextSize) { snapshot = ctx._snap; break; }
@@ -685,8 +691,8 @@ function bindHistoryScroll(el) {
           const same = el.querySelector('#nchatList > [data-message-owner="' + messageOwner + '"]');
           if (same) scroll.scrollTop += same.getBoundingClientRect().top - offset;
         }
-      } catch {
-        error = tr('更早的对话暂时加载失败，请稍后重试');
+      } catch (cause) {
+        error = tr(cause?.code === 'HISTORY_CHANGED' ? '会话已变化，请重新打开' : '更早的对话暂时加载失败，请稍后重试');
       } finally {
         if (pending === current) {
           pending = null;

@@ -180,7 +180,7 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
    maximum width and gutters align message edges with the composer below. */
 .nchat-inner{width:min(var(--nchat-column-max),calc(100cqw - 2 * var(--nchat-column-gutter)));
   margin:0 0 0 max(var(--nchat-column-gutter),calc((100cqw - var(--nchat-column-max)) / 2));box-sizing:border-box;
-  padding:18px 0 8px;display:flex;flex-direction:column;gap:8px}
+  --nchat-tail-gap:8px;padding:18px 0 var(--nchat-tail-gap);display:flex;flex-direction:column;gap:8px}
 
 .nmsg{display:flex;flex-direction:column;gap:6px;width:100%;max-width:100%;box-sizing:border-box}
 /*
@@ -378,6 +378,46 @@ html[data-desk-panel="chatbar"] [data-chat-result-count]{position:static;transfo
 @media(prefers-reduced-motion:reduce){
   .nstatus .ndot{animation:none}
 }
+
+/* Only live conversation work has a spark. Queue rows and task streams keep their own indicators. */
+.nstatus.show:has(> .nstatus-spark){display:flex;align-items:center;margin-block-start:1px;padding:0}
+/* The scrollport already reserves the composer's overlap in its padding.
+   Match the list's bottom padding so pinning never covers the last line. */
+.nchat-scroll[data-scroll-follow="latest"] > .nchat-inner > .nstatus.show:has(> .nstatus-spark){
+  position:sticky;bottom:var(--nchat-tail-gap);content-visibility:visible
+}
+/* The compact chat window puts the gap on the scrollport instead. */
+html[data-desk-panel="chatbar"] .nchat-inner{--nchat-tail-gap:0px}
+.nstatus-spark{
+  display:grid;place-items:center;flex:none;width:18px;height:18px;margin-inline-end:8px;
+  color:color-mix(in srgb,var(--ink-3) 66%,var(--ink-2))
+}
+.nstatus-spark svg{display:block;width:13px;height:13px}
+.nstatus-spark path{opacity:.8}
+.nstatus-spark path + path{opacity:.6}
+.nstatus-spark + .nstatus-copy{
+  --status-ink:color-mix(in srgb,var(--ink-2) 73%,var(--bg-0));
+  max-width:min(calc(100% - 26px),680px);color:var(--status-ink);
+  font-size:var(--ui-font-13,13px);font-weight:400;letter-spacing:.025em
+}
+@media(prefers-reduced-motion:no-preference) and (forced-colors:none){
+  .nstatus-spark path{animation:nstatus-breathe 3.7s ease-in-out -1.11s infinite}
+  .nstatus-spark path + path{animation:nstatus-glimmer 3.7s ease-in-out -2.92s infinite}
+  .nstatus-spark + .nstatus-copy{
+    /* Keep the highlight about two characters wide across different labels. */
+    background:linear-gradient(102deg,var(--status-ink) calc(50% - 1.6em),
+      color-mix(in srgb,var(--bg-0) 85%,var(--status-ink)) 50%,
+      var(--status-ink) calc(50% + 1.6em)) 100% 50% / calc(200% + 4em) 100% no-repeat;
+    background-clip:text;color:transparent;animation:nstatus-sheen 1.85s linear infinite
+  }
+}
+@media(forced-colors:active){
+  .nstatus-spark{color:CanvasText}
+  .nstatus-spark path,.nstatus-spark path + path{opacity:1}
+}
+@keyframes nstatus-breathe{0%,100%{opacity:.66}50%{opacity:.84}}
+@keyframes nstatus-glimmer{0%,100%{opacity:.43}50%{opacity:.73}}
+@keyframes nstatus-sheen{to{background-position:0 50%}}
 
 /* Explain connection failure and offer a next action rather than an empty bubble. */
 .nbad{display:none;align-items:center;gap:12px;border:1px solid color-mix(in srgb,var(--s-bad,#d64f4f) 30%,transparent);

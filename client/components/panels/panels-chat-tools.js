@@ -266,7 +266,8 @@
     const state = running.length ? 'running' : errors.length ? 'error' : cancelled.length === items.length && items.length ? 'cancelled' : 'done';
     const commandsOnly = items.length > 0 && items.every(item => isCommandTool(item) && render(item)?.commandOnly);
     const kinds = new Set(items.map(toolKind));
-    const intent = kinds.size === 1 ? BATCH_INTENTS[[...kinds][0]] : null;
+    const intent = kinds.size === 1 ? BATCH_INTENTS[[...kinds][0]] :
+      kinds.size === 2 && kinds.has('write') && kinds.has('edit') ? BATCH_INTENTS.edit : null;
     const subjects = [...new Set(items.map(batchSubject).filter(Boolean))];
     const subjectDetail = subjects.length > 3 ? subjects.slice(0, 2).join('、') + '、等' : subjects.join('、');
     return {
@@ -292,7 +293,7 @@
     if (!items.length) return '';
     const summary = batchSummary(items);
     const id = String(key || (items[0] && items[0].id) || 'batch');
-    const hasReasoning = summary.commandsOnly && items.some(tool => tool.commandActivity);
+    const hasReasoning = items.some(tool => tool.commandActivity);
     const endedWithErrors = summary.commandsOnly && summary.state === 'error';
     const title = endedWithErrors
       ? summary.total + ' 次命令调用，其中 ' + summary.errors + ' 次异常'
@@ -621,9 +622,40 @@
     const execute = rows.find((row) => row.phase === 'execute');
     return execute ? execute.progressIndex : (rows[0] ? rows[0].progressIndex : null);
   }
+  function fileGroup(tool) {
+    const kind = toolKind(tool);
+    if (!['read', 'write', 'edit'].includes(kind)) return null;
+    if (tool.isError || tool.phase === 'preparing' || !['running', 'done'].includes(tool.state) ||
+        !filePath(tool.args || {})) return 'isolated';
+    return kind === 'read' ? 'reads' : 'changes';
+  }
   function appendTimeline(parts, input, previous, anchor, narrated, itemHtml, openGroups,
       progressRows, progressState) {
     if (!input.length) return;
+    // Parallel calls can share a message anchor. Keep failed or pending file
+    // actions outside successful batches in both ordinary and goal timelines.
+    let start = 0, previousGroup = null;
+    const append = (from, end) => appendSequence(parts, input.slice(from, end), previous,
+      from ? anchor + ':split:' + from : anchor, narrated, itemHtml, openGroups, progressRows, progressState);
+    for (let i = 0; i < input.length; i++) {
+      const group = fileGroup(input[i]);
+      if (group === 'isolated') {
+        if (start < i) append(start, i);
+        append(i, i + 1);
+        start = i + 1;
+        previousGroup = null;
+        continue;
+      }
+      if (group && previousGroup && group !== previousGroup) {
+        append(start, i);
+        start = i;
+      }
+      previousGroup = group;
+    }
+    if (start < input.length) append(start, input.length);
+  }
+  function appendSequence(parts, input, previous, anchor, narrated, itemHtml, openGroups,
+      progressRows, progressState) {
     const staged = narrated && Array.isArray(progressRows) && progressRows.length && progressState;
     if (!staged) {
       const rows = narrated ? timeline(input, previous) : [];
@@ -642,7 +674,7 @@
         }
         if (row.tools && row.tools.length) {
           const groupKey = anchor + ':' + row.key;
-          const content = row.tools.length >= 2 || row.activity
+          const content = row.tools.length >= 2 || row.tools[0].commandActivity
             ? batchHtml(row.tools, groupKey, openGroups.has(groupKey), itemHtml)
             : row.tools.map(itemHtml).join('');
           parts.push('<div class="nmsg ai" data-chat-node="tools:' + esc(anchor + ':' + row.key) + '">' +
@@ -660,7 +692,7 @@
       sequence += 1;
       const groupKey = anchor + ':goal:' + String(boundary == null ? 'legacy' : boundary) +
         ':' + String(bucket[0].id || sequence);
-      const content = bucket.length >= 2
+      const content = bucket.length >= 2 || bucket[0].commandActivity
         ? batchHtml(bucket, groupKey, openGroups.has(groupKey), itemHtml)
         : bucket.map(itemHtml).join('');
       parts.push('<div class="nmsg ai" data-chat-node="tools:' + esc(groupKey) + '">' +
@@ -907,9 +939,9 @@
     return tools.concat((snap?.toolPreparations || []).filter(row => !ids.has(row.id)));
   }
   global.ChatTools = { displayTools, render, icon, filePath, kind: toolKind, diffHtml, esc, patchList, patchContent, mcpView, commandSummary, timeline,
-    isCommandTool, groupConsecutiveCommands, recordOwner, openSide, closeSide,
+    isCommandTool, fileGroup, groupConsecutiveCommands, recordOwner, openSide, closeSide,
     phaseNarrative, batchSummary, batchHtml, composerHasPayload, paintSendButton, toggleGroup,
-    appendTimeline, appendGoalProgress, goalProgressRows, goalPhaseHtml, artifactKey,
+    appendTimeline, appendGoalProgress, goalProgressRows, toolProgressBoundary, goalPhaseHtml, artifactKey,
     artifactRequest, previewKind, hasExternalFileExtension, fileUrl, normalizeAddress, currentTurnTools, latestTurnWebFile };
   if (typeof module !== 'undefined' && module.exports) module.exports = global.ChatTools;
 })(window);

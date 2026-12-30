@@ -58,7 +58,9 @@ if (typeof electron === 'string') {
       window.efforts=[];window.savedNative={name:'account-model',level:'medium'};
       window.nativeThinking=()=>{const m=nativeModels.find(m=>m.id===savedNative.name);return{supported:true,enabled:true,level:savedNative.level,levels:m.reasoningLevels,defaultLevel:m.defaultReasoning}};
       window.selection=()=>({name:savedNative.name,model:{id:savedNative.name,label:nativeModels.find(m=>m.id===savedNative.name).label}});
-      soduWorkAPI.conversationSession.conversationRuntimes=async()=>({ok:true,runtimes:fixtureRuntimes,availableRuntimes:fixtureRuntimes});
+      // Refresh the local picker inventory cached when the fixture mounted.
+      soduWorkAPI.conversationSession.runtimes=async()=>({ok:true,runtimes:fixtureRuntimes,availableRuntimes:fixtureRuntimes});
+      window.dispatchEvent(new Event('agent-runtimes-changed'));
       soduWorkAPI.conversationSession.selectAgent=async(ref,id)=>({ok:true,snapshot:{adapterId:id,selection:id==='codex'?selection():{name:models[0].name,model:models[0]},thinking:id==='codex'?nativeThinking():{supported:true,canDisable:true,enabled:false}}});
       soduWorkAPI.conversationSession.runtimeModels=async()=>({ok:true,models:nativeModels});
       soduWorkAPI.conversationSession.selectModel=async(ref,name)=>{savedNative.name=name;const m=nativeModels.find(m=>m.id===name);if(!m.reasoningLevels.includes(savedNative.level))savedNative.level=m.defaultReasoning;return{ok:true,selection:selection(),thinking:nativeThinking()}};
@@ -68,7 +70,12 @@ if (typeof electron === 'string') {
     await switchAgent('codex');
     await click('.nmodel-button');
     await until('document.querySelector(".cp-effort-card")');
-    assert.equal(await js('document.querySelector(".cp-native-model-trigger small").textContent.trim()'), 'Codex Current ›');
+    assert.equal(await js('document.querySelector(".cp-native-model-name").textContent'), 'Codex Current');
+    assert.ok(await js(`(() => {
+      const name = document.querySelector('.cp-native-model-name').getBoundingClientRect();
+      const level = document.querySelector('[data-effort-label]').getBoundingClientRect();
+      return name.right < level.left && Math.abs(name.top - level.top) < 1;
+    })()`), 'The selected effort follows the model on one line');
     assert.equal(await js('document.querySelector("[data-effort-slider]").value'), '1');
     assert.equal(await js('document.querySelector("[data-thinking-toggle]")'), null);
     report.cases.push('Started conversation switches to Codex and opens the same shared native effort card as new conversations, with current model and effort');
@@ -115,10 +122,18 @@ if (typeof electron === 'string') {
     assert.equal(await js('state.thinking.level'), 'high');
     await js('soduWorkAPI.conversationSession.setThinking=normalThinking;void 0');
     report.cases.push('Rapid slider input coalesces pending levels to the last requested stop and sending waits for the final acknowledged selection');
+    assert.ok(await js(`(() => {
+      const fill = document.querySelector('.cp-effort-fill').getBoundingClientRect();
+      const input = document.querySelector('[data-effort-slider]').getBoundingClientRect();
+      const thumb = document.querySelector('.cp-effort-thumb').getBoundingClientRect();
+      return fill.width > 0 && fill.height === 24 && input.height >= 28 &&
+        thumb.height === 28 && thumb.top === fill.top - 2 && thumb.bottom === fill.bottom + 2;
+    })()`), 'The round thumb extends evenly above and below the effort rail');
     await js('document.querySelector("[data-effort-slider]").focus()');
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Left' });
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Left' });
     await until('state.thinking.level==="low"');
+    await until('document.querySelector(".cp-effort-fill").getBoundingClientRect().width === 0');
     await click('[data-native-list]');
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });

@@ -11,17 +11,17 @@ const running = (name, args, extra) => ({
   id: name + '-1', name, args, state: 'running', partial: '', result: '', ...(extra || {}),
 });
 
-assert.match(tools.status({ tools: [running('write', { path: 'C:/work/方案.md' })] }, ''), /稳稳写进 方案\.md/);
-assert.match(tools.status({ tools: [running('read', { path: 'C:/work/资料.pdf' })] }, ''), /翻阅 资料\.pdf/);
-assert.match(tools.status({ tools: [running('bash', { command: 'npm run dev' })] }, ''), /服务启动/);
-assert.match(tools.status({ messages: [], tools: [] }, '做一个网页'), /接上工作区/);
+assert.equal(tools.status({ tools: [running('write', { path: 'C:/work/方案.md' })] }, ''), '正在生成文档内容');
+assert.equal(tools.status({ tools: [running('read', { path: 'C:/work/资料.pdf' })] }, ''), '正在读取文档内容');
+assert.equal(tools.status({ tools: [running('bash', { command: 'npm run dev' })] }, ''), '正在启动本地服务');
+assert.equal(tools.status({ messages: [], tools: [] }, '做一个网页'), '正在准备本轮对话');
 assert.doesNotMatch(tools.status({ messages: [
   { role: 'assistant', blocks: [{ kind: 'text', text: '旧结果' }] },
   { role: 'user', text: '再改一下', blocks: [] },
-], tools: [] }, ''), /结果讲清楚/, '新一轮不能沿用上一轮状态');
+], tools: [] }, ''), /正在组织回复内容/, '新一轮不能沿用上一轮状态');
 assert.match(tools.status({
   messages: [{ role: 'assistant', blocks: [{ kind: 'text', text: '结果' }] }], tools: [],
-}, ''), /结果讲清楚/);
+}, ''), /正在组织回复内容/);
 
 const service = tools._services([running('bash', { command: 'npm run dev' }, {
   partial: 'VITE ready\nLocal: http://0.0.0.0:5173/',

@@ -120,7 +120,7 @@ function create({ app, session, store, trusted = require('../access-control/pref
   async function read(id, options = {}) {
     const initial = (options.before === undefined || options.before === null) && (options.limit ?? 40) === 40;
     const previous = initial && cache.get(id);
-    const page = await store.localHistoryWindow(id, { ...options, ...(previous ? { ifRevision: previous.body.pageRevision } : {}) });
+    const page = await store.localHistoryWindow(id, { ...options, desktopPreview: true, ...(previous ? { ifRevision: previous.body.pageRevision } : {}) });
     if (!page) { drop(id); return null; }
     if (page.unchanged && previous) {
       if (previous === cache.get(id)) { cache.delete(id); cache.set(id, previous); }
@@ -254,17 +254,38 @@ function create({ app, session, store, trusted = require('../access-control/pref
     const hasBody = !!(page.total || recovered?.length);
     const selection = labels.modelSelection;
     const model = selection && { name: selection.name, label: selection.model.label, providerId: selection.providerId };
+    let verified = revision, tailRevision = revision;
+    const changed = () => Object.assign(Error('会话已变化，请重新打开'), { code: 'HISTORY_CHANGED' });
     async function windowAt(limit, before, expand = false) {
-      const next = await read(row.id, { limit, before, expand });
-      if (!next || next.pageRevision !== revision) throw Error('历史已更新，请重新打开会话');
+      let next = await read(row.id, { limit, before, expand });
+      if (!next) throw changed();
+      if (next.pageRevision !== verified) {
+        // Another SQLite connection may have committed unrelated work. Retry once,
+        // without joining an edited transcript or rebinding an expansion by position.
+        if (expand || recovered || !page.transcriptRevision || next.transcriptRevision !== page.transcriptRevision ||
+            next.source !== page.source || next.total !== page.total || !visibleDeviceBranch(app, row.id) ||
+            (origins.hasBindings(app) && origins.exists(app, row.id))) throw changed();
+        const retry = await store.localHistoryWindow(row.id, { limit, before, desktopPreview: true });
+        check(event);
+        if (!retry || retry.pageRevision !== next.pageRevision || retry.transcriptRevision !== page.transcriptRevision ||
+            retry.source !== page.source || retry.total !== page.total) throw changed();
+        verified = retry.pageRevision;
+        next = retry;
+      }
+      // Keep cursor pages bound to the displayed tail after equivalent revalidation.
+      if (!expand && before === undefined) tailRevision = verified;
+      if (!expand && before !== undefined && next.pageRevision !== tailRevision)
+        next = { ...next, validatedTailRevision: tailRevision };
       if (!recovered?.length) return next;
       const end = Math.min(before ?? recovered.length, recovered.length);
       const { pageOf } = require('./local-history-store.cjs');
       const result = pageOf(row.id, recovered.length, end, recovered.slice(Math.max(0, end - limit), end).reverse(), expand);
       if (result.items[0]?.role === 'assistant') {
-        for (let i = result.start - 1; i >= Math.max(0, result.start - 64); i--) {
+        const prompt = !before && !result.items.some(item => item.role === 'user');
+        for (let i = result.start - 1; i >= (prompt ? 0 : Math.max(0, result.start - 64)); i--) {
           if (recovered[i].role !== 'user') continue;
           result.userIndex = i;
+          if (prompt) result.leadingPrompt = { role: 'user', text: recovered[i].text };
           result.turnStartedAt = recovered[i].presentation?.sentAt || recovered[i].sentAt;
           break;
         }
@@ -349,7 +370,8 @@ function create({ app, session, store, trusted = require('../access-control/pref
       check(event);
       if (views.get(id) !== view) return { ok: false, notFound: true };
       return { ok: true, snapshot: { ...(result || view.snapshot()), devicePage: true } };
-    } catch {
+    } catch (error) {
+      if (error?.code === 'HISTORY_CHANGED') return { ok: false, code: error.code, reason: '会话已变化，请重新打开' };
       return { ok: false, reason: '暂时无法读取本机会话，请重新打开' };
     } finally { if (!labelsOnly && !--foreground && pending.length) setImmediate(warm); }
   }

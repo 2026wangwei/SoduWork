@@ -223,6 +223,30 @@ test('ResizeObserver layout changes are coalesced and cancelled on reset', () =>
   assert.equal(view.button.removed, true);
 });
 
+test('a live status follows a growing list before paint without double writes or pulling a reader down', () => {
+  const view = setup();
+  const follow = view.state._ensureScrollFollow(view.el);
+  view.list.querySelector = selector => selector.includes('.nstatus-spark') ? {} : null;
+  view.state._followLatest(follow, false);
+  view.scroll.scrollHeight = 948;
+  view.resize();
+  assert.equal(view.scroll.scrollTop, 548, 'the new line clears the live status in this frame');
+  assert.equal(view.frames.length, 0, 'the scheduled follow has been consumed');
+  view.resize();
+  assert.deepEqual(view.scroll.writes, [548]);
+  view.emit('wheel', { deltaY: -36 });
+  view.scroll._top = 512;
+  view.scroll.scrollHeight += 72;
+  view.resize();
+  assert.equal(view.scroll.scrollTop, 512);
+  assert.equal(view.scroll.attrs['data-scroll-follow'], 'paused');
+  view.state._followLatest(follow);
+  view.resize();
+  assert.equal(view.scroll.scrollTop, 620);
+  assert.deepEqual(view.scroll.writes, [548, 620]);
+  view.state._releaseScrollFollow();
+});
+
 test('keyboard viewport changes follow latest but preserve a reader browsing history', () => {
   const view = setup();
   view.state._ensureScrollFollow(view.el);

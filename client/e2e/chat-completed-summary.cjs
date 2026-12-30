@@ -22,7 +22,7 @@ if (typeof electron === 'string') {
       'chat-plugin-draft-placement', 'chat-output-links', 'chat-deliveries', 'panels-chat-tools', 'chat-context-meter',
       'panels-chat-status', 'chat-scroll-follow', 'chat-markdown', 'chat-acceptance-results', 'chat-turn-summary',
       'chat-message-renderer', 'chat-composer-bindings'].map(name => 'components/panels/' + name + '.js')];
-  const styles = ['theme/variables.css', ...['panels-chat', 'agent-brand', 'chat-crew', 'chat-deliveries'].map(name => 'components/panels/' + name + '.css')];
+  const styles = ['theme/variables.css', ...['panels-chat', 'chat-collaboration', 'agent-brand', 'chat-crew', 'chat-deliveries'].map(name => 'components/panels/' + name + '.css')];
   const fixture = path.join(output, 'fixture.html');
   fs.writeFileSync(fixture, `<!doctype html><html lang="zh-CN" data-theme="azure"><meta charset="utf-8">
     <base href="${pathToFileURL(client + path.sep).href}"><title>Completed conversation regression</title>
@@ -195,6 +195,8 @@ if (typeof electron === 'string') {
     await viewport(1100); report.results.push('Crew, metrics, final reply and real delivery card fit 1100 px and 360 px viewports');
     // Match the submission baseline captured by the production send path.
     await js("ctx._pending='继续下一轮';ctx._pendingBaseline={messageCount:ctx._snap.messages.length}"); await publish(complete);
+    assert.equal(await js(`(window.submittedSpark = document.querySelector('#nchatList .nstatus.show .nstatus-spark'))
+      ?.nextElementSibling.textContent`), '正在准备本轮对话');
     assert.equal(await js('document.querySelectorAll("[data-turn-toggle]").length'), 1);
     assert.equal(await js('visible(window.savedDelivery)&&document.querySelector(".ndelivery")===window.savedDelivery'), true);
     const nextLive = structuredClone(complete); nextLive.messages.push(user('继续下一轮', at + 60000),
@@ -202,6 +204,8 @@ if (typeof electron === 'string') {
     nextLive.status = 'streaming'; nextLive.execution.running = true;
     await publish(nextLive);
     assert.equal(await js('ctx._pending'), '', 'native user echo consumes optimistic turn');
+    assert.equal(await js(`document.querySelector('#nchatList .nstatus.show .nstatus-spark') === submittedSpark &&
+      submittedSpark.nextElementSibling.textContent`), '正在组织回复内容', 'the live reply updates the label without replacing the spark');
     assert.equal(await js('document.querySelectorAll("[data-turn-toggle]").length'), 1, 'only prior completed turn has a summary');
     assert.equal(await js(`visible(document.querySelector('[data-chat-node="message:1"] .ntext'))`), false);
     assert.equal(await js(`visible(document.querySelector('[data-chat-node="message:4"] .ntext'))`), true);
@@ -360,6 +364,63 @@ if (typeof electron === 'string') {
     assert.equal(await js('document.querySelector("[data-fixture-workflow]")===window.savedWorkflow&&visible(window.savedWorkflow)'), true);
     await click('[data-turn-toggle]'); await click('[data-turn-toggle]'); assert.equal(await js('visible(window.savedWorkflow)&&visible(window.savedWork)'), true);
     report.results.push('Requirement receipts and composer workflow actions retain visible fixture controls and DOM identity through rerender, expand and collapse');
+    // Reproduce the production scrollport and the composer's overlapping top edge.
+    await viewport(640);
+    await js(`(() => {
+      const scroll = document.querySelector('#nchatScroll'), dock = document.querySelector('.nchat-entry-dock');
+      const area = document.createElement('div'), foot = document.createElement('div');
+      area.className = 'nchat-content-area'; foot.className = 'nchat-foot';
+      scroll.before(area); area.append(scroll); dock.before(foot); foot.append(dock);
+    })()`);
+    const streaming = snapshot([user('Stream'), answer([{ ...text('Short reply', 0), done: false }],
+      { done: false, stopReason: '', completedAt: 0 })], [], { status: 'streaming', execution: { running: true } });
+    await publish(streaming, true);
+    const feedback = await js(`(async () => {
+      const scroll = document.querySelector('#nchatScroll'), list = document.querySelector('#nchatList');
+      const status = list.querySelector('.nstatus.show'), spark = status.querySelector('.nstatus-spark');
+      const body = list.querySelector('.ntext'), block = ctx._snap.messages.at(-1).blocks[0];
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      const target = scroll.getBoundingClientRect().bottom - parseFloat(getComputedStyle(scroll).paddingBottom)
+        - parseFloat(getComputedStyle(list).paddingBottom);
+      const gap = () => status.getBoundingClientRect().top - body.getBoundingClientRect().bottom;
+      const shortGap = gap();
+      block.text += ' Simulated text.'.repeat(320); renderer._render();
+      await frame(); await frame();
+      let maxDrift = 0, minGap = gap();
+      const observer = new ResizeObserver(() => { minGap = Math.min(minGap, gap()); });
+      observer.observe(body);
+      for (let i = 0; i < 24; i++) {
+        await frame();
+        block.text += ' Another line of the streaming reply.'.repeat(5);
+        renderer._render();
+        maxDrift = Math.max(maxDrift, Math.abs(target - status.getBoundingClientRect().bottom));
+      }
+      await frame(); observer.disconnect();
+      scroll.dispatchEvent(new WheelEvent('wheel', { deltaY: -160 }));
+      scroll.scrollTop -= 160; await frame();
+      const before = scroll.scrollTop, paused = getComputedStyle(status).position !== 'sticky';
+      block.text += ' More output.'.repeat(40); renderer._render();
+      await frame(); await frame();
+      const readingShift = Math.abs(scroll.scrollTop - before);
+      document.querySelector('.nchat-jump-latest').click();
+      await frame(); await frame();
+      return { shortGap, maxDrift, minGap, paused, readingShift, sameSpark: spark.isConnected,
+        resumed: Math.abs(target - status.getBoundingClientRect().bottom) <= 1 };
+    })()`);
+    assert.ok(feedback.shortGap > 0 && feedback.shortGap < 20, JSON.stringify(feedback));
+    assert.ok(feedback.maxDrift <= 1 && feedback.minGap > 0 && feedback.sameSpark, JSON.stringify(feedback));
+    assert.ok(feedback.paused && feedback.readingShift <= 1 && feedback.resumed, JSON.stringify(feedback));
+    // Send again in the same frame as completion, before the old status can finish fading.
+    assert.equal(await js(`(async () => {
+      ctx._snap = ${JSON.stringify(doneState())}; renderer._render();
+      ctx._snap = ${JSON.stringify(streaming)}; renderer._render();
+      const next = document.querySelector('.nstatus.show > .nstatus-spark');
+      await new Promise(resolve => setTimeout(resolve, 200));
+      return visible(next) && !next.parentElement.hasAttribute('aria-hidden');
+    })()`), true);
+    await publish(doneState());
+    await until('!visible(document.querySelector(".nstatus"))');
+    report.results.push('Live status follows short replies, stays clear of streaming text, releases while reading history and survives a quick resend');
     assert.deepEqual(await js('window.errors'), []); report.ok = true;
   }).catch(async error => {
     report.error = error.stack || String(error);

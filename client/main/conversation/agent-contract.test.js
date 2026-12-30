@@ -70,6 +70,8 @@ for (const readOnly of [false, true]) {
     'tool preambles belong to the shared contract, not only the goal-mode prompt');
   assert.match(behavior, /面向用户的正文.*不能只放在思考/,
     'a hidden thinking block cannot satisfy the visible progress requirement');
+  assert.match(behavior, /长任务切换阶段.*正文.*进展和下一步.*4～6 次工具.*若有新进展.*跳过这些说明/);
+  assert.match(behavior, /同一阶段.*共同目的.*不要逐文件播报.*重要决定.*验证结论应单独说明/);
   assert.match(behavior, /只要最终结果.*不要过程说明.*严格输出格式.*优先遵守/,
     'explicit user output constraints must still override the default preamble');
   assert.match(behavior, /不输出隐藏推理.*不在每次工具调用前重复/,

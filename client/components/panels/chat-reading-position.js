@@ -119,7 +119,12 @@
       observeGap?.disconnect(); observeGap = null;
       gap?.remove(); gap = null;
     }
+    let promptHolder;
     function closeEarlier() {
+      if (promptHolder) {
+        archive.nextElementSibling?.prepend(promptHolder.firstElementChild);
+        promptHolder.remove(); promptHolder = null;
+      }
       removeGap(); archive?.remove(); archive = tail = null;
       publicationOwners.clear(); published.clear(); outputIndex = undefined;
     }
@@ -187,7 +192,7 @@
         return index < 0 ? snap.messages.length : index;
       };
       const timeline = ctx._commandTimeline?.(snap, inRange, {
-        start: localBoundary(start), end: localBoundary(end), historicalPage: true,
+        start: localBoundary(start), end: localBoundary(end), historicalPage: true, finals,
         boundaries: new Set([...reviewCards, ...workCards].map(card => card.index)),
       }) || { tools: global.ChatTools.groupConsecutiveCommands(inRange, snap.messages), folded: new Set() };
       for (const tool of timeline.tools) {
@@ -388,11 +393,13 @@
       if (!current() || generation !== pageGeneration) return null;
       const snap = reply?.snapshot, history = snap?.history;
       if (!reply?.ok || history?.messageEnd !== end || !(history.messageStart < end))
-        throw Error(reply?.reason || tr('更早的对话暂时加载失败，请稍后重试'));
-      if (version && history.pageRevision && version !== history.pageRevision) {
+        throw Object.assign(Error(reply?.reason || tr('更早的对话暂时加载失败，请稍后重试')), {
+          code: reply?.notFound ? 'HISTORY_CHANGED' : reply?.code });
+      if (version && history.pageRevision && version !== history.pageRevision &&
+          !(snap.devicePage && history.validatedTailRevision === version)) {
         closeEarlier(); pageGeneration++;
         if (key()) { binding.stale = true; cache.enter(binding.key, ''); }
-        throw Error(tr('更早的对话暂时加载失败，请稍后重试'));
+        throw Object.assign(Error(tr('会话已变化，请重新打开')), { code: 'HISTORY_CHANGED' });
       }
       cache.save(key(), revision(), snap);
       return snap;
@@ -404,6 +411,17 @@
       }
       insertPage(pageMessages(snap, start, end), prepend);
       if (prepend) archive.dataset.historyStart = start;
+      // Move the same bubble above intervening pages. Detach it when the
+      // original prompt is in the archive, retaining it for a return to latest.
+      const prompt = list.querySelector('[data-chat-node^="history-prompt:"]');
+      if (prompt) {
+        promptHolder = document.createElement('div');
+        promptHolder.className = 'nchat-inner';
+        promptHolder.append(prompt);
+        archive.before(promptHolder);
+      }
+      if (promptHolder && start <= Number(promptHolder.firstElementChild.dataset.chatNode.split(':')[1]))
+        promptHolder.remove();
     }
     // Earlier pages share the scroll container, without replacing the live snapshot.
     async function openEarlier(end, current) {

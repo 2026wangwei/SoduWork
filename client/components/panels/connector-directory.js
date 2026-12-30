@@ -284,7 +284,7 @@
   function menu(label='更多操作') {
     const el=text('details','connector-row-menu');const summary=text('summary');summary.setAttribute('aria-label',label);summary.append(global.SoduWorkMcpManagement.moreIcon());
     const body=text('div','connector-menu-body');el.append(summary,body);
-    // Keep the existing actions in the top layer, outside the four-row scrollport.
+    // Keep actions in the top layer so the accounts list cannot clip the menu.
     body.popover = 'manual';
     el.addEventListener('toggle', () => {
       if (!el.open || !el.isConnected) {
@@ -500,9 +500,12 @@
     const view = content._connectorContext?.isCurrent?.() ? content._connectorView : null;
     cleanup?.(view);
     content._connectorContext = ctx;
-    content._connectorView = view || {filter:'all',order:'default',expanded:false,mineExpanded:false};
+    content._connectorView = view || {filter:'all',order:'default',expanded:true,mineExpanded:true};
     const directory = content._connectorView;
-    if (directory.query !== ctx.query) directory.foldedResults = false;
+    if (directory.query !== ctx.query) {
+      directory.foldedResults = false;
+      content.scrollTop = 0;
+    }
     directory.query = ctx.query;
     const controls = document.getElementById('capActions');
     content.innerHTML =
@@ -626,6 +629,7 @@
     }
     const expand = heading.parentElement.querySelector('[data-library-expand]');
     if(expand&&!expand.hidden&&expand.getAttribute('aria-expanded')!=='true')expand.click();
+    document.getElementById('commonConnectors').scrollTop = 0;
     heading.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
     heading.focus({preventScroll:true});
   }
