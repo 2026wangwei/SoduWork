@@ -24,6 +24,10 @@ const external = [
   ...['location', 'locationMode'].map(name => "coalesce(json_extract(data,'$." + name + "'),0) NOT IN (0,'','local')"),
 ].join(' OR ');
 
+// Both compact text encoders serialize role first. Keep this predicate identical
+// for the partial indexes and lookups, including pre-upgrade history rows.
+const userRow = `substr(data,1,14)='{"role":"user"'`;
+
 // Snapshot-only conversations get a rebuildable text index on their next
 // native save, never a desktop-wide migration or a write from the read path.
 // A join retires a segment without deleting its native snapshot.
@@ -42,6 +46,8 @@ const schema = `
     replica TEXT NOT NULL REFERENCES local_history_version(replica) ON DELETE CASCADE,
     position INTEGER NOT NULL, digest TEXT NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY(replica,position)) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS conversation_transcript_user_position ON conversation_transcript(replica,position) WHERE ${userRow};
+  CREATE INDEX IF NOT EXISTS local_history_text_user_position ON local_history_text(replica,position) WHERE ${userRow};
   CREATE TABLE IF NOT EXISTS local_history_plain(
     replica TEXT PRIMARY KEY REFERENCES local_history_version(replica) ON DELETE CASCADE,
     digest TEXT NOT NULL);
@@ -113,10 +119,10 @@ function pageReader(db, table) {
     CASE WHEN item.position=0 THEN '' ELSE (SELECT digest FROM ${table}
       WHERE replica=item.replica AND position=item.position-1) END AS prior
     FROM ${table} item WHERE item.replica=? AND item.position<? ORDER BY item.position DESC LIMIT ?`);
-  // The compact text encoders put role first. Bound the search for an optional
-  // turn anchor even on a conversation with a very long run of assistant rows.
-  const user = db.prepare(`SELECT position FROM ${table} WHERE replica=? AND position BETWEEN ? AND ?
-    AND substr(data,1,14)='{"role":"user"' ORDER BY position DESC LIMIT 1`);
+  // A single split turn can have thousands of assistant rows between prompts.
+  // SQLite can prefer the snapshot table's primary key and walk the entire range.
+  const user = db.prepare(`SELECT position FROM ${table} INDEXED BY ${table}_user_position
+    WHERE replica=? AND position BETWEEN ? AND ? AND ${userRow} ORDER BY position DESC LIMIT 1`);
   const size = db.prepare(`SELECT octet_length(data) AS bytes FROM ${table} WHERE replica=? AND position=?`);
   function* entries(id, end, limit, legacy) {
     let position = end;
