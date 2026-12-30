@@ -906,6 +906,74 @@ test('a second Runner probe reads a late reply without dispatching a job', async
   assert.deepEqual(result.prefix.messages.map(m => m.text), messages.map(m => m.text));
 });
 
+async function stoppedHarness(t, refuse) {
+  const f = setup(t), id = f.row.id, adapterId = 'codex-harness';
+  const { conversationTranscriptMessages } = require('../main/conversation/conversation-transcript.cjs');
+  Object.assign(f.row, { adapterId, path: '', cwd: f.root, state: 'stopped',
+    workOwner: require('../main/platform-connections/runtime.cjs').scope(f.identityOf()) });
+  await f.history.register([f.row]);
+  const messages = [{ role: 'user', text: 'Summarize the report' }, { role: 'assistant', text: 'First section' }];
+  await f.history.capture({ snapshot: () => ({ messages }), historyRow: () => f.row }, f.identityOf());
+  assert.deepEqual(f.store.conversationTranscript(id), messages);
+  const calls = [], events = [{ seq: 1, kind: 'user', text: messages[0].text },
+    { seq: 2, kind: 'say', text: messages[1].text, done: true }, { seq: 3, kind: 'turn-end', turnState: 'stopped' }];
+  t.mock.method(require('../main/runner-runtime'), 'rpc', async (method, { ref, since, historyRead }) => {
+    calls.push([method, ref, since, historyRead]);
+    if (refuse(since, calls.length)) throw Object.assign(Error('Runner offline'), { code: 'RUNNER_NOT_RUNNING' });
+    return { ok: true, data: { ok: true, ref, cli: adapterId, status: 'stopped', seq: events.length,
+      items: events.filter(item => item.seq > since).slice(0, 2) } };
+  });
+  const preview = async () => {
+    const view = await f.history.open(id, { historyPreview: true, allowContinuation: true });
+    try {
+      assert.equal(view.sessionId, id);
+      const snapshot = view.snapshot();
+      assert.deepEqual(conversationTranscriptMessages(snapshot.messages), messages);
+      assert.notEqual(snapshot.execution.canForkOnDevice, true);
+      assert.equal(require('../components/panels/panels-chat-status.js').canSendHistoryDraft(snapshot), false);
+      return snapshot;
+    } finally { await view.close(); }
+  };
+  const prepare = async () => {
+    const { row, prefix } = await f.history.prepareContinuation(id, {
+      refresh: true, allowRetiredTools: true, expectedPendingUserDigest: null,
+    });
+    assert.equal(row.id, id);
+    assert.deepEqual(conversationTranscriptMessages(prefix.messages), messages);
+  };
+  const checkReads = cursors => assert.deepEqual(calls, cursors.map(since => ['job.session', id, since, true]));
+  return { store: f.store, id, messages, preview, prepare, checkReads };
+}
+
+test('a stopped Codex Harness chat retries startup once and verifies its original history without dispatch', async t => {
+  const f = await stoppedHarness(t, (_since, attempt) => attempt === 1);
+  assert.equal((await f.preview()).execution.canContinueOnDevice, true);
+  f.checkReads([0, 0, 2]);
+  await f.prepare();
+  f.checkReads([0, 0, 2, 0, 2]);
+});
+
+test('an unavailable Codex Harness preserves the old chat without forking until a later open verifies it', async t => {
+  let offline = true;
+  const f = await stoppedHarness(t, () => offline);
+  const snapshot = await f.preview();
+  assert.equal(snapshot.execution.canContinueOnDevice, false);
+  assert.equal(snapshot.historyRecovery.reasonCode, 'HISTORY_INCOMPLETE');
+  assert.equal(require('../components/panels/panels-chat-status.js').canReopenHistory(snapshot), true);
+  f.checkReads([0, 0]);
+  assert.deepEqual(f.store.conversationTranscript(f.id), f.messages);
+  offline = false;
+  assert.equal((await f.preview()).execution.canContinueOnDevice, true);
+  f.checkReads([0, 0, 0, 2]);
+});
+
+test('Codex Harness does not retry Runner startup in the middle of a paged history read', async t => {
+  const f = await stoppedHarness(t, since => since > 0);
+  assert.equal((await f.preview()).execution.canContinueOnDevice, false);
+  assert.deepEqual(f.store.conversationTranscript(f.id), f.messages);
+  f.checkReads([0, 2]);
+});
+
 test('switching accounts while waiting for the archive cancels the recheck', async t => {
   const f = await delayedReply(t, { settle: true });
   const read = f.store.conversationTranscript.bind(f.store);

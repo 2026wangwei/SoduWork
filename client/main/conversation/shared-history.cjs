@@ -1128,6 +1128,11 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       !content.historyProtection && !content.imported && require('./requirement-history-preview.cjs').localRow(row) && ordinaryDeviceChat(row);
     const unresolvedPiDraft = mayStartDraft && allowContinuation && actor.readScope && !shared && !busyReason &&
       previewRow.historyContentState === 'unresolved-tools' && eligiblePiDraft(row, content);
+    // A temporary Runner read failure can also arrive after a successful
+    // preview. Do not convert the next Enter into a new conversation.
+    const keepHarness = row.adapterId === 'codex-harness' && !shared && !row.cached && !row.deviceTransferId &&
+      !content?.imported && !content?.historyProtection && ordinaryDeviceChat(row) &&
+      !bodyMissing && !oversizedReplica && content?.nativeReadError?.code !== 'NATIVE_HISTORY_MISSING';
     function ordinaryPi(source) {
       return source?.adapterId === 'pi' && requirements.localRow(source) && ordinaryDeviceChat(source) && !requirements.eligible(source);
     }
@@ -1150,6 +1155,9 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     } else if (oversizedReplica) {
       previewReasonCode = nativeCode;
       reason = '这条会话的历史超过完整保存上限，当前显示已核验的记录。请新建会话继续工作。';
+    } else if (keepHarness && previewRow.historyContentState === 'unresolved-tools' && !busyReason && !previewReason) {
+      previewReasonCode = 'HISTORY_INCOMPLETE';
+      reason = '历史中有工具缺少终结回执，结果尚未确认，暂时只能查看，不能恢复执行或迁移';
     } else if (unresolvedPiDraft) {
       previewReasonCode = 'HISTORY_UNRESOLVED_TOOLS';
       reason = '部分工具的结果未确认。可以在新对话中编辑草稿，原记录保留在这里。';
@@ -1176,7 +1184,8 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
       unconfirmedUserTail: content?.unconfirmedUserTail === true,
       // A provisional Pi reply belongs to this chat. If verification fails
       // here or at first send, Enter must never submit it in a new chat.
-      canForkOnDevice: !content?.piDraftDigest && previewReasonCode !== 'WORKSPACE_RELOCATION_REQUIRED' && access.isDeviceChat(row, local),
+      canForkOnDevice: !content?.piDraftDigest && !keepHarness &&
+        previewReasonCode !== 'WORKSPACE_RELOCATION_REQUIRED' && access.isDeviceChat(row, local),
       previewReasonCode, previewReason: reason,
       row: previewRow, readWindow,
       read: bodyMissing ? async () => ({ items: [], nextCursor: null }) :

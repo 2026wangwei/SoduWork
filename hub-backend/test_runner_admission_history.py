@@ -269,6 +269,57 @@ class AdmissionHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["data"]["ok"])
         self.assertEqual(result["data"].get("executionStartedAt"), 0)
 
+    def stopped_harness(self):
+        key = "dispatch:" + self.ref
+        self.queue.submit(key, self.ref, admission.INTERACTIVE, "dispatch", {})
+        self.queue.mark_running(key)
+        self.queue.finish(key, "cancelled")
+        local_base._RUNS[self.ref] = {
+            "cli": "codex-harness", "state": "running", "ws": self.temp.name, "eventDestination": "local",
+            "seq": 0, "lines": [], "segment": 1, "round": 1, "admissionKey": key, "admissionStartSeq": 0,
+        }
+        local_base._record_event(self.ref, {"kind": "user", "text": "question"})
+        local_base._record_event(self.ref, {"kind": "say", "text": "partial", "done": False})
+        local_base._RUNS[self.ref].update(state="stopped", ended=1)
+        local_base._save_meta(self.ref)
+        local_base._RUNS.pop(self.ref)
+        return {"op": "job.session", "ref": self.ref, "_localParent": True, "historyRead": True}
+
+    async def test_local_history_reads_launched_stop_before_startup_reclaim(self):
+        request = self.stopped_harness()
+        for change in ({"_localParent": False}, {"historyRead": False}):
+            queued = await self.runner._job({**request, **change})
+            self.assertEqual(queued["data"]["items"], [])
+            self.assertNotIn(self.ref, local_base._RUNS)
+        data = (await self.runner._job(request))["data"]
+        self.assertEqual((data["status"], data["seq"]), ("stopped", 3))
+        self.assertEqual([item["kind"] for item in data["items"]], ["user", "say", "turn-end"])
+        self.assertEqual(data["items"][-1]["turnState"], "stopped")
+        self.assertTrue(data["deviceTransfer"]["quiescent"])
+        self.assertEqual(self.queue.latest_for_ref(self.ref, include_terminal=True).state, "cancelled")
+
+    async def test_local_history_rechecks_queue_after_cold_lookup(self):
+        from app.services import runner_local_rpc
+        request = self.stopped_harness()
+        to_thread = runner_local_rpc.to_thread
+
+        async def enqueue_followup(func, *args, **kwargs):
+            result = await to_thread(func, *args, **kwargs)
+            self.queue.submit("comment:next", self.ref, admission.INTERACTIVE, "comment", {})
+            return result
+
+        with patch.object(runner_local_rpc, "to_thread", enqueue_followup):
+            data = (await self.runner._job(request))["data"]
+        self.assertEqual((data["status"], data["admissionKey"], data["items"]), ("queued", "comment:next", []))
+
+    async def test_local_history_does_not_reclaim_an_unlaunched_dispatch(self):
+        self.archive()
+        self.refuse("cancelled", "dispatch")
+        data = (await self.runner._job({"op": "job.session", "ref": self.ref,
+                                        "_localParent": True, "historyRead": True}))["data"]
+        self.assertEqual((data["status"], data["items"]), ("cancelled", []))
+        self.assertNotIn(self.ref, local_base._RUNS)
+
     async def test_failed_followup_native_history_keeps_local_model_metadata_private(self):
         self.archive()
         run = local_base.rehydrate(self.ref)

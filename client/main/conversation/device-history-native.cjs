@@ -342,6 +342,8 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
   const timing = require('./message-time').epoch;
   const usageState = requirement && { messages: [], adapterId };
   const usage = usageState && runnerMessages.create(usageState);
+  const harness = adapterId === 'codex-harness' && !requirement;
+  const bounded = new Map();
   const qwen = adapterId === 'qwen';
   const journal = (adapterId === 'codex-harness' || qwen) ? crypto.createHash('sha256') : null;
   const evidence = crypto.createHash('sha256');
@@ -351,14 +353,22 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
     prefixMatches = previousSource.journalDigest ? evidence.copy().digest('hex') === previousSource.journalDigest
       : previousSnapshot && matchesLegacyRunner(id, adapterId, previousSnapshot, messages, tools, candidates);
   }
-  let after = 0, size = 0, target, localWorkspace, firstUserAt, busy = false, terminal = false;
+  let after = 0, size = 0, target, localWorkspace, firstUserAt, busy = false, terminal = false, stoppedHarness = false;
   while (true) {
     let reply;
     const limit = pageLimit(after);
-    try { reply = await runnerHistory.historyPage(runtime, { ref: id, since: after, limit }, 15000); }
-    catch (error) {
-      if (error.code === 'RUNNER_HISTORY_BUSY') throw error;
-      throw failure('NATIVE_HISTORY_UNAVAILABLE', '执行底座暂时无法读取完整历史');
+    const page = () => runnerHistory.historyPage(runtime, { ref: id, since: after, limit }, 15000);
+    for (let attempt = 0; ; attempt++) {
+      try { reply = await page(); break; }
+      catch (error) {
+        if (error.code === 'RUNNER_HISTORY_BUSY') throw error;
+        // A preview can race Runner startup after an upgrade. Only retry
+        // the first read when no Runner was available to receive it.
+        if (adapterId !== 'codex-harness' || after || attempt || error.code !== 'RUNNER_NOT_RUNNING')
+          throw failure('NATIVE_HISTORY_UNAVAILABLE', '执行底座暂时无法读取完整历史');
+        await new Promise(resolve => setTimeout(resolve, 250));
+        guard();
+      }
     }
     guard();
     if (after === 0 && runnerHistory.missingArchive(reply, id))
@@ -400,6 +410,8 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
       if (!item || !Number.isSafeInteger(item.seq) || item.seq !== after + 1 || item.seq > latest)
         throw failure('NATIVE_HISTORY_UNAVAILABLE', '执行底座历史事件游标无效');
       const serialized = canonicalJson(item);
+      if (harness)
+        stoppedHarness = state === 'stopped' && item.kind === 'turn-end' && item.turnState === 'stopped';
       after = item.seq; size += Buffer.byteLength(serialized);
       journal?.update(JSON.stringify(item)).update('\n');
       evidence.update(serialized).update('\n');
@@ -451,7 +463,23 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
         let message = streams.get(key);
         if (!message) { message = { id: id + ':' + key, role: 'assistant', blocks: [{ kind: item.kind === 'thinking' ? 'thinking' : 'text', text: '' }] };
           messages.push(message); streams.set(key, message); }
-        if (text || item.delta) message.blocks[0].text = item.delta ? message.blocks[0].text + text : text;
+        if (text || item.delta) {
+          const previous = item.delta ? message.blocks[0].text : '';
+          // Each chunk is clipped before the stream takes the last 50k.
+          // An oversized chunk replaces the whole window, so only its
+          // omitted range can affect later deltas. Keep offsets, not text.
+          if (harness && item.kind !== 'thinking' && (item.kind === 'text' || item.delta || item.streamId)) {
+            const end = previous.length + text.length;
+            if (end < 50000) bounded.delete(message.id);
+            else if (text) {
+              const prior = item.delta ? bounded.get(message.id)?.current : undefined;
+              const gap = text.length > 50000 ? { from: previous.length + 50000, to: end } : prior?.gap;
+              const current = gap && end - gap.to < 50000 ? { end, gap } : { end };
+              bounded.set(message.id, { current, prior });
+            }
+          }
+          message.blocks[0].text = previous + text;
+        }
         message.done = item.done !== false; message.completedAt = item.completedAt || item.at;
       } else if (item.kind === 'do') {
         const name = item.tool || 'command';
@@ -543,7 +571,9 @@ async function runner(runtime, id, adapterId, guard, previousToolReceipts, previ
     for (const tool of projected.tools) Object.assign(tool, toolPresentation.get(tool.id));
   }
   return { snapshot: require('./native-agent-source.cjs').snapshot(projected, adapterId),
-    source: { id, adapterId, revision: String(after), journalDigest: evidence.digest('hex'), userBadgesVersion: 1, planStatusVersion: 1 },
+    source: { id, adapterId, revision: String(after), journalDigest: evidence.digest('hex'), userBadgesVersion: 1, planStatusVersion: 1,
+      ...(bounded.size ? { boundedReplies: Object.fromEntries(bounded) } : {}),
+      ...(stoppedHarness ? { stoppedHarness: true } : {}) },
     localToolReceipts, localWorkspace: localWorkspace && { ...localWorkspace, firstTurnAt: firstUserAt }, busy, terminal };
 }
 // Older switches omitted "started" on the retired descriptor. An empty
