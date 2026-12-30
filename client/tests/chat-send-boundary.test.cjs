@@ -123,6 +123,8 @@ test('reselecting files for an older private draft cannot write the original bac
   f.ctx.global.localStorage = { getItem: () => saved, setItem: (_k, v) => { saved = v; }, removeItem: () => { saved = ''; } };
   f.ctx._draftStorageLoaded = false;
   assert.equal(f.ctx._conversationDraftText('archive-a'), text);
+  // A renderer can exit before the regular draft debounce expires.
+  assert.deepEqual(JSON.parse(saved).map(item => item.key), ['archive-b']);
   f.ctx._flushConversationDrafts();
   assert.doesNotMatch(saved, /synthetic-only/);
   assert.match(saved, /keep me/);
@@ -131,6 +133,28 @@ test('reselecting files for an older private draft cannot write the original bac
   f.ctx._flushConversationDrafts();
   assert.equal(f.ctx._conversationDraftText('archive-a'), text);
   assert.doesNotMatch(saved, /synthetic-only/);
+});
+
+test('re-saving an opaque setup reply after closing the prompt keeps it out of persistent drafts', () => {
+  const f = fixture({ files: [] });
+  const store = new Map();
+  f.ctx.global.localStorage = {
+    getItem: key => store.get(key), setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key),
+  };
+  f.ctx.global.CreationCredentials = require('../core/creation-credentials');
+  f.ctx.global.SoduWorkCreationDialogue = { active: () => true };
+  f.input.value = 'fixture-opaque-value';
+  f.ctx._rememberConversationDraft();
+  f.ctx.global.SoduWorkCreationDialogue = undefined;
+  f.ctx._rememberConversationDraft();
+  f.ctx._flushConversationDrafts();
+  assert.equal(f.ctx._conversationDraftText('archive-a'), f.input.value);
+  assert.equal(store.size, 0);
+  f.input.value = 'summarize this week';
+  f.ctx._rememberConversationDraft();
+  f.ctx._flushConversationDrafts();
+  assert.match([...store.values()].join(''), /summarize this week/);
+  assert.doesNotMatch([...store.values()].join(''), /fixture-opaque/);
 });
 
 test('sidebar activity follows the admitted conversation across navigation, never a refusal or owner change', async () => {

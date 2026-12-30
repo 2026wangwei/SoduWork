@@ -101,6 +101,38 @@ test('unavailable or broken key protection cannot persist a configuration or rep
   assert.deepEqual(vault(f).read(owner), state);
 });
 
+test('an interrupted vault replacement leaves only recoverable encrypted state for the original account', async t => {
+  const f = fixture(t);
+  const { vault, locked } = require('../main/personal-connectors/vault.cjs');
+  const { connectionScope } = require('../main/platform-connections/runtime.cjs');
+  const owner = connectionScope(f.state.current);
+  const store = vault(f);
+  const current = store.read(owner);
+  current.entries.push({ env: { PG_PASSWORD: 'original-private-value' } });
+  await store.save(owner, current);
+  const interrupted = store.read(owner);
+  interrupted.entries[0].env.PG_PASSWORD = 'updated-private-value';
+  let staged;
+  const rename = t.mock.method(fs, 'renameSync', source => {
+    staged = fs.readFileSync(source, 'utf8');
+    throw Error('private-system-diagnostic');
+  });
+  await assert.rejects(store.save(owner, interrupted), { message: locked });
+  rename.mock.restore();
+  assert.ok(staged);
+  assert.doesNotMatch(staged, /private-value|PG_PASSWORD/);
+  const folder = path.join(f.root, 'platform-connections', 'personal');
+  assert.deepEqual(fs.readdirSync(folder), [owner + '.bin']);
+  f.state.available = false;
+  assert.throws(() => vault(f).read(owner), { message: locked });
+  f.state.available = true;
+  f.state.current = identity('two');
+  await assert.rejects(vault(f).save(owner, interrupted), /切换/);
+  assert.deepEqual(vault(f).read(connectionScope(f.state.current)).entries, []);
+  f.state.current = identity();
+  assert.deepEqual(vault(f).read(owner), current);
+});
+
 test('desktop account vault survives restart, masks credentials and isolates changes', needsRunner, async t => {
   const f = fixture(t);
   const server = { id: 'http-1', name: 'Inbox', type: 'http', enabled: true, approved: true,

@@ -151,6 +151,7 @@
     try {
       const parsed = JSON.parse(storage.getItem(ctx._draftStorageKey) || '[]');
       if (!Array.isArray(parsed)) return;
+      let privateRows = false;
       parsed.slice(-30).forEach((row) => {
         const key = String(row && row.key || '').trim();
         const text = String(row && row.text || '');
@@ -168,9 +169,12 @@
           ctx._conversationDrafts.set(key, { text, skills, updatedAt: updatedAt || Date.now(),
             ...(memoryOnly ? { memoryOnly: true } : {}), ...(rework ? { rework } : {}),
             ...(row.review ? { review: row.review } : {}), ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) });
-          if (memoryOnly) _scheduleDraftStorage();
+          if (memoryOnly) privateRows = true;
         }
       });
+      // Remove legacy credentials before a window can close or reload. The
+      // active editor can still recover its text from the in-memory map.
+      if (privateRows) _flushConversationDrafts();
     } catch (_) { /* a corrupt browser draft must never block the chat */ }
   }
   function _flushConversationDrafts() {
@@ -243,7 +247,10 @@
         opts.acceptanceArtifactVersionId && owner && !review) {
       review = { owner, taskId: opts.taskRef, approvalId: opts.approvalId || '', version: opts.acceptanceArtifactVersionId };
     }
-    const memoryOnly = privateDraft(text, creating || resolvedKey.startsWith('create:')) ||
+    // A password entered alone has no recognizable field label. A second
+    // save of the same reply may run after the local prompt has closed.
+    const memoryOnly = previous?.memoryOnly && previous.text.trim() === text.trim() ||
+      privateDraft(text, creating || resolvedKey.startsWith('create:')) ||
       global.SoduWorkCreationDialogue?.active(ctx) ||
       (creating || resolvedKey.startsWith('create:') || global.SoduWorkCreation?.intent(text) ||
       ctx._conversationDrafts.get(resolvedKey)?.memoryOnly) && global.CreationCredentials?.contains(text);
