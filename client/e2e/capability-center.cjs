@@ -365,8 +365,22 @@ if (typeof electron === 'string') {
         })()`));
         await click('#capSkillHelp');
         assert.ok(await js('!document.querySelector("#capModalLayer").classList.contains("cap-hub-drawer")'));
-        await until('document.querySelector("#capSkillSourcesImport")');
+        await until('document.querySelector("#capSkillSourcesClose")');
+        assert.equal(await js('document.querySelectorAll("#capModalLayer [data-skill-source]").length'), 2);
+        assert.ok(await js('!document.querySelector("#capSkillSourcesImport")'));
         await click('#capSkillSourcesClose');
+        // Exercise the remaining menu entry without opening a native dialog on CI.
+        await win.webContents.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
+        try {
+          await click('#capAddMore');
+          await click('#capAddMenu [data-cap-add=skill-import]');
+          const picker = 'document.querySelector(\'input[type=file][accept*=".skill"]\')';
+          await until(picker);
+          await js(picker + '.dispatchEvent(new Event("cancel"))');
+          assert.ok(await js('!' + picker));
+        } finally {
+          await win.webContents.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false });
+        }
         await click('.cap-skill-scope');
         await click('[data-skill-scope=personal]');
         await click('[data-skill-enabled-only]');

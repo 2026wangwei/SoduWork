@@ -834,10 +834,8 @@
         '<a class="cap-skill-source" href="' + h(item.url) + '" data-skill-source="' + index + '"><b>' + h(item.name) +
         ' ↗</b><span>' + h(item.description) + '</span><small>' + h(item.url) + '</small></a>').join('') +
       '</div>',
-      '<button type="button" class="btn-mini" id="capSkillSourcesClose">关闭</button>' +
-      '<button type="button" class="btn-mini primary" id="capSkillSourcesImport">导入技能</button>');
+      '<button type="button" class="btn-mini" id="capSkillSourcesClose">关闭</button>');
     layer.querySelector('#capSkillSourcesClose').onclick = closeModal;
-    layer.querySelector('#capSkillSourcesImport').onclick = () => { closeModal(); chooseSkillPackage(); };
     layer.querySelectorAll('[data-skill-source]').forEach(link => {
       link.addEventListener('click', async event => {
         event.preventDefault();
