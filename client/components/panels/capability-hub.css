@@ -79,6 +79,8 @@ html[data-desk-panel="workspace"] #capPanel > .sch-head.ws-page-head:has(.cap-to
 #capPanel .cap-hub-heading:not(:has(#capActions)) h1 {
   position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden;
 }
+#capPanel .cap-tab-market:not(:has(.cap-market-hero)) .cap-hub-heading { display:none }
+#capPanel .cap-tab-market:not(:has(.cap-market-hero)) #capContent,
 #capPanel .cap-hub-heading:not(:has(#capActions)) + #capContent { padding-top:22px }
 #capRemoteSlot[hidden], #capRemoteSlot:empty, #capSkillSaveState[hidden] { display:none }
 #capActions .btn-mini {
