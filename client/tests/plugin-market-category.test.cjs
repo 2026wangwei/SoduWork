@@ -191,7 +191,7 @@ test('搜索无结果不会丢失市场中仍在使用的停用分类，清空�
   const { content, select } = categoryControls();
   api.renderMarket(content, '', { catalog });
   select('legacy');
-  assert.doesNotMatch(content.innerHTML, /cap-market-hero/, 'the default artwork stays on All');
+  assert.doesNotMatch(content.innerHTML, /cap-market-hero/, 'an unfeatured plugin stays in the list');
   api.renderMarket(content, 'no-match', { catalog });
   assert.match(content.innerHTML, /data-cap-category="legacy" aria-pressed="true"/);
   assert.match(content.innerHTML, /没有匹配的企业插件/);
@@ -379,9 +379,9 @@ test('market keeps featured updates and policy statuses in the grid with their o
   catalog.items.push({ pluginId: 'offer', name: 'Available', marketPolicy: { installation: 'available' } });
   api.renderMarket(content, '', { catalog });
   const [hero, grid] = content.innerHTML.split('<div class="cap-market-list">');
-  assert.match(hero, /cap-market-static.*cap-market-hero/);
-  assert.match(hero, /data-cap-market-open="offer"/);
-  assert.doesNotMatch(grid, /data-cap-market-open="offer"/);
+  assert.doesNotMatch(hero, /cap-market-static|cap-market-hero|cap-market-carousel/);
+  assert.doesNotMatch(hero, /data-cap-market-open="offer"/);
+  assert.match(grid, /data-cap-market-open="offer"/);
   assert.match(grid, /data-cap-market-open="upgrade"[^>]*>查看升级</);
   assert.match(grid, /<small>等待企业连接<\/small>.*?data-cap-market-open="blocked"/);
   assert.match(grid, /data-cap-market-open="disabled"[^>]*>重新启用</);

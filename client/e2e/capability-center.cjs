@@ -488,38 +488,45 @@ if (typeof electron === 'string') {
         await click('.sw-rec-play');
         await until('document.querySelector(".sw-rec-play")?.title === "Resume slideshow"');
         await js("SoduWorkI18n.setLocale('zh-CN'); void 0");
+        const heading = 'document.querySelector(".cap-tab-market .cap-hub-heading h1")';
         for (const count of [0, 1, 2, 3, 4]) {
           await js(`window.fixtureData.pluginCatalog.items.filter(item => item.pluginId.startsWith('example-'))
             .forEach((item, index) => { item.marketPolicy.featured = index < ${count}; });
             window.dispatchEvent(new Event('soduwork-plugin-policy'));void 0`);
+          if (!count) {
+            await until('!document.querySelector(".cap-market-hero")');
+            assert.ok(await js('!' + heading + '.getClientRects().length'));
+            assert.ok(await js('!document.querySelector(".cap-market-static,.cap-market-carousel,.sw-rec")'));
+            assert.ok(await js('document.querySelector(".cap-market .cap-hub-tools").getBoundingClientRect().top - ' +
+              'document.querySelector("#capContent").getBoundingClientRect().top < 32'));
+            assert.deepEqual(await js(grid), Array.from({ length: 7 }, (_, i) => 'example-' + i));
+            await click('[data-market-available]');
+            assert.ok((await js(grid)).includes('example-0'));
+            await click('[data-market-available]');
+            assert.ok(await js('!document.querySelector(".cap-market-hero")'));
+            continue;
+          }
+          await until('document.querySelectorAll(".cap-market-hero.is-featured").length === ' + count);
+          assert.ok(await js(heading + '.getClientRects().length'));
+          assert.equal(await js(heading + '.textContent'), '推荐');
           if (count === 4) {
             await until('document.querySelectorAll(".sw-rec-dot").length === 4');
             continue;
           }
-          if (!count) {
-            const fallback = '.cap-market-results .cap-market-static [data-cap-market-open="example-0"]';
-            await until('document.querySelector(' + JSON.stringify(fallback) + ')');
-            assert.ok(!(await js(grid)).includes('example-0'));
+          await checkMarketHover('.cap-market-static button.primary');
+          if (count === 1) {
             const name = await js('document.querySelector(".cap-market-static b").textContent');
-            await click(fallback);
+            await click('.cap-market-static [data-cap-market-open="example-0"]');
             await until('document.querySelector("#capModalTitle")?.textContent.includes(' + JSON.stringify(name) + ')');
             await click('#capModalClose');
-            await click('[data-market-available]');
-            assert.ok(await js('!document.querySelector(".cap-market-hero")'));
-            assert.ok((await js(grid)).includes('example-0'));
-            await click('[data-market-available]');
-            await until('document.querySelector(' + JSON.stringify(fallback) + ')');
-          } else {
-            await until('document.querySelectorAll(".cap-market-static .cap-market-hero.is-featured").length === ' + count);
           }
-          await checkMarketHover('.cap-market-static button.primary');
           assert.ok(await js(`(() => {
             const grid = document.querySelector('.cap-market-static');
             const cards = [...grid.children];
             const bounds = grid.getBoundingClientRect();
             const gap = parseFloat(getComputedStyle(grid).columnGap);
             const width = (bounds.width - gap * 2) / 3;
-            return cards.length === ${count || 1} && !document.querySelector('.cap-market-carousel,.sw-rec') && cards.every((card, index) => {
+            return cards.length === ${count} && !document.querySelector('.cap-market-carousel,.sw-rec') && cards.every((card, index) => {
               const box = card.getBoundingClientRect();
               const art = card.querySelector('.cap-market-art').getBoundingClientRect();
               const title = card.querySelector('b').getBoundingClientRect();

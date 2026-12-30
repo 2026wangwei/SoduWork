@@ -252,17 +252,14 @@
     function paint(target) {
       const view = categoryView(catalog, allRows.map(row => row.plugin), marketCategoryKey);
       marketCategoryKey = view.selected;
-      // The legacy unfeatured banner is only a preview on the unfiltered landing page.
-      const fallback = !highlights.length && !query && !view.selected && !onlyUninstalled &&
-        allRows.find(item => !item.installed && !needsGridAction(item));
-      const rows = allRows.filter(item => item !== fallback && (!view.selected || item.categoryKey === view.selected) &&
+      const rows = allRows.filter(item => (!view.selected || item.categoryKey === view.selected) &&
         (!onlyUninstalled || !item.installed) && includes(item, query));
-      const results = (fallback ? marketBanner([fallback]) : '') +
+      const results =
         '<div class="cap-hub-tools">' + view.html +
         '<button type="button" class="cap-market-toggle" data-market-available aria-pressed="' +
         onlyUninstalled + '"><i aria-hidden="true"></i>仅看未安装</button></div>' +
         (rows.length ? '<div class="cap-market-list">' + rows.map(item => marketRow(item)).join('') + '</div>' :
-          fallback ? '' : marketEmpty(
+          marketEmpty(
             query ? '没有匹配的企业插件' : onlyUninstalled ? '暂无未安装的插件' : view.selected ? '此分类暂无你可用的插件' : '企业市场还没有可用插件',
             query ? '换个关键词搜索能力、来源或分类。' : onlyUninstalled ? '取消筛选后可以查看市场中的全部插件。' : view.selected ? '管理员将已上架的插件分配到此分类后，你可以在这里查看。' : '发布的插件会在这里展示，稍后可以刷新市场。'));
       target.innerHTML = target === content

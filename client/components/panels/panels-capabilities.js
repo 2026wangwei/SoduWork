@@ -265,7 +265,7 @@
     if (!body) return;
     const root = panel();
     const restoreTabFocus = root.contains(document.activeElement) && document.activeElement.matches('.cap-tab');
-    const titles = { plugins: '我的插件', connections: '我的连接器', skills: '我的技能', market: '插件市场' };
+    const titles = { plugins: '我的插件', connections: '我的连接器', skills: '我的技能', market: '推荐' };
     body.innerHTML =
       '<div class="cap-shell cap-hub cap-tab-' + h(tab) + '">' +
         '<div class="cap-toolbar"><div class="cap-toolbar-inner">' +
