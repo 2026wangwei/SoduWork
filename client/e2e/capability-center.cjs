@@ -219,9 +219,28 @@ if (typeof electron === 'string') {
     };
     const motion = value => win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia',
       { features: [{ name: 'prefers-reduced-motion', value }] });
+    const checkMarketHover = async (selector, skinId) => {
+      const send = (method, params) => win.webContents.debugger.sendCommand(method, params);
+      const { root } = await send('DOM.getDocument');
+      const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector });
+      // Hold hover steady so a shrinking hit area cannot clear it before the assertion.
+      await send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] });
+      try {
+        assert.ok(await js(`(() => {
+          const button = document.querySelector(${JSON.stringify(selector)});
+          const card = button.closest('.cap-market-row').getBoundingClientRect();
+          return document.elementFromPoint(card.left + card.width / 2, card.top + card.height / 3) === button;
+        })()`), selector + ' must keep the cover clickable on hover');
+        if (skinId === 'box-biz') await checkAction(selector, skinId);
+      } finally {
+        await send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] });
+      }
+    };
     await win.loadFile(desk, { query: { panel: 'workspace', view: 'create' } });
     await until('window.fixtureReady');
     win.webContents.debugger.attach('1.3');
+    await win.webContents.debugger.sendCommand('DOM.enable');
+    await win.webContents.debugger.sendCommand('CSS.enable');
     // Keep the offscreen document focused when another desktop window is active.
     await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
     await motion('reduce');
@@ -284,6 +303,7 @@ if (typeof electron === 'string') {
         assert.deepEqual(result.surface, result.expected, label);
         assert.deepEqual(result.content, ['rgba(0, 0, 0, 0)', 'none'], label);
         await checkAction(tab === 'market' ? '.cap-market-hero .primary' : '#capAddButton', id);
+        if (tab === 'market') await checkMarketHover('.cap-market-hero.sw-rec-current button.primary', id);
         if (tab === 'skills') {
           const track = await js(`(() => {
             const on = getComputedStyle(document.querySelector('.cap-skill-card .cap-dir-switch.on'));
@@ -492,6 +512,7 @@ if (typeof electron === 'string') {
           } else {
             await until('document.querySelectorAll(".cap-market-static .cap-market-hero.is-featured").length === ' + count);
           }
+          await checkMarketHover('.cap-market-static button.primary');
           assert.ok(await js(`(() => {
             const grid = document.querySelector('.cap-market-static');
             const cards = [...grid.children];
