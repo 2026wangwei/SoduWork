@@ -10,7 +10,8 @@ const path = require('node:path');
 // Use only the shipped command and sample files after extraction. The Hub
 // receives the declaration alone and computes its own digest and review.
 function author(python) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'published-ppm-')));
+  // Expand Windows 8.3 temp paths before the builder checks the resolved parent.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'published-ppm-')));
   try {
     const build = path.resolve(__dirname, '../../../tools/contracts/connector-read/build_author_kit.py');
     const options = { cwd: root, encoding: 'utf8', windowsHide: true, timeout: 20000,

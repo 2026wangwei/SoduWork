@@ -10,7 +10,7 @@ const { before, after, test } = require('node:test');
 const { preflight } = require('../../../client/main/connector-platform/declaration.cjs');
 
 const python = process.env.CONNECTOR_CONTRACT_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'offline kit ')));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'offline kit ')));
 const directory = path.join(root, 'unpacked');
 const env = { HOME: root, USERPROFILE: root, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
   TMP: root, TEMP: root, TMPDIR: root };
