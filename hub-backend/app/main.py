@@ -224,8 +224,9 @@ async def lifespan(app: FastAPI):
     # Retry pending rework delivery after Runner outages or Hub restarts; exhausted attempts require manual action.
     from .services import task_rework
     from .services import account_mail, account_privacy, task_notifications
-    from .services import im_worker
+    from .services import im_worker, plugin_cover_backfill
     factories = [
+        ("plugin_cover_backfill", plugin_cover_backfill.run),
         ("account_mail", account_mail.worker_loop),
         ("account_privacy", account_privacy.tick_loop),
         ("managed_grant_cleanup", managed_grant_cleanup.sweep_loop),
