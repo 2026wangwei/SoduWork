@@ -178,7 +178,12 @@
   function translate() {
     alignEntry();
     const entry = document.getElementById('wsGlobalSearch');
-    if (entry) { entry.title = t('全局搜索') + ' · ' + (global.ShortcutSettings?.getBinding('open-global-search') || 'Ctrl+Shift+F'); entry.setAttribute('aria-label', t('全局搜索')); }
+    if (entry) {
+      const binding = global.ShortcutSettings?.getBinding?.('open-global-search') ?? 'Ctrl+Shift+F';
+      const shortcut = sources.shortcutLabel(binding).replaceAll(' ', '');
+      entry.title = t('全局搜索') + (shortcut ? ' · ' + shortcut : '');
+      entry.setAttribute('aria-label', t('全局搜索'));
+    }
     if (!dialog) return;
     input.placeholder = t('搜索会话、项目、需求、资料或快捷操作'); input.setAttribute('aria-label', input.placeholder);
     dialog.setAttribute('aria-label', t('全局搜索'));
