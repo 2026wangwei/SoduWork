@@ -647,6 +647,7 @@
       if (row.kind === 'dir') return;
       try {
         const head = new Uint8Array(await row.file.slice(0, 512).arrayBuffer());
+        if (!rows.includes(row)) return;
         if (global.ConnectorSecretFile?.marked(head)) { dropRow(row, global.ConnectorSecretFile.warning); return; }
         if (!head.length) throw new Error('empty');
         if (encryptedHead(head)) {
@@ -663,6 +664,7 @@
         if (row.size <= CACHE_BYTES && typeof row.file.arrayBuffer === 'function') {
           const origin = fileIdentity(row.file);
           const buffer = await row.file.arrayBuffer();
+          if (!rows.includes(row)) return;
           row.file = new File([new Blob([buffer], { type: row.type || 'application/octet-stream' })],
             row.name, { type: row.type || '' });
           fileOrigins.set(row.file, origin);
