@@ -391,6 +391,36 @@ test('search shortcuts whitelist navigation actions and respect configured bindi
   await f.api.open({ type: 'actions', id: 'delete-everything' }); assert.deepEqual(executed, []);
   await f.api.open(result.rows[0]); assert.deepEqual(executed, ['open-library']);
 });
+test('search entry distinguishes missing settings from a cleared shortcut and follows binding changes', () => {
+  const { window } = sourceFixture(), entry = { closest: () => null, setAttribute() {} };
+  const document = { getElementById: id => id === 'wsGlobalSearch' ? entry : null };
+  const listeners = new Map();
+  window.addEventListener = (name, handler) => listeners.set(name, handler);
+  window.navigator = { platform: 'Win32' };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../components/workspace/global-search.js'), 'utf8'), { window, document });
+  window.SoduWorkGlobalSearch.refreshEntry();
+  assert.equal(entry.title, '全局搜索 · Ctrl+Shift+F');
+  window.ShortcutSettings = { getBinding: () => '' };
+  listeners.get('soduwork-shortcuts-changed')();
+  assert.equal(entry.title, '全局搜索');
+  window.ShortcutSettings.getBinding = () => 'Ctrl+Alt+J';
+  listeners.get('soduwork-shortcuts-changed')();
+  assert.equal(entry.title, '全局搜索 · Ctrl+Alt+J');
+  window.navigator.platform = 'MacIntel';
+  window.SoduWorkGlobalSearch.refreshEntry();
+  assert.equal(entry.title, '全局搜索 · ⌘+⌥+J');
+});
+test('search actions omit cleared keycaps and show configured Mac shortcuts', async () => {
+  const { window, api } = sourceFixture();
+  window.navigator = { platform: 'MacIntel' };
+  window.ShortcutSettings = { getRows: () => [
+    { id: 'new-chat', title: 'New chat', binding: '' },
+    { id: 'open-library', title: 'Library', binding: 'Ctrl+Alt+L' },
+  ] };
+  const { rows } = await api.createSources()[0].load('');
+  assert.equal(rows[0].shortcut, '');
+  assert.equal(rows[1].shortcut, '⌘ + ⌥ + L');
+});
 test('automation results open the existing editor route without running a job', async () => {
   const f = sourceFixture(); await f.api.open({ type: 'schedules', id: 'daily' });
   assert.deepEqual(JSON.parse(JSON.stringify(f.routes)), [['schedules', { scheduleId: 'daily' }]]);

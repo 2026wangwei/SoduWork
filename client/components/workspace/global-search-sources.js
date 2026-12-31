@@ -8,10 +8,15 @@
     title: String(value.title || value.name || value.filename || ''), text: String(value.description || value.summary || value.note || value.content || ''),
     at: value.updatedAt || value.updated_at || value.at || value.createdAt || '', ...options });
   const actionIds = new Set(['new-chat', 'new-requirement', 'open-library', 'open-task-pool', 'open-plugins', 'open-schedules', 'open-settings', 'open-shortcuts']);
+  function shortcutLabel(binding) {
+    if (!binding) return '';
+    const platform = /Mac/i.test(global.navigator?.platform || '') ? 'mac' : 'win';
+    return global.ShortcutBindings?.displayCombo?.(binding, platform) || binding;
+  }
   function actions() {
     const rows = global.ShortcutSettings?.getRows?.() || global.ShortcutBindings?.DEFAULT_SHORTCUTS || [];
     return rows.filter(item => actionIds.has(item.id)).map(item => row('actions', item, {
-      title: t(item.title), text: t(item.description || ''), order: [...actionIds].indexOf(item.id), shortcut: global.ShortcutBindings?.displayCombo?.(item.binding) || item.binding || '',
+      title: t(item.title), text: t(item.description || ''), order: [...actionIds].indexOf(item.id), shortcut: shortcutLabel(item.binding),
     }));
   }
   const contentKey = (storage, item) => ['content', storage, item.id, item.updatedAt || item.updated_at || '', item.size || 0].join(':');
@@ -174,5 +179,5 @@
       if (global.ShortcutSettings?.execute) global.ShortcutSettings.execute(result.id);
     }
   }
-  global.SoduWorkSearchSources = { createSources, open, scope, categoryLabels };
+  global.SoduWorkSearchSources = { createSources, open, scope, categoryLabels, shortcutLabel };
 })(window);
