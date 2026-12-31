@@ -122,6 +122,18 @@ test('shortcut labels and search use the current locale without changing binding
   }
 });
 
+test('Mac shortcut search accepts both the displayed keycaps and the saved combination', () => {
+  const f = fixture({ platform: 'MacIntel' });
+  f.api.open();
+  for (const query of ['⌘ + ⌥ + S', '⌘+⌥+S', 'Ctrl+Alt+S']) {
+    f.filter(query);
+    assert.match(f.list.innerHTML, /data-shortcut-row="capture-window"/);
+    assert.doesNotMatch(f.list.innerHTML, /data-shortcut-row="copy-screenshot"/);
+  }
+  assert.equal(f.api.getBinding('capture-window'), 'Ctrl+Alt+S');
+  assert.equal(f.saveCount, 0);
+});
+
 test('requirement confirmation owns all shortcut keys until its decision is closed', async () => {
   for (const row of fixture().api.DEFAULT_SHORTCUTS) {
     let confirming = true;
