@@ -140,10 +140,11 @@ async function answer(ctx, turn, model, options, send, lifetime) {
 
 function prepare(ctx, text) {
   const plan = planFor(text, () => {
-    const content = ctx.piSession.messages.findLast(row => row.role === 'user')?.content;
-    if (typeof content === 'string') return content;
-    return content?.find(block => block.type === 'text')?.text;
-  });
+    const user = ctx.piSession.messages.findLast(row => row.role === 'user');
+    if (!user) return;
+    if (typeof user.content === 'string') return user.content;
+    return user.content?.find(block => block.type === 'text')?.text || '';
+  }, ctx.opts.previousModelQuestion === true && !ctx.acc.state.messages.length);
   if (plan.kind !== 'catalog' && (plan.kind !== 'web' || (!plan.query && !plan.offline))) return;
   const session = ctx.piSession, owner = ctx.handle.deliveryOwner;
   const revision = ctx.accessPolicy?.revision;
@@ -160,7 +161,7 @@ function prepare(ctx, text) {
         ctx.accessPolicy?.revision !== revision || ctx.liveAccess.changing() || ctx.accessChanges.pending())
       controller.abort();
   };
-  const turn = { plan, text, clock: clock.now() };
+  const turn = { plan, text: plan.resolvedQuestion || text, clock: clock.now() };
   if (plan.mixed) session.setActiveToolsByName([...new Set([...session.getActiveToolNames(), toolName])]);
   const off = ctx.handle.on(check);
   turn.request = (model, options, send) => {

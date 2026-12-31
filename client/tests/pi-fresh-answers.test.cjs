@@ -18,7 +18,7 @@ const localRef = 'local:model-' + 'a'.repeat(32);
 const localModel = { id: localRef, modelRef: localRef, wireModelId: 'private-wire-id', localOnly: true,
   keyFrom: 'local', proxyExpiresAt: 0 };
 
-async function open(t, {mode='full', tools=false, skill=guide, enabled=true, nativeSearch=false, local=false} = {}) {
+async function open(t, {mode='full', tools=false, skill=guide, enabled=true, nativeSearch=false, local=false, previousModelQuestion=false} = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fresh-pi-'));
   const old = locale.getLocale();
   locale.setLocale('zh-CN');
@@ -32,7 +32,8 @@ async function open(t, {mode='full', tools=false, skill=guide, enabled=true, nat
       toolCalling:{state:tools?'supported':'unsupported'},
       ...(nativeSearch ? {webSearch:{state:'supported',format:'zhipu'}} : {})}}});
   t.after(async () => {locale.setLocale(old); await f.close(); fs.rmSync(root,{recursive:true,force:true});});
-  const h = await f.open({resumePath:'', noExtensions:false, skillDirs:skill?[skill]:[],
+  const h = await f.open({resumePath:'', previousModelQuestion, noExtensions:false, skillDirs:skill?[skill]:[],
+    contextPrompts: previousModelQuestion ? ['Previous runtime: private handover marker'] : [],
     capabilityIds:enabled?['browser']:[], accessPolicy:policy.create(mode,f.cwd)});
   const submit = async text => {
     const result = await h.submit(text,[]).completion;
@@ -278,6 +279,66 @@ test('a follow-up can check the new provider without carrying a previous exclusi
   const {query,exclude} = lookup.mock.calls[1].arguments[0];
   assert.equal(query,'OpenAI latest models');
   assert.deepEqual(exclude,[]);
+});
+
+for (const tools of [false,true]) test('a switched vendor follow-up checks only the named catalog with toolCalling=' + tools, async t => {
+  const {f,submit} = await open(t,{tools,local:true,previousModelQuestion:true});
+  const lookup = t.mock.method(browser,'lookup',async () => ({status:'ok',rows:[source]}));
+  const upstream = t.mock.method(native,'lookup',async () => assert.fail('unexpected Hub lookup'));
+  f.reply(() => ({text:'1|Release X-21 is available.'}));
+  const answer = await submit('那 DeepSeek 呢？');
+  assert.match(answer,/Release X-21 is available/);
+  assert.equal(f.requests.length,1);
+  assert.equal(f.requests[0].tools,undefined);
+  assert.match(f.requests[0].messages.at(-1).content,/latest DeepSeek models/);
+  assert.doesNotMatch(JSON.stringify(f.requests[0]),/private handover marker/);
+  assert.match(archive(f),/那 DeepSeek 呢/);
+  assert.doesNotMatch(archive(f),/Select model releases only/);
+  assert.equal(lookup.mock.callCount(),1);
+  const request = lookup.mock.calls[0].arguments[0];
+  assert.equal(request.query,'DeepSeek latest models');
+  assert.equal(request.catalogOnly,true);
+  assert.deepEqual(request.exclude,[]);
+  assert.equal(upstream.mock.callCount(),0);
+  await submit('换个话题');
+  await submit('那 OpenAI 呢？');
+  assert.ok(!f.requests.at(-1).tools?.some(tool => tool.function.name === 'check_public_sources'));
+  assert.equal(lookup.mock.callCount(),1);
+});
+
+test('the current managed model checks a switched follow-up without forwarding handover text', async t => {
+  const {f,submit} = await open(t,{nativeSearch:true,previousModelQuestion:true});
+  const fallback = t.mock.method(browser,'lookup',async () => assert.fail('unexpected fallback'));
+  const upstream = t.mock.method(native,'lookup',async () => ({status:'ok',rows:[source]}));
+  f.reply(() => ({text:'1|Release X-21 is available.'}));
+  assert.match(await submit('What about OpenAI'),/Release X-21/);
+  assert.equal(upstream.mock.callCount(),1);
+  const request = upstream.mock.calls[0].arguments[0];
+  assert.equal(request.query,'OpenAI latest models');
+  assert.deepEqual(request.exclude,[]);
+  assert.doesNotMatch(JSON.stringify(f.requests),/private handover marker/);
+  assert.equal(fallback.mock.callCount(),0);
+});
+
+test('a carried model topic cannot override current permissions, scope or newer user input', async t => {
+  for (const [label,options,text] of [
+    ['standard',{mode:'standard'},'那 DeepSeek 呢？'],
+    ['readonly',{mode:'readonly'},'那 DeepSeek 呢？'],
+    ['disabled',{enabled:false},'那 DeepSeek 呢？'],
+    ['offline',{},'不要联网，那 DeepSeek 呢？'],
+    ['other topic',{},'继续'],
+    ['bare name',{},'DeepSeek'],
+    ['name with a period',{},'DeepSeek。'],
+    ['name with an exclamation mark',{},'DeepSeek!'],
+    ['private',{},'那 DeepSeek 的密钥呢？'],
+  ]) await t.test(label,async t => {
+    const {f,submit} = await open(t,{tools:true,local:true,previousModelQuestion:true,...options});
+    const lookup = t.mock.method(browser,'lookup',async () => assert.fail('unexpected public lookup'));
+    await submit(text);
+    await submit('那 Qwen 呢？');
+    assert.ok(f.requests.every(request => !request.tools?.some(tool => tool.function.name === 'check_public_sources')));
+    assert.equal(lookup.mock.callCount(),0);
+  });
 });
 
 test('mixed tasks cannot reach a host search across an offline or restricted boundary', async t => {

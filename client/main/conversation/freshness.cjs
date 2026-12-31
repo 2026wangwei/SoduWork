@@ -51,6 +51,7 @@ const software = [
 const table = /表格|列表形式|\btable\b/i;
 const deliverable = /报告|报表|网页|\b(?:html|excel|xlsx?|docx?|pdf|pptx?|report|spreadsheet)\b/i;
 const generalModels = '最新大语言模型 发布 官方';
+const maxQuestionLength = 220;
 
 function classify(input) {
   const text = typeof input === 'string' ? input.normalize('NFKC').trim() : '';
@@ -58,7 +59,7 @@ function classify(input) {
   function route(kind, query = '', topic = 'general') {
     return { kind, topic, query: offline ? '' : query, offline };
   }
-  if (!text || text.length > 220 || quotation.test(text)) return route('stable');
+  if (!text || text.length > maxQuestionLength || quotation.test(text)) return route('stable');
   const search = explicit.test(text);
   const changing = current.test(text);
   const mixed = deliverable.test(text);
@@ -125,17 +126,36 @@ function classify(input) {
   return route('stable');
 }
 
+function isModelReleaseQuestion(input, { standaloneOnly = false } = {}) {
+  if (typeof input !== 'string' || (standaloneOnly && input.length > maxQuestionLength)) return false;
+  const plan = classify(input);
+  return plan.kind === 'web' && !plan.offline && (!standaloneOnly || !plan.mixed) &&
+    (plan.topic === 'models' || plan.query.endsWith(' latest models'));
+}
+
 // A short follow-up can inherit a topic, never a query or private history.
 // Only an explicit public vendor alias can specialize the previous request.
-function planFor(input, previous) {
+function planFor(input, previous, previousModelQuestion = false) {
   const plan = classify(input);
   if (plan.kind === 'web' && table.test(input)) plan.table = true;
   if (plan.kind !== 'stable' || plan.offline || !previous || typeof input !== 'string' || input.length > 60) return plan;
   const subject = providers.find(([pattern]) => pattern.test(input));
-  if (!subject || !/^(?:那|那么|还有|and |how about |what about )?\s*[?？呢啊呀。! ]*$/i.test(input.replace(subject[0], '').trim())) return plan;
-  const last = classify(previous());
-  if (last.kind !== 'web' || last.offline || !(last.topic === 'models' || last.query.endsWith(' latest models'))) return plan;
-  return { kind: 'web', offline: false, query: subject[1] + ' latest models', topic: 'general', mixed: true };
+  if (!subject) return plan;
+  const vendor = subject[0].exec(input);
+  const prefix = input.slice(0, vendor.index).trim().toLowerCase();
+  const suffix = input.slice(vendor.index + vendor[0].length).trim();
+  if (!['', '那', '那么', '还有', 'and', 'how about', 'what about'].includes(prefix) ||
+      !/^[?？呢啊呀。! ]*$/.test(suffix)) return plan;
+  const last = previous();
+  const followUp = { kind: 'web', offline: false, query: subject[1] + ' latest models', topic: 'general' };
+  // A vendor name on its own is not enough to start a direct lookup.
+  if (last === undefined && previousModelQuestion === true && (prefix || /[?？呢]/.test(suffix))) {
+    // Extraction sees no history. Restore the missing topic so the model
+    // can distinguish a model release from other vendor announcements.
+    return { ...followUp, resolvedQuestion: 'What are the latest ' + subject[1] +
+      ' models? Select model releases only. Skip unrelated API features and service updates.' };
+  }
+  return isModelReleaseQuestion(last) ? { ...followUp, mixed: true } : plan;
 }
 
-module.exports = { classify, planFor };
+module.exports = { classify, planFor, isModelReleaseQuestion };

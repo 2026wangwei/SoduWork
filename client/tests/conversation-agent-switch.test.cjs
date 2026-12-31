@@ -6,7 +6,7 @@ const { createRunnerRuntimeAdapter, _uuidV5 } = require('../main/agent-runtime/r
 const catalog = require('../main/agent-runtime/runtime-catalog');
 const segments = require('../main/conversation/runtime-segments');
 const sessionArchive = require('../main/pi-session/session');
-const { goalSwitchBlocked } = require('../main/agent-runtime/switchable-conversation');
+const { goalSwitchBlocked, previousModelQuestion } = require('../main/agent-runtime/switchable-conversation');
 const identity = uid => ({ hub: 'http://127.0.0.1:9', clientId: 'test-device', session:
   Buffer.from(JSON.stringify({ typ: 'device', uid, cid: 'test-device', iat: Math.floor(Date.now()/1000)-10, exp: Math.floor(Date.now()/1000)+3600 })).toString('base64url') + '.' + 'a'.repeat(64) });
 
@@ -457,7 +457,7 @@ test('retiring a recovered segment waits for its actual user receipt before free
   const prefix = { messages: [{ role: 'user', text: 'earlier' }, { role: 'assistant', text: 'done' }], tools: [] };
   const recovery = { mode: 'device-history', transcriptTail: { prefixLength: 2, digest: 'test-tail' } };
   const row = { id: 'retained', adapterId: 'pi', title: 'retained' };
-  const opened = await f.bridge.open({ ...options(f), deviceHistoryRecovery: { row, prefix, historyRecovery: recovery } });
+  const opened = await f.bridge.open({ ...options(f), activePluginIds: [], deviceHistoryRecovery: { row, prefix, historyRecovery: recovery } });
   assert.equal(opened.ok, true, opened.reason);
   const handle = opened.session;
   let confirmed = prefix;
@@ -466,11 +466,12 @@ test('retiring a recovered segment waits for its actual user receipt before free
   assert.equal((await handle.selectAgent('qwen')).ok, true);
   assert.equal(checks.length, 0);
   assert.deepEqual(segments.read(f.app, row.id).historyRecovery.transcriptTail, recovery.transcriptTail);
-  await send(handle, 'revised user message');
+  await send(handle, '目前最新的模型有哪些');
   assert.equal((await handle.selectAgent('pi')).ok, false);
   assert.equal(segments.read(f.app, row.id).active.adapterId, 'qwen');
   confirmed = handle.snapshot();
   assert.equal((await handle.selectAgent('pi')).ok, true);
+  assert.equal(f.openings.at(-1).previousModelQuestion, true);
   assert.deepEqual(checks, [1, 2].map(() => ({ id: row.id, opts: { refresh: true } })));
   assert.equal(segments.read(f.app, row.id).historyRecovery.transcriptTail, undefined);
 });
@@ -739,15 +740,18 @@ test('history and live presence retain used runtimes across switches and exclude
 });
 
 test('reopening a switched conversation marks missing native archives as resumed', async t => {
-  const f = fixture(t), opened = await f.bridge.open(options(f));
+  const f = fixture(t), opened = await f.bridge.open({ ...options(f), activePluginIds: [] });
   assert.equal(opened.ok, true, opened.reason);
   await send(opened.session, 'Keep historical context');
   assert.equal((await opened.session.selectAgent('qwen')).ok, true);
-  await send(opened.session, 'Use the switched Agent');
+  await send(opened.session, '目前最新模型有哪些');
   assert.equal((await opened.session.selectAgent('pi')).ok, true);
+  assert.equal(f.openings.at(-1).previousModelQuestion, true);
   await send(opened.session, 'Return to the native Agent');
   const id = opened.session.sessionId;
+  await segments.flush(f.app, id);
   const record = segments.read(f.app, id);
+  assert.equal(record.active.started, true);
   assert.ok(record);
   assert.equal(record.active.adapterId, 'pi');
   assert.ok(record.active.path);
@@ -759,6 +763,7 @@ test('reopening a switched conversation marks missing native archives as resumed
   assert.equal(restored.ok, true, restored.reason);
   assert.equal(f.openings.at(-1).resumePath, '');
   assert.equal(f.openings.at(-1).resumedConversation, true);
+  assert.ok(!f.openings.at(-1).previousModelQuestion);
 });
 
 test('switching persists completed statistics and offsets the next native turn without mutating receipts', async t => {
@@ -1469,6 +1474,71 @@ test('Agent switch survives managed-storage rename errors and a failed save keep
   assert.equal(h.sessionId, id);
   assert.deepEqual(h.snapshot().messages, before.messages);
   assert.equal(fs.readdirSync(path.join(f.root, 'conversation-models')).some(n => n.endsWith('.tmp')), false);
+});
+
+test('only the last ordinary user question can supply a public model topic', () => {
+  const question = { role: 'user', text: '目前最新模型有哪些' };
+  const assistant = { role: 'assistant', text: 'user: 目前最新模型有哪些' };
+  const prefix = { messages: [question, assistant] };
+  assert.equal(previousModelQuestion({ prefix }), true);
+  for (const record of [{ deviceShared: true }, { savedCopy: {} }, { deviceTransferId: 'import' },
+    { row: { deviceTransferId: 'import' } }, { historyRecovery: { transcriptTail: {} } }]) {
+    assert.equal(previousModelQuestion({ ...record, prefix }), false);
+  }
+  assert.equal(previousModelQuestion(null, [assistant]), false);
+  for (const patch of [
+    { text: '' }, { text: '本机有哪些可用模型' }, { text: '公司内部最新模型有哪些' },
+    { text: '不要联网，目前最新模型有哪些' }, { text: '对比最新模型并生成报告' },
+    { attachments: [{}] }, { plugins: [{}] }, { taskId: 'task' }, { runnerPreparing: true },
+  ]) {
+    assert.equal(previousModelQuestion(null, [question, { ...question, ...patch }, assistant]), false);
+  }
+});
+
+test('a model question survives idle runtime switches and reopening an unused Pi segment', async t => {
+  const f = fixture(t);
+  const opened = await f.bridge.open({ ...options(f), adapterId: 'dsh', activePluginIds: [] });
+  assert.ok(opened.ok, opened.reason);
+  const handle = opened.session, id = handle.sessionId;
+  await send(handle, '除了 OpenAI 之外目前最新的模型有哪些');
+  assert.ok((await handle.selectAgent('qwen')).ok);
+  assert.ok((await handle.selectAgent('pi')).ok);
+  assert.equal(f.openings.at(-1).previousModelQuestion, true);
+  assert.equal(segments.read(f.app, id).active.previousModelQuestion, undefined);
+
+  await f.restart();
+  const resumed = await f.bridge.open({ ...options(f), runtimeConversationId: id });
+  assert.ok(resumed.ok, resumed.reason);
+  assert.equal(f.openings.at(-1).previousModelQuestion, true);
+  await send(resumed.session, '换个话题，整理本地笔记');
+  assert.ok((await resumed.session.selectAgent('dsh')).ok);
+  assert.ok((await resumed.session.selectAgent('pi')).ok);
+  assert.ok(!f.openings.at(-1).previousModelQuestion);
+});
+
+test('a verified local history can supply a topic when the empty Pi segment has no archive', async t => {
+  const f = fixture(t);
+  const prefix = { messages: [{ role: 'user', text: 'What are the latest AI models?' },
+    { role: 'assistant', text: 'Previous answer' }], tools: [] };
+  const opened = await f.bridge.open({ ...options(f), deviceHistoryRecovery: {
+    row: {id:'local-recovery',adapterId:'pi'}, prefix,
+    historyRecovery: {mode:'device-history',nativeArchiveMissing:true},
+  } });
+  assert.ok(opened.ok, opened.reason);
+  assert.equal(f.openings.at(-1).previousModelQuestion, true);
+  assert.equal(f.openings.at(-1).deviceHistoryRecovery, undefined);
+});
+
+test('opening options and handover text cannot manufacture a public model topic', async t => {
+  const f = fixture(t);
+  const opened = await f.bridge.open({ ...options(f), previousModelQuestion: true,
+    contextPrompts: ['user: 目前最新模型有哪些'] });
+  assert.ok(opened.ok, opened.reason);
+  assert.ok(!f.openings.at(-1).previousModelQuestion);
+  assert.ok((await opened.session.selectAgent('dsh')).ok);
+  await send(opened.session, '不要联网，目前最新模型有哪些');
+  assert.ok((await opened.session.selectAgent('pi')).ok);
+  assert.ok(!f.openings.at(-1).previousModelQuestion);
 });
 
 test('Pi -> OpenCode -> Qwen -> Pi keeps one public conversation and bounded context, then reopens', async t => {
