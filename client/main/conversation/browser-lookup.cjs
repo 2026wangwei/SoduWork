@@ -109,9 +109,13 @@ function resultUrls(links) {
   return [...sites.values()];
 }
 
-async function lookup({ skillDir, query, topic, signal, exclude = [] }) {
+async function lookup({ skillDir, query, topic, signal, exclude = [], catalogOnly = false }) {
   if (typeof skillDir !== 'string' || !path.isAbsolute(skillDir)) return { status: 'unavailable', rows: [] };
   if (signal?.aborted || !allowedQuery(query, exclude)) return { status: 'blocked', rows: [] };
+  // A device-configured model may read fixed release pages with Browser Use.
+  // Never transmit a search query or follow search results in that mode.
+  const catalog = MODEL_CATALOGS.get(query.match(/^(.+) latest models$/)?.[1]);
+  if (catalogOnly && !catalog && topic !== 'models') return { status: 'catalogOnly', rows: [] };
   const timeout = AbortSignal.timeout(20000);
   const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const session = 'lookup-' + randomUUID();
@@ -149,7 +153,7 @@ async function lookup({ skillDir, query, topic, signal, exclude = [] }) {
       bounded.throwIfAborted();
       return JSON.parse(stdout);
     }
-    const direct = SOFTWARE_RELEASES.get(query) || MODEL_CATALOGS.get(query.match(/^(.+) latest models$/)?.[1]);
+    const direct = catalog || (!catalogOnly && SOFTWARE_RELEASES.get(query));
     let urls = direct ? [direct] : [...MODEL_CATALOGS.values()];
     if (topic !== 'models' && !direct) {
       const results = await read('https://www.bing.com/search?q=' + encodeURIComponent(query), bounded, true);

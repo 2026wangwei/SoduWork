@@ -4,7 +4,8 @@ module.exports = {
   'zh-CN': {
     blocked: '检索服务拒绝了本次查询，请检查访问授权。',
     restricted: '当前会话的访问权限不允许公开检索，未发起查询。',
-    localOnly: '当前选择了仅限本地的模型，未发起公开查询。',
+    browserRequired: '请启用「浏览网页」和 Browser Use 技能，并确认 Chrome 或 Edge 可用，才能核对官方模型发布页。',
+    catalogOnly: '本机配置的模型只自动核对预设的官方模型发布页。本轮未向搜索引擎发送查询。',
     unavailable: '当前没有可用的公开检索通道。请检查模型搜索配置或浏览器授权。',
     timeout: '检索超时，请稍后重试。',
     error: '检索服务未能完成查询，请稍后重试。',
@@ -23,7 +24,8 @@ module.exports = {
   'en-US': {
     blocked: 'The search service denied this request. Check access settings.',
     restricted: 'Public lookup is not permitted in this chat. No search was sent.',
-    localOnly: 'A local-only model is selected. No public search was sent.',
+    browserRequired: 'Enable browser access and the Browser Use skill, then check that Chrome or Edge is available to verify model releases.',
+    catalogOnly: 'Device-configured models check only predefined model release pages. No query was sent to a search engine.',
     unavailable: 'No public lookup is available. Check the model search configuration or browser access.',
     timeout: 'The lookup timed out. Try again later.',
     error: 'The lookup failed. Try again later.',
@@ -42,7 +44,8 @@ module.exports = {
   'ja-JP': {
     blocked: '検索サービスがリクエストを拒否しました。アクセス権を確認してください。',
     restricted: 'この会話の権限では公開検索が許可されていないため、検索していません。',
-    localOnly: 'ローカル専用モデルが選択されているため、公開検索していません。',
+    browserRequired: '端末で設定したモデルで公式のモデルリリース情報を確認するには、ブラウザー機能と Browser Use スキルを有効にし、Chrome または Edge が使用できることを確認してください。',
+    catalogOnly: '端末で設定したモデルは指定された公式モデルリリースページのみ自動確認します。検索エンジンにクエリは送信していません。',
     unavailable: '公開検索を利用できません。モデルの検索設定またはブラウザーの権限を確認してください。',
     timeout: '検索がタイムアウトしました。後でもう一度お試しください。',
     error: '検索に失敗しました。後でもう一度お試しください。',
@@ -61,7 +64,8 @@ module.exports = {
   'ko-KR': {
     blocked: '검색 서비스에서 요청을 거부했습니다. 접근 권한을 확인하세요.',
     restricted: '이 대화에는 공개 검색 권한이 없어 검색하지 않았습니다.',
-    localOnly: '로컬 전용 모델이므로 공개 검색을 수행하지 않았습니다.',
+    browserRequired: '기기에 설정한 모델로 공식 출시 정보를 확인하려면 브라우저 기능과 Browser Use 스킬을 켜고 Chrome 또는 Edge를 사용할 수 있는지 확인하세요.',
+    catalogOnly: '기기에 설정한 모델은 지정된 공식 모델 출시 페이지만 자동으로 확인합니다. 검색 엔진에 쿼리를 보내지 않았습니다.',
     unavailable: '공개 검색을 사용할 수 없습니다. 모델 검색 설정이나 브라우저 권한을 확인하세요.',
     timeout: '검색 시간이 초과되었습니다. 나중에 다시 시도하세요.',
     error: '검색에 실패했습니다. 나중에 다시 시도하세요.',

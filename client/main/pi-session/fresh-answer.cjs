@@ -30,7 +30,9 @@ function reply(model, text, usage, failure) {
   const message = { role: 'assistant', content: failure ? [] : [{ type: 'text', text }], api: model.api,
     provider: model.provider, model: model.id, stopReason: failure?.stopReason || 'stop', timestamp: Date.now(),
     ...(failure && { errorMessage: failure.errorMessage }),
-    usage: usage || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+    // A host-only response incurred no model cost. Unknown zero counters
+    // would be recorded as a failed local model request.
+    usage: usage || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, costKnown: true,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
   const event = failure ? { type: 'error', reason: message.stopReason, error: message }
     : { type: 'done', reason: 'stop', message };
@@ -55,14 +57,18 @@ function combineUsage(first, second) {
     cost: add(first.cost, second.cost, [...fields, 'total']) };
 }
 
+function canUseProvider(model) {
+  // Device-managed credentials never authorize a search through the Hub.
+  return !model.localOnly && model.capabilityProfile?.webSearch?.state === 'supported';
+}
+
 async function lookup(ctx, plan, signal, onUsage) {
   const selected = ctx.prep.model;
-  if (selected.localOnly) return { status: 'localOnly', rows: [] };
   if (ctx.accessPolicy?.mode !== 'full' || ctx.opts.readOnly) return { status: 'restricted', rows: [] };
   const provider = require('../conversation/provider-search.cjs');
   const request = { query: plan.query, topic: plan.topic, exclude: plan.exclude || [], signal };
-  let first = { status: 'unavailable', rows: [] };
-  if (selected.capabilityProfile?.webSearch?.state === 'supported') {
+  let first = { status: selected.localOnly ? 'browserRequired' : 'unavailable', rows: [] };
+  if (canUseProvider(selected)) {
     first = await provider.lookup({ ...request, model: selected, onUsage });
     signal.throwIfAborted();
     if (first.status === 'ok' || first.status === 'blocked') return first;
@@ -71,7 +77,7 @@ async function lookup(ctx, plan, signal, onUsage) {
   if (!skillDir) return first;
   const covered = first.rows.map(row => provider.vendorFor(row.url)).filter(Boolean);
   const second = await require('../conversation/browser-lookup.cjs').lookup({
-    ...request, skillDir, exclude: [...request.exclude, ...covered],
+    ...request, skillDir, catalogOnly: selected.localOnly === true, exclude: [...request.exclude, ...covered],
   });
   signal.throwIfAborted();
   if (first.rows.length) return { status: second.rows.length ? second.status : 'partial',
@@ -81,7 +87,7 @@ async function lookup(ctx, plan, signal, onUsage) {
 
 function unavailable(copy, plan, status) {
   const message = copy[status] || copy.missing;
-  if (plan.topic !== 'models' || status === 'localOnly' || status === 'blocked') return message;
+  if (plan.topic !== 'models' || status === 'blocked') return message;
   // These are destinations for a manual check, never citations for an answer.
   const links = require('../conversation/browser-lookup.cjs').modelCatalogs()
     .filter(([label]) => !plan.exclude?.includes(label)).map(([label, url]) => '[' + label + '](' + url + ')');
@@ -142,10 +148,10 @@ function prepare(ctx, text) {
   const session = ctx.piSession, owner = ctx.handle.deliveryOwner;
   const revision = ctx.accessPolicy?.revision;
   const selected = ctx.prep.model;
-  if (plan.mixed && (plan.offline || selected.localOnly || ctx.opts.readOnly || ctx.accessPolicy?.mode !== 'full' ||
+  if (plan.mixed && (plan.offline || ctx.opts.readOnly || ctx.accessPolicy?.mode !== 'full' ||
       selected.capabilityProfile?.toolCalling?.state === 'unsupported' ||
       !session.getToolDefinition?.(toolName)?.[owned] ||
-      (selected.capabilityProfile?.webSearch?.state !== 'supported' && !browser(ctx)))) return;
+      (!canUseProvider(selected) && !browser(ctx)))) return;
   const controller = new AbortController();
   const account = require('../conversation/chat-image-generation.cjs').accountLifetime(ctx.identity);
   const lifetime = account ? AbortSignal.any([controller.signal, account]) : controller.signal;

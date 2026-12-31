@@ -167,3 +167,20 @@ test('Browser Use extracts inert source text even with hostile embedded markup',
   assert.equal(rows[0].title, 'Example');
   assert.equal(rows[0].text, '中文 content '.repeat(25).trim());
 });
+
+test('catalog-only lookups contact fixed model release pages and never send search terms', async t => {
+  const {skillDir, urls} = fixture(t, () => ({body:article}));
+  const request = {skillDir, catalogOnly:true, topic:'general'};
+  for (const query of ['AI news','Unknown latest models','Python latest stable release']) {
+    assert.deepEqual(await lookup({...request,query}),{status:'catalogOnly',rows:[]});
+  }
+  assert.deepEqual(urls,[]);
+  const result = await lookup({...request,query:'DeepSeek latest models'});
+  assert.equal(result.status,'ok');
+  const catalogs = new Map(modelCatalogs());
+  assert.deepEqual(urls,[catalogs.get('DeepSeek')]);
+  urls.length = 0;
+  await lookup({...request,topic:'models',query:'最新大语言模型 发布 官方',exclude:['OpenAI']});
+  catalogs.delete('OpenAI');
+  assert.deepEqual(urls,[...catalogs.values()]);
+});

@@ -14,7 +14,11 @@ const question = '目前最新的模型有哪些';
 const guide = path.resolve(__dirname, '../../skills/browser-use');
 const source = {title:'Releases',url:'https://example.org/releases',text:'Release X-21 is available. Unrelated internal fixture marker.'};
 
-async function open(t, {mode='full', tools=false, skill=guide, enabled=true, nativeSearch=false} = {}) {
+const localRef = 'local:model-' + 'a'.repeat(32);
+const localModel = { id: localRef, modelRef: localRef, wireModelId: 'private-wire-id', localOnly: true,
+  keyFrom: 'local', proxyExpiresAt: 0 };
+
+async function open(t, {mode='full', tools=false, skill=guide, enabled=true, nativeSearch=false, local=false} = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fresh-pi-'));
   const old = locale.getLocale();
   locale.setLocale('zh-CN');
@@ -23,9 +27,10 @@ async function open(t, {mode='full', tools=false, skill=guide, enabled=true, nat
     fs.mkdirSync(skill,{recursive:true});
     fs.copyFileSync(path.join(guide,'SKILL.md'),path.join(skill,'SKILL.md'));
   }
-  const f = await create(root, {modelOptions:{contextWindow:8192, maxOutputTokens:1024, capabilityProfile:{
-    toolCalling:{state:tools?'supported':'unsupported'},
-    ...(nativeSearch ? {webSearch:{state:'supported',format:'zhipu'}} : {})}}});
+  const f = await create(root, {modelOptions:{
+    ...(local && localModel), contextWindow:8192, maxOutputTokens:1024, capabilityProfile:{
+      toolCalling:{state:tools?'supported':'unsupported'},
+      ...(nativeSearch ? {webSearch:{state:'supported',format:'zhipu'}} : {})}}});
   t.after(async () => {locale.setLocale(old); await f.close(); fs.rmSync(root,{recursive:true,force:true});});
   const h = await f.open({resumePath:'', noExtensions:false, skillDirs:skill?[skill]:[],
     capabilityIds:enabled?['browser']:[], accessPolicy:policy.create(mode,f.cwd)});
@@ -310,4 +315,67 @@ test('unverified titles and links stay out of the action-capable tool result', a
   assert.doesNotMatch(JSON.stringify(f.requests[2]),/UNSELECTEDTITLE|example\.org|fixture marker/);
   assert.match(JSON.stringify(f.requests[2]),/没有取得可核验/);
   assert.match(archive(f),/"status":"unverified"/);
+});
+
+test('a device-configured model checks official releases without a managed search or private metadata', async t => {
+  const {f,h,submit} = await open(t,{local:true, nativeSearch:true});
+  const upstream = t.mock.method(native,'lookup',async () => assert.fail('unexpected Hub search'));
+  const lookup = t.mock.method(browser,'lookup',async () => ({status:'partial',rows:[source]}));
+  f.reply(()=>({text:'1|Release X-21 is available.'}));
+  const text = await submit('目前最新模型有哪些');
+  assert.match(text,/Release X-21/);
+  assert.equal(lookup.mock.callCount(),1);
+  const request = lookup.mock.calls[0].arguments[0];
+  assert.deepEqual(Object.keys(request).sort(),['catalogOnly','exclude','query','signal','skillDir','topic']);
+  assert.equal(request.catalogOnly,true);
+  assert.equal(request.topic,'models');
+  assert.equal(request.skillDir,guide);
+  assert.equal(request.query,'最新大语言模型 发布 官方');
+  assert.equal(f.requests.length,1);
+  assert.equal(f.requests[0].model,'private-wire-id');
+  assert.equal(f.requests[0].tools,undefined);
+  assert.doesNotMatch(archive(f),/private-wire-id|isolated-local-fixture|fixture marker/);
+  assert.equal(h.snapshot().usageReceipts.at(-1).localOnly,true);
+  const store = require('../main/agent-runtime/local-usage.cjs').createLocalUsage({getPath:()=>f.agentDir});
+  const handle = {sessionId:'local-session',usageIdentity:{hub:'https://hub.example.org',clientId:'c',accountScope:'a'}};
+  const saved = [];
+  store.observe(handle,h.snapshot(),rows=>saved.push(...rows));
+  assert.equal(saved.length,1);
+  assert.match(await submit('不要联网，' + question),/按要求未联网/);
+  store.observe(handle,h.snapshot(),rows=>saved.push(...rows));
+  assert.equal(saved.length,1,'A host-only reply must not count as a second local model request');
+  assert.equal(lookup.mock.callCount(),1);
+  assert.equal(upstream.mock.callCount(),0);
+});
+
+test('a device model needs full access and the authorized Browser Use guide even with a search profile', async t => {
+  for (const options of [{mode:'standard'},{mode:'readonly'},{enabled:false},{skill:null}]) {
+    await t.test(JSON.stringify(options), async t => {
+      const {f,submit} = await open(t,{...options,local:true,tools:true,nativeSearch:true});
+      const upstream = t.mock.method(native,'lookup',async () => assert.fail('unexpected Hub search'));
+      const lookup = t.mock.method(browser,'lookup',async () => assert.fail('unexpected browser lookup'));
+      const text = await submit(question);
+      assert.match(text,options.mode ? /访问权限/ : /浏览网页/);
+      assert.equal(f.requests.length,0);
+      await submit('对比最新模型，生成一个 HTML 报告');
+      assert.ok(!f.requests[0].tools?.some(tool=>tool.function.name==='check_public_sources'));
+      assert.equal(upstream.mock.callCount(),0);
+      assert.equal(lookup.mock.callCount(),0);
+    });
+  }
+});
+
+test('device model report tools reuse the official release lookup with local usage', async t => {
+  const {f,h,submit} = await open(t,{local:true,tools:true});
+  const lookup = t.mock.method(browser,'lookup',async () => ({status:'ok',rows:[source]}));
+  f.reply((body,n)=> n === 1 ? {tool:'check_public_sources',args:{}} : {text:'1|Release X-21 is available.'});
+  await submit('对比最新模型，生成一个 HTML 报告');
+  assert.ok(f.requests[0].tools.some(tool=>tool.function.name==='check_public_sources'));
+  assert.equal(lookup.mock.callCount(),1);
+  assert.equal(lookup.mock.calls[0].arguments[0].catalogOnly,true);
+  assert.match(JSON.stringify(f.requests[2]),/Release X-21/);
+  assert.doesNotMatch(archive(f),/private-wire-id|fixture marker/);
+  const receipts = h.snapshot().usageReceipts;
+  assert.equal(receipts.length,3);
+  assert.ok(receipts.every(row=>row.localOnly && !row.quotaUsageToken));
 });
