@@ -4,6 +4,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const access = require('./history-access');
+const toolDetails = require('../pi-session/tool-detail');
 const { accountId } = require('../device-auth-request');
 const { conversationTranscriptEntries } = require('./conversation-transcript.cjs');
 const { incompleteReason } = require('./conversation-body.cjs');
@@ -1041,6 +1042,24 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
     let lastVerified = useTailIndex && reusable(content) && native.matchesPiWindow(app, row, content.coverage.sources) ? new WeakRef(content) : null;
     let firstWindow = true;
     const imageVersion = content?.deferredHistoryImages && content.digest;
+    // Only a verified, owner-local snapshot may advertise lazy text details.
+    // Ambiguous call IDs and shared/imported histories keep bounded previews.
+    const detailVersion = historyPreview && actor.authenticated && captured.readScope &&
+      !shared && !row.deviceTransferId && ordinaryDeviceChat(row) &&
+      content?.coverage?.complete && !content.imported && !content.historyProtection && content.digest;
+    const detailTools = new Set();
+    let detailRevision;
+    if (imageVersion || detailVersion) {
+      const seen = new Set();
+      for (const tool of content.snapshot.tools || []) {
+        const id = String(tool?.id ?? '');
+        if (!id || id.length > 4096) continue;
+        if (seen.has(id)) { detailTools.delete(id); continue; }
+        seen.add(id);
+        if ((imageVersion && tool.detailVersion === imageVersion && tool.readImageCount && tool.detailsDeferred) ||
+            (detailVersion && typeof tool.result === 'string' && tool.result.length > toolDetails.LIMIT)) detailTools.add(id);
+      }
+    }
     const readWindow = useTailIndex && content?.snapshot && !content.historyProtection && !row.cached ? async function loadWindow(limit, before, retried = false) {
       let body = openingBody || (firstWindow || Number.isSafeInteger(before) ? lastVerified?.deref() : null);
       firstWindow = false;
@@ -1063,11 +1082,20 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
         if (messages[i].role === 'user') { userIndex = i; break; }
       }
       const groups = toolsForWindow(tools, start, end);
+      if (detailVersion && body.digest === detailVersion && detailTools.size) {
+        for (const [position, group] of groups) groups.set(position, group.map(tool => {
+          if (!detailTools.has(String(tool.id)) || typeof tool.result !== 'string' || tool.result.length <= toolDetails.LIMIT) return tool;
+          return { ...toolDetails.project({ ...tool, detailsDeferred: false }), historyDetailsTruncated: true, detailVersion };
+        }));
+      }
       const items = await Promise.all(messages.slice(start, end).map(async (message, i) => ({ ...message,
         position: start + i, id: message.id || row.id + ':' + (start + i), historyTools: groups.get(start + i) || [],
         ...(message.attachments?.length ? { attachments: await deviceHistory.attachments(message) } : {}) })));
       const latest = await resolve(row.id, captured);
       if (!latest || latest.deleted) throw Error('会话归属已变化，请重新打开历史');
+      // Materializing an archive for the first time can advance the catalog.
+      // Pin the revision seen by the first window, never a later page.
+      if (detailTools.size && body.digest === (detailVersion || imageVersion)) detailRevision ??= latest.revision;
       const checkedPi = reusable(body);
       if (checkedPi) {
         // An earlier page describes the already-open snapshot. Recheck its
@@ -1258,21 +1286,20 @@ function create({ app, session, workRoot, replayTaskCopy, identityOf = () => req
         if (disposed || closed) throw Error('会话已关闭，请重新打开成果');
         currentActor(captured);
       };
-      if (content?.deferredHistoryImages) {
+      if (detailTools.size) {
         const digest = content.digest;
-        const imageTools = new Set(content.snapshot.tools.filter(tool => tool?.detailVersion === digest &&
-          tool.readImageCount && tool.detailsDeferred).map(tool => String(tool.id)));
         const verify = async () => {
           current();
           const latest = await resolve(row.id, captured);
           current();
-          if (!latest || latest.deleted || latest.revision !== row.revision || !ordinaryDeviceChat(latest) ||
+          if (!latest || latest.deleted || latest.revision !== (detailRevision ?? row.revision) ||
+              latest.id !== row.id || latest.cwd !== row.cwd || latest.deviceTransferId || !ordinaryDeviceChat(latest) ||
               access.assertDeviceReadable(app, row.id, currentActor(captured), latest)?.sharedOnDevice ||
               await store.deviceHistoryVersion(row.id) !== digest) throw Error('会话已变化，请重新打开历史');
           current();
         };
         view.toolDetail = async id => {
-          if (!imageTools.has(String(id))) return require('../pi-session/tool-detail').find(view.snapshot().tools, id);
+          if (!detailTools.has(String(id))) return toolDetails.find(view.snapshot().tools, id);
           await verify();
           const result = await store.requirementToolDetail(row.id, id);
           await verify();

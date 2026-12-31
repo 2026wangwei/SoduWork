@@ -391,6 +391,10 @@ function registerContinuation(fixture) {
     assert.deepEqual(texts(snap), ['Saved question', 'Saved answer']);
     assert.equal(snap.execution.canContinueOnDevice, true);
     assert.equal(tool.historyDetailsTruncated, true);
+    assert.equal(tool.detailsDeferred, true);
+    const full = await f.handlers.get('pi-session-tool-detail')(f.event, opened.ref, tool.id);
+    assert.equal(full.ok, true, full.reason);
+    assert.equal(full.tool.result === result, true);
     assert.equal(tool.callId, 'command-one'); assert.equal(tool.state, 'done');
     assert.ok(tool.result.endsWith(' verified tail') && tool.result.length < 16384);
     const saved = await f.installed.deviceHistory.store.deviceHistory(id);

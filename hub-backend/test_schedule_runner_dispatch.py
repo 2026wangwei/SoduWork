@@ -156,6 +156,197 @@ class ScheduleRunnerDispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.schedule.note, note)
         self.assertFalse(self.schedule.enabled)
 
+    async def due_cloud_timer(self):
+        await self.cloud_target()
+        self.schedule.every = "once"
+        self.schedule.enabled = True
+        self.schedule.run_at = datetime.now(timezone.utc) - timedelta(seconds=2)
+        await self.session.commit()
+
+    async def test_timer_recovers_commit_when_handoff_response_is_lost(self):
+        await self.due_cloud_timer()
+        original = cloud_conversations.create
+
+        async def lost_reply(*args, **kwargs):
+            await original(*args, **kwargs)
+            raise TimeoutError("Lost post-commit read")
+
+        with patch.object(task_dispatch, "dispatch", new_callable=AsyncMock,
+                          return_value={"ok": True, "ref": "accepted"}) as dispatch, \
+             patch.object(cloud_conversations, "create", side_effect=lost_reply):
+            await schedules.tick(self.session)
+            await self.session.close()
+            handoff = (await self.session.scalars(select(ConversationHandoff))).one()
+            run = (await self.session.scalars(select(models.AiScheduleRun))).one()
+            plan = await self.session.get(models.AiSchedule, "schedule")
+            self.assertEqual((run.task_id, run.state), (handoff.task_id, "running"))
+            self.assertEqual(run.receipt["conversationId"], handoff.transfer_id)
+            self.assertEqual(run.receipt["ref"], "accepted")
+            self.assertEqual(plan.last_task_id, handoff.task_id)
+            self.assertFalse(plan.enabled or plan.next_retry_at or plan.retry_count or plan.last_error)
+            with patch.object(task_service, "ai_states", return_value={handoff.task_id: {"executionState": "done"}}):
+                await schedules.tick(self.session)
+                self.assertEqual(run.state, "succeeded")
+            dispatch.assert_awaited_once()
+
+    async def test_reclaimed_timer_uses_immutable_identity_when_route_changed_after_claim(self):
+        await self.due_cloud_timer()
+        target = self.schedule.assignee_id
+        self.schedule.assignee_id = "local:codex"
+        await self.session.commit()
+        run, _ = await schedules.claim_run(self.session, self.schedule, "timer", schedules.trigger_identity(self.schedule))
+        self.schedule.assignee_id = target
+        await self.session.commit()
+        original = cloud_conversations.create
+
+        async def lost_reply(*args, **kwargs):
+            await original(*args, **kwargs)
+            raise TimeoutError("Lost post-commit read after route edit")
+
+        with patch.object(task_dispatch, "dispatch", new_callable=AsyncMock,
+                          return_value={"ok": True, "ref": "accepted"}) as dispatch, \
+             patch.object(cloud_conversations, "create", side_effect=lost_reply):
+            await schedules.tick(self.session)
+            await schedules.tick(self.session)
+            handoff = (await self.session.scalars(select(ConversationHandoff))).one()
+            self.assertEqual((run.task_id, run.state), (handoff.task_id, "running"))
+            self.assertFalse(self.schedule.enabled or self.schedule.next_retry_at)
+            dispatch.assert_awaited_once()
+
+    async def test_stale_retry_cannot_consume_a_replacement_appointment(self):
+        await self.due_cloud_timer()
+        plan = self.schedule
+        plan.retry_count = 1
+        plan.next_retry_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        await self.session.commit()
+        key = schedules.trigger_identity(plan, "retry")
+        replacement = datetime.now(timezone.utc) + timedelta(days=1)
+        from sqlalchemy import update
+        await self.session.execute(update(models.AiSchedule).where(models.AiSchedule.id == plan.id).values(
+            run_at=replacement, next_retry_at=None, retry_count=0).execution_options(synchronize_session=False))
+        await self.session.commit()
+        result = await schedules.execute_one(self.session, plan, trigger="retry", idempotency_key=key)
+        self.assertTrue(result.get("staleTiming"))
+        self.assertTrue(plan.enabled)
+        self.assertEqual(plan.run_at.replace(tzinfo=timezone.utc), replacement)
+        self.assertIsNone(await self.session.scalar(select(models.AiScheduleRun)))
+
+    async def test_upgrade_recovers_an_already_scheduled_retry_for_a_committed_timer(self):
+        await self.due_cloud_timer()
+        with patch.object(task_dispatch, "dispatch", new_callable=AsyncMock,
+                          return_value={"ok": True, "ref": "original"}) as dispatch:
+            await schedules.tick(self.session)
+            run = (await self.session.scalars(select(models.AiScheduleRun))).one()
+            original_id = run.task_id
+            # Recreate the failed receipt left by an older Hub after it lost the reply.
+            run.receipt = {key: run.receipt[key] for key in ("timing", "route", "scheduledAt")}
+            run.task_id, run.state, run.error = "", "failed", "Lost reply"
+            run.finished_at = datetime.now(timezone.utc)
+            self.schedule.enabled = True
+            self.schedule.retry_count = 1
+            self.schedule.next_retry_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            await self.session.commit()
+            await schedules.tick(self.session)
+            self.assertEqual((run.task_id, run.state), (original_id, "running"))
+            self.assertFalse(self.schedule.enabled or self.schedule.next_retry_at)
+            self.assertEqual((await self.session.scalars(select(models.AiScheduleRun))).one().id, run.id)
+            dispatch.assert_awaited_once()
+
+    async def test_pending_timer_handoff_waits_for_original_runner_confirmation(self):
+        await self.due_cloud_timer()
+        with patch.object(task_dispatch, "dispatch", new_callable=AsyncMock,
+                          return_value={"uncertain": True, "expectedRef": "original"}) as dispatch:
+            await schedules.tick(self.session)
+            run = (await self.session.scalars(select(models.AiScheduleRun))).one()
+            handoff = (await self.session.scalars(select(ConversationHandoff))).one()
+            self.assertEqual(handoff.phase, "committing")
+            self.assertEqual(run.state, "starting")
+            self.assertIsNone(self.schedule.next_retry_at)
+            with patch.object(task_service, "ai_states", return_value={handoff.task_id: {"executionState": "done"}}):
+                await schedules.tick(self.session)
+                self.assertEqual(run.state, "starting")
+                handoff.phase = "committed"
+                handoff.receipt = {"ref": "confirmed"}
+                await self.session.commit()
+                await schedules.tick(self.session)
+            self.assertEqual((run.state, run.receipt["ref"]), ("succeeded", "confirmed"))
+            dispatch.assert_awaited_once()
+
+    async def test_pending_timer_only_settles_a_definitive_rejection_for_the_exact_attempt(self):
+        from app.services import dispatch_attempts
+        await self.due_cloud_timer()
+        with patch.object(task_dispatch, "dispatch", new_callable=AsyncMock,
+                          return_value={"uncertain": True, "expectedRef": "original"}) as dispatch:
+            await schedules.tick(self.session)
+            run = (await self.session.scalars(select(models.AiScheduleRun))).one()
+            handoff = (await self.session.scalars(select(ConversationHandoff))).one()
+            handoff.phase = "prepared"
+            handoff.error = "Rejected by runner"
+            attempt = conversation_handoffs.dispatch_id(handoff)
+            for key, retryable, state in (("other", False, "starting"), (attempt, True, "starting"),
+                                          (attempt, False, "failed")):
+                dispatch_attempts.record_failure(self.session, run.task_id, "test", key, "dispatch",
+                                                 handoff.error, retryable=retryable)
+                await self.session.commit()
+                await schedules.tick(self.session)
+                self.assertEqual(run.state, state)
+            self.assertEqual(run.error, handoff.error)
+            self.assertIsNone(self.schedule.next_retry_at)
+            dispatch.assert_awaited_once()
+
+    async def test_recovery_read_failure_preserves_periodic_identity_even_if_runner_goes_offline(self):
+        await self.cloud_target()
+        now = datetime.now(timezone.utc)
+        self.schedule.enabled = True
+        self.schedule.time_zone = "UTC"
+        self.schedule.at_hour, self.schedule.at_minute = now.hour, now.minute
+        self.schedule.last_run_at = now - timedelta(hours=1)
+        await self.session.commit()
+        identity = schedules.trigger_identity(self.schedule)
+        original = cloud_conversations.create
+
+        async def lost_reply(*args, **kwargs):
+            await original(*args, **kwargs)
+            raise TimeoutError("Lost post-commit read")
+
+        with patch.object(task_dispatch, "dispatch", new_callable=AsyncMock,
+                          return_value={"ok": True, "ref": "accepted"}) as dispatch:
+            with patch.object(cloud_conversations, "create", side_effect=lost_reply), \
+                 patch.object(schedules, "cloud_handoff_for_run", side_effect=TimeoutError("DB unavailable")), \
+                 patch.dict(schedules._FAIL_NOTIFIED, {}, clear=True), \
+                 patch("app.realtime.hub.publish", new_callable=AsyncMock) as notify:
+                await schedules.tick(self.session)
+                notice = notify.await_args.args[1]["text"]
+                self.assertIn("请勿重复启动", notice)
+                self.assertNotIn("没能启动", notice)
+            await self.session.refresh(self.schedule)
+            self.assertIsNone(self.schedule.next_retry_at)
+            self.assertEqual(schedules.trigger_identity(self.schedule), identity)
+            self.runner.ready = False
+            await schedules.tick(self.session)
+            run = (await self.session.scalars(select(models.AiScheduleRun))).one()
+            self.assertEqual((run.idempotency_key, run.state), (identity, "running"))
+            self.assertEqual(run.receipt["ref"], "accepted")
+            self.assertFalse(schedules.due(self.schedule))
+            dispatch.assert_awaited_once()
+
+    async def test_timer_can_retry_a_failure_before_cloud_admission(self):
+        await self.due_cloud_timer()
+        with patch.object(cloud_conversations, "create", side_effect=TimeoutError("before handoff")), \
+             patch.object(schedules, "_notify_failure", new_callable=AsyncMock):
+            await schedules.tick(self.session)
+        self.assertIsNone(await self.session.scalar(select(ConversationHandoff)))
+        self.assertIsNotNone(self.schedule.next_retry_at)
+        self.schedule.next_retry_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        await self.session.commit()
+        with patch.object(task_dispatch, "dispatch", new_callable=AsyncMock,
+                          return_value={"ok": True, "ref": "retry"}) as dispatch:
+            await schedules.tick(self.session)
+            dispatch.assert_awaited_once()
+        runs = (await self.session.scalars(select(models.AiScheduleRun))).all()
+        self.assertCountEqual([(r.trigger, r.state) for r in runs], [("timer", "failed"), ("retry", "running")])
+        self.assertIsNone(self.schedule.next_retry_at)
+
     async def test_manual_recovery_reads_committed_cloud_handoff_after_lost_adapter_ack(self):
         await self.cloud_target()
         original = cloud_conversations.create

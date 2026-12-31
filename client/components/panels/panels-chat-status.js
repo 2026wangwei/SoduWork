@@ -224,6 +224,7 @@
   }
 
   function canStopGeneration(snapshot) {
+    if (snapshot?.cloudHandoff?.canSend === false) return false;
     const execution = snapshot?.execution || {};
     return activeCompletion(snapshot) === null &&
       (['streaming', 'queued'].includes(snapshot?.status) || execution.running === true || execution.waitingForStart === true ||

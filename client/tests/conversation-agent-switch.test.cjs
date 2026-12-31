@@ -21,6 +21,54 @@ test('a bounded handover carries the opening request as well as the newest turn'
   assert.ok(excerpt.endsWith('user: Newest task'));
 });
 
+test('agent handover carries bounded file receipts without copying credentials or unrelated tool payloads', t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'handover-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(cwd, 'memo.txt'), 'Key detail from file');
+  const tools = [
+    { name: 'read', state: 'done', args: { path: 'memo.txt' }, result: 'Key detail from file' },
+    { name: 'write', state: 'done', args: { path: 'report.txt', content: 'private payload' }, result: 'saved' },
+    { name: 'read', state: 'done', args: { path: '.env' }, result: 'private payload' },
+    { name: 'read', state: 'done', args: { path: 'memo.txt' }, result: 'password=private-password' },
+    { name: 'read', state: 'running', args: { path: 'memo.txt' }, result: 'private payload' },
+    { name: 'read', state: 'done', args: { path: 'memo.txt' }, result: 'SsoSessionId=private payload' },
+    { name: 'read', state: 'done', args: { path: 'memo.txt' }, result: 'private payload', sensitive: true },
+    { name: 'read', state: 'done', args: { path: 'memo.txt' }, result: '{"value":"private payload"}' },
+    { name: 'bash', state: 'done', args: { command: 'private payload' }, result: 'private payload' },
+    { name: 'connector', state: 'done', args: { token: 'private token' }, result: 'private payload' },
+    { name: 'read', state: 'done', args: { path: 'memo.txt' }, result: { data: 'private payload' } },
+  ];
+  const prompt = segments.brief({ tools }, cwd);
+  assert.match(prompt, /Key detail from file/);
+  assert.match(prompt, /report.txt/);
+  assert.doesNotMatch(prompt, /private/);
+  const external = path.join(cwd, 'outside.txt'), workspace = path.join(cwd, 'workspace');
+  fs.mkdirSync(workspace);
+  fs.writeFileSync(external, 'private payload');
+  fs.writeFileSync(path.join(workspace, 'credentials.txt'), 'private payload');
+  fs.linkSync(external, path.join(workspace, 'alias.txt'));
+  const paths = [external, '../outside.txt', 'credentials.txt', '/etc/passwd', 'C:\\Users\\user\\notes.txt',
+    'missing.txt', 'alias.txt', '.aws/config', 'id_ed25519', 'data.key', 'http://host/notes.txt'];
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(external, path.join(workspace, 'link.txt'));
+    paths.push('link.txt');
+  }
+  const protectedReads = paths.map(file => ({ name: 'read', state: 'done', args: { path: file }, result: 'private payload' }));
+  assert.doesNotMatch(segments.brief({ tools: protectedReads }, workspace), /private/);
+  assert.doesNotMatch(segments.brief({ tools: [tools[0]] }), /Key detail from file/);
+  const batches = segments.brief({ tools: Array.from({ length: 100 }, (_, i) => {
+    const result = 'text\n'.repeat(1000) + 'last';
+    fs.writeFileSync(path.join(cwd, i + '.txt'), result);
+    return { name: 'read', state: 'done', args: { path: i + '.txt' }, result };
+  }) }, cwd);
+  const lines = batches.split('Recent operations:\n')[1].split('\n[End handover]')[0];
+  assert.ok(lines.length <= 6000);
+  const receipts = lines.split('\n').map(JSON.parse);
+  assert.equal(receipts.length, 12);
+  assert.equal(receipts[0].path, '88.txt');
+  assert.match(receipts.at(-1).result, /last$/);
+});
+
 test('a restored multi-agent chat pages its frozen prefix and bounded Pi archive in one coordinate space', async () => {
   const acc = require('../main/pi-session/event-stream').create(), base = 1700000000000;
   const contract = require('../main/pi-session/attachment-contract');
@@ -1535,6 +1583,9 @@ test('large file receipts remain available by stable historical ID after Agent s
   assert.equal(h.uiSnapshot().tools[0].detailsDeferred, true);
   const result = await h.selectAgent('opencode'); assert.equal(result.ok, true, result.reason);
   await send(h, 'Continue');
+  const handover = f.requests.find(row => row.op === 'job.dispatch').input.task.note;
+  assert.match(handover, /"result":"saved"/);
+  assert.doesNotMatch(handover, /original file body/);
   const tool = h.uiSnapshot().tools[0];
   assert.notEqual(tool.id, receipt.id); assert.equal(tool.detailsDeferred, true);
   assert.equal(h.toolDetail(tool.id).args.content, content);

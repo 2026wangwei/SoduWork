@@ -932,6 +932,33 @@ test('a visible preview receives a late native tool receipt without reopening th
   assert.equal(fresh.tools.at(-1).state, 'done');
   assert.equal(preview.snapshot().execution.canContinueOnDevice, true);
 });
+test('oversized native tool output opens by recorded id from the original verified revision', async t => {
+  const f = fixture(t);
+  f.write(4);
+  const result = 'FIRST' + 'x'.repeat(2300000) + 'LAST';
+  const journal = fs.readFileSync(f.file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  journal.at(-1).message.content[0].text = result;
+  fs.writeFileSync(f.file, journal.map(event => JSON.stringify(event)).join('\n') + '\n');
+  await f.history.register([f.row]);
+  await f.history.backfill(f.row.id);
+  await f.restart();
+  const view = await f.history.open(f.row.id, { historyPreview: true, allowContinuation: true });
+  t.after(() => view.close());
+  const { tools: [tool], history } = view.snapshot();
+  assert.equal(tool.detailsDeferred, true);
+  assert.ok(history.pageBytes < 100000);
+  assert.match(tool.result, /LAST$/);
+  assert.doesNotMatch(tool.result, /FIRST/);
+  assert.equal((await view.toolDetail(tool.id)).result === result, true);
+  assert.equal(await view.toolDetail('unknown'), null);
+  const owner = f.identity();
+  f.setIdentity(identity('two'));
+  await assert.rejects(view.toolDetail(tool.id));
+  f.setIdentity(owner);
+  f.store.lifecycle(f.row.id, 'delete');
+  await assert.rejects(view.toolDetail(tool.id));
+});
+
 test('an ordinary Pi preview loads a recorded image on demand and refuses stale detail requests', async t => {
   const f = fixture(t);
   f.write(4);

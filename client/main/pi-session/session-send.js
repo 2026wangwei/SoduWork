@@ -24,10 +24,10 @@ function create(ctx) {
   return {
     async send(text, turnAttachments, sendOptions) {
       const turn = sendOptions || {};
-      let deliveryResult = null, selection, unbindRecipient, started = false;
+      let deliveryResult = null, selection, unbindRecipient, goalTurn, started = false;
       try {
         const queuedTurn = turn.fromQueue ? ctx.turnQueue.active() : null;
-        const interrupted = () => Boolean(queuedTurn?.stopRequested);
+        const interrupted = () => Boolean(queuedTurn?.stopRequested || goalTurn?.manualStop);
         const rawText = String(text || '');
         if (!rawText.trim()) return { ok: false, reason: '空消息' };
         /* Resolve only when this turn really reaches the front of the queue.
@@ -185,6 +185,7 @@ function create(ctx) {
         ctx.acc.state.retried = false;
         ctx.acc.state.retryError = '';
         if (runAsGoal) {
+          goalTurn = ctx.goalTurn = require('./goal-helper.cjs').start(ctx);
           ctx.qualityPhase = continuing ? 'implementing' : 'executing';
           ctx.qualityReason = continuing ? '已继续执行，正在完成剩余工作' : '正在确认目标、输入与完成标准';
           if (!continuing) ctx.qualityRounds = 0;
@@ -489,10 +490,12 @@ function create(ctx) {
               ctx._checkpoint('verification.started', { reason: ctx.qualityReason });
               ctx._emit({ kind: 'quality-review', cycle: cycleCount });
               reviewed = await independentReview({
+                goalTurn,
                 sdk: ctx.sdk, runtime: ctx.runtime, model: ctx.model, cwd: ctx.effectiveCwd, agentDir: ctx.prep.agentDir,
                 goal: ctx.goal, spec: ctx.harness, evidence, profile, accessPolicy: ctx.accessPolicy,
                 outputSnapshot: bundle.outputSnapshot, outputRoot: ctx.outputRoot,
               });
+              goalTurn.signal.throwIfAborted();
               const deterministicChecks = reviewed.deterministic &&
                 Array.isArray(reviewed.deterministic.checks)
                 ? reviewed.deterministic.checks : [];
@@ -575,6 +578,7 @@ function create(ctx) {
             if (!ctx.run.stopReason) {
               ctx._beginFinalAnswer();
               const finalized = await finalAnswer.compose({
+                goalTurn,
                 sdk: ctx.sdk,
                 runtime: ctx.runtime,
                 model: ctx.model,
@@ -587,6 +591,7 @@ function create(ctx) {
                 resourceFactory: (prompts) => sessionResources(
                   ctx.sdk, ctx.effectiveCwd, ctx.prep.agentDir, [], prompts, { accessPolicy: ctx.accessPolicy }),
               });
+              goalTurn.signal.throwIfAborted();
               const finalMessage = ctx.acc.appendAssistant(finalized.rendered, stream.SCOPES.GOAL_FINAL);
               ctx.piSession.sessionManager.appendCustomEntry(goalFinalizer.ENTRY_TYPE, {
                 schemaVersion: goalFinalizer.SCHEMA_VERSION,
@@ -756,17 +761,25 @@ function create(ctx) {
           }
         }
       } finally {
-        // Preflight can fail after issuing a grant, before a Pi turn exists.
-        unbindRecipient?.();
-        selection?.cleanup?.();
-        if (started) {
-          ctx.turnReadScope = undefined;
-          await ctx.finishTurnJournal(deliveryResult);
-          const capture = ctx._captureDirectDelivery(turn, deliveryResult);
-          if (capture) await capture;
-          ctx.inFlight = false;
-          ctx._emit({ kind: ctx.limitRequest ? 'goal-paused' : 'turn-finished' });
-          queueMicrotask(ctx._drainTurns);
+        try {
+          // Preflight can fail after issuing a grant, before a Pi turn exists.
+          unbindRecipient?.();
+          selection?.cleanup?.();
+          if (started) {
+            if (goalTurn?.signal.aborted && !ctx.closed) ctx._endGoalTurn();
+            ctx.turnReadScope = undefined;
+            await ctx.finishTurnJournal(deliveryResult);
+            const capture = ctx._captureDirectDelivery(turn, deliveryResult);
+            if (capture) await capture;
+            ctx.inFlight = false;
+            ctx._emit({ kind: ctx.limitRequest ? 'goal-paused' : 'turn-finished' });
+            queueMicrotask(ctx._drainTurns);
+          }
+        } finally {
+          if (goalTurn) {
+            if (ctx.goalTurn === goalTurn) ctx.goalTurn = null;
+            goalTurn.finish();
+          }
         }
       }
     }

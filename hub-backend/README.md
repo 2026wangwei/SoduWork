@@ -193,6 +193,10 @@ The projects response is a JSON array. An empty array means the account can see 
 
 ## Diagnosing queued dispatches
 
+For a scheduled cloud conversation, check the schedule run and its original handoff before retrying. The Hub links them by owner and the transfer ID derived from the schedule and run IDs. A lost reply keeps the original request under reconciliation. A run in `cloud_pending` waits for confirmation from the cloud recovery worker. Do not launch another run to check progress. Failures before cloud admission can still use the configured retry policy.
+
+Clients can include `expectedRef` in the JSON body of `POST /tasks/{tid}/ai-stop`. A different current execution returns HTTP 409 before cancellation. Older clients can omit the field.
+
 When the Runner first accepts a dispatch, its log records the execution reference and queue position.
 While it is queued, `GET /api/v1/tasks/{tid}/ai-status` can return `runner.waitReason`.
 `resource_pressure` means the Runner's resource budget is blocking new starts.

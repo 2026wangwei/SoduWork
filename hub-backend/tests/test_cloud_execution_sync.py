@@ -314,11 +314,17 @@ class CloudExecutionSyncTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(task_execution_model, "prepare", AsyncMock(return_value=({}, {"model": ""}))), \
                  patch.object(conversation_message_receipts, "send", AsyncMock(return_value={"ok": True, "queued": True,
                      "messageId": "next", "delivery": "queued"})) as send, \
-                 patch.object(ai_exec, "stop_sync", return_value={"ok": True}):
+                 patch.object(ai_exec, "stop_sync", return_value={"ok": True}) as stop:
                 result = await tasks.ai_say_task(tid, {"text": "Continue", "messageId": "next"}, caller, session)
                 self.assertEqual(result["delivery"], "queued")
                 self.assertIs(send.await_args.args[1], caller)
                 self.assertIs(target.await_args.args[1], caller)
+                with self.assertRaises(HTTPException) as mismatch:
+                    await tasks.ai_stop_task(tid, caller, session, expectedRef="superseded-ref")
+                self.assertEqual(mismatch.exception.status_code, 409)
+                stop.assert_not_called()
+                self.assertTrue((await tasks.ai_stop_task(tid, caller, session, expectedRef="ref-1"))["ok"])
+                stop.assert_called_once_with({}, "ref-1")
                 self.assertTrue((await tasks.ai_stop_task(tid, caller, session))["ok"])
                 session.add(models.Task(id="ordinary", title="Ordinary", owner_client_id="original"))
                 await session.commit()

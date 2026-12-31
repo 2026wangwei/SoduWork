@@ -485,6 +485,12 @@ For isolated Electron tests, set the local, shared, memory and recall flags abov
 
 ## Local conversation history and access
 
+When delivery in the live task console is uncertain, retry the unchanged text on the same device, account and execution. The desktop saves a pending message ID under a fingerprint of that request. It does not store the draft in the receipt. Once delivery is confirmed, sending the same text again starts a new submission. If the execution changed, reopen **Live** and check the original message before sending a new one.
+
+Reopening a cloud conversation uses the matching directory status until the first live update. Stop targets that execution. In Pi goal mode, stopping also interrupts private verification and answer preparation. Usage includes the counts returned by those calls and their retries. The conversation archive omits their private replies.
+
+Switching agents passes a bounded summary. Recent file operations can include short, filtered excerpts of ordinary workspace documents. Check the original conversation for the complete result. In a verified local history preview, expand a large tool result to read its saved contents. Reopen history if the saved version changed.
+
 New or updated SQLite snapshots keep large, canonical base64 tool images as binary data keyed by conversation and content hash. A text window reads image counts. Opening an image checks the recorded generation and the requested bytes. Complete reads reconstruct and verify the original snapshot digest. Existing inline snapshots stay readable and are converted on a changed save. No bulk rewrite or automatic disk compaction runs at startup. Older desktop builds cannot decode the new compact records. Keep a backup of the profile before testing a downgrade.
 
 Ordinary conversations, requirement conversations and schedules targeting a personal computer keep their messages, tool receipts and workspace on the executing computer. The Hub owns the business requirement, versioned schedule definition, run status and explicitly submitted deliverables. Cloud conversations use cloud storage. A desktop can authorize another paired desktop to view its history through a directional read-only connection.

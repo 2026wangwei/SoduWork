@@ -395,15 +395,24 @@ def cloud_schedule_request_id(schedule_id: str, run_id: str) -> str:
 
 
 async def manual_cloud_handoff(session, run):
-    from ..conversation_handoff_models import ConversationHandoff
+    if not (run.idempotency_key or "").startswith("manual-submission:"):
+        return None
     requested = ((run.receipt or {}).get("route") or {}).get("requested") or {}
-    if not (run.idempotency_key or "").startswith("manual-submission:") or not str(
-            requested.get("assigneeId") or "").startswith("runner:"):
+    if not str(requested.get("assigneeId") or "").startswith("runner:"):
+        return None
+    return await cloud_handoff_for_run(session, run)
+
+
+async def cloud_handoff_for_run(session, run):
+    """Read only the original owner's handoff, including after a lost commit reply."""
+    from ..conversation_handoff_models import ConversationHandoff
+    if not run.owner_user_id or not run.owner_client_id:
         return None
     return await session.scalar(select(ConversationHandoff).where(
         ConversationHandoff.owner_client_id == run.owner_client_id,
         ConversationHandoff.owner_user_id == run.owner_user_id,
-        ConversationHandoff.transfer_id == cloud_schedule_request_id(run.schedule_id, run.id)))
+        ConversationHandoff.transfer_id == cloud_schedule_request_id(run.schedule_id, run.id)
+    ).execution_options(populate_existing=True))
 
 
 async def manual_submission_receipt(session, run) -> dict:
@@ -413,6 +422,8 @@ async def manual_submission_receipt(session, run) -> dict:
     if run.state in ("failed", "cancelled"):
         return {**result, "submissionState": "failed", "error": run.error,
                 **({"code": MANUAL_REJECTED} if receipt.get("manualSubmissionRejected") else {})}
+    if run.state == "starting" and receipt.get("phase") == "cloud_pending":
+        return {**result, "submissionState": "pending"}
     if run.state != "starting" or receipt.get("executionMode"):
         return {**result, "submissionState": "accepted",
                 "conversationId": receipt.get("conversationId", "")}
@@ -457,7 +468,9 @@ def apply_attempt_outcome(run, out: dict, now: datetime | None = None) -> None:
     run.receipt = receipt
     if out.get("ok"):
         run.state, run.error, run.finished_at = "running", "", None
-        if out.get('waitingForDevice'):
+        if out.get("cloudPending"):
+            run.state = "starting"
+        elif out.get('waitingForDevice'):
             run.state = 'waiting'
     else:
         run.state = "failed"

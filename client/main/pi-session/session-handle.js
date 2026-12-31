@@ -338,7 +338,9 @@ pauseGoal() {
         ctx._cancelPendingStallRecovery();
         ctx.goalEnabled = false;
         ctx.qualityPhase = 'paused';
-        ctx._checkpoint('run.paused', ctx.limitRequest);
+        ctx.goalTurn?.abort();
+        try { ctx._checkpoint('run.paused', ctx.limitRequest); }
+        catch { /* A failing archive must not prevent cancellation. */ }
         if (ctx.inFlight) {
           try {
             ctx.acc.abort();
@@ -357,6 +359,7 @@ disableGoal() {
         ctx.run.stopReason = '';
         if (ctx.inFlight) {
           ctx.goalCancelled = true;
+          ctx.goalTurn?.abort();
           try {
             ctx.acc.abort();
             if (typeof ctx.piSession.abort === 'function') Promise.resolve(require('./interrupt').interrupt(ctx.piSession, ctx.turnQueue.active()?.completion)).catch(() => {});
@@ -402,17 +405,26 @@ cancel(options = {}) {
         ctx.turnQueue.clear({ ok: true, cancelled: true, queued: true, manualStop: true });
         ctx.turnQueue.resume();
         ctx._cancelPendingStallRecovery();
-        try {
-          ctx.acc.abort();
-          // Handle abort() rejection so it cannot escape into the hosting process.
-          if (typeof ctx.piSession.abort === 'function') Promise.resolve(require('./interrupt').interrupt(ctx.piSession, active?.completion)).catch(() => {});
-        } catch (e) { /* Ignore an already-stopped session. */ }
+        const goalTurn = ctx.goalTurn;
+        if (goalTurn) {
+          goalTurn.manualStop = true;
+          goalTurn.abort();
+        }
+        if (goalTurn && ctx.goalVisible && ['executing', 'implementing', 'reviewing', 'repairing'].includes(ctx.qualityPhase)) {
+          // Keep a resumable checkpoint even when Stop came from the composer.
+          ctx.handle.pauseGoal();
+        } else {
+          try {
+            ctx.acc.abort();
+            if (typeof ctx.piSession.abort === 'function') Promise.resolve(require('./interrupt').interrupt(ctx.piSession, active?.completion)).catch(() => {});
+          } catch (e) { /* Ignore an already-stopped session. */ }
+        }
         const receipt = { ok: true, accepted: true, stopping: false, stopped: true,
           ...(active?.preparingAt && active.options.submissionId ? { cancelledBeforeDispatch: active.options.submissionId } : {}) };
         // Do not resolve the IPC request while the active turn is still settling.
         // The renderer uses this receipt to leave the spinner state, so resolving
         // here made a slow abort look complete and invited another click.
-        const completion = active && active.completion;
+        const completion = active?.completion || goalTurn?.completion;
         if (!completion || typeof completion.then !== 'function') {
           ctx._emit({ kind: 'aborted' });
           return Promise.resolve(receipt);
@@ -486,6 +498,7 @@ answerUi(res) {
         ctx._emit({ kind: 'ui-answered' });
       },
 close() {
+        ctx.goalTurn?.abort();
         ctx.resourceActivation.cancel();
         ctx.immediate.cancel();
         ctx.questions?.end();
