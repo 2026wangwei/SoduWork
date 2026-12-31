@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const vault = require('./linux-device-vault.cjs');
+const { relaunch } = require('./linux-relaunch.cjs');
 
 // A local socket alone does not imply access or support for floating above
 // work windows. Minimal compositors such as Weston omit this EWMH capability.
@@ -22,7 +23,7 @@ function preferXWayland({ app, platform = process.platform, env = process.env, a
       argv.some(arg => /^--ozone-platform(?:=|$)/.test(arg))) return false;
   try {
     if (!canUseXWayland(env, run)) return false;
-    app.relaunch({ args: ['--ozone-platform=x11', ...argv.slice(1)] });
+    relaunch(app, { args: ['--ozone-platform=x11', ...argv.slice(1)] });
   } catch {
     // Keep the native session usable when no local X server can be selected.
     return false;
@@ -208,10 +209,10 @@ function showRecovery({ app, BrowserWindow, safeStorage, platform = process.plat
       ...(useVault ? { preload: path.join(__dirname, 'linux-vault-preload.cjs') } : {}) } });
   recoveryWindows.set(app, win);
   let exiting = false;
-  function quit(relaunch = false) {
+  function quit(shouldRestart = false) {
     if (exiting) return;
     exiting = true;
-    if (relaunch) app.relaunch();
+    if (shouldRestart) relaunch(app);
     app.quit();
   }
   if (useVault) {

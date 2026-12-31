@@ -199,6 +199,8 @@ function buildCtx(over = {}) {
     sets, reports, scheduled, pendings, relaunches,
     ctx: {
       attemptId: 'attempt-1',
+      readStatus: () => 'NoNewPrivs:\t0\n',
+      argv: ['soduwork'],
       set: (patch) => { sets.push(patch); return patch; },
       report: async (state, progress, extra) => { reports.push({ state, progress, extra }); },
       publicState: () => Object.assign({}, ...sets),
@@ -218,6 +220,48 @@ function buildCtx(over = {}) {
 
 const MANIFEST = { version: '1.2.13' };
 const PLAN = { kind: 'managed', manager: 'apt-get', programPath: '/usr/bin/apt-get', pkexecPath: '/usr/bin/pkexec' };
+
+test('a managed restart preserves desktop choices without reopening files or forwarding unrelated switches', async () => {
+  const { ctx, relaunches } = buildCtx({
+    exec: async () => ({ error: null }),
+    argv: ['soduwork', '--ozone-platform=x11', '--disable-gpu', '--no-proxy-server',
+      '--password-store=kwallet6', '--inspect', 'document.txt', '--', '--ozone-platform=wayland'],
+  });
+  await linuxInstall.installManaged(ctx, PLAN, '/tmp/update.deb', MANIFEST);
+  assert.deepEqual(relaunches, [{ execPath: process.execPath, args: [
+    '--ozone-platform=x11', '--disable-gpu', '--no-proxy-server', '--password-store=kwallet6',
+  ] }]);
+});
+
+test('a restricted process offers manual installation without attempting authorization', async () => {
+  const { ctx, scheduled, relaunches } = buildCtx({
+    readStatus: () => 'Name:\tsoduwork\nNoNewPrivs:\t1\n',
+    exec: async () => assert.fail('no automatic authorization under a restricted policy'),
+  });
+  const result = await linuxInstall.installManaged(ctx, PLAN, '/tmp/update.deb', MANIFEST);
+  assert.equal(result.manual, true);
+  assert.deepEqual(scheduled, []);
+  assert.deepEqual(relaunches, []);
+});
+
+test('a Wayland restart retains split choices but never selects plaintext storage', async () => {
+  const { ctx, relaunches } = buildCtx({
+    exec: async () => ({ error: null }),
+    argv: ['soduwork', '--ozone-platform', 'wayland', '--password-store=basic', '--password-store', 'gnome-libsecret'],
+  });
+  await linuxInstall.installManaged(ctx, PLAN, '/tmp/update.deb', MANIFEST);
+  assert.deepEqual(relaunches[0].args, ['--ozone-platform=wayland', '--password-store=gnome-libsecret']);
+});
+
+test('failed authorization does not imply a cancellation or trigger another installer', async () => {
+  const { ctx, scheduled, pendings } = buildCtx({
+    exec: async () => ({ error: { code: 127 }, stderr: 'pkexec must be setuid root' }),
+  });
+  await assert.rejects(linuxInstall.installManaged(ctx, PLAN, '/tmp/update.deb', MANIFEST),
+    error => /系统授权/.test(error.message) && !/取消/.test(error.message));
+  assert.equal(pendings.at(-1), null);
+  assert.deepEqual(scheduled, []);
+});
 
 test('installManaged：与 Windows 相同的 installing→restarting 状态机与退出调度', async () => {
   const { ctx, sets, reports, scheduled, pendings, relaunches } = buildCtx({ exec: execScript({ '/usr/bin/pkexec': () => ({ error: null, stdout: '', stderr: '' }) }) });

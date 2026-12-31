@@ -937,7 +937,7 @@ function _linuxContext() {
       : fsp.rm(_pendingFile(runtime.app), { force: true }),
     installManual: _installManual,
     binary: installLayout.launchPath(),
-    relaunch: (options) => runtime.app.relaunch(options),
+    relaunch: (options) => require('./linux-relaunch.cjs').relaunch(runtime.app, options),
     beforeExit: runtime.beforeExit,
     quit: () => runtime.app.quit(),
     forceExit: () => runtime.app.exit(0),
