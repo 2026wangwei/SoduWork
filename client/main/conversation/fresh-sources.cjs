@@ -58,7 +58,7 @@ function plain(text) {
   return clean(text).replace(/[\\\x60*_{}\[\]()<>#!|~]/g, '\\$&');
 }
 
-function format(rows, answer, day, copy) {
+function bind(rows, answer) {
   const matched = new Map();
   for (const line of answer.split('\n')) {
     const m = line.match(/^\s*(\d+)\s*\|\s*(.{2,180})\s*$/u);
@@ -68,15 +68,29 @@ function format(rows, answer, day, copy) {
     if (quote.length < 2 || !rows[index]?.text.includes(quote) || matched.has(index)) continue;
     matched.set(index, quote);
   }
+  return matched;
+}
+
+function format(rows, answer, day, copy, { table, partial, forTool, aggregate } = {}) {
+  const matched = bind(rows, answer);
+  // A tool can be followed by an action. Never pass unselected page titles
+  // or unverifiable links back into the tool-capable model.
+  if (forTool && !matched.size) return '';
   const links = rows.map(({ url, title }, index) => {
-    const label = plain(title.slice(0, 80));
+    const label = forTool ? new URL(url).hostname : plain(title.slice(0, 80));
     const href = url.replaceAll('(', '%28').replaceAll(')', '%29');
     const link = '[' + label + '](' + href + ')';
-    return matched.has(index) ? '- ' + plain(matched.get(index)) + ' — ' + link : '- ' + link;
+    if (!matched.has(index)) return '- ' + link;
+    const excerpt = plain(matched.get(index));
+    if (!table) return '- ' + excerpt + ' — ' + link;
+    const cell = value => value.replaceAll('|', '&#124;');
+    return '| ' + cell(excerpt) + ' | ' + cell(link) + ' |';
   });
   const selected = links.filter((_, i) => matched.has(i));
-  return day + ' · ' + (selected.length ? copy.found : copy.unverified) + '\n\n' +
-    (selected.length ? selected : links).join('\n');
+  if (!selected.length) return day + ' · ' + copy.unverified + '\n\n' + links.join('\n');
+  if (aggregate && selected.length < 2) partial = true;
+  if (table) selected.unshift('| ' + copy.excerpt + ' | ' + copy.source + ' |', '| --- | --- |');
+  return day + ' · ' + (partial ? copy.limited : copy.found) + '\n\n' + selected.join('\n');
 }
 
 module.exports = { sources, extraction, format, plain };

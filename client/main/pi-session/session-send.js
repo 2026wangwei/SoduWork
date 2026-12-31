@@ -306,6 +306,7 @@ function create(ctx) {
               ctx.opts.recallPersonal, ctx.acc.state.messages);
             if (stopped()) return { ok: true, cancelled: true, manualStop: true };
           }
+          require('./fresh-answer.cjs').reset(ctx.piSession);
           releaseImageTool = require('./image-generation-tool.cjs').prepare(ctx, ordinaryChat,
             turn.submissionId || ctx.desktopControlScope);
           releaseSetupTool = require('./agent-setup-tool.cjs').prepare(ctx.piSession, ordinaryChat);
@@ -332,8 +333,8 @@ function create(ctx) {
           }
           if (interrupted()) return { ok: true, cancelled: true, manualStop: true };
           const contract = require('../conversation/agent-contract');
-          const drawingTarget = ordinaryChat && drawingDelivery.target(inputPrepText);
-          const drawingRequest = drawingTarget === 'image';
+          const drawingPlan = ordinaryChat && drawingDelivery.plan(inputPrepText);
+          const drawingRequest = drawingPlan?.kind === 'image' || drawingPlan?.kind === 'drawing';
           const creationKind = ordinaryChat && !drawingRequest && !ctx.opts.readOnly && !selectedSkills.names.length &&
             !turn.modelRecovery && require('./edit-recovery.cjs').creationKind(inputPrepText);
           const tools = ctx.piSession.getActiveToolNames?.() || [];
@@ -398,7 +399,8 @@ function create(ctx) {
               !ctx.opts.appContext && !ctx.handle.appPluginId && !ctx.opts.ephemeral) {
             releaseSearch = require('./fresh-answer.cjs').prepare(ctx, inputPrepText);
           }
-          let completion, verifyTarget;
+          const needsDrawingFile = () => drawingDelivery.needsFile(ctx.acc.state, initialFromMessage, toolFrom, ctx.outputRoot);
+          let completion, verifyPlan;
           try {
             completion = await ctx._promptComplete(modelPrompt, { images: nativeImages ? visualInputs : [], drawingRequest,
                 // A replacement session must not replay a checked question
@@ -418,14 +420,14 @@ function create(ctx) {
                   { images: [], canResume: () => !stopped() && repairAllowed() });
               }
               // Reuse the current-turn HTML validation after the file journal is finalized.
-              if (reply) verifyTarget = 'html';
+              if (reply) verifyPlan = { kind: 'html' };
             }
-            if (finished && drawingTarget && drawingDelivery.needsFile(ctx.acc.state, initialFromMessage)) {
-              verifyTarget = drawingTarget;
+            if (finished && drawingPlan && needsDrawingFile()) {
+              verifyPlan = drawingPlan;
               if (drawingRequest && repairAllowed() && drawingDelivery.canCorrect(ctx, ctx.acc.state.tools.slice(toolFrom))) {
                 completion = await ctx._promptComplete(drawingDelivery.RECOVERY,
                   { images: [], drawingRequest, drawingCorrection: true, canResume: repairAllowed });
-                if (!drawingDelivery.needsFile(ctx.acc.state, initialFromMessage)) verifyTarget = '';
+                if (!needsDrawingFile()) verifyPlan = undefined;
               }
             }
           } catch (error) {
@@ -641,21 +643,27 @@ function create(ctx) {
           });
           deliveryResult = await finishPluginGeneration({ ok: true, paused: Boolean(ctx.limitRequest) && !recovering,
             recovering, modelRecoveryGoal: runAsGoal, snapshot: ctx._snapshot() });
-          if (verifyTarget && !stopped() && require('./task-turn').resultState(deliveryResult) === 'completed') {
+          if (verifyPlan && !stopped() && require('./task-turn').resultState(deliveryResult) === 'completed') {
             // Finalize once so asynchronous media downloads and the ordinary
             // delivery archive share the same turn boundary and file receipts.
-            let missing = verifyTarget;
+            let reason = 'unverified-delivery';
             const verified = await ctx.finishTurnJournal(deliveryResult, async () => {
-              const file = !stopped() && await drawingDelivery.verify(ctx, toolFrom, initialFromMessage,
-                inputPrepText, stopped, verifyTarget).catch(() => null);
-              if (file?.missing) missing = file.missing;
-              if (!file || file.missing || stopped()) return false;
+              let file;
+              try {
+                file = !stopped() && await drawingDelivery.verify(ctx, toolFrom, initialFromMessage, verifyPlan, stopped);
+              } catch { return false; }
+              if (stopped()) return false;
+              if (!file || file.missing) {
+                const missing = file?.missing || verifyPlan.kind;
+                reason = missing === 'image' || missing === 'drawing' ? 'missing-image' : 'missing-html';
+                return false;
+              }
               if (file.link) ctx.handle.appendTaskMessage('assistant', file.link, [], '', 'drawing:' + ctx.desktopControlScope, ctx.prep.model.id);
               return true;
             });
             if (interrupted() || ctx.closed) return (deliveryResult = { ok: true, cancelled: true, manualStop: true });
             if (!stopped() && !verified) {
-              ctx.acc.markIncomplete(missing === 'image' ? 'missing-image' : 'missing-html');
+              ctx.acc.markIncomplete(reason);
               deliveryResult = { ok: false, failureKind: 'output-incomplete', retrySafe: false,
                 reason: ctx.acc.snapshot().statusText };
             }

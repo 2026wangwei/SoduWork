@@ -84,6 +84,215 @@ test('a drawing delivered as HTML keeps its website preview without an extra ras
   assert.ok(items.some(item => item.relative === 'flower.html' && item.primary && item.kind === 'website'));
 });
 
+test('an apple page is verified independently of spacing and completion wording', async t => {
+  for (const [prompt, reply] of [['画一个苹果html', '完成。'], ['画一个苹果 html', '已生成'],
+    ['画一个苹果，使用内联 SVG 的单页', '已生成']]) {
+    const { session, requests } = await setup(t, (count, dir) => count === 1
+      ? write(path.join(dir, 'apple.html'), '<!doctype html><body>' + svg + '</body>')
+      : answer(reply + '[网页](apple.html)'));
+    const result = await session.submit(prompt).completion;
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(requests.length, 2);
+    assert.ok(require('../main/conversation/artifact-runtime').snapshot(session).items
+      .some(item => item.relative === 'apple.html' && item.kind === 'website' && item.primary));
+  }
+});
+
+test('an HTML output remains a page across filename, placement and exclusion wording', async t => {
+  for (const prompt of ['画一个苹果，保存在 apple.html 里', '画一个苹果，放到网页上',
+    '画一个苹果，输出一个内嵌 SVG 的 HTML 页面', '画一个苹果，保存为带 SVG 的 HTML 文件',
+    '画一个苹果，做成 HTML，别导出 PNG', '画一个苹果，做成 HTML，不是 PNG']) {
+    await t.test(prompt, async t => {
+      const { session, requests } = await setup(t, (count, dir) => count === 1
+        ? write(path.join(dir, 'apple.html'), '<!doctype html><body>' + svg + '</body>')
+        : answer('[作品](apple.html)'));
+      const result = await session.submit(prompt).completion;
+      assert.equal(result.ok, true, result.reason);
+      assert.equal(requests.length, 2);
+    });
+  }
+});
+
+test('a verified linked page can deliver an illustration without a prescribed file format', async t => {
+  const { session } = await setup(t, (count, dir) => count === 1
+    ? write(path.join(dir, 'apple.html'), '<!doctype html><main>' + svg + '</main>')
+    : answer('[作品](apple.html)'));
+  const result = await session.submit('画一幅苹果插画').completion;
+  assert.equal(result.ok, true, result.reason);
+});
+
+test('a current manifest can nominate a visual page, but an older declaration cannot', async t => {
+  const manifest = JSON.stringify({schemaVersion: 1, deliverables: [{path: 'apple.html', primary: true}]});
+  for (const fresh of [false, true]) {
+    const { session, draft } = await setup(t, (count, dir) => {
+      if (count === 1) return write(path.join(dir, 'apple.html'), '<!doctype html><main>' + svg + '</main>');
+      if (count === 2 && fresh) {
+        const call = write(path.join(dir, '.soduwork/delivery.json'), manifest);
+        call.delta.tool_calls[0].id = 'manifest';
+        return call;
+      }
+      return answer('完成。');
+    });
+    if (!fresh) {
+      fs.mkdirSync(path.join(draft, '.soduwork'), {recursive: true});
+      const filename = path.join(draft, '.soduwork/delivery.json');
+      fs.writeFileSync(filename, manifest);
+      fs.utimesSync(filename, 1, 1);
+    }
+    const result = await session.submit('画一个苹果').completion;
+    assert.equal(result.ok, fresh, result.reason);
+  }
+});
+
+test('an unrelated file cannot substitute for the missing linked product', async t => {
+  const { session } = await setup(t, (count, dir) => count === 1
+    ? write(path.join(dir, 'other.html'), '<!doctype html><body>' + svg + '</body>')
+    : answer('已生成 [作品](apple.html)'));
+  const result = await session.submit('画一个苹果，输出 HTML 文件').completion;
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /HTML/);
+});
+
+test('an image cannot stand in for a linked visual page from an open-format turn', async t => {
+  const { session } = await setup(t, (count, dir) => count === 1
+    ? write(path.join(dir, 'unrelated.svg'), svg) : answer('[作品](apple.html)'));
+  const result = await session.submit('画一个苹果').completion;
+  assert.equal(result.ok, false);
+});
+
+test('one real PNG cannot satisfy a two-file export, even with a follow-up question', async t => {
+  for (const prompt of ['画一个苹果，导出 HTML 和 PNG 两个文件', '画一个苹果，输出 HTML，另存一份 PNG',
+    '画一个苹果，分别输出 HTML 文件和 PNG 文件']) {
+    await t.test(prompt, async t => {
+      const { session, requests } = await setup(t, (count, dir) => {
+        if (count === 1) return write('draw.js', "require('node:fs').writeFileSync(" +
+          JSON.stringify(path.join(dir, 'apple.png')) + ", Buffer.from('" + png.toString('base64') + "', 'base64'));");
+        if (count === 2) return bash('draw', 'node draw.js');
+        return answer('[图片](apple.png) 你希望修改吗？');
+      });
+      const result = await session.submit(prompt).completion;
+      assert.equal(result.ok, false);
+      assert.match(result.reason, /HTML/);
+      assert.equal(requests.length, 3);
+    });
+  }
+});
+
+test('an implementation detail cannot override the requested file type', async t => {
+  for (const [prompt, filename, content] of [
+    ['画一张 PNG 图片，使用 HTML Canvas 绘制', 'apple.html', '<!doctype html><canvas></canvas>'],
+    ['画一个苹果，输出一个内嵌 SVG 的 HTML 页面', 'apple.svg', svg],
+  ]) {
+    const { session } = await setup(t, (count, dir) => count === 1
+      ? write(path.join(dir, filename), content) : answer('[成品](' + filename + ')'));
+    const result = await session.submit(prompt).completion;
+    assert.equal(result.ok, false, prompt);
+  }
+});
+
+test('an explicit code-only response needs no file or extra model call', async t => {
+  const { session, requests } = await setup(t, () => answer('Here is the markup.'));
+  const result = await session.submit('画一个苹果，做成HTML，不要生成文件，只给代码').completion;
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(requests.length, 1);
+});
+
+test('a successful inspection alone does not turn a clarification into a failed drawing', async t => {
+  const { session, requests } = await setup(t, n => n === 1
+    ? bash('inspect', 'node -v') : answer('你希望小猫是水彩风格，还是铅笔素描？'));
+  const result = await session.submit(drawing).completion;
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(requests.length, 2);
+});
+
+test('a reported limitation cannot waive the format check on a linked output', async t => {
+  const { session } = await setup(t, (count, dir) => count === 1
+    ? write(path.join(dir, 'apple.html'), '<!doctype html><main>' + svg + '</main>')
+    : answer('未能生成 PNG，先看 [网页](apple.html)。'));
+  const result = await session.submit('画一个苹果，用 HTML 绘制，导出 PNG').completion;
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /本地图片/);
+});
+
+test('a question after a missing product link still requires a current file', async t => {
+  const { session } = await setup(t, () => answer('[网页](apple.html) 你希望换个颜色吗？'));
+  const result = await session.submit('画一个苹果html').completion;
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /HTML/);
+});
+
+test('only a linked, original visual page can satisfy an unspecified drawing format', async t => {
+  const page = '<!doctype html><main>' + svg + '</main>';
+  for (const [prompt, content, reply, ok] of [
+    [drawing, page, '[作品](cat.html)', true],
+    [drawing, page, '完成。', false],
+    [drawing, page, '[参考文件](cat.html)', false],
+    ['画一只猫，做成 HTML', page, '[参考文件](cat.html)', false],
+    [drawing, '<!doctype html><p>Hello</p>', '[作品](cat.html)', false],
+    [drawing, '<!doctype html><!--<svg>--><script>let s = "<canvas>"</script>', '[作品](cat.html)', false],
+    [drawing, '<!doctype html><img src="https://example.test/cat.png">', '[作品](cat.html)', false],
+    [drawing, null, '[作品](cat.html)', false],
+    ['画一张猫的图片', page, '[作品](cat.html)', false],
+    ['画一只猫，不要 HTML 格式', page, '[作品](cat.html)', false],
+    ['画一只猫，参考 cat.html', page, '[作品](cat.html)', false],
+    ['画一只猫，保存为 cat.png', page, '[作品](cat.html)', false],
+  ]) {
+    const { session, draft, requests } = await setup(t, (count, dir) => count === 1
+      ? write(path.join(dir, content ? 'cat.html' : 'notes.txt'), content || 'Done') : answer(reply));
+    if (!content) fs.writeFileSync(path.join(draft, 'cat.html'), page);
+    const result = await session.submit(prompt).completion;
+    assert.equal(result.ok, ok, prompt + ' ' + reply + ' ' + result.reason);
+    assert.equal(requests.length, 2);
+  }
+});
+
+test('named page and PNG deliveries require both files in the requested formats', async t => {
+  for (const image of [null, 'svg', 'png']) {
+    const { session } = await setup(t, (count, dir) => {
+      if (count === 1) return write(path.join(dir, 'apple.html'), '<!doctype html>' + svg);
+      if (image && count === 2) {
+        const call = image === 'svg' ? write(path.join(dir, 'apple.svg'), svg) : write('draw.js',
+          "require('node:fs').writeFileSync(" + JSON.stringify(path.join(dir, 'apple.png').split(path.sep).join('/')) +
+          ", Buffer.from('" + png.toString('base64') + "', 'base64'));");
+        call.delta.tool_calls[0].id = 'write-image';
+        return call;
+      }
+      if (image === 'png' && count === 3) return bash('draw', 'node draw.js');
+      return answer('已生成 [网页](apple.html) [图片](apple.png)');
+    });
+    const result = await session.submit('画一个苹果，保存为 apple.html 和 apple.png').completion;
+    assert.equal(result.ok, image === 'png', result.reason);
+    if (!result.ok) assert.match(result.reason, /本地图片/);
+  }
+});
+
+test('explicit image exports take priority over materials and bare alternatives allow either format', async t => {
+  for (const [prompt, ok] of [
+    ['Draw an apple with a PNG texture, save as apple.svg.', true],
+    ['画一个苹果，PNG 或 SVG 都可以', true],
+    ['画一个苹果，PNG 或 JPG 都可以', false],
+    ['画一个苹果，生成单页海报', true],
+  ]) {
+    const { session } = await setup(t, (count, dir) => count === 1
+      ? write(path.join(dir, 'apple.svg'), svg) : answer('[作品](apple.svg)'));
+    const result = await session.submit(prompt).completion;
+    assert.equal(result.ok, ok, prompt + ' ' + result.reason);
+  }
+});
+
+test('a verifier timeout does not report missing files or replay a write', async t => {
+  const { session, requests } = await setup(t, (count, dir) => count === 1
+    ? write(path.join(dir, 'apple.svg'), svg) : answer('已生成 [图片](apple.svg)'));
+  t.mock.method(require('../main/pi-session/local-image-validation.cjs'), 'validate', async () => {
+    throw new DOMException('validation timed out', 'TimeoutError');
+  });
+  const result = await session.submit('画一个苹果，导出 SVG').completion;
+  assert.equal(result.ok, false);
+  assert.equal(result.snapshot.status, 'incomplete');
+  assert.match(result.reason, /暂时无法核实/);
+  assert.equal(requests.length, 2);
+});
+
 for (const [name, file, content] of [['a stale link'], ['a standalone image', 'flower.svg', svg],
   ['a renamed text file', 'flower.html', 'not a page']]) {
   test('an HTML drawing cannot complete on ' + name, async t => {
@@ -186,7 +395,8 @@ test('a newly drawn raster cited in the reserved directory opens through the pre
 
 test('a reserved drawing needs an explicit reference, a matching drawing operation and current bytes', async t => {
   const journal = require('../main/conversation/file-change-journal');
-  const { verify } = require('../main/pi-session/drawing-delivery.cjs');
+  const { plan, verify } = require('../main/pi-session/drawing-delivery.cjs');
+  const requirement = plan('画一棵树');
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'drawing-evidence-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const cwd = path.join(root, 'temp', 'chat-abcdef-1234');
@@ -209,7 +419,7 @@ test('a reserved drawing needs an explicit reference, a matching drawing operati
     const messages = [{ role: 'assistant', blocks: [{ kind: 'text', text }] }];
     const handle = { outputSnapshotAsync: async () => ({ files: [], fileChanges }) };
     return verify({ opts: {}, handle, outputRoot: cwd, effectiveCwd: cwd, acc: { state: { tools, messages } } },
-      0, 0, '画一棵树', () => false);
+      0, 0, requirement, () => false);
   }
   assert.deepEqual(await check(reply, draw), { link: '' });
   assert.ok(await check('![tree](' + relative + ')', draw));

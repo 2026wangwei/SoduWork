@@ -74,6 +74,19 @@ function descriptor(raw, history = raw.historyRow?.()) {
     ...(nativeDispatchId ? { nativeDispatchId } : {}),
     path: raw.resumeLocation?.() || (raw.adapterId !== 'pi' ? raw.sessionId : '') };
 }
+
+// Only classify the last user turn. The text handover can contain quoted
+// dialogue and tool output, neither of which establishes a user topic.
+function previousModelQuestion(record, messages = record?.prefix?.messages) {
+  if (record?.deviceShared || record?.savedCopy || record?.deviceTransferId ||
+      record?.row?.deviceShared || record?.row?.savedCopy || record?.row?.deviceTransferId ||
+      record?.historyRecovery?.transcriptTail || !Array.isArray(messages)) return false;
+  const user = messages.findLast(row => row?.role === 'user');
+  if (!user || user.attachments?.length || user.plugins?.length || user.taskId || user.taskOutputKey || user.runnerPreparing)
+    return false;
+  return require('../conversation/freshness.cjs').isModelReleaseQuestion(user.text, { standaloneOnly: true });
+}
+
 function resumeOptions({ ownerModelReplacement, ...options }) {
   let row = segments.read(options.app, options.runtimeConversationId);
   if (!row) return { options, row: null };
@@ -354,7 +367,8 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
         intent: '', mode: '', goal: '', acceptance: '', accessPolicy: policy, readOnly: policy?.mode === 'readonly',
         activePluginIds: before.activePlugins || [],
         contextPrompts: [...(options.contextPrompts || []), segments.brief(before, raw.cwd)] };
-      candidate = await openNative({ ...nextOptions, identity });
+      candidate = await openNative({ ...nextOptions, identity },
+        agentId === 'pi' && previousModelQuestion({ ...record, historyRecovery: recovery }, before.messages));
       await selection.validate?.();
       if (closed || busy(raw)) throw Error(closed ? '会话已关闭，本次切换已取消' : BUSY);
       const next = candidate.raw;
@@ -597,4 +611,4 @@ function create({ raw: initial, options, restored, openNative, disposeNative, pr
   });
   subscribe(); return handle;
 }
-module.exports = { create, resumeOptions, busy, goalSwitchBlocked };
+module.exports = { create, resumeOptions, busy, goalSwitchBlocked, previousModelQuestion };

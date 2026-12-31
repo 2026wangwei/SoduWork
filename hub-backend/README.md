@@ -399,6 +399,8 @@ Smoke checks live in [`smoke/`](smoke/). To run one directly, use its module fro
 
 ## DeepSeek Harness turn completion
 
+For drawing requests, the Runner checks files written or changed in this turn. A product link or a successful DeepSeek Harness `present` receipt can identify a file but cannot prove that it was written. When the format is open, a linked or presented HTML page containing SVG or Canvas can deliver a drawing. Explicit exports must match the requested format. A request for two files such as HTML and PNG requires both, even if the reply is brief.
+
 DeepSeek runtime preflight checks the archive-locked sharp, koffi and ripgrep
 packages for Windows, macOS and Linux on x64/arm64. macOS/Linux also require
 libvips; Linux selects the glibc or musl binaries. Missing manifests, mismatched

@@ -130,7 +130,7 @@ class RunnerReclaimTailTests(unittest.TestCase):
         os.utime(archive, (1600000000, 1600000000))
         local_base.reclaim()
         run = local_base._RUNS[ref]
-        self.assertEqual(dialogue_delivery.requested(run), "image")
+        self.assertEqual(dialogue_delivery.requested(run), "drawing")
         self.assertTrue(local_stream.record_user_sync(ref, "What style did you use?")["ok"])
         self.assertEqual(run["seq"], 3)
         self.assertEqual(dialogue_delivery.requested({**run, "turnStartSeq": 3}), "")
