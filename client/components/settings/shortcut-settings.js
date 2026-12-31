@@ -72,7 +72,7 @@
   }
   function render() {
     if (!root || !state) return;
-    const matches = filterRows(state.rows, { query: state.query, translate: t });
+    const matches = filterRows(state.rows, { query: state.query, translate: t, platform: platform() });
     const rows = state.category ? matches.filter(row => row.category === state.category) : matches;
     const filters = root.querySelector('[data-shortcut-filters]');
     if (filters) {

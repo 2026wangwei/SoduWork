@@ -117,7 +117,7 @@
   function filterRows(rows, options = {}) {
     const q = String(options.query || '').replace(/\s+/g, '').toLowerCase();
     const translate = options.translate || (value => value);
-    return rows.filter(row => !q || [row.title, row.description, displayCombo(row.binding), CATEGORIES.find(c => c.id === row.category)?.label]
+    return rows.filter(row => !q || [row.title, row.description, row.binding, displayCombo(row.binding, options.platform), CATEGORIES.find(c => c.id === row.category)?.label]
       .some(value => [value, translate(value || '')].some(text => String(text || '').replace(/\s+/g, '').toLowerCase().includes(q))));
   }
   return { DEFAULT_SHORTCUTS, BINDINGS_VERSION, CATEGORIES, normalizeCombo, comboFromKeyEvent, bindingError, displayCombo, findConflicts, mergeBindings, cloneRows, filterRows };
