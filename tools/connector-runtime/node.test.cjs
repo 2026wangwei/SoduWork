@@ -158,6 +158,23 @@ test('application owns save and cancellation and exposes only a business functio
   assert.equal(await tracking.label(), 'Order 42 • shipped');
 });
 
+test('SQL input errors stay distinct from failures after dispatch', integration, async t => {
+  const db = connect(fixture(t), options);
+  t.after(() => db.close());
+  for (const [sql, params, code] of [
+    ['SELECT status FROM orders WHERE id = :private_marker', [42], 'INVALID_REQUEST'],
+    ['SELECT status FROM orders WHERE id = ?', [42, 'private_marker'], 'INVALID_REQUEST'],
+    ['SELECT status FROM missing_private_marker WHERE id = ?', [42], 'FAILED'],
+  ]) {
+    await assert.rejects(db.call('query_sql', { sql, params }), error => {
+      assert.equal(error.code, code);
+      assert.doesNotMatch(error.stack, /private_marker/);
+      return true;
+    });
+  }
+  assert.deepEqual((await read(db)).rows, [['pending']]);
+});
+
 test('explicit single-change commits support insert, update and delete', integration, async t => {
   const config = fixture(t);
   const db = connect(config, options);
@@ -165,8 +182,16 @@ test('explicit single-change commits support insert, update and delete', integra
   assert.equal((await db.health()).ok, true);
   const tools = await db.listTools();
   assert.ok(tools.some(tool => tool.name === 'read_rows'));
-  assert.ok(tools.some(tool => tool.name === 'query_sql'));
+  const sqlTool = tools.find(tool => tool.name === 'query_sql').execution;
+  assert.deepEqual(sqlTool.modes, ['call']);
+  assert.equal(sqlTool.query.grammar, 'sqlite-select');
+  assert.equal(sqlTool.query.placeholder, '?');
+  assert.deepEqual(tools.find(tool => tool.name === 'read_rows').execution.modes, ['call', 'transaction']);
   const change = tools.find(tool => tool.name === 'database_change');
+  assert.deepEqual(change.execution.operations.update, {
+    modes: ['autocommit', 'transaction'], required: ['operation', 'table', 'values', 'where'], optional: [],
+  });
+  assert.deepEqual(change.execution.operations.drop_table.modes, ['autocommit']);
   for (const name of ['insert', 'update', 'delete'])
     assert.ok(change.inputSchema.properties.operation.enum.includes(name));
   const ids = await db.call('read_rows', { table: 'orders', columns: ['id', 'tracking'] });

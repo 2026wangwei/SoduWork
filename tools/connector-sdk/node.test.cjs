@@ -92,7 +92,9 @@ test('portable transaction flow from a clean directory with no host runtime', as
   const change = { operation: 'update', table: 'orders', where: { id: 1 }, values: { status: 'done' } };
   try {
     assert.equal((await app.health()).connectivityTested, true);
-    assert.ok((await app.listTools()).some(t => t.name === 'database_change'));
+    const write = (await app.listTools()).find(t => t.name === 'database_change');
+    assert.deepEqual(write.execution.operations.update.modes, ['autocommit', 'transaction']);
+    assert.deepEqual(write.execution.operations.create_table.modes, ['autocommit']);
     await assert.rejects(app.call('database_change', change), { code: 'INVALID_REQUEST' });
     const tx = await app.begin();
     assert.equal((await tx.call('database_change', change)).pending, true);

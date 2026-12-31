@@ -44,7 +44,14 @@ function handler(directory, registry, { app, session, dialog, BrowserWindow, ide
     return pages.get(sender);
   }
 
-  function source(event, action, input, guard) {
+  function source(event, action, input, guard, owner, signal) {
+    if (action === 'hubReview') {
+      if (!registry.canBrowse?.() || Object.keys(input).length !== 2 ||
+          !Object.hasOwn(input, 'definition') || !Object.hasOwn(input, 'revision')) return;
+      const pin = { definition: input.definition, revision: input.revision };
+      return { current: () => registry.canBrowse() && signalOf(identityOf(app)) === signal,
+        read: () => registry.publication(owner, pin, signal) };
+    }
     if (action === 'builtinReview') {
       if (Object.keys(input).length !== 1 || !Object.hasOwn(input, 'provider') || !registry.canSuggest?.()) return;
       const adapter = require('./builtins/registry.cjs').byProvider(input.provider);
@@ -98,6 +105,13 @@ function handler(directory, registry, { app, session, dialog, BrowserWindow, ide
       };
       if (action === 'browserStatus' || action === 'browserForget')
         return await browser(action, input, { owner, signal, event, page, guard });
+      if (action === 'hubCatalog') {
+        if (!enabled() || !registry.canBrowse?.() || Object.keys(input).length) return failure('SCOPE_DENIED');
+        const items = await registry.catalog(owner, signal);
+        guard();
+        if (!enabled() || !registry.canBrowse() || signalOf(identityOf(app)) !== signal) return failure('STALE_REVIEW');
+        return { ok: true, items };
+      }
       if (action === 'list') {
         const result = registry.decorate(owner, directory.list(owner, { checkBundle: true }));
         if (enabled() && result.ok && registry.canSuggest?.()) {
@@ -146,14 +160,14 @@ function handler(directory, registry, { app, session, dialog, BrowserWindow, ide
         const transition = { ...prior.replacement, candidate, validate, reread };
         return await registry.invoke('bindingReview', {}, { owner, signal, event, page, guard, transition });
       }
-      if (!['choose', 'review', 'builtinReview'].includes(action)) return failure('UNSUPPORTED');
+      if (!['choose', 'review', 'builtinReview', 'hubReview'].includes(action)) return failure('UNSUPPORTED');
       if (!enabled()) return failure('IMPORT_DISABLED');
-      const origin = { review: 'studio', builtinReview: 'builtin', choose: 'file' }[action];
+      const origin = { review: 'studio', builtinReview: 'builtin', hubReview: 'hub', choose: 'file' }[action];
       const request = { owner, signal, frame: event.senderFrame, origin };
       clear(page);
       page.sequence = request.sequence = randomUUID();
       page.pending = request;
-      const selected = await source(event, action, input, guard);
+      const selected = await source(event, action, input, guard, owner, signal);
       guard();
       if (selected?.cancelled) return failure('CANCELLED');
       if (!selected?.current()) return failure('STALE_REVIEW');
@@ -174,6 +188,7 @@ function handler(directory, registry, { app, session, dialog, BrowserWindow, ide
       return response;
     } catch (error) {
       if (error?.message === locked) return failure('STORAGE_UNAVAILABLE');
+      if (action === 'hubCatalog') return failure('UNAVAILABLE');
       if (error?.code === 'CONVERSATION_METADATA_TOO_LARGE') return failure('LIMIT_EXCEEDED');
       return failure('STALE_REVIEW');
     }

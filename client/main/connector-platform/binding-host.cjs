@@ -349,6 +349,9 @@ function create(directory, options) {
 
   return Object.freeze({ invoke, restore, reserved, suspend, blocked, decorate, revoke, upgradePin,
     canSuggest: () => !closed && enabled() && account.enabled(),
+    canBrowse: () => !closed && enabled(),
+    catalog: (owner, signal) => channel(owner).catalog(signal),
+    publication: (owner, pin, signal) => channel(owner).publication(pin, signal),
     openAgent: recipientHost.openAgent, readPage: recipientHost.readPage,
     close() { closed = true; recipientHost.close(); reset(); names.clear(); } });
 }

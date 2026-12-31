@@ -117,6 +117,18 @@ PPM 文档对 `product_list` 的描述涉及全部产品。用两个测试账号
 
 分别验证挂载密钥单独轮换、同一挂载改绑到另一业务客户端、同一 OIDC 主体改变业务映射、策略单独升级、两名用户交错操作及切换中断。只有同一业务身份、资源和原授权范围均可确认时才允许透明轮换。
 
+## 离线复测发布与下架
+
+先安装桌面端和 Hub 的开发依赖，再用 Node.js 22 或 24 在仓库根目录运行以下命令。测试默认使用 `hub-backend/.venv`，也可将 `SODUWORK_TEST_PYTHON` 设为已安装 Hub 依赖的 Python 解释器绝对路径。
+
+```sh
+node --test --test-name-pattern="published PPM" client/tests/pi-connector-reader.test.cjs
+```
+
+[作者端测试](../../../../client/tests/fixtures/connector-published-ppm.cjs)在空目录解压新构建的作者包，只用包内命令和示例生成、诊断并验证四工具声明。模拟作者只提交声明，由另一名 Hub 审核员审批并发布。受管映射由运维方单独提供。桌面端按指定修订导入，初始停用，完成绑定后重启连接器服务。
+
+Pi 工作进程按预设模型步骤读取产品、缺陷、详情和待办。再次读取最后一份结果，上游调用仍为四次。审核员下架后，目录移除该项，原安装在下一轮收到 `AUTH_POLICY_REQUIRED`，没有新增上游读取。测试还检查模拟密钥和内部标识是否进入模型输入与会话记录。Hub API 在测试进程内运行，PPM 使用模拟端点。真实租户和外部开发者独立验收仍待完成。
+
 ## 第三方独立验收
 
 构建冻结后安排一名未参与宿主开发的作者，提供公开规范、样例和检查工具。作者从空目录交付三工具包，管理员独立配置测试策略。两个权限不同的合成账号各存一条显示名相同的连接。同账号下创建两条连接时使用不同名称。另用跨来源重名夹具验证歧义时拒绝自动选择。保留 [`mcp_personal_write.py:78–84`](../../../../hub-backend/app/services/mcp_personal_write.py#L78-L84) 与 [`personal-connectors/directory.cjs:238–240,253–254`](../../../../client/main/personal-connectors/directory.cjs#L238-L240) 的同目录重名保护。先验证三步任务，再按上表仅改声明和部署策略增加第四个工具。本期用 Pi 验收。P2 用同一声明在 DSH 重复原始目标，切换底座时核对旧票及旧引用失效。

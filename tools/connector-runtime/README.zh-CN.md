@@ -128,6 +128,23 @@ result = orders.call("query_sql", {
 - SQLite、MySQL 和 PostgreSQL 的独立只读 SQL 查询使用 `query_sql`。修改与删除要求完整主键。ClickHouse 的排序键可能命中多行。评估间接影响时应核对目标库的约束和触发器。
 - 工具清单中的 `database_change` 定义变更参数。写入后需要核对时，由调用方另行读取。Node 将超出安全整数范围的结果保留为十进制字符串。
 - `ConnectorError.code` 的 `INVALID_REQUEST` 表示配置或参数不符，`NOT_ALLOWED` 表示数据库账号或文件系统明确拒绝访问，`FAILED` 表示读取或运行失败。已提交的变更在结果不明时返回 `OUTCOME_UNKNOWN`。先核对目标记录，切勿自动重试。调用方负责审计和幂等处理。
+- `query_sql` 的 `?` 占位符与参数数量不符时，在建立数据库连接前返回 `INVALID_REQUEST`。MySQL 和 PostgreSQL 编译器也在此阶段报告不支持的查询。SQLite 在执行时解析语句。表不存在或编译器意外出错时返回 `FAILED`。诊断信息不回显 SQL 和参数值。
+
+## 供调用方发现的执行方式
+
+数据库工具清单中的 `execution.modes` 返回可用入口。`call`、`autocommit` 和 `transaction` 分别对应 `db.call`、`db.autocommit` 和 `tx.call`。对 `database_change` 必须进一步读取 `execution.operations[operation]`。每项通过 `required`、`optional` 和 `modes` 标明参数和执行方式。以 MySQL 为例，`update` 支持单独提交或事务，`drop_table` 只支持单独提交。由调用方选择执行方式，不能因缺少事务支持自动改为单独提交。发现能力不代表获得账号授权。
+
+`query_sql.execution.query` 提供方言、占位符和查询上限。SQLite 使用 `sqlite-select`。MySQL 和 PostgreSQL 使用 `bounded-select`，必须逐列投影，最多 4 个物理表引用、16 个输出列、32 个参数和 100 行。在支持窗口函数的服务器上，以下查询传入 `params: ["active", 3]`，按团队取分数最高的三条有效记录。
+
+```sql
+WITH ranked AS (
+  SELECT team, id, ROW_NUMBER() OVER (PARTITION BY team ORDER BY score DESC, id) AS rn
+  FROM records WHERE status = ?
+)
+SELECT team, id FROM ranked WHERE rn <= ? ORDER BY team, rn
+```
+
+可使用一个非递归 CTE，外层仅读该 CTE 一次。另一种写法是用 `UNION` 或 `UNION ALL` 合并两段列数相同的查询，按首段输出名排序。排序和行数限制只用于最终结果。窗口函数仅支持投影中的 `ROW_NUMBER()`，须在 `OVER` 中指定排序，可按列分区，同一查询块不支持与聚合混用。筛选值按出现顺序用 `?` 绑定，结果截断时 `truncated` 为真。
 
 ## 网络驱动
 

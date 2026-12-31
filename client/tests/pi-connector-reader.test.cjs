@@ -342,13 +342,21 @@ test('cancelling a real Pi request revokes the host grant before a late tool res
 
 // The loopback adapter forwards only JSON bodies into the Python fixture's
 // authenticated ASGI requests. No model call or PPM connection leaves the test.
-async function managedChat(t, script, graph = false) {
+async function managedChat(t, script, mode = 'single') {
   const { enable, desktop } = require('./fixtures/connector-binding-host.cjs');
   enable(t);
   const backend = path.resolve(__dirname, '../../hub-backend');
   const python = process.env.SODUWORK_TEST_PYTHON || path.join(backend, '.venv',
     process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
-  const peer = require('node:child_process').spawn(python, ['-B', 'test_connector_read_channel.py', graph ? '--peer-graph' : '--peer'], {
+  const kit = require('./fixtures/connector-published-ppm.cjs');
+  const published = mode === 'published';
+  const draft = published && kit.author(python);
+  const entry = {
+    single: ['test_connector_read_channel.py', '--peer'],
+    graph: ['test_connector_read_channel.py', '--peer-graph'],
+    published: ['test_connector_reviews.py', '--peer-release'],
+  }[mode];
+  const peer = require('node:child_process').spawn(python, ['-B', ...entry], {
     cwd: backend, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, PYTHONUTF8: '1' },
   });
@@ -365,6 +373,7 @@ async function managedChat(t, script, graph = false) {
     assert.ok(!line.done, 'Hub test peer stopped');
     return JSON.parse(line.value);
   }
+  if (published) peer.stdin.write(JSON.stringify({ source: draft.source }) + '\n');
   const ready = await next();
   assert.equal(ready.ready, true);
   let queue = Promise.resolve();
@@ -381,7 +390,8 @@ async function managedChat(t, script, graph = false) {
   const f = await worker(t, script,
     async (route, headers, body) => {
       const action = route.split('/').at(-1);
-      assert.equal(headers['x-device-key'], action === 'open' ? deviceKey : undefined);
+      const native = ['catalog', 'declaration', 'open'].includes(action);
+      assert.equal(headers['x-device-key'], native ? deviceKey : undefined);
       actions.push(action);
       const reply = await post({ path: route, body });
       if (action === 'close') closed[leases++].resolve(reply.ok);
@@ -393,18 +403,20 @@ async function managedChat(t, script, graph = false) {
       return reply;
     });
   const state = { app: f.app, identity: { ...f.identity, secret: deviceKey }, login: new AbortController() };
-  if (graph) state.file = 'ppm.connector.json';
+  if (mode === 'graph') state.file = 'ppm.connector.json';
   const first = desktop(t, state);
-  const { installationId, definition } = await first.install();
+  const { installationId, definition } = published ? await kit.install(first, draft, restricted) : await first.install();
   assert.equal(definition, ready.definition);
   const review = await first.invoke('bindingReview', { installationId });
   assert.equal(review.mode, 'managed', review.code);
   assert.deepEqual(review.choices[0].fields, ready.fields);
-  if (graph) assert.deepEqual(Object.keys(review.choices[0].related), ['bug_list', 'bug_detail']);
+  if (mode === 'graph') assert.deepEqual(Object.keys(review.choices[0].related), ['bug_list', 'bug_detail']);
+  if (published) assert.deepEqual(Object.keys(review.choices[0].related), ['bug_list', 'bug_detail', 'todo_list']);
   assert.doesNotMatch(JSON.stringify(review), /reviewRevision|policyRevision|instanceId|fixture-subject/);
   const saved = await first.invoke('bindingConfirm', { ticket: review.ticket, id: review.choices[0].id });
   assert.ok(saved.ok, saved.code);
-  assert.deepEqual(actions, ['resolve', 'resolve']);
+  const imports = published ? ['catalog', 'declaration', 'declaration'] : [];
+  assert.deepEqual(actions, [...imports, 'resolve', 'resolve']);
   await first.context.stop();
   const restored = desktop(t, state);
   const ref = 'fixture-managed-turn';
@@ -413,6 +425,64 @@ async function managedChat(t, script, graph = false) {
   const session = await f.open(ref, resolve);
   return { session, f, post, closed, restricted, actions, deviceKey, installationId, restored };
 }
+
+test('published PPM crosses the extracted kit, Hub review, desktop import and Pi worker before withdrawal',
+  { timeout: 90000 }, async t => {
+    const product = { slot: 'ppm', tool: 'product_list' };
+    const issues = { slot: 'ppm', tool: 'bug_list' };
+    const detail = { slot: 'ppm', tool: 'bug_detail' };
+    const todos = { slot: 'ppm', tool: 'todo_list' };
+    let productRef, issueRef;
+    const state = await managedChat(t, (i, body) => {
+      switch (i) {
+        case 0: return ['search', { query: '产品 缺陷 待办' }];
+        case 1: return ['describe', product];
+        case 2: return ['call', { ...product, args: {} }];
+        case 3:
+          productRef = latest(body).value?.rows?.[1]?.ref;
+          return ['describe', issues];
+        case 4: return ['call', { ...issues, args: {}, ref: productRef }];
+        case 5:
+          issueRef = latest(body).value?.rows?.[0]?.ref;
+          return ['describe', detail];
+        case 6: return ['call', { ...detail, args: {}, ref: issueRef }];
+        case 7: return ['describe', todos];
+        case 8: return ['call', { ...todos, args: {}, ref: productRef }];
+        case 9: return ['result', { resultRef: latest(body).value?.resultRef }];
+        case 11: return ['call', { ...product, args: {} }];
+      }
+    }, 'published');
+    const { f, actions, post, session, closed, deviceKey, restricted, installationId, restored } = state;
+    const result = await session.send('查第二个产品的缺陷，打开第一条，并列出该产品的待办', [],
+      { interactiveConnectors: true, submissionId: 'published-ppm' });
+    assert.equal(result.ok, true, result.reason);
+    assert.equal(f.requests.length, 11);
+    assert.equal(await closed[0].promise, true);
+    assert.match(productRef, /^row_/);
+    assert.match(issueRef, /^row_/);
+    assert.equal(latest(f.requests[7]).value.rows[0].data.code, 'BUG-000903');
+    assert.deepEqual(latest(f.requests[9]).value.rows[0].data, { target: 'Review export', status: 'OPEN' });
+    assert.deepEqual(latest(f.requests[10]), latest(f.requests[9]));
+    const trace = await post({ path: 'stats' });
+    assert.deepEqual(trace, { calls: 4, dual: true,
+      tools: ['product_list', 'bug_list', 'bug_detail', 'todo_list'],
+      arguments: [{}, { productId: 71 }, { bug: 903 }, { productId: 71 }] });
+    assert.equal(actions.filter(action => action === 'open').length, 1);
+    assert.equal(actions.filter(action => action === 'result').length, 1);
+    assert.deepEqual(await post({ path: 'withdraw' }), { status: 'offline' });
+    assert.deepEqual(await restored.invoke('hubCatalog'), { ok: true, items: [] });
+    const previous = actions.length;
+    await session.send('查询 PPM 产品', [], { interactiveConnectors: true, submissionId: 'after-withdrawal' });
+    assert.deepEqual(actions.slice(previous), ['open']);
+    assert.equal(f.requests.length, 13);
+    assert.deepEqual(latest(f.requests.at(-1)), { ok: false, code: 'AUTH_POLICY_REQUIRED', action: 'interact' });
+    assert.equal((await restored.invoke('bindingReview', { installationId })).code, 'AUTH_POLICY_REQUIRED');
+    assert.deepEqual(await post({ path: 'stats' }), trace);
+    assert.equal(f.host.diagnostics().leases, 0);
+    const transcript = JSON.stringify([f.requests, session.snapshot()]);
+    assert.doesNotMatch(transcript, /fixture-subject|fixture-app-key|synthetic-access|FixtureMember|FixtureOwner|readMapping/);
+    for (const key of [...restricted, deviceKey, installationId]) assert.ok(!transcript.includes(key));
+  });
 
 test('a persisted managed binding reaches the Hub from one real Pi worker turn', { timeout: 60000 }, async t => {
   const target = { slot: 'ppm', tool: 'product_list' };
@@ -467,7 +537,7 @@ for (const follow of [false, true]) {
         if (step === 6) return ['describe', detail];
         if (step === 7) return ['call', { ...detail, args: {}, ref: issueRef }];
         if (step === 8) return ['result', { resultRef: latest(body).value?.resultRef }];
-      }, true);
+      }, 'graph');
       const { session, f, post, closed, restricted, actions, deviceKey, installationId } = state;
       const text = '查第二个产品处于开放或处理中状态的缺陷';
       const result = await session.send(follow ? text : text + '，再打开第一条', [],

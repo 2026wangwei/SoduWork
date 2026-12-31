@@ -24,13 +24,14 @@ async def _require_session(request: Request):
 
 @router.post("/{action}", dependencies=[Depends(_require_session)])
 @without_device_heartbeat
-async def read(action: Literal["resolve", "open", "call", "result", "close"], request: Request,
+async def read(action: Literal["catalog", "declaration", "resolve", "open", "call", "result", "close"], request: Request,
                client: Client = Depends(current_client), session: AsyncSession = Depends(get_session)):
-    if action == "open":
-        # Workers can hold the short session, but only the native process may grant a turn.
+    if action in {"open", "catalog", "declaration"}:
+        # Workers can hold the short session. Only the native process can
+        # fetch deployment declarations or grant a turn.
         keys = request.headers.getlist("x-device-key")
         if len(keys) != 1 or not device_auth.secret_matches(client, keys[0]):
-            raise HTTPException(401, "创建连接器授权需要本机设备凭据")
+            raise HTTPException(401, "此连接器操作需要本机设备凭据")
     # Manual bounded decoding avoids sending invalid credentials back in a
     # validation error. Reject duplicate JSON keys before deciding the scope.
     try:

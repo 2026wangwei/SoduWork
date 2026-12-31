@@ -107,11 +107,15 @@ def sums(files):
     return ''.join(f'{sha256(data)}  {name}\n' for name, data in sorted(files.items())).encode('ascii')
 
 
+class KitError(ValueError):
+    """A fixed diagnostic safe to display without input paths or file contents."""
+
+
 def regular_path(path):
     """Require a real parent directory without links, including Windows junctions."""
     path = path.absolute()
     if '..' in path.parts or path.parent.resolve(strict=True) != path.parent:
-        raise ValueError('Invalid directory')
+        raise KitError('Invalid directory')
     return path
 
 
@@ -119,19 +123,26 @@ def read(path):
     path = regular_path(path)
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or not 0 < before.st_size <= MAX_FILE_BYTES:
-        raise ValueError('Invalid source file')
+        raise KitError('Invalid source file')
 
     def open_file(filename, flags):
         return os.open(filename, flags | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
 
     with open(path, 'rb', opener=open_file) as stream:
-        if not os.path.samestat(before, os.fstat(stream.fileno())):
-            raise ValueError('Source file replaced')
+        opened = os.fstat(stream.fileno())
+        if not os.path.samestat(before, opened):
+            raise KitError('Source file replaced')
         data = stream.read(before.st_size + 1)
         after = os.fstat(stream.fileno())
-    if (after.st_nlink != 1 or before.st_ctime_ns != after.st_ctime_ns or before.st_mtime_ns != after.st_mtime_ns
-            or before.st_size != len(data) or after.st_size != len(data)):
-        raise ValueError('Source file changed')
+        current = path.lstat()
+    if not os.path.samestat(before, current) or not os.path.samestat(opened, after):
+        raise KitError('Source file replaced')
+    # On Windows, lstat can report creation time as ctime while fstat reports
+    # change time. Compare each timestamp with the same API across the read.
+    if (before.st_ctime_ns != current.st_ctime_ns or opened.st_ctime_ns != after.st_ctime_ns
+            or any(info.st_nlink != 1 or info.st_size != len(data) or info.st_mtime_ns != before.st_mtime_ns
+                   for info in (before, opened, after, current))):
+        raise KitError('Source file changed')
     return data
 
 
@@ -148,10 +159,10 @@ def dependencies(root):
         installed = json.loads(read(root / location / 'package.json'))
         if (installed['name'] != name or installed['version'] != version
                 or lock[f'node_modules/{name}']['version'] != version):
-            raise ValueError('Unexpected dependency version')
+            raise KitError('Unexpected dependency version')
         subset = {p: read(root / location / p) for p in paths}
         if sha256(sums(subset)) != digest:
-            raise ValueError('Unexpected runtime files')
+            raise KitError('Unexpected runtime files')
         files[f'{location}/package.json'] = package(name=name, version=version)
         files.update({f'{location}/{p}': data for p, data in subset.items()})
     return files
@@ -160,7 +171,7 @@ def dependencies(root):
 def build(destination, root=ROOT):
     target = regular_path(destination)
     if target.suffix.lower() != '.zip':
-        raise ValueError('A new ZIP path is required')
+        raise KitError('A new ZIP path is required')
     files = {name: read(root / src) for name, src in SOURCES.items()}
     files.update(dependencies(root))
     files['connector.cjs'] = b"require('./tools/contracts/connector-read/kit.cjs').main(process.argv.slice(2));\n"
@@ -197,7 +208,11 @@ def main():
     args = parser.parse_args()
     try:
         print(build(args.output))
-    except (OSError, KeyError, ValueError, TypeError, RuntimeError):
+    except KitError as exc:
+        parser.error(str(exc))
+    except OSError as exc:
+        parser.error(f'File operation failed (errno {exc.errno}).')
+    except (KeyError, ValueError, TypeError, RuntimeError):
         parser.error('Check the reviewed sources, locked desktop dependencies and fresh ZIP destination.')
 
 

@@ -33,6 +33,12 @@ node ../connector.cjs verify outputs/connector-v1/connector.json ../examples/obs
 cd ..
 ```
 
+## 检查目标运行环境
+
+运行 `node connector.cjs doctor examples/ppm.extended.connector.json`，对照桌面端、独立网络 SDK 与受管 Hub 三种环境。持续集成可在命令末尾指定 `desktop`、`standalone` 或 `managed`，目标不兼容时退出码为 1。省略目标时至少要匹配一种环境。`targets` 中每项给出执行路径和前置条件，或原因码及可定位时从零开始的工具序号。
+
+PPM 样例在桌面端需要走受管路径，个人密钥 SDK 无法使用该声明。命令只检查声明，不访问服务、不读取凭据、不验证部署、不启用连接。工具目录核验与合成样例回放仍需单独执行。网页方案请使用 `browser-check` 和 `browser-replay`。
+
 ## 给个人方法插件和技能声明一个连接引用
 
 首组示例的 `reference` 和 `reference-check` 为本机 REST 工具写入并核对一份未绑定的引用。将 `outputs/reference-v1/` 下的 `references/soduwork-connector.json` 按原相对路径放到包中。只携带这份引用和方法说明或 `SKILL.md`。引用的四个字段为格式版本、用途槽位、准确工具名和声明摘要。槽位用不含个人信息的业务名称，首字符为小写字母，后续只用小写字母、数字、下划线或短横线，总长至多 48。不要填地址、账号或凭据。

@@ -78,7 +78,7 @@ class ChannelFixture(ProjectionFixture):
 
     async def post(self, action, body, who="alice"):
         headers = {"Authorization": "Device " + self.tokens[who]}
-        if action == "open":
+        if action in {"open", "catalog", "declaration"}:
             headers["X-Device-Key"] = self.device_key
         reply = await self.http.post("/api/v1" + BASE + action, headers=headers, json=body)
         self.assertNotIn(self.device_key, reply.text)
@@ -1010,8 +1010,7 @@ class Branch(GraphFixture):
         self.assertEqual(self.stats()["tools"], ["product_list", "bug_list", "bug_detail", "todo_list"])
 
 
-async def peer():
-    fixture = GraphFixture() if sys.argv[1] == "--peer-graph" else Channel()
+async def peer(fixture, *, withdraw=None):
     try:
         await fixture.asyncSetUp()
         await fixture.publish_catalog()
@@ -1022,6 +1021,8 @@ async def peer():
             path = query["path"]
             if path == "stats":
                 result = fixture.stats()
+            elif path == "withdraw" and withdraw:
+                result = await withdraw()
             else:
                 if not path.startswith("/api/v1" + BASE):
                     raise ValueError("Unknown fixture route")
@@ -1035,6 +1036,6 @@ async def peer():
 
 if __name__ == "__main__":
     if sys.argv[1:] in (["--peer"], ["--peer-graph"]):
-        asyncio.run(peer())
+        asyncio.run(peer(GraphFixture() if sys.argv[1] == "--peer-graph" else Channel()))
     else:
         unittest.main()

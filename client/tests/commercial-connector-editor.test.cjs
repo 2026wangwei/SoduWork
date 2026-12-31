@@ -16,6 +16,14 @@ function setup(initial, options = {}) {
   }for(const n of nodes.values())Object.defineProperty(n,'innerHTML',{get(){return this.textContent+this.children.map(c=>'<'+c.tag+'>'+c.innerHTML+'</'+c.tag+'>').join('')},set(x){this.textContent=x;this.children=[]}});return layer;
  }
  const window={crypto:require('node:crypto')};vm.runInNewContext(source,{window,Set,Array,Object,JSON,URL,setTimeout:fn=>fn()});
+ if (options.observePolicy) {
+   const config = window.SoduWorkConnectorConfig;
+   const scopes = config.databaseScopes;
+   config.databaseScopes = { ...scopes, grants(id, policy) {
+     options.observePolicy(policy);
+     return scopes.grants(id, policy);
+   } };
+ }
  if(options.database){
    const def=require('../../skills/mcp-tools/connectors/providers/'+options.database+'.json');
    Object.assign(template,{key:'connector-'+def.id,template:{command:'soduwork-connector',args:[def.id]},
@@ -99,6 +107,33 @@ test('invalid Redis settings block probes, while an empty port restores the visi
  assert.equal(f.nodes.get('field:REDIS_PORT').value,'6379');
  f.change('field:REDIS_CA_PEM','');f.change('field:REDIS_USER','reader');await f.click('#capMcpCheck');assert.equal(f.calls.probe,0);
  f.change('field:REDIS_USER','');await f.click('#capMcpSave');assert.equal(f.saved[0].env.REDIS_TLS,'false');assert.equal(f.saved[0].env.REDIS_PORT,'6379');
+});
+
+test('editing legacy grants reads only policy controls and preserves the connection on save', async () => {
+  const provider = require('../../skills/mcp-studio/references/connectors.json').find(item => item.id === 'postgres');
+  const seen = [];
+  const env = { PG_HOST: 'db.invalid', PG_DATABASE: 'shop', PG_USER: 'writer', PG_PASSWORD: 'private-fixture',
+    ALLOW_WRITES: 'true', PG_INSERT_TABLES: 'orders', READ_TABLES: 'orders' };
+  const row = { id: 'db', name: 'Reports', type: 'stdio', templateKey: 'connector-postgres',
+    enabledTools: ['read_rows', 'insert_row'], env };
+  const f = setup(row, { database: provider.id, template: { connectionFields: provider.fields, tools: provider.tools },
+    observePolicy: policy => seen.push({ ...policy }) });
+  const input = f.nodes.get('field:PG_PASSWORD');
+  const original = input.value;
+  Object.defineProperty(input, 'value', { configurable: true, get() { throw Error('Credential read during scope update'); } });
+  f.change('field:PG_INSERT_TABLES', 'invoices', 'change');
+  Object.defineProperty(input, 'value', { configurable: true, writable: true, value: original });
+  assert.ok(seen.length);
+  await f.click('#capMcpSave');
+  assert.equal(f.saved[0].env.PG_PASSWORD, env.PG_PASSWORD);
+  assert.equal(f.saved[0].env.PG_INSERT_TABLES, 'invoices');
+  assert.ok(f.saved[0].enabledTools.includes('insert_row'));
+  for (const policy of seen) {
+    assert.equal(policy.PG_INSERT_TABLES, 'invoices');
+    assert.equal(policy.READ_TABLES, 'orders');
+    assert.equal(policy.ALLOW_WRITES, 'true');
+    assert.equal(Object.keys(policy).some(key => key.startsWith('PG_') && key !== 'PG_INSERT_TABLES'), false);
+  }
 });
 
 test('the SQLite editor keeps split grants separate from legacy and copied scopes', async () => {

@@ -8,6 +8,9 @@ import time
 
 from .connector_database_extra import InputError, _json, _number, _sqlite_connection
 
+MAX_SQL = 4096
+MAX_PARAMS = 32
+MAX_ROWS = 100
 _MAX_BYTES = 64 * 1024
 _MAX_STEPS = 500_000
 _STEP_INTERVAL = 500
@@ -21,22 +24,30 @@ _FUNCTIONS = frozenset({
 # SQLite parses and authorizes the statement. This lexer only limits the
 # parameter syntax outside quoted strings/identifiers, independent of Python's
 # version-specific support for assigning a list to named placeholders.
-_TOKENS = re.compile(r"""'[^']*'|"[^"]*"|`[^`]*`|\[[^]]*]|(?P<blocked>--|/\*|[$:@]|\?[0-9])""")
+_TOKENS = re.compile(r"""'[^']*'|"[^"]*"|`[^`]*`|\[[^]]*]|(?P<blocked>--|/\*|[$:@]|\?[0-9])|(?P<bind>\?)""")
 _INVALID = "自定义查询仅支持单条 SELECT 或 WITH 查询，请使用 ? 和参数数组"
 _DENIED = "请核对自定义查询使用的普通表、字段和函数"
 _OVER = "自定义查询超出执行或结果限制，请缩小范围"
 
 
-def _inputs(args):
+def prepare_query(args):
+    """Validate the parameter envelope without opening the database file."""
     if not isinstance(args, dict) or set(args) - {"sql", "params", "limit"}:
         raise InputError(_INVALID)
     sql = args.get("sql")
     params = args.get("params", [])
-    if (not isinstance(sql, str) or len(sql) > 4096
+    if (not isinstance(sql, str) or len(sql) > MAX_SQL
             or not re.match(r"\s*(select|with)\b", sql, re.ASCII | re.I)
             or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", sql)
-            or any(token.lastgroup for token in _TOKENS.finditer(sql))
-            or not isinstance(params, list) or len(params) > 32):
+            or not isinstance(params, list) or len(params) > MAX_PARAMS):
+        raise InputError(_INVALID)
+    binds = 0
+    for token in _TOKENS.finditer(sql):
+        if token.lastgroup == "blocked":
+            raise InputError(_INVALID)
+        if token.lastgroup == "bind":
+            binds += 1
+    if binds != len(params):
         raise InputError(_INVALID)
     for value in params:
         if not (value is None or type(value) is bool
@@ -44,9 +55,13 @@ def _inputs(args):
                 or type(value) is int and -(2 ** 63) <= value < 2 ** 63
                 or type(value) is float and math.isfinite(value)):
             raise InputError(_INVALID)
-    if len(_json(args).encode("utf-8")) > 32768:
+    try:
+        size = len(_json(args).encode("utf-8"))
+    except UnicodeError:
+        raise InputError(_INVALID) from None
+    if size > 32768:
         raise InputError(_INVALID)
-    return sql, params, _number(args.get("limit", 20), 1, 100)
+    return sql, params, _number(args.get("limit", 20), 1, MAX_ROWS)
 
 
 def _budget(conn, deadline):
@@ -67,7 +82,7 @@ def _budget(conn, deadline):
         (sqlite3.SQLITE_LIMIT_LENGTH, _MAX_BYTES),
         (sqlite3.SQLITE_LIMIT_SQL_LENGTH, 16384),
         (sqlite3.SQLITE_LIMIT_COLUMN, 64),
-        (sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 32),
+        (sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, MAX_PARAMS),
         (sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 48),
         (sqlite3.SQLITE_LIMIT_COMPOUND_SELECT, 8),
         (sqlite3.SQLITE_LIMIT_FUNCTION_ARG, 12),
@@ -147,8 +162,13 @@ def execute_direct(values, args, timeout):
 
 def execute_read(values, args, timeout, *, inspect=None):
     """A caller may supply a column predicate factory using this read snapshot."""
+    return execute_plan(values, prepare_query(args), timeout, inspect=inspect)
+
+
+def execute_plan(values, plan, timeout, *, inspect=None):
+    """Execute the output of prepare_query within a bounded read snapshot."""
     try:
-        sql, params, limit = _inputs(args)
+        sql, params, limit = plan
         seconds = min(timeout, _MAX_SECONDS)
         deadline = time.monotonic() + seconds
         with _sqlite_connection(values, seconds) as conn:

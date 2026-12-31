@@ -21,6 +21,7 @@ const commands = {
   'managed-check': 'connector.json catalog.json [candidate.json]',
   'managed-template': 'connector.json catalog.json',
   check: 'connector.json',
+  doctor: 'connector.json [desktop|standalone|managed]',
   reference: 'connector.json slot tool',
   'reference-check': 'connector.json reference.json expected-slot expected-tool',
   replay: 'connector.json cases.json',
@@ -163,7 +164,36 @@ function reference(summary, spec, paths) {
   return { ...summary, ...(create ? { output: referenceOutput } : {}), bindingRequired: true };
 }
 
+// Describe declaration compatibility only. No policy file, key, network or
+// environment flag is consulted by an authoring command.
+function doctor(summary, spec, target) {
+  const personal = spec.authNeeds.length === 1 && spec.authNeeds[0] === 'personalKey';
+  const rpc = spec.driver === 'mcp.http/1';
+  const unsupported = rpc ? spec.tools.findIndex(tool => !mcp.supportsTool(tool)) : -1;
+  let localProblem;
+  if (!personal) localProblem = { code: 'AUTH_UNSUPPORTED' };
+  else if (unsupported >= 0) localProblem = { code: 'TOOL_UNSUPPORTED', toolIndex: unsupported };
+  const managedProblem = require('./kit-managed.cjs').profileProblem(spec);
+  const describe = (problem, route, requires) => problem
+    ? { compatible: false, ...problem } : { compatible: true, route, requires };
+  const direct = ['target', 'personalKey', ...(rpc ? ['catalog', 'mirrors'] : [])];
+  const hub = ['catalog', 'deploymentMapping', 'publication', 'organizationHeader', 'userOAuth'];
+  const targets = {
+    desktop: personal
+      ? describe(localProblem, 'local', [...direct, ...(rpc ? ['localMcpEnabled'] : []), 'localPolicy', 'binding'])
+      : describe(managedProblem, 'managed', [...hub, 'binding']),
+    standalone: describe(localProblem, 'direct', direct),
+    managed: describe(managedProblem, 'managed', hub),
+  };
+  const details = { scope: 'declaration', targets };
+  if (target && !targets[target].compatible)
+    return fail(targets[target].code, 'doctor', { ...details, target });
+  if (!Object.values(targets).some(item => item.compatible)) return fail('NO_COMPATIBLE_TARGET', 'doctor', details);
+  return { ...summary, ...details, stage: 'doctor', ...(target ? { target } : {}) };
+}
+
 function acceptsCount(command, count) {
+  if (command === 'doctor') return count === 1 || count === 2;
   if (command === 'verify') return count >= 4 && count <= 20;
   if (command === 'managed-check') return count === 2 || count === 3;
   return count === ({ check: 1, reference: 3, 'reference-check': 4 }[command] ?? 2);
@@ -178,6 +208,8 @@ async function run([command, ...paths]) {
     return { command, ...await require('./kit-browser.cjs').run(command, paths.map(read)) };
   }
   if (!acceptsCount(command, count)) return fail('USAGE', 'arguments');
+  if (command === 'doctor' && count === 2 && !['desktop', 'standalone', 'managed'].includes(paths[1]))
+    return fail('USAGE', 'arguments');
   let checked;
   if (command.startsWith('managed-')) checked = require('./kit-managed.cjs').check(command, paths.map(read));
   else if (command === 'generate') checked = generate(read(paths[0]), read(paths[1]));
@@ -186,6 +218,7 @@ async function run([command, ...paths]) {
   const { report, configuration, spec } = checked;
   const summary = { ok: true, command, stage: report.stage, code: report.code, definition: report.definition,
     requiredCapability: report.requiredCapability, driver: spec.driver, configuration, tools: spec.tools.length };
+  if (command === 'doctor') return doctor(summary, spec, paths[1]);
   if (command === 'reference' || command === 'reference-check') return reference(summary, spec, paths);
   if (checked.catalog) summary.catalog = checked.catalog;
   if (command === 'managed-template') return { ...summary, candidate: checked.candidate };

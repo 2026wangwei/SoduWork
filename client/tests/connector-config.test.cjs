@@ -98,6 +98,22 @@ test('reject invalid roles, command substitution, privilege switches and secret 
   const localOnly = reviewed('s3');
   assert.equal(config.setup({...localOnly,setup:{...localOnly.setup,tls:{...localOnly.setup.tls,localOnly:false}}}), null);
 });
+test('database policy keys are disjoint from every direct driver connection field', () => {
+  const drivers = require('../../tools/connector-runtime/drivers.json');
+  const { isPolicy } = config.databaseScopes;
+  assert.equal(Object.keys(drivers).length, 7);
+  assert.equal(isPolicy('ALLOW_WRITES'), true);
+  for (const [id, driver] of Object.entries(drivers)) {
+    const template = reviewed(id);
+    const keys = template.connectionFields.map(field => field.key);
+    assert.deepEqual(keys.filter(key => !isPolicy(key)), driver.fields, id);
+    for (const key of keys.filter(isPolicy)) {
+      const connectionFields = template.connectionFields.map(f => f.key === key ? { ...f, secret: true } : f);
+      assert.equal(config.setup({ ...template, connectionFields }), null, id + ' ' + key);
+    }
+  }
+});
+
 test('database setup rejects write scopes as connection roles and implicit split authorizations', () => {
   const template = reviewed('postgres');
   for (const key of ['DATA_INSERT_SCOPE', 'DATA_UPDATE_SCOPE', 'DATA_DELETE_SCOPE']) {

@@ -14,7 +14,7 @@ const registrations = new Map([
   ['google-drive', ['8cf8d66cf9922f1674ab149a77124979238dc364f721eca417f3d199e9244abd', () => require('./google-drive.cjs')]],
   ['jira', ['d51fb29dc7de2afbff6ccd73fe135e8d0ca4e535cf20ba5b7a9809a1214f882e', () => require('./jira.cjs')]],
   ['hubspot', ['054bd23dd9f67d689c14090d9dd606a57d44790fba4dc2cff3db09354291b9c1', () => require('./hubspot.cjs')]],
-  ['mysql', ['f3e69f1e32eddf98e3e880c36f6a8ca449b121c80600532219b07bf529c2c6d7', () => require('./mysql.cjs')]],
+  ['mysql', ['caadcf00f6ee9ea93b0f248e473f581110a351b8285bdae8819c69b89a841361', () => require('./mysql.cjs')]],
   ['mongodb', ['d9ac48929e1f58ebe36aad3c4e38ea0816ae206f0ff9b917c4abf50ab91ecd69', () => require('./mongodb.cjs')]],
 ]);
 

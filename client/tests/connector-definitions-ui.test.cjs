@@ -213,6 +213,52 @@ test('manual import uses the native picker and the same review service', async (
   dispose();
 });
 
+test('Hub import pins the selected publication and reuses the disabled installation review', async () => {
+  for (const mismatch of [false, true]) {
+    const f = fixture();
+    f.window.soduWorkAPI.connectorBindingsEnabled = true;
+    const pin = { definition: summary.definition, revision: 'a'.repeat(64) };
+    f.replies.hubCatalog = { ok: true, items: [{ ...pin, id: summary.id, version: summary.version }] };
+    f.replies.hubReview = mismatch ? { ...response, summary: { ...summary, id: 'example.changed' } } : response;
+    f.mount();
+    await settle();
+    assert.deepEqual(f.calls, [['list', {}]]);
+    await doubleClick(f.menu.children[1]);
+    const picker = f.control('published');
+    assert.equal(picker.children[0].textContent, summary.id + ' · ' + summary.version);
+    picker.value = '0';
+    await doubleClick(f.control('inspect'));
+    assert.deepEqual(f.calls.slice(1, 3), [['hubCatalog', {}], ['hubReview', pin]]);
+    if (mismatch) {
+      assert.deepEqual(f.calls[3], ['cancel', { ticket: 'once' }]);
+    } else {
+      assert.match(f.ctx.layer.html, /安装连接器声明/);
+      await f.control('confirm').onclick();
+      assert.deepEqual(f.calls[3], ['install', { ticket: 'once' }]);
+    }
+  }
+});
+
+test('a pending Hub inspection locks the selection and dismissing the picker releases the ticket', async () => {
+  const f = fixture();
+  f.window.soduWorkAPI.connectorBindingsEnabled = true;
+  f.replies.hubCatalog = { ok: true, items: [{ ...summary, revision: 'e'.repeat(64) }] };
+  const deferred = Promise.withResolvers();
+  f.replies.hubReview = deferred.promise;
+  f.mount();
+  await settle();
+  await f.menu.children[1].onclick();
+  const picker = f.control('published');
+  picker.value = '0';
+  const pending = f.control('inspect').onclick();
+  assert.equal(picker.disabled, true);
+  f.control('cancel').onclick();
+  deferred.resolve(response);
+  await pending;
+  assert.equal(f.ctx.layer.hidden, true);
+  assert.deepEqual(f.calls.at(-1), ['cancel', { ticket: 'once' }]);
+});
+
 test('closing a busy modal still refreshes the same directory after a confirmed install', async () => {
   const f = fixture();
   const dispose = f.mount();

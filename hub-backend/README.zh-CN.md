@@ -307,7 +307,7 @@ SQLite、PostgreSQL 和 MySQL 的事务由调用方决定。自 0.3.0 起，调�
 - MySQL 仅支持 InnoDB 表。请在表或库上直接授予 `SELECT`。[授权检查](https://dev.mysql.com/doc/refman/8.4/en/show-grants.html)拒绝角色、额外权限及无法识别的授权格式。执行器设置[只读事务](https://dev.mysql.com/doc/refman/8.4/en/commit.html)和 [2,000 毫秒的 SELECT 超时](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_execution_time)。
 - PostgreSQL 使用普通账号，直接授予模式使用权和表读取权。执行器拒绝角色成员、具有数据库或目标模式创建权的账号、对所查表有写权限的账号，以及视图、分区表、继承表和启用行级安全策略的表。执行器核对[有效权限](https://www.postgresql.org/docs/current/functions-info.html#FUNCTIONS-INFO-ACCESS-TABLE)，配置[只读事务](https://www.postgresql.org/docs/current/sql-set-transaction.html)和 [2 秒语句超时](https://www.postgresql.org/docs/current/runtime-config-client.html#GUC-STATEMENT-TIMEOUT)。
 
-可使用上面的参数化示例。[查询编译器](app/services/connector_query_compiler.py)重新生成单条 `SELECT`。须明确列名，支持最多四张表的等值连接（`INNER` 或 `LEFT`）、筛选、分组、聚合后筛选、排序和行数限制。可用聚合包括 `COUNT(*)`、`COUNT`、`SUM`、`AVG`、`MIN`、`MAX`。筛选值用 `?` 绑定。暂不支持子查询、CTE、窗口函数、注释、脚本、任意函数、生成列、可识别的凭据字段和 SQL 写入。
+可使用上面的参数化示例。[查询编译器](app/services/connector_query_compiler.py)重新生成单条 `SELECT`。须明确列名，支持最多四张表的等值连接（`INNER` 或 `LEFT`）、筛选、分组、聚合后筛选、排序和行数限制。可用聚合包括 `COUNT(*)`、`COUNT`、`SUM`、`AVG`、`MIN`、`MAX`。筛选值用 `?` 绑定。投影中可用 `ROW_NUMBER() OVER (PARTITION BY team ORDER BY score DESC, id)`，可省略分区，不能省略窗口排序，同一查询块不能混用聚合。服务器需支持该函数。可使用一个非递归 CTE（外层仅读该 CTE 一次），或用 `UNION` / `UNION ALL` 合并两段等宽查询（按首段输出名排序）。排序和行数限制应用于最终结果，所有分支共享表和参数上限。所有引用的表、字段及中间投影名仍须通过宿主检查。不支持任意子查询、注释、脚本、任意函数、生成列、可识别的凭据字段和 SQL 写入。
 
 SQL 最长 4,096 个字符，最多绑定 32 个标量，整个请求不超过 32 KiB。结果最多 16 列，单值最多 4,096 字节，总计不超过 64 KiB。默认取 20 行，最多 100 行。请先检查 `truncated` 再判断结果是否完整。执行器也在各阶段间检查耗时。数据库超时与输出限制无法保证进程内存或端到端总耗时的硬上限。
 

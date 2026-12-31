@@ -33,6 +33,12 @@ node ../connector.cjs verify outputs/connector-v1/connector.json ../examples/obs
 cd ..
 ```
 
+## Check the intended runtime
+
+Run `node connector.cjs doctor examples/ppm.extended.connector.json` to compare the desktop, standalone network SDK and managed Hub profiles. Supply `desktop`, `standalone` or `managed` as the final argument to require that target in CI. An incompatible target exits with status 1. Without a target, at least one profile must match. Each entry in `targets` lists its route and prerequisites or a reason code and, when available, the zero-based tool index.
+
+PPM requires the managed route on desktop. The personal-key SDK cannot use this declaration. The command checks only the declaration. It never contacts a service, reads credentials, verifies a deployment or enables a connection. Check the catalog and run the synthetic cases separately. For browser plans use `browser-check` and `browser-replay`.
+
 ## Declare one connection reference for a personal method plugin or skill
 
 The first example uses `reference` and `reference-check` to write and check an unbound reference for a local REST read. Copy `references/soduwork-connector.json` from `outputs/reference-v1/` to the same relative path in the package. Include only that reference and the method instructions or `SKILL.md`. The four fields hold the format version, purpose slot, exact tool name and definition digest. Use a generic slot starting with a lowercase letter, followed by lowercase letters, numbers, underscores or hyphens, up to 48 characters in total. Keep targets, accounts, personal information and credentials out of the slot.

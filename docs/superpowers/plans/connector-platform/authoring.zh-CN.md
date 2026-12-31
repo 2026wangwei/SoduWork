@@ -6,6 +6,8 @@
 
 静态检查只需 Node.js 24。合成网页回放还需本地 Chrome for Testing。先通过可信渠道核对整包摘要，解压后按[包内指南](../../../../tools/contracts/connector-read/kit/README.zh-CN.md)操作。命令 `generate` 生成停用声明，`check` 执行宿主预检，`replay` 用合成数据检查每个工具的参数、结果和关联。对自动生成的个人密钥声明，`verify` 还会从资料与计划重新生成声明并核对摘要。MCP 会在内存中模拟端点，复核远端约束与显式镜像。升级前用 `diff` 比较同一 ID 的新旧声明。所有报告都是离线证据，不参与授权。受管 MCP 可改用下方离线工具包命令。桌面快速配置仅生成个人密钥草稿。
 
+部署前用 `node connector.cjs doctor connector.json [desktop|standalone|managed]` 检查静态兼容性。PPM 样例即使从桌面端发起，也需要受管 Hub 和两种凭据。检查通过后只列出前置条件，声明仍保持停用。
+
 ### 交付连接引用
 
 把本机个人密钥读取交给个人方法插件或技能时，先按[产品模型](product-model.zh-CN.md)确定用途和工具。运行 `node connector.cjs reference connector.json orders list_orders`，只复制 `outputs/reference-v1/` 内的引用文件并保留相对路径。接收方另行确认声明和用途，执行 `node connector.cjs reference-check connector.json references/soduwork-connector.json orders list_orders`。这两个参数应来自独立审核的需求。报告保留 `bindingRequired: true`。下一步见[接收方绑定](bindings.zh-CN.md)。受管 PPM 不开放此入口。

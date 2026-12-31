@@ -1,6 +1,8 @@
 """Offline grammar tests for the two network SQL drivers."""
+import sqlite3
 import unittest
 
+from app.services import connector_network_query as network
 from app.services.connector_database_extra import InputError
 from app.services.connector_host_query import compile_query
 
@@ -136,6 +138,31 @@ class QueryCompiler(unittest.TestCase):
             with self.assertRaises(InputError):
                 compile_query(kind, {"sql": "SELECT id FROM records"}, scope)
 
+    def test_mysql_derived_columns_resolve_to_the_declared_spelling_only(self):
+        ranked = ("WITH ranked AS (SELECT RecordID AS item, ROW_NUMBER() OVER (ORDER BY Score DESC) "
+                  "AS RankNo FROM records) SELECT r.ITEM AS ref FROM ranked r WHERE r.rankno = ?")
+        plan = self.plan(ranked, params=[1])
+        self.assertEqual(plan.columns, {"records": {"RecordID", "Score"}})
+        self.assertIn("`r`.`item` AS `ref`", plan.sql)
+        self.assertIn("WHERE `r`.`RankNo` = %s", plan.bounded_sql)
+        self.assertEqual(plan.params, (1,))
+        self.reject(ranked.replace("r.rankno", "r.Score"), params=[1])
+        union = ("SELECT id AS RecordID FROM records UNION ALL "
+                 "SELECT customer_id AS CustomerID FROM customers ORDER BY recordid")
+        combined = self.plan(union)
+        self.assertEqual(combined.labels, ("RecordID",))
+        self.assertEqual(combined.columns, {"records": {"id"}, "customers": {"customer_id"}})
+        self.assertIn("ORDER BY `__sw_union`.`RecordID` ASC", combined.bounded_sql)
+        self.reject(union.replace("BY recordid", "BY customerid"))
+
+    def test_postgres_derived_columns_preserve_quoted_case(self):
+        for query in ('WITH r AS (SELECT id AS "RecordID" FROM records) SELECT {} FROM r',
+                      'SELECT id AS "RecordID" FROM records UNION SELECT id FROM customers ORDER BY {}'):
+            self.assertEqual(self.plan(query.format('"RecordID"'), "postgres").labels, ("RecordID",))
+            for name in ("recordid", "RecordID", '"recordid"'):
+                with self.assertRaises(InputError):
+                    self.plan(query.format(name), "postgres")
+
     def test_only_approved_identifiers_and_sources(self):
         for fields in ("*", "r.*", "id AS password", "COUNT(password)", "r.access_token AS label",
                        "r.ctid", "tableoid", "r._rowid", "id, id", "id AS n, id AS N", "COUNT(), id"):
@@ -152,9 +179,122 @@ class QueryCompiler(unittest.TestCase):
         self.reject("SELECT COUNT(*) FROM private_marker")
         self.reject("SELECT id FROM records r JOIN customers c ON r.id=c.id AND c.token=r.id")
 
+    def test_scoped_rank_and_union_preserve_physical_columns_and_binding(self):
+        ranking = (
+            "WITH ranked AS (SELECT id, ROW_NUMBER() OVER (PARTITION BY region, team "
+            "ORDER BY score DESC, id) AS rn FROM records WHERE status = ?) "
+            "SELECT r.id, r.rn AS pos FROM ranked r WHERE r.rn <= ? ORDER BY pos LIMIT 4")
+        combined = ("SELECT id AS ref FROM records WHERE score > ? UNION ALL "
+                    "SELECT customer_id FROM customers WHERE region = ? ORDER BY ref DESC LIMIT 2")
+        for kind, prefix in (("mysql", ""), ("postgres", "public.")):
+            plan = self.plan(ranking, kind, params=["private_marker", 1])
+            self.assertEqual(plan.columns, {prefix + "records": {"region", "team", "score", "id", "status"}})
+            self.assertEqual(plan.params, ("private_marker", 1))
+            self.assertEqual(plan.labels, ("id", "pos"))
+            self.assertIn("pg_catalog.row_number()" if prefix else "ROW_NUMBER()", plan.sql)
+            self.assertTrue(plan.sql.endswith(" ASC LIMIT 5"))
+            self.assertNotIn("private_marker", plan.sql)
+            self.assertEqual(plan.bounded_sql.count("CASE WHEN "), 2)
+            self.assertEqual(plan.bounded_sql.count("%s"), 2)
+            plan = self.plan(combined, kind, params=[10, "west"], limit=1)
+            self.assertEqual(plan.columns, {prefix + "records": {"id", "score"},
+                                            prefix + "customers": {"customer_id", "region"}})
+            self.assertEqual(plan.params, (10, "west"))
+            self.assertEqual(plan.labels, ("ref",))
+            self.assertEqual(plan.bounded_sql.count("CASE WHEN "), 1)
+            self.assertEqual(plan.bounded_sql.count("__sw_oversize"), 1)
+            self.assertEqual(plan.bounded_sql.count("%s"), 2)
+            self.assertIn(" UNION ALL ", plan.bounded_sql)
+            self.assertTrue(plan.bounded_sql.endswith(" DESC LIMIT 2"))
+
+    def test_compiled_results_on_offline_sql_fixture(self):
+        # SQLite accepts this subset of the generated MySQL syntax. Adapt only
+        # the driver placeholder and byte length function for the local fixture.
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.create_function("OCTET_LENGTH", 1, lambda v: len(str(v).encode()))
+        db.executescript("""
+            CREATE TABLE records(id INTEGER, team TEXT, score INTEGER);
+            INSERT INTO records VALUES (3,'A',2),(4,'A',1),(5,'B',3);
+            CREATE TABLE customers(id INTEGER);
+            INSERT INTO customers VALUES (5),(6);
+        """)
+
+        def run(sql, params):
+            plan = self.plan(sql, params=params)
+            return db.execute(plan.bounded_sql.replace("%s", "?"), plan.params).fetchall()
+
+        ranked = ("WITH r AS (SELECT id, ROW_NUMBER() OVER (PARTITION BY team ORDER BY score DESC) Rn "
+                  "FROM records WHERE score > ?) SELECT id FROM r WHERE rn = ? ORDER BY id")
+        self.assertEqual(run(ranked, [0, 1]), [(3, 0), (5, 0)])
+        combined = ("SELECT id AS RecordID FROM records WHERE score > ? UNION "
+                    "SELECT id FROM customers WHERE id < ? ORDER BY recordid")
+        self.assertEqual(run(combined, [1, 7]), [(3, 0), (5, 0), (6, 0)])
+        self.assertEqual(run(combined.replace("UNION", "UNION ALL"), [1, 7]),
+                         [(3, 0), (5, 0), (5, 0), (6, 0)])
+        db.execute("UPDATE records SET team = ? WHERE id = 3", ("x" * 4097,))
+        self.assertEqual(run("SELECT team FROM records WHERE id = ? UNION ALL "
+                             "SELECT team FROM records WHERE id = ?", [3, 5]), [(None, 1), ("B", 0)])
+
+    def test_union_applies_one_limit_and_keeps_first_branch_labels_by_position(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.create_function("OCTET_LENGTH", 1, lambda v: len(str(v).encode()))
+        for table, start in (("records", 0), ("customers", 130)):
+            db.execute(f"CREATE TABLE {table}(id INTEGER, name TEXT)")
+            db.executemany(f"INSERT INTO {table} VALUES (?, ?)", [(i, str(i)) for i in range(start, start + 130)])
+        for operator in ("UNION", "UNION ALL"):
+            for inline, requested in ((100, 100), (3, 100), (100, 3)):
+                # Opposite aliases in the second branch must never remap the values.
+                sql = (f"SELECT id AS ref, name AS body FROM records {operator} "
+                       f"SELECT id AS body, name AS ref FROM customers ORDER BY ref DESC LIMIT {inline}")
+                plan = self.plan(sql, limit=requested)
+                maximum = min(inline, requested)
+                self.assertEqual(plan.bounded_sql.count(" LIMIT "), 1)
+                self.assertEqual(len(db.execute(plan.bounded_sql).fetchall()), maximum + 1)
+                result = network._result(db.cursor(), plan)
+                self.assertTrue(result["truncated"])
+                self.assertEqual(result["columns"], ["ref", "body"])
+                self.assertEqual(result["rows"], [[i, str(i)] for i in range(259, 259 - maximum, -1)])
+
+    def test_scopes_do_not_share_aliases_or_allow_undeclared_inputs(self):
+        for sql in (
+            "WITH t AS (SELECT id FROM t) SELECT id FROM t",
+            "WITH t AS (SELECT id FROM private_marker) SELECT id FROM t",
+            "WITH t AS (SELECT id FROM records) SELECT id FROM customers",
+            "WITH t AS (SELECT id FROM records) SELECT missing FROM t",
+            "WITH t AS (SELECT id FROM records) SELECT records.id FROM t",
+            "WITH t AS (SELECT id FROM records) SELECT id FROM t WHERE missing IS NULL",
+            "WITH t AS (SELECT id, access_token FROM records) SELECT id FROM t",
+            "WITH t AS (SELECT id, name AS password FROM records) SELECT id FROM t",
+            "WITH t AS (SELECT id FROM records ORDER BY id) SELECT id FROM t",
+            "WITH RECURSIVE t AS (SELECT id FROM records) SELECT id FROM t",
+            "WITH t AS (SELECT id FROM records) SELECT id FROM t UNION SELECT id FROM records",
+            "SELECT id FROM records UNION ALL SELECT id FROM private_marker",
+            "SELECT id FROM records UNION ALL SELECT token AS id FROM customers",
+            "SELECT id FROM records UNION SELECT id AS token FROM customers",
+            "SELECT id FROM records r UNION SELECT r.id FROM customers",
+            "SELECT id FROM records UNION SELECT id, name FROM customers",
+            "SELECT id FROM records UNION SELECT id FROM customers ORDER BY name",
+            "SELECT id FROM records ORDER BY id UNION SELECT id FROM customers",
+            "SELECT id FROM records UNION SELECT id FROM records UNION SELECT id FROM records",
+            "SELECT a.id FROM records a JOIN records b ON a.id=b.id JOIN records c ON a.id=c.id "
+            "UNION SELECT x.id FROM records x JOIN records y ON x.id=y.id",
+            "SELECT id, COUNT(*) FROM records UNION SELECT id, name FROM records",
+            "SELECT ROW_NUMBER() OVER () FROM records",
+            "SELECT ROW_NUMBER() OVER (ORDER BY password) FROM records",
+            "SELECT ROW_NUMBER() OVER (PARTITION BY token ORDER BY name) FROM records",
+            "SELECT ROW_NUMBER() OVER (ORDER BY x.id) FROM records",
+            "SELECT ROW_NUMBER() OVER (ORDER BY id), SUM(score) FROM records",
+            "SELECT ROW_NUMBER() OVER (ORDER BY id ROWS UNBOUNDED PRECEDING) FROM records",
+            "SELECT RANK() OVER (ORDER BY id) FROM records",
+        ):
+            self.reject(sql)
+        self.reject("SELECT id FROM records WHERE id = ? UNION SELECT id FROM records WHERE id = ?", params=[1])
+
     def test_single_statement_and_closed_grammar(self):
         for sql in ("", "SELECT", "SELECT 1", "SELECT ? FROM records", "SELECT True FROM records",
-                    "DELETE FROM records", "WITH t AS (SELECT id FROM records) SELECT id FROM t",
+                    "DELETE FROM records", "WITH t AS (DELETE FROM records) SELECT id FROM t",
                     "SELECT MAX((SELECT id FROM records)) FROM records", "SELECT (id) FROM records",
                     "SELECT NOW() FROM records", "SELECT user(id) FROM records",
                     "SELECT current_user() FROM records", "SELECT x.y(id) FROM records",
@@ -162,7 +302,7 @@ class QueryCompiler(unittest.TestCase):
                     "SELECT id INTO private_marker FROM records", "SELECT id FROM (SELECT id FROM records) r"):
             self.reject(sql)
         for suffix in (";SELECT id FROM records", ";", " -- comment", " /* comment */", "# comment",
-                       " UNION SELECT id FROM records", " FOR UPDATE", " INTO OUTFILE 'private_marker'",
+                       " UNION SELECT * FROM records", " FOR UPDATE", " INTO OUTFILE 'private_marker'",
                        " WHERE id=1", " WHERE id=:id", " WHERE id=%s", " WHERE id=@x", " WHERE id=$1",
                        " WHERE id=?", " WHERE NOT id", " WHERE 1=1", " ORDER BY 1", " OFFSET 1",
                        " LIMIT ?", "\x00", "\u200b", " WHERE id COLLATE x IS NULL"):

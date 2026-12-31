@@ -7,13 +7,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-if __name__ == "__main__" and sys.argv[1:] == ["--browser"]:
+if __name__ == "__main__" and sys.argv[1:] in (["--browser"], ["--peer-release"]):
     import secrets
     os.environ.update(AUTH_SECRET=secrets.token_hex(32), DATABASE_URL="sqlite+aiosqlite:///:memory:")
 
 from sqlalchemy import select
 
-from test_connector_read_channel import FIXTURES, GraphFixture
+from test_connector_read_channel import FIXTURES, GraphFixture, peer
 from app import models
 from app.api import connector_reviews
 from app.auth import sign_token
@@ -75,6 +75,44 @@ class Reviews(GraphFixture):
 
     async def blocked(self):
         self.assertEqual((await self.post("resolve", self.base))["code"], "AUTH_POLICY_REQUIRED")
+
+    async def test_device_catalog_pins_the_current_release_and_never_uses_legacy_fallback(self):
+        with patch.dict(os.environ, SODUWORK_CONNECTOR_CATALOG_REQUIRED="0"):
+            self.assertEqual(await self.post("catalog", {}), {"ok": True, "items": []})
+        pending = await self.submit()
+        self.assertEqual((await self.post("catalog", {}))["items"], [])
+        published = await self.release(pending)
+        row, = (await self.post("catalog", {}))["items"]
+        self.assertEqual(set(row), {"id", "version", "definition", "revision"})
+        self.assertEqual(row["id"], self.declaration["id"])
+        self.assertEqual(row["definition"], self.base["definition"])
+        pin = {key: row[key] for key in ("definition", "revision")}
+        self.assertEqual(await self.post("declaration", pin), {"ok": True, "declaration": self.declaration})
+        self.assertEqual((await self.post("catalog", pin))["code"], "INVALID_ARGUMENT")
+        self.assertEqual((await self.post("declaration", row))["code"], "INVALID_ARGUMENT")
+        self.assertEqual((await self.post("declaration", dict(pin, revision="a" * 64)))["code"], "STALE_BINDING")
+        reply = await self.http.post("/api/v1/connector-reads/catalog", json={},
+                                     headers={"Authorization": "Device " + self.tokens["alice"]})
+        self.assertEqual(reply.status_code, 401)
+        offline = await self.decide(published, "offline", note="暂停")
+        self.assertEqual((await self.post("catalog", {}))["items"], [])
+        self.assertEqual((await self.post("declaration", pin))["code"], "STALE_BINDING")
+        target, = (await self.api("/" + published["id"]))["targets"]
+        await self.decide(offline, "publish", targetId=target["targetId"])
+        revised, = (await self.post("catalog", {}))["items"]
+        self.assertNotEqual(row["revision"], revised["revision"])
+        self.assertEqual((await self.post("declaration", pin))["code"], "STALE_BINDING")
+        self.publish_review()
+        self.assertEqual((await self.post("catalog", {}))["items"], [])
+        self.assertEqual(self.server.messages, [])
+
+    async def test_device_catalog_requires_the_current_account_to_be_a_mapping_subject(self):
+        self.review["subjects"][0]["owner"] = "bob"
+        self.publish_review()
+        await self.release(await self.submit())
+        self.assertEqual((await self.post("catalog", {}))["items"], [])
+        self.assertEqual((await self.post("declaration", {"definition": self.base["definition"],
+                                                         "revision": "a" * 64}))["code"], "STALE_BINDING")
 
     async def test_browser_metadata_only_publication_and_revocation(self):
         self.browser_fixture()
@@ -527,5 +565,28 @@ if __name__ == "__main__" and sys.argv[1:] == ["--browser"]:
 
     outcome = unittest.TextTestRunner().run(Browser())
     raise SystemExit(not outcome.wasSuccessful())
+elif __name__ == "__main__" and sys.argv[1:] == ["--peer-release"]:
+    class PublishedPeer(Reviews):
+        # The operator mapping comes from the fixture. Only declaration bytes
+        # arrive from the independent author process.
+        manifest = "ppm.extended.connector.json"
+
+        async def publish_catalog(self):
+            self.body = json.loads(await asyncio.to_thread(sys.stdin.readline))
+            self.assertEqual(set(self.body), {"source"})
+            checked = await self.api("/preflight", self.body, who="author")
+            self.assertEqual(checked["report"]["definition"], self.base["definition"])
+            pending = await self.submit(who="author")
+            self.assertEqual((await self.post("catalog", {}))["items"], [])
+            self.published = await self.release(pending)
+            self.assertEqual(self.published["status"], "published")
+            self.assertEqual(self.stats()["calls"], 0)
+
+        async def withdraw_release(self):
+            item = await self.decide(self.published, "offline", note="Synthetic withdrawal")
+            return {"status": item["status"]}
+
+    fixture = PublishedPeer()
+    asyncio.run(peer(fixture, withdraw=fixture.withdraw_release))
 elif __name__ == "__main__":
     unittest.main()

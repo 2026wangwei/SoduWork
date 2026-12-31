@@ -162,14 +162,22 @@
       });
       sync();
     }
-    function environment() {
-      if (!commercial) return {};
-      const env = Object.fromEntries(Array.from(layer.querySelectorAll('[data-connector-field]'))
-        .map(f => [f.dataset.connectorField, f.type === 'checkbox' ? String(f.checked) : f.value]));
-      if (database) scopes.omitEmpty(env);
-      return config.formTls(setup, env, savedEnv, tlsChoice).env;
+    function readFields(policyOnly) {
+      if (!commercial || policyOnly && !database) return {};
+      // Filter before reading values so a grant change never reads credential controls.
+      const inputs = Array.from(layer.querySelectorAll('[data-connector-field]'))
+        .filter(f => !database || scopes.isPolicy(f.dataset.connectorField) === policyOnly);
+      const values = Object.fromEntries(inputs.map(f =>
+        [f.dataset.connectorField, f.type === 'checkbox' ? String(f.checked) : f.value]));
+      if (policyOnly) scopes.omitEmpty(values);
+      return values;
     }
-    const compose = (enabled = value.enabled) => ({
+    function environment(policy) {
+      if (!commercial) return {};
+      const connection = config.formTls(setup, readFields(false), savedEnv, tlsChoice).env;
+      return database ? { ...connection, ...policy } : connection;
+    }
+    const compose = (enabled = value.enabled, policy = readFields(true)) => ({
       ...(copying ? { tags: value.tags || [] } : {}),
       ...(auth?.binding()?{oauth:auth.binding()}:{}),
       id:value.id,name:form('capMcpName').value.trim(),type:local?'stdio':'http',templateKey:value.templateKey,
@@ -178,7 +186,7 @@
       command:value.apiDefinition?'soduwork-api':bundled && initial ? value.command : '',
       args:bundled && initial ? value.args || [] : [],
       ...(value.apiDefinition?{apiDefinition:value.apiDefinition}:{}),
-      env:environment(),
+      env:environment(policy),
       headers:local?{}:parseKv(form('capMcpHeaders').value),keycloak:{},description:form('capMcpDesc').value.trim(),
       startupTimeoutSeconds:Number(form('capMcpStartup').value||10),toolTimeoutSeconds:Number(form('capMcpToolTimeout').value||60),
       enabledTools:names(form('capMcpEnabledTools').value),disabledTools:names(form('capMcpDisabledTools').value),
@@ -294,13 +302,13 @@
           const control = form('capMcpEnabledTools');
           const selected = names(control.value);
           if (!selected.length) return;
-          const env = environment();
-          const { insert, change } = scopes.grants(database, env);
+          const policy = readFields(true);
+          const { insert, change } = scopes.grants(database, policy);
           const disabled = names(form('capMcpDisabledTools').value);
           const granted = new Set(selected);
           for (const tool of template.tools || []) {
             if (tool.readOnly || disabled.includes(tool.name)) continue;
-            if (env.ALLOW_WRITES !== 'true' || !(tool.name === 'database_change' ? change : insert))
+            if (policy.ALLOW_WRITES !== 'true' || !(tool.name === 'database_change' ? change : insert))
               granted.delete(tool.name);
             else granted.add(tool.name);
           }
@@ -314,16 +322,18 @@
         if (value!==null) { event.preventDefault();f.value=value;invalidate(); }
       });
     });
-    function validate(spec) {
+    function validatedSpec(enabled) {
+      const policy = readFields(true);
+      const spec = compose(enabled, policy);
       if (!spec.name || !local && !spec.url) throw Error('请先填写连接地址或选择服务');
-      if (database && scopes.grants(database, spec.env).mixed) throw Error('请先清空旧版写入范围，再按操作分别授权');
+      if (database && scopes.grants(database, policy).mixed) throw Error('请先清空旧版写入范围，再按操作分别授权');
       if (queryTables) {
-        const tables = spec.env.SQL_QUERY_TABLES;
-        if (tables && database !== 'sqlite' && spec.env.ALLOW_WRITES === 'true')
+        const tables = policy.SQL_QUERY_TABLES;
+        if (tables && database !== 'sqlite' && policy.ALLOW_WRITES === 'true')
           throw Error('自定义 SQL 需要独立的只读数据库账号，请关闭写入权限。');
-        if (tables && !scopes.queryTarget(database, spec.env[setup.database]))
+        if (tables && !scopes.queryTarget(database, database === 'mysql' ? spec.env[setup.database] : undefined))
           throw Error('系统数据库不能开启自定义 SQL。');
-        if (tables && !scopes.acceptsQueryTables(tables, spec.env.READ_TABLES, database))
+        if (tables && !scopes.acceptsQueryTables(tables, policy.READ_TABLES, database))
           throw Error('请填写读取范围内的普通表名，最多 64 个，不支持 * 或系统表。');
         if (tables && spec.disabledTools.includes('query_sql') ||
             spec.enabledTools.length && spec.enabledTools.includes('query_sql') !== !!tables)
@@ -348,6 +358,7 @@
         layer.querySelector('[data-connector-field="'+setup.auth.password+'"]')?.focus();
         throw Error('请填写' + fields.find(field => field.key === setup.auth.password).label);
       }
+      return spec;
     }
     async function inspect(spec, id) {
       const valid=()=>current() && id===ticket && fingerprint(spec)===fingerprint(compose());
@@ -389,14 +400,14 @@
           // A failed reauthorization must not turn a disabled draft into a grant removal.
           if(saveDraft && initial?.oauth && auth.usesLogin() && !auth.binding())
             throw Error('授权未完成，请重新授权或填写凭据');
-          validate(compose(!saveDraft));
+          validatedSpec(!saveDraft);
           if(!saveDraft&&!await auth.authorize())return;
         }catch(e){if(current())show('bad','连接未完成',errorText(e,'授权未完成，请重试'));return;}
         finally{authorizing=false;}
       }
       if(!current())return;
-      const spec=compose(!saveDraft);
-      try { validate(spec); } catch(e) {show('bad','还差一点信息',e.message);return;}
+      let spec;
+      try { spec=validatedSpec(!saveDraft); } catch(e) {show('bad','还差一点信息',e.message);return;}
       const id=++ticket, submitted=fingerprint(spec);
       saving=!onlyCheck;pending=!saveDraft;started=submitted;
       save.disabled=true;check.disabled=true;draft.disabled=true;

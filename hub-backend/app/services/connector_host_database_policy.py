@@ -1,7 +1,7 @@
 """SoduWork caller policy. Interpret existing host settings without migrating or widening grants."""
 from __future__ import annotations
 
-from .connector_database_change import TARGET, TOOL, validate_change
+from .connector_database_change import TARGET, TOOL, describe_changes, validate_change
 from .connector_database_extra import InputError, _identifier
 
 INSERT_LIST = {"mysql": "MYSQL_INSERT_TABLES", "postgres": "PG_INSERT_TABLES", "sqlite": "SQLITE_INSERT_TABLES"}
@@ -129,28 +129,7 @@ def advertised(kind, env, operations):
 
 def operation_help(kind, operations):
     """Describe the selected operations without suggesting unavailable writes."""
-    inputs = {"insert": "提供 values", "update": "提供 where 和 values", "delete": "提供 where",
-              "create_table": "提供 columns 和 primary_key", "add_column": "提供单列 columns",
-              "drop_column": "提供 column", "drop_table": "仅指定目标表"}
-    notes = []
-    if kind == "redis":
-        inputs = {"insert": "提供 text 和可选 ttl_seconds（默认 86400）", "update": "提供 text 并保留过期时间",
-                  "delete": "仅指定 key"}
-        notes.append("仅支持字符串")
-    elif kind == "elasticsearch":
-        inputs = {"insert": "提供 id 和 values", "update": "提供 id 和 values", "delete": "仅提供 id",
-                  "create_index": "提供 columns", "add_column": "提供单列 columns", "drop_index": "仅指定索引"}
-    else:
-        if kind == "mongodb":
-            inputs.update(create_collection="仅指定集合", drop_collection="仅指定集合",
-                          create_index="提供 column", drop_index="提供 column")
-        if "update" in operations or "delete" in operations:
-            notes.append({"mongodb": 'where 只允许 _id 等值，ObjectId 用 {"_id":{"$oid":"..."}}',
-                          "clickhouse": "where 必须是完整排序键等值对象，影响全部匹配行，不能保证唯一"}
-                         .get(kind, "where 必须是完整主键等值对象"))
-    if {"create_table", "add_column", "create_index"}.intersection(operations) and kind != "mongodb":
-        notes.append("columns 将列名映射到 integer、text、real 或 date")
-    return "。".join(["一次确认一项操作，不接受脚本", *(op + " " + inputs[op] for op in operations), *notes]) + "。"
+    return "一次确认一项操作，不接受脚本。" + describe_changes(kind, operations)
 
 
 def validate_proposal(spec, args):

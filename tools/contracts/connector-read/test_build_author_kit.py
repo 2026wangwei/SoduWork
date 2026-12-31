@@ -1,10 +1,12 @@
 """Run with python3 -B tools/contracts/connector-read/test_build_author_kit.py."""
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -126,6 +128,41 @@ class KitArchive(unittest.TestCase):
 
         with patch.object(kit.os, 'open', side_effect=opening):
             self.refused()
+
+    def test_path_and_descriptor_can_report_different_change_times(self):
+        path = self.root / 'LICENSE'
+        original = os.fstat
+        offsets = iter((1, 1, 1, 2))
+
+        def descriptor(fd):
+            info = original(fd)
+            return SimpleNamespace(st_ino=info.st_ino, st_dev=info.st_dev, st_nlink=info.st_nlink,
+                                   st_size=info.st_size, st_mtime_ns=info.st_mtime_ns,
+                                   st_ctime_ns=info.st_ctime_ns + next(offsets))
+
+        with patch.object(kit.os, 'fstat', side_effect=descriptor):
+            self.assertEqual(kit.read(path), b'public\n')
+            with self.assertRaisesRegex(ValueError, 'Source file changed'):
+                kit.read(path)
+
+    def test_path_must_still_identify_the_open_file_after_reading(self):
+        path = self.root / 'LICENSE'
+        other = self.put('replacement', path.read_bytes())
+        with patch.object(Path, 'lstat', side_effect=[path.lstat(), other.lstat()]):
+            with self.assertRaisesRegex(ValueError, 'Source file replaced'):
+                kit.read(path)
+
+    def test_cli_reports_fixed_diagnostics_without_source_data(self):
+        for error, hint in ((kit.KitError('Source file changed'), 'Source file changed'),
+                            (OSError(2, 'private input', '/private/source'), 'errno 2'),
+                            (ValueError('private input'), 'Check the reviewed sources')):
+            with self.subTest(hint=hint), patch.object(kit, 'build', side_effect=error), \
+                    patch('sys.argv', ['builder', 'out.zip']), patch('sys.stderr', new_callable=io.StringIO) as errors:
+                with self.assertRaises(SystemExit) as failure:
+                    kit.main()
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn(hint, errors.getvalue())
+                self.assertNotIn('private', errors.getvalue())
 
     def test_interrupted_write_leaves_no_partial_archive(self):
         before = set(self.root.iterdir())

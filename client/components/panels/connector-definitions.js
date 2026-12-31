@@ -1,4 +1,4 @@
-/* One local review flow for Studio receipts and files selected in the native dialog. */
+/* One local review flow for Studio, Hub, built-in and file declarations. */
 (function (global) {
   'use strict';
 
@@ -522,19 +522,24 @@
     };
   }
 
-  async function start(button, ctx, source, current, builtin) {
+  async function start(button, ctx, source, current, { builtin, published } = {}) {
     if (!button?.isConnected || button.disabled || !enabled() || !current()) return;
     const revision = ctx.viewRevision(), sequence = ++intent;
     button.disabled = true;
-    const importAction = source ? 'review' : 'choose';
-    const result = builtin ? await request(ctx, 'builtinReview', { provider: builtin.provider })
-      : await request(ctx, importAction, source || {});
+    let result;
+    if (builtin) result = await request(ctx, 'builtinReview', { provider: builtin.provider });
+    else if (published) {
+      const { definition, revision } = published;
+      result = await request(ctx, 'hubReview', { definition, revision });
+    } else result = await request(ctx, source ? 'review' : 'choose', source || {});
     if (button.isConnected) button.disabled = false;
     const live = () => current() && sequence === intent;
     const { ticket, summary, upgrade } = result || {};
     const release = releaseTicket(ctx, 'cancel', ticket);
     if (!live() || revision !== ctx.viewRevision() || !enabled()) return release();
     if (result?.ok !== true || !token(ticket) || !valid(summary) || Object.hasOwn(summary, 'upgrade') ||
+        (published && (!bindingsEnabled() || !managed(summary) || published.id !== summary.id ||
+          published.version !== summary.version || published.definition !== summary.definition)) ||
         (builtin && (summary.id !== builtin.id || summary.definition !== builtin.definition ||
           bindingMode(summary) !== 'account' || upgrade !== undefined)) ||
         (Object.hasOwn(result, 'upgrade') && !validUpgrade(summary, upgrade))) {
@@ -577,6 +582,42 @@
     return start(button, ctx, { ref, target, revision }, current);
   }
 
+  async function browse(button, ctx, current) {
+    if (button.disabled || !enabled() || !bindingsEnabled() || !current()) return;
+    const revision = ctx.viewRevision(), sequence = ++intent;
+    button.disabled = true;
+    const result = await request(ctx, 'hubCatalog', {});
+    if (button.isConnected) button.disabled = false;
+    if (!current() || sequence !== intent || revision !== ctx.viewRevision() || !enabled() || !bindingsEnabled()) return;
+    const items = result?.items;
+    if (result?.ok !== true || !Array.isArray(items) || items.length > 200 || items.some(row =>
+      !token(row?.id) || !token(row.version) || !token(row.definition) || !token(row.revision))) {
+      ctx.say(t('无法读取 Hub 发布目录，请检查登录状态和 Hub 版本。'));
+      return;
+    }
+    if (!items.length) return ctx.say(t('当前账号暂无可导入的 Hub 声明。'));
+    const layer = ctx.openModal('从 Hub 导入', '选择已发布的声明，核对工具和配置要求后再安装。',
+      '<label class="cap-field"><span>连接器声明</span><select class="cap-input" data-definition-published></select></label>',
+      '<button type="button" class="sw-btn" data-definition-cancel>取消</button>' +
+      '<button type="button" class="sw-btn sw-btn-primary" data-definition-inspect>检查声明</button>');
+    const picker = layer.querySelector('[data-definition-published]');
+    const inspect = layer.querySelector('[data-definition-inspect]');
+    items.forEach((item, i) => {
+      const option = node('option', item.id + ' · ' + item.version);
+      option.value = String(i);
+      picker.append(option);
+    });
+    layer.querySelector('[data-definition-cancel]').onclick = () => ctx.closeModal();
+    inspect.onclick = async () => {
+      const selected = items.find((_, i) => String(i) === picker.value);
+      if (!selected || picker.disabled || layer.hidden || !layer.isConnected || !bindingsEnabled() ||
+          layer.querySelector('[data-definition-published]') !== picker) return;
+      picker.disabled = true;
+      try { await start(inspect, ctx, null, current, { published: selected }); }
+      finally { picker.disabled = false; }
+    };
+  }
+
   function mount(content, directory) {
     const ctx = directory.editorContext();
     if (!ctx.api?.connectorDefinitions) return;
@@ -592,7 +633,15 @@
       add.type = 'button';
       add.dataset.connectorDefinitionImport = '';
       add.onclick = () => start(add, ctx, null, current);
-      content.querySelector('.connector-toolbar-menu .connector-menu-body').append(add);
+      const menu = content.querySelector('.connector-toolbar-menu .connector-menu-body');
+      menu.append(add);
+      if (bindingsEnabled()) {
+        const hub = node('button', t('从 Hub 导入'), 'sw-btn');
+        hub.type = 'button';
+        hub.dataset.connectorHubImport = '';
+        hub.onclick = () => browse(hub, ctx, current);
+        menu.append(hub);
+      }
     }
     // Declaration grants stay separate from the legacy connection list.
     async function refresh() {
@@ -630,7 +679,7 @@
             const add = node('button', item.name + ' · ' + t('添加只读声明'), 'sw-btn connector-account-choice');
             add.type = 'button';
             add.dataset.builtinDefinition = item.provider;
-            add.onclick = () => start(add, ctx, null, current, item);
+            add.onclick = () => start(add, ctx, null, current, { builtin: item });
             section.append(add);
           }
         }

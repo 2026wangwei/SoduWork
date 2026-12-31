@@ -38,6 +38,8 @@
   const isInsert = key => /_INSERT_(?:TABLES|COLLECTIONS|PREFIXES)$/.test(key);
   const isChange = key => isSplit(key) || key === 'DATA_WRITE_SCOPE' || key === 'SCHEMA_WRITE_SCOPE';
   const isScope = key => isChange(key) || isInsert(key);
+  // Read limits and the master switch also belong to the caller, even on legacy templates.
+  const isPolicy = key => isScope(key) || ['ALLOW_WRITES', 'READ_TABLES', 'SQL_QUERY_TABLES'].includes(key);
   const isLegacy = key => key === 'DATA_WRITE_SCOPE' || isInsert(key);
   const queryProvider = provider => ['sqlite', 'postgres', 'mysql'].includes(provider);
   const queryTarget = (provider, database) => queryProvider(provider) &&
@@ -51,7 +53,7 @@
     if (/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(name)) return name;
   }
   const databaseScopes = Object.freeze({
-    isInsert, isChange, isLegacy, isSplit, isScope, queryProvider, queryTarget,
+    isInsert, isChange, isLegacy, isSplit, isScope, isPolicy, queryProvider, queryTarget,
     supportsSplit: fields => split.every(key => fields.some(field => field.key === key)),
     supportsQuery: (fields, tools) => fields.some(field => field.key === 'SQL_QUERY_TABLES') &&
       !!tools?.some(tool => tool.name === 'query_sql' && tool.readOnly === true),
@@ -68,19 +70,19 @@
         return !readable || readable.has(table);
       });
     },
-    grants(provider, env) {
-      const separate = split.some(key => env[key]);
-      const insert = Object.keys(env).some(key => isInsert(key) && env[key]);
+    grants(provider, policy) {
+      const separate = split.some(key => policy[key]);
+      const insert = Object.keys(policy).some(key => isInsert(key) && policy[key]);
       return {
         insert,
-        change: Boolean(separate || env.DATA_WRITE_SCOPE || env.SCHEMA_WRITE_SCOPE ||
+        change: Boolean(separate || policy.DATA_WRITE_SCOPE || policy.SCHEMA_WRITE_SCOPE ||
           insert && ['mongodb', 'redis'].includes(provider)),
-        mixed: Boolean(separate && (insert || env.DATA_WRITE_SCOPE)),
+        mixed: Boolean(separate && (insert || policy.DATA_WRITE_SCOPE)),
       };
     },
-    omitEmpty(env) {
+    omitEmpty(policy) {
       // Runners predating split permissions reject even empty unknown fields.
-      for (const key of [...split, 'SQL_QUERY_TABLES']) if (!env[key]) delete env[key];
+      for (const key of [...split, 'SQL_QUERY_TABLES']) if (!policy[key]) delete policy[key];
     },
   });
 
@@ -125,6 +127,8 @@
       typeof field?.key !== 'string' || !/^[A-Z][A-Z0-9_]{0,63}$/.test(field.key))) return null;
     const fields = new Map(template.connectionFields.map(field => [field.key, field]));
     if (fields.size !== template.connectionFields.length) return null;
+    if (result.kind === 'database' && template.connectionFields.some(field => isPolicy(field.key) && field.secret === true))
+      return null;
     if (result.kind === 'database' && fields.has('SQL_QUERY_TABLES')) {
       const field = fields.get('SQL_QUERY_TABLES');
       if (!queryProvider(provider) || field.secret !== false || field.required ||
@@ -148,7 +152,7 @@
     const used = new Set();
     function bind(name, type) {
       const field = fields.get(name);
-      if (!field || ['ALLOW_WRITES','READ_TABLES','VERIFY_TABLE','SQL_QUERY_TABLES'].includes(name) || isChange(name) ||
+      if (!field || isPolicy(name) || name === 'VERIFY_TABLE' ||
           name.includes('_INSERT_') || used.has(name)) return false;
       used.add(name);
       const boolean = field.type === 'boolean' || field.pattern === '^(true|false)$';

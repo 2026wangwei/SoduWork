@@ -10,7 +10,7 @@ const { before, after, test } = require('node:test');
 const { preflight } = require('../../../client/main/connector-platform/declaration.cjs');
 
 const python = process.env.CONNECTOR_CONTRACT_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'offline kit ')));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'offline kit ')));
 const directory = path.join(root, 'unpacked');
 const env = { HOME: root, USERPROFILE: root, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
   TMP: root, TEMP: root, TMPDIR: root };
@@ -73,6 +73,35 @@ function fixture(folder, value) {
   return file;
 }
 
+test('doctor separates static compatibility from execution and never requests credentials', () => {
+  const cwd = workspace(), ppm = source('ppm.extended.connector'), personal = source('observations.mcp.connector');
+  const result = invoke(cwd, 'doctor', ppm);
+  assert.equal(result.ok, true);
+  assert.equal(result.scope, 'declaration');
+  assert.equal(result.targets.desktop.route, 'managed');
+  assert.equal(result.targets.standalone.compatible, false);
+  assert.equal(result.targets.managed.compatible, true);
+  assert.ok(result.targets.managed.requires.includes('userOAuth'));
+  assert.ok(result.targets.managed.requires.includes('organizationHeader'));
+  const denied = invoke(cwd, 'doctor', ppm, 'standalone');
+  assert.equal(denied.ok, false);
+  assert.equal(denied.code, 'AUTH_UNSUPPORTED');
+  assert.equal(invoke(cwd, 'doctor', personal, 'managed').code, 'AUTH_UNSUPPORTED');
+  const direct = invoke(cwd, 'doctor', personal);
+  assert.equal(direct.targets.desktop.route, 'local');
+  assert.ok(direct.targets.desktop.requires.includes('localPolicy'));
+  assert.ok(direct.targets.standalone.requires.includes('catalog'));
+  assert.ok(!direct.targets.standalone.requires.includes('localPolicy'));
+  assert.equal(invoke(cwd, 'doctor', personal, 'standalone').ok, true);
+  assert.equal(invoke(cwd, 'doctor', personal, 'constructor').code, 'USAGE');
+  assert.equal(invoke(cwd, 'doctor', personal, 'desktop', 'extra').code, 'USAGE');
+  assert.deepEqual(fs.readdirSync(cwd), []);
+  const unsupported = { ...json(ppm), authNeeds: ['personalKey'] };
+  assert.equal(invoke(cwd, 'doctor', fixture(cwd, unsupported), 'desktop').code, 'TOOL_UNSUPPORTED');
+  const invalid = fixture(cwd, { ...json(personal), secret: 'private-fixture' });
+  assert.equal(invoke(cwd, 'doctor', invalid).ok, false);
+});
+
 test('the published commands work from the extracted archive without a desktop or repository', () => {
   const guide = name => fs.readFileSync(path.join(directory, name), 'utf8').split('\x60\x60\x60sh\n')
     .slice(1).map(block => block.split('\n\x60\x60\x60')[0]);
@@ -87,11 +116,16 @@ test('the published commands work from the extracted archive without a desktop o
     return report;
   });
   const [help, generated, verified, checked, mcp, replay, diff, extended, reference, validated] = results;
-  assert.deepEqual(Object.keys(help.commands).sort(), ['browser-check', 'browser-diff', 'browser-draft', 'browser-replay', 'check', 'diff', 'generate', 'managed-check', 'managed-draft', 'managed-template', 'reference', 'reference-check', 'replay', 'verify']);
+  assert.deepEqual(Object.keys(help.commands).sort(), ['browser-check', 'browser-diff', 'browser-draft', 'browser-replay', 'check', 'diff', 'doctor', 'generate', 'managed-check', 'managed-draft', 'managed-template', 'reference', 'reference-check', 'replay', 'verify']);
   assert.equal(verified.definition, generated.definition);
   assert.equal(verified.scope, 'source');
   assert.equal(verified.definition, preflight(fs.readFileSync(draft(directory))).report.definition);
   assert.deepEqual(verified.configuration, ['target', 'personalKey']);
+  const rest = invoke(directory, 'doctor', draft(directory), 'standalone');
+  assert.equal(rest.ok, true);
+  assert.deepEqual(rest.targets.standalone.requires, ['target', 'personalKey']);
+  assert.deepEqual(rest.targets.desktop.requires, ['target', 'personalKey', 'localPolicy', 'binding']);
+  assert.equal(rest.targets.managed.compatible, false);
   assert.equal(mcp.definition, checked.definition);
   assert.equal(mcp.catalog.mirrorCount, 1);
   assert.deepEqual(replay.configuration, ['managedPolicy', 'userOAuth']);

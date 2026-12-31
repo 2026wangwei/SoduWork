@@ -197,6 +197,17 @@ async function exercise(win, handle, file, profile, context, actor, accounts, re
   const skinCount = await checkFocus(confirm);
   await click(cancel);
   assert.deepEqual(await installed(), []);
+  await click('.connector-toolbar-menu summary');
+  await click('[data-connector-hub-import]');
+  await wait(`!!${modal}?.querySelector('[data-definition-published]')`);
+  assert.equal(await js(`${modal}.querySelector('select').selectedOptions[0].textContent`),
+    'example.ppm · ' + releases[0].version);
+  assert.equal(await checkFocus('[data-definition-inspect]'), skinCount);
+  await click('[data-definition-inspect]');
+  await wait(`!!${modal}?.querySelector('${confirm}')`);
+  assert.match(await js(`${modal}.innerText`), /bug_list/);
+  await click(cancel);
+  assert.deepEqual(await installed(), []);
   await review();
   fs.appendFileSync(file, ' ');
   await click(confirm);
@@ -743,15 +754,25 @@ async function main() {
   const expiresAt = Date.now() + 3600000;
   const releases = ppmReleases();
   const hubRequests = new Set();
+  const native = { ...actor, secret: randomUUID() };
   const plugins = require('../main/desktop-plugins/manager.cjs').createDesktopPlugins(context);
   require('../main/connector-platform/read-host.cjs').install(plugins, {
-    app, ipcMain, BrowserWindow, context, identityOf: () => actor, session: { get: ref => ref === handle.id ? handle : null },
+    app, ipcMain, BrowserWindow, context, identityOf: () => native, session: { get: ref => ref === handle.id ? handle : null },
     browserCollect: async () => ({ site: 'ppm', subject: 'A', result: {
       coverage: 'selection', partial: true, observedRows: 1, counts: { '待验证': 1 },
     } }),
     bindingRequest: async (_, url, options) => {
       hubRequests.add(url);
-      const { definition } = JSON.parse(options.body);
+      const { definition, revision } = JSON.parse(options.body);
+      if (url.endsWith('/catalog') || url.endsWith('/declaration')) {
+        assert.equal(options.headers['X-Device-Key'], native.secret);
+        const current = releases[0];
+        const item = { id: 'example.ppm', definition: current.definition, revision: 'a'.repeat(64), version: current.version };
+        if (url.endsWith('/catalog')) return Response.json({ ok: true, items: [item] });
+        assert.equal(definition, current.definition);
+        assert.equal(revision, item.revision);
+        return Response.json({ ok: true, declaration: JSON.parse(current.bytes) });
+      }
       const release = releases.find(row => row.definition === definition);
       if (!release) return Response.json({ ok: false, code: 'AUTH_POLICY_REQUIRED' });
       const { version } = release;
@@ -851,7 +872,8 @@ async function main() {
     assert.equal(grants, 3);
     assert.equal(pluginGrants, 1);
     assert.deepEqual(network, []);
-    assert.deepEqual([...hubRequests], [actor.hub + '/api/v1/connector-reads/resolve']);
+    assert.deepEqual([...hubRequests], ['catalog', 'declaration', 'resolve'].map(action =>
+      actor.hub + '/api/v1/connector-reads/' + action));
     const definitions = context.get('soduWorkConnectorDefinitions');
     plugins.setEnabled('connector-reads', false);
     assert.ok(!context.get('soduWorkConnectorReads'));

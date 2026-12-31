@@ -4,14 +4,14 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 import zipfile
+from pathlib import Path
+from unittest.mock import patch
 
 
 def setUpModule():
@@ -85,6 +85,44 @@ class Distribution(unittest.TestCase):
                     for target in targets:
                         self.assertTrue((package / f"{target}.py").is_file(), f"{file.name}: {target}")
 
+    def test_extracted_tools_match_the_reviewed_schemas_and_direct_descriptions(self):
+        used = set()
+        for provider, profile in builder.REGISTRY.items():
+            source = json.loads((builder.ROOT / "skills/mcp-tools/connectors/providers" /
+                                 f"{provider}.json").read_bytes())
+            package = json.loads((root / "soduwork_connector/providers" / f"{provider}.json").read_bytes())
+            schema = {tool["name"]: tool for tool in source["tools"]
+                      if tool["readOnly"] or tool["name"] == "database_change"}
+            self.assertEqual([t["name"] for t in package["tools"]], list(schema))
+            for tool in package["tools"]:
+                name = tool["name"]
+                used.add(name)
+                self.assertEqual(tool["inputSchema"], schema[name]["inputSchema"])
+                self.assertEqual(tool["readOnly"], schema[name]["readOnly"])
+                description = builder.DESCRIPTIONS[name]
+                if name == "database_change":
+                    description = description["explicit" if profile["transactions"] else "native"]
+                elif name == "query_sql":
+                    description = description["sqlite" if provider == "sqlite" else "network"]
+                self.assertIsInstance(description, str)
+                self.assertTrue(description.strip())
+                self.assertEqual(tool["description"], description)
+        self.assertEqual(set(builder.DESCRIPTIONS), used)
+
+    def test_host_copy_and_unrelated_fields_do_not_change_the_direct_manifest(self):
+        provider = "skills/mcp-tools/connectors/providers/postgres.json"
+        original = builder.driver_manifest("postgres")
+        source = json.loads(builder.read(provider))
+        source["fields"].append({"key": "NEW_HOST_SETTING", "required": True})
+        for tool in source["tools"]:
+            tool["description"] = "Host-only instructions"
+            tool["hostFlow"] = "approval"
+        with patch.object(builder, "read", return_value=json.dumps(source).encode()):
+            self.assertEqual(builder.driver_manifest("postgres"), original)
+        source["fields"] = [field for field in source["fields"] if field["key"] != "PG_HOST"]
+        with patch.object(builder, "read", return_value=json.dumps(source).encode()), self.assertRaises(ValueError):
+            builder.driver_manifest("postgres")
+
     def test_every_driver_exposes_the_protocol_not_a_permission_grant(self):
         settings = {
             "sqlite": {"SQLITE_PATH": "/unused.db"}, "redis": {"REDIS_HOST": "redis.invalid"},
@@ -108,12 +146,52 @@ class Distribution(unittest.TestCase):
                 change, = [item for item in tools if item["name"] == "database_change"]
                 actions = change["inputSchema"]["properties"]["operation"]["enum"]
                 self.assertTrue({"insert", "update", "delete"}.issubset(actions))
+                explicit = provider in {"mysql", "postgres", "sqlite"}
+                operations = change["execution"]["operations"]
+                self.assertEqual(set(operations), set(actions))
+                for name, operation in operations.items():
+                    expected = ["autocommit"] if explicit else ["call"]
+                    if explicit and name in {"insert", "update", "delete"}:
+                        expected.append("transaction")
+                    self.assertEqual(operation["modes"], expected)
+                    self.assertTrue(set(change["inputSchema"]["required"]) <= set(operation["required"]))
+                    self.assertTrue(set(operation["required"]).isdisjoint(operation["optional"]))
+                    self.assertTrue(set(operation["required"] + operation["optional"])
+                                    <= set(change["inputSchema"]["properties"]))
+                if provider == "redis":
+                    self.assertEqual(operations["insert"]["optional"], ["ttl_seconds"])
+                    self.assertEqual(operations["delete"]["required"], ["key", "operation"])
+                if provider == "postgres":
+                    self.assertEqual(operations["update"]["optional"], ["schema"])
+                    self.assertEqual(operations["update"]["required"], ["operation", "table", "values", "where"])
+                for tool in tools:
+                    if tool["name"] == "database_change":
+                        continue
+                    execution = tool["execution"]
+                    expected = ["call", "transaction"] if explicit and tool["name"] == "read_rows" else ["call"]
+                    self.assertEqual(execution["modes"], expected)
+                    if tool["name"] == "query_sql":
+                        sql = execution["query"]
+                        self.assertEqual(sql["dialect"], provider)
+                        self.assertEqual(sql["placeholder"], "?")
+                        properties = tool["inputSchema"]["properties"]
+                        self.assertEqual(sql["maxParams"], properties["params"]["maxItems"])
+                        self.assertEqual(sql["maxRows"], properties["limit"]["maximum"])
+                        self.assertEqual(sql["maxSqlChars"], properties["sql"]["maxLength"])
+                        if provider != "sqlite":
+                            self.assertEqual(sql["windowFunctions"], ["ROW_NUMBER"])
+                            self.assertEqual(sql["maxSources"], 4)
+                            self.assertEqual(sql["maxUnionBranches"], 2)
+                            self.assertEqual(sql["maxCtes"], 1)
                 actions.clear()
-                self.assertNotEqual(connection.list_tools(), tools)
+                operations["insert"]["modes"].clear()
+                original = next(t for t in connection.list_tools() if t["name"] == "database_change")
+                self.assertTrue(original["execution"]["operations"]["insert"]["modes"])
+                self.assertTrue(original["inputSchema"]["properties"]["operation"]["enum"])
                 self.assertNotIn("确认一项操作", change["description"])
                 self.assertEqual("db.autocommit" in change["description"], provider in {"mysql", "postgres", "sqlite"})
                 if provider not in {"mysql", "postgres", "sqlite"}:
-                    for choose in (connection.begin, lambda: connection.autocommit({})):
+                    for choose in (connection.begin, lambda db=connection: db.autocommit({})):
                         with self.assertRaises(sdk.ConnectorError) as error:
                             choose()
                         self.assertEqual(error.exception.code, "INVALID_REQUEST")
@@ -250,7 +328,8 @@ class SQLite(unittest.TestCase):
             settings = {prefix + key: value for key, value in {
                 "HOST": "localhost", "USER": "reader", "DATABASE": "shop", "PASSWORD": "fixture"}.items()}
             db = sdk.connect(provider, env=settings)
-            for tool, args in (("database_change", self.change), ("read_rows", {"table": "orders"})):
+            for tool, args in (("database_change", self.change), ("read_rows", {"table": "orders"}),
+                               ("query_sql", {"sql": "SELECT id FROM orders"})):
                 with patch.object(sdk.database, "connect", side_effect=RuntimeError(code)) as dial:
                     with self.assertRaises(sdk.ConnectorError) as denial:
                         if tool == "database_change":
@@ -414,9 +493,66 @@ class SQLite(unittest.TestCase):
         results = query.call("query_sql", {"sql": "SELECT title FROM orders WHERE id=?", "params": [1]})
         self.assertEqual(results["rows"], [["open"]])
         self.assertEqual(query.call("query_sql", {"sql": "SELECT * FROM private_orders"})["rows"], [[2, "internal"]])
-        with self.assertRaises(sdk.ConnectorError):
+        with self.assertRaises(sdk.ConnectorError) as invalid:
             query.call("query_sql", {"sql": "DELETE FROM orders", "params": []})
+        self.assertEqual(invalid.exception.code, "INVALID_REQUEST")
         self.assertEqual(self.data.execute("SELECT COUNT(*) FROM orders").fetchone(), (1,))
+
+    def test_sqlite_only_local_query_validation_is_invalid_request(self):
+        with sdk.connect("sqlite", env=self.env) as db:
+            with patch.object(sqlite3, "connect", wraps=sqlite3.connect) as dial:
+                for token, params in [(":private_marker", ["private_marker"]), ("?", []),
+                                      ("?", ["private_marker", 1])]:
+                    with self.assertRaises(sdk.ConnectorError) as invalid:
+                        db.call("query_sql", {"sql": "SELECT title FROM orders WHERE id=" + token,
+                                              "params": params})
+                    self.assertEqual(invalid.exception.code, "INVALID_REQUEST")
+                    self.assertNotIn("private_marker", repr(invalid.exception))
+                dial.assert_not_called()
+                with self.assertRaises(sdk.ConnectorError) as failed:
+                    db.call("query_sql", {"sql": "SELECT title FROM missing_private_marker"})
+                self.assertEqual(failed.exception.code, "FAILED")
+                self.assertNotIn("private_marker", repr(failed.exception))
+                dial.assert_called_once()
+            result = db.call("query_sql", {"sql": """SELECT title AS "?", 'it''s ?' FROM orders WHERE id = ?""",
+                                           "params": [1]})
+            self.assertEqual(result["rows"], [["open", "it's ?"]])
+
+    def test_network_query_validation_stops_before_connect_and_preserves_driver_errors(self):
+        for provider, prefix in [("postgres", "PG_"), ("mysql", "MYSQL_")]:
+            settings = {prefix + key: value for key, value in {
+                "HOST": "localhost", "USER": "reader", "DATABASE": "shop", "PASSWORD": "fixture"}.items()}
+            with self.subTest(provider=provider), sdk.connect(provider, env=settings) as db:
+                queries = [{"sql": "SELECT id FROM orders WHERE id = ?"},
+                           {"sql": "SELECT id FROM orders", "params": ["private_marker"]}]
+                if provider == "postgres":
+                    queries.extend([
+                        {"sql": 'WITH r AS (SELECT id AS "RecordID" FROM orders) SELECT recordid FROM r'},
+                        {"sql": 'SELECT id AS "OrderID" FROM orders UNION SELECT id FROM customers ORDER BY orderid'},
+                    ])
+                server_error = sdk.validation.InputError("private_marker")
+                with patch.object(sdk.database, "connect", side_effect=server_error) as dial:
+                    for query in queries:
+                        with self.assertRaises(sdk.ConnectorError) as invalid:
+                            db.call("query_sql", query)
+                        self.assertEqual(invalid.exception.code, "INVALID_REQUEST")
+                        self.assertNotIn("private_marker", repr(invalid.exception))
+                    dial.assert_not_called()
+                    with self.assertRaises(sdk.ConnectorError) as failed:
+                        db.call("query_sql", {"sql": "SELECT id FROM orders WHERE id = ?", "params": [1]})
+                    self.assertEqual(failed.exception.code, "FAILED")
+                    self.assertNotIn("private_marker", repr(failed.exception))
+                    dial.assert_called_once()
+
+    def test_unexpected_compiler_error_is_not_a_request_error(self):
+        with sdk.connect("sqlite", env=self.env) as db, patch.object(sqlite3, "connect") as dial:
+            with patch("soduwork_connector.connector_sqlite_query.prepare_query",
+                       side_effect=RuntimeError("private_marker")):
+                with self.assertRaises(sdk.ConnectorError) as failed:
+                    db.call("query_sql", {"sql": "SELECT title FROM orders"})
+            self.assertEqual(failed.exception.code, "FAILED")
+            self.assertNotIn("private_marker", repr(failed.exception))
+            dial.assert_not_called()
 
     def test_legacy_config_must_be_migrated_never_silently_ignored(self):
         with self.assertRaises(TypeError):

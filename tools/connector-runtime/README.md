@@ -128,6 +128,23 @@ result = orders.call("query_sql", {
 - Use `query_sql` for standalone read-only queries on SQLite, MySQL and PostgreSQL. Updates and deletes on these three databases require the complete primary key. A ClickHouse sorting key can match several rows. Check constraints and triggers when assessing indirect effects.
 - The `database_change` tool schema defines the change arguments. The caller can read back the record explicitly if needed. Node preserves integers outside its safe range as decimal strings.
 - `ConnectorError.code` distinguishes invalid settings or parameters (`INVALID_REQUEST`), explicit denial by the database or filesystem (`NOT_ALLOWED`) and read or runtime failures (`FAILED`). If the result of a submitted change is uncertain (`OUTCOME_UNKNOWN`), inspect the target before considering another attempt. Do not replay automatically. The caller manages auditing and idempotency.
+- A `query_sql` request with a different number of `?` placeholders and parameters returns `INVALID_REQUEST` before opening a database connection. The MySQL and PostgreSQL compilers also report unsupported queries at this stage. SQLite parses the statement during execution. A missing table or an unexpected compiler failure returns `FAILED`. Diagnostics omit SQL text and parameter values.
+
+## Discovering execution modes
+
+Database tools expose `execution.modes`. The values `call`, `autocommit` and `transaction` map to `db.call`, `db.autocommit` and `tx.call`. For `database_change`, consult `execution.operations[operation]` for the selected action's `required` and `optional` arguments and its own `modes`. For example, MySQL supports `update` in a transaction or as a single commit, while `drop_table` only supports a single commit. The caller chooses the mode. Never fall back automatically to an independent commit. Discovery grants no database privileges.
+
+The `query_sql` tool's `execution.query` describes the dialect, placeholders and limits. SQLite uses `sqlite-select`. MySQL and PostgreSQL use `bounded-select` with explicit columns, at most four physical table references, 16 outputs, 32 parameters and 100 rows. On servers with window functions, pass `params: ["active", 3]` to return the three highest scoring active records per team.
+
+```sql
+WITH ranked AS (
+  SELECT team, id, ROW_NUMBER() OVER (PARTITION BY team ORDER BY score DESC, id) AS rn
+  FROM records WHERE status = ?
+)
+SELECT team, id FROM ranked WHERE rn <= ? ORDER BY team, rn
+```
+
+Use a single nonrecursive CTE with one outer read of that CTE, or combine two projections of equal width with `UNION` or `UNION ALL`. For a union, sort by output names from the first branch. Apply sorting and row limits only to the final result. The only window function is a projected `ROW_NUMBER()` with mandatory ordering inside `OVER`, optional partition columns and no aggregation in the same block. Bind filter values to `?` in source order. Check `truncated` for incomplete results.
 
 ## Network drivers
 
