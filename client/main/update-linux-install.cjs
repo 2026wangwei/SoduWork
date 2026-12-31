@@ -76,9 +76,10 @@ function _failMessage(result) {
   const code = result.error ? result.error.code : null;
   if (code === 'ENOENT') return '系统缺少 pkexec，无法自动安装更新';
   /* pkexec uses 126 for canceled authorization and 127 for authorization failure. */
-  if (result.error && (result.error.code === 126 || result.error.code === 127)) {
+  if (code === 126) {
     return '未获得系统授权，已取消安装更新';
   }
+  if (code === 127) return '未获得系统授权，请检查系统授权服务和 pkexec 配置后重试';
   const detail = String(result.stderr || result.stdout || '').trim()
     .split('\n').slice(-4).join('\n').slice(0, 400);
   return '安装更新失败' + (detail ? '：' + detail : '');
@@ -101,11 +102,40 @@ async function run(planInfo, installer, deps = {}) {
   return { ok: false, message: _failMessage(result) };
 }
 
+// Preserve desktop choices, never a previous document, deep link or debugging option.
+function restartArgs(argv) {
+  const args = [];
+  for (let i = 1; i < argv.length; i++) {
+    let arg = argv[i];
+    if (arg === '--') break;
+    if ((arg === '--ozone-platform' || arg === '--password-store') && argv[i + 1] && !argv[i + 1].startsWith('-')) {
+      arg += '=' + argv[++i];
+    }
+    if (/^--(?:ozone-platform=(?:x11|wayland|auto)|disable-gpu|no-proxy-server|password-store=(?:gnome-libsecret|kwallet|kwallet5|kwallet6))$/.test(arg)) {
+      args.push(arg);
+    }
+  }
+  return args;
+}
+
+function restricted(readStatus) {
+  try {
+    return /^NoNewPrivs:\s*1$/m.test(readStatus());
+  } catch {
+    // Without procfs, let the normal system authorization check decide.
+    return false;
+  }
+}
+
 /*
  * Use the shared pending, installing, and restarting lifecycle through caller-provided
  * state, reporting, and exit hooks; this module owns no runtime singleton.
  */
 async function installManaged(ctx, planInfo, installer, manifest) {
+  // A restricted launch cannot use setuid pkexec. Keep that policy intact.
+  if (restricted(ctx.readStatus || (() => fs.readFileSync('/proc/self/status', 'utf8')))) {
+    return ctx.installManual(installer, manifest);
+  }
   await ctx.writePending({
     schema: 1, attemptId: ctx.attemptId, targetVersion: manifest.version,
     createdAt: new Date().toISOString(), installer: require('path').basename(installer),
@@ -122,9 +152,8 @@ async function installManaged(ctx, planInfo, installer, manifest) {
   }
   const binary = ctx.binary;
   if (binary && fs.existsSync(binary)) {
-    // Electron waits for this instance to exit, including releasing its lock.
-    // Spawning now races requestSingleInstanceLock in the new instance.
-    try { ctx.relaunch({ execPath: binary, args: [] }); }
+    // The old single-instance lock must be released before the new app starts.
+    try { ctx.relaunch({ execPath: binary, args: restartArgs(ctx.argv || process.argv) }); }
     catch (_) { /* Do not undo installation if restart fails; the user can launch the app manually. */ }
   }
   ctx.set({ state: 'installing', phase: 'restarting', phaseProgress: null });

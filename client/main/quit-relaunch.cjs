@@ -21,7 +21,7 @@ function create(app, { argv = process.argv } = {}) {
     if (requested && !updateQuit) {
       const args = fileOpen.relaunchArgs(argv, [...pending]).filter(arg => !firstChat.view(arg));
       if (setupLink && !updateQuit) args.push(setupLink);
-      app.relaunch({ args });
+      require('./linux-relaunch.cjs').relaunch(app, { args });
     }
   });
   return {

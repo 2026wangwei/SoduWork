@@ -406,7 +406,9 @@ function _syncOverlayShape(settled){
   if(key===_lastShapeKey)return;
   _lastShapeKey=key;
   _lastShapeRects=rects;
-  soduWorkAPI.setOverlayShape(rects,visualRects,petPriorityRects,keyboardRects);
+  // Capture starts on press. Both widgets enter drag mode only after movement.
+  const movingWidget=captured || (_dragMode && document.getElementById('pet')?.classList.contains('dragging'));
+  soduWorkAPI.setOverlayShape(rects,visualRects,petPriorityRects,keyboardRects,movingWidget);
 }
 // Let the dock yield to the workspace without changing its saved visibility.
 if(IS_ELECTRON && window.soduWorkAPI?.onDockSuppression){

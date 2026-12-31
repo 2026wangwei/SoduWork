@@ -262,18 +262,94 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     const contents = view.webContents;
     Object.defineProperty(win, 'webContents', { value: contents });
     win.once('closed', () => { if (!contents.isDestroyed()) contents.close(); });
-    let crop;
-    function update(rects, next = desktop) {
-      const left = Math.min(...rects.map(r => r.x));
-      const top = Math.min(...rects.map(r => r.y));
-      const width = Math.max(...rects.map(r => r.x + r.width)) - left;
-      const height = Math.max(...rects.map(r => r.y + r.height)) - top;
+    // Reserve one drag tile plus its travel before retile (see core/electron.js).
+    // The ring and pointer capture change the input mask independently of paint.
+    const margin = 140 + 100;
+    function paintAxis(start, length, limit, previous, size) {
+      // Discard oversized buffers after distant widgets disappear.
+      if (size >= length && size <= length + 4 * margin) {
+        if (start >= previous && start + length <= previous + size) return [previous, size];
+      } else {
+        size = length + Math.min(2 * margin, Math.floor((limit - length) / 2));
+      }
+      const origin = start - Math.floor((size - length) / 2);
+      return [Math.max(0, Math.min(limit - size, origin)), size];
+    }
+    let crop, buffered = false, pinned = false, settleTimer = null;
+    let anchored = false, trimPending = false;
+    function anchoredExtent(end, limit, size) {
+      if (size >= end) return size;
+      // Leave room for the ring and its animation envelope to reopen after
+      // release. Near an edge retain more slack than a centered crop.
+      return end + Math.min(margin, Math.ceil((limit - end) * 0.75));
+    }
+    function cancelSettle() {
+      if (settleTimer !== null) clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+    function resetPaint() {
+      cancelSettle();
+      if (pinned || anchored) {
+        pinned = anchored = trimPending = buffered = false;
+        _appliedOverlayShape = [];
+      }
+    }
+    function settlePaint() {
+      if (!pinned && !trimPending) return;
+      cancelSettle();
+      // Wait for the renderer's 200 ms release animation. Input has already
+      // returned to the exact targets and is independent of this paint crop.
+      settleTimer = setTimeout(() => {
+        if (!isCurrent(win) || _overlayDragging) return;
+        settleTimer = null;
+        if (quitting || !win.isVisible() || _emergencyMode || _overlayAwaitingShape || !_overlayShapeEnabled) return;
+        // Moving the host and counter-moving its view can present different
+        // frames on XWayland. Trim only the trailing edges at the drag origin.
+        pinned = trimPending = buffered = false;
+        anchored = true;
+        applyOverlayShape(_lastOverlayRects, false, _lastVisualRects, _overlayPetPriorityRects);
+      }, 300);
+    }
+    _windowDisposers.push(cancelSettle);
+    function update(rects, next = desktop, buffer = false, movingWidget = false) {
+      let left = Math.min(...rects.map(r => r.x));
+      let top = Math.min(...rects.map(r => r.y));
+      let width = Math.max(...rects.map(r => r.x + r.width)) - left;
+      let height = Math.max(...rects.map(r => r.y + r.height)) - top;
+      if (!buffer || !_overlayShape.equal([desktop], [next])) resetPaint();
+      if (buffer) {
+        const old = buffered && crop && _overlayShape.equal([desktop], [next]) ? crop : undefined;
+        // A rail without a companion starts with an unbuffered window.
+        // Expand once when a moving widget has no suitable local buffer.
+        // The X11 input region remains limited to the reported controls.
+        if (movingWidget && (!old || left + next.x < old.x || top + next.y < old.y ||
+            left + next.x + width > old.x + old.width || top + next.y + height > old.y + old.height)) {
+          pinned = true;
+        }
+        if (pinned) {
+          left = top = 0;
+          width = next.width;
+          height = next.height;
+        } else if (anchored) {
+          if (movingWidget && old && (old.width - left - width > 2 * margin ||
+              old.height - top - height > 2 * margin)) trimPending = true;
+          width = anchoredExtent(left + width, next.width, old?.width);
+          height = anchoredExtent(top + height, next.height, old?.height);
+          left = top = 0;
+        } else {
+          [left, width] = paintAxis(left, width, next.width, old && old.x - next.x, old?.width);
+          [top, height] = paintAxis(top, height, next.height, old && old.y - next.y, old?.height);
+        }
+      }
+      buffered = buffer;
       const bounds = { x: next.x + left, y: next.y + top, width, height };
       if (!crop || !_overlayShape.equal([crop], [bounds]) || !_overlayShape.equal([desktop], [next])) {
         // A failed native resize must retry against the new desktop on recovery.
+        const resizeView = !anchored || !crop || crop.x !== bounds.x || crop.y !== bounds.y ||
+          !_overlayShape.equal([desktop], [next]);
         crop = null;
         desktop = next;
-        view.setBounds({ x: -left, y: -top, width: next.width, height: next.height });
+        if (resizeView) view.setBounds({ x: -left, y: -top, width: next.width, height: next.height });
         win.setBounds(bounds);
         crop = bounds;
       }
@@ -284,7 +360,9 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
         ...r, x: r.x + desktop.x - crop.x, y: r.y + desktop.y - crop.y
       })), crop);
     }
-    return { update, targetsFor, targets: [], getContentBounds: () => desktop, input: createInputRegion(win) };
+    return { update, targetsFor, targets: [], getContentBounds: () => desktop, input: createInputRegion(win),
+      get holdingPaint() { return pinned || anchored; },
+      cancelSettle, settlePaint, resetPaint };
   }
 
   let _started = false;
@@ -342,7 +420,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
   function start() {
     if (_started || _disposed) return;
     _started = true;
-    if (waylandPanel) {
+    if (waylandPanel || x11) {
       const beforeQuit = () => { quitting = true; };
       app.once('before-quit', beforeQuit);
       _lifecycleDisposers.push(() => app.removeListener('before-quit', beforeQuit));
@@ -377,6 +455,10 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
       for (const event of ['suspend', 'resume']) {
         powerMonitor.on(event, resetRendererHealth);
         _lifecycleDisposers.push(() => powerMonitor.removeListener(event, resetRendererHealth));
+      }
+      if (x11) {
+        powerMonitor.on('resume', recoverX11);
+        _lifecycleDisposers.push(() => powerMonitor.removeListener('resume', recoverX11));
       }
     }
     registerEmergencyShortcut();
@@ -600,7 +682,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     if (typeof _overlayInputGuardTimer.unref === 'function') _overlayInputGuardTimer.unref();
   }
 
-  function applyOverlayShape(rects, remember = true, visualRects = rects, petPriorityRects = []) {
+  function applyOverlayShape(rects, remember = true, visualRects = rects, petPriorityRects = [], movingWidget = false) {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
     _idleProjection = null;
     const bounds = _overlayContentSize();
@@ -652,7 +734,11 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
       // Lifecycle restores (remember=false) must reapply after show. Normal
       // renderer notifications need no native repaint when the region is unchanged.
       if (!remember || !_overlayShapeEnabled || !_overlayShape.equal(applied, _appliedOverlayShape)) {
-        const local = viewport ? viewport.update(applied) : applied;
+        const moving = movingWidget && _overlayDragging;
+        // The final shape may arrive before pointer capture is released.
+        const buffer = !!viewport?.input && _lastPointerOnlyReport && visual.length > 0 &&
+          (petEnabled || moving || viewport.holdingPaint);
+        const local = viewport ? viewport.update(applied, undefined, buffer, moving) : applied;
         if (!viewport?.input) mainWindow.setShape(local);
       }
       if (viewport?.input) viewport.targets = viewport.targetsFor(targets);
@@ -694,6 +780,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
 
   function notifyOverlayBlur() {
     _overlayDragging = false;
+    viewport?.resetPaint();
     if (!isCurrent(mainWindow) || _emergencyMode || _overlayAwaitingShape) return;
     // Keep the visible regions intact, but release input until the renderer has
     // dismissed transient panels and acknowledged this exact geometry revision.
@@ -962,7 +1049,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     setOverlayIdleInput();
   }
 
-  function syncOverlayVisibility() {
+  function syncOverlayVisibility(restoreX11 = false) {
     if (!isCurrent(mainWindow)) return;
     // A mapped transparent window is still a window to GNOME, even with a 1px shape.
     // Keep it unmapped until actual content is ready; transient non-interactive
@@ -976,7 +1063,10 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
       publishCompanionVisibility(mainWindow);
       return;
     }
-    if (waylandPanel && mainWindow.isMinimized()) mainWindow.restore();
+    if ((x11 || waylandPanel) && mainWindow.isMinimized?.()) {
+      if (x11 && !restoreX11) return;
+      mainWindow.restore();
+    }
     if (!mainWindow.isVisible()) {
       if (waylandPanel) mainWindow.show(); // Wayland does not support showInactive.
       else mainWindow.showInactive();
@@ -992,7 +1082,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     panelDismissed = false;
     if (_emergencyMode) { recoverFromEmergency(); return; }
     syncCompanionLayer();
-    syncOverlayVisibility();
+    syncOverlayVisibility(true);
   }
 
   function hide(fromPanel = false) {
@@ -1002,7 +1092,14 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     syncOverlayVisibility();
   }
 
+  function recoverX11() {
+    later(() => {
+      if (!quitting) syncOverlayVisibility(true);
+    }, 0);
+  }
+
   function restorePanel() {
+    if (x11) return recoverX11();
     if (!waylandPanel || quitting || _disposed || _emergencyMode) return;
     if (!isCurrent(mainWindow)) createWindow();
     if (panelDismissed) show();
@@ -1139,6 +1236,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     /* Restore native clipping after explicit tray or crash-recovery shows. */
     mainWindow.on('hide', () => {
       if (!isCurrent(owner)) return;
+      viewport?.resetPaint();
       _stopOverlayInputGuard();
       _setOverlayInputIgnored(true);
       publishCompanionVisibility(owner);
@@ -1243,7 +1341,13 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
       e.preventDefault();
       if (!_overlayHiddenByUser) hide(waylandPanel);
     };
-    mainWindow.on('minimize', dismiss);
+    // KWin can temporarily iconify the X11 host during a display transition.
+    // Withdrawing it here would turn a transient state into a permanent user hide.
+    if (x11) {
+      mainWindow.on('restore', () => {
+        if (isCurrent(owner)) recoverX11();
+      });
+    } else mainWindow.on('minimize', dismiss);
     if (waylandPanel) mainWindow.on('close', dismiss);
 
     mainWindow.on('closed', () => {
@@ -1387,12 +1491,14 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     _idleProjection = null;
     _overlayDragging = next;
     if (next) {
+      viewport?.cancelSettle();
       /* The renderer entered drag mode. Keep input and stacking stable while the pet or rail is
          dragged so work-window or display boundaries cannot cut the drag short. */
       _setOverlayInputIgnored(false);
       _setOverlayTopmost(true);
     } else {
       _setOverlayTopmost(true);
+      viewport?.settlePaint();
       // The renderer can publish its settled geometry before releasing capture.
       if (x11 && _lastPointerOnlyReport && !_overlayAwaitingShape && !_emergencyMode && _overlayShapeEnabled) {
         applyOverlayShape(_lastOverlayRects, true, _lastVisualRects, _overlayPetPriorityRects);
@@ -1405,7 +1511,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
    * Validate visible interactive rectangles from the trusted overlay sender before applying
    * native regions; workspace windows cannot change the overlay shape.
    */
-  onIpc('window-set-overlay-shape', (event, rects, revision, visualRects = rects, petPriorityRects = [], keyboardRects) => {
+  onIpc('window-set-overlay-shape', (event, rects, revision, visualRects = rects, petPriorityRects = [], keyboardRects, movingWidget) => {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
     if (_emergencyMode) return;
     // Only the first navigation accepts legacy reports without a revision.
@@ -1418,7 +1524,7 @@ function create({ app, BrowserWindow, WebContentsView, ipcMain, screen, globalSh
     }
     _lastPointerOnlyReport = (x11 || waylandPanel) && (Array.isArray(keyboardRects) ? keyboardRects.length === 0 :
       keyboardRects === undefined && petEnabled && visualRects?.length === 1);
-    if (applyOverlayShape(rects, true, visualRects, petPriorityRects)) {
+    if (applyOverlayShape(rects, true, visualRects, petPriorityRects, movingWidget === true)) {
       _overlayShapeReported = true;
       if (_rendererReady) clearReadyWatchdog();
       if (revision === _overlayShapeRevision) _overlayAwaitingShape = false;
