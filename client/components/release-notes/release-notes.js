@@ -135,12 +135,15 @@
   }
   async function openHistory() {
     if (dialog || busy || !bridge()) return;
+    const token = request;
     busy = true;
     try {
       const releases = await bridge().list(locale());
+      if (token !== request) return;
       const version = await bridge().version();
+      if (token !== request) return;
       show({ releases, version, automatic: false }, true);
-    } catch (_) { global.petSay?.(t('error')); }
+    } catch (_) { if (token === request) global.petSay?.(t('error')); }
     finally { busy = false; }
   }
   global.addEventListener('soduwork-locale-change', async () => {
