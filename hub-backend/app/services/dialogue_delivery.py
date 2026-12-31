@@ -28,41 +28,30 @@ FORMATS = {
 }
 # Keep a single inventory for a page and a separately requested image.
 FORMATS.update({"html+" + kind: FORMATS["html"] | suffixes for kind, suffixes in FORMATS.items()
-                if suffixes < FORMATS["image"]})
+                if suffixes <= FORMATS["image"]})
 # A drawing without an explicit format may be delivered as a visual page.
 FORMATS["drawing"] = FORMATS["html"] | FORMATS["image"]
+_IMAGE = r"图片|图像|海报|\b(?:image|poster)\b"
+_IMAGE_SUBJECT = _IMAGE + r"|插画|插图|\billustration\b"
 _FORMATS = (
     ("png", r"\bpng\b"), ("jpeg", r"\bjpe?g\b"), ("svg", r"\bsvg\b"), ("webp", r"\bwebp\b"), ("gif", r"\bgif\b"),
     ("pdf", r"\bpdf\b"), ("word", r"\b(?:doc|word)\b"), ("docx", r"\bdocx\b"),
     ("excel", r"\b(?:xls|excel)\b"), ("xlsx", r"\bxlsx\b"), ("csv", r"\bcsv\b"),
     ("slides", r"\b(?:ppt|powerpoint)\b|演示文稿|幻灯片"), ("pptx", r"\bpptx\b"),
     ("md", r"\.md\b|\bmarkdown\s*(?:文件|file)"), ("txt", r"\.txt\b|\btxt\s*(?:文件|file)"),
-    ("image", r"图片|图像|插画|插图|海报|\b(?:image|illustration|poster)\b"),
+    ("image", _IMAGE_SUBJECT),
     ("document", r"(?:报告|文档|文本)(?:文件|附件)|(?:报告|文档).*下载|\b(?:document file|report file)\b"),
 )
 _DRAW = re.compile(r"^(?:(?:请|帮我|给我|麻烦|帮忙|再|能不能|可以)\s*)*(?:绘制|画(?:一|个|张|只|幅)|画出)|"
                    r"^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:draw|paint|illustrate)\s+", re.I)
 _PAGE = r"(?:\b(?:html5?|htm|web\s*page)\b|网页)"
-_DRAW_PAGE = re.compile(
-    r"(?:导出|保存|输出|交付|只要|给我|制作|生成|做成|制成|存成|格式|形式|用|以|[,，;；\n]|\b(?:as|in|using|with|into)\s+)"
-    r"\s*(?:为|成|是|[:：]|an?\s+)?\s*(?:一[个份张]\s*)?(?:单文件|单页|(?:single(?:[- ]file)?|standalone)\s+)?"
-    r"(?:[^\s,，;；。]{1,80}\.)?" + _PAGE + r"|" + _PAGE + r"\s*(?:格式|文件|页面|网页|形式|版本|内嵌|实现|format\b|only\b)"
-    r"|(?:[\u4e00-\u9fff]|\()\s*" + _PAGE + r"\s*\)?[。.!?]?\s*$", re.I | re.ASCII)
-_SEPARATE = re.compile(r"分别|各一份|各一个|\b(?:both|separately)\b", re.I)
 _IMAGE_FORMAT = r"\b(png|jpe?g|gif|webp|svg)\b"
-_JOIN = r"\s*(?:和|与|及|、|and\b)\s*"
-_FILE_STEM = r"[^\s,;]{1,80}"
-
-
-def _pair(page, image, join=_JOIN):
-    return re.compile(page + join + image + "|" + image + join + page, re.I | re.ASCII)
-
-
-_PAGE_PAIR = _pair(_PAGE, _IMAGE_FORMAT)
-_NAMED_PAIR = _pair(r"\.html?\b", r"\." + _IMAGE_FORMAT, _JOIN + _FILE_STEM)
-_IMAGE_EXPORT = re.compile(r"(?:(?:导出|保存|输出|存)(?:成|为)?\s*|\b(?:as|in|export|save|separate)\s+(?:an?\s+)?)"
-                           r"(?:" + _FILE_STEM + r"\.)?" + _IMAGE_FORMAT + "|" + _IMAGE_FORMAT + r"\s*格式",
-                           re.I | re.ASCII)
+_VISUAL_FORMAT = re.compile("(?:" + _PAGE + "|" + _IMAGE_FORMAT + ")", re.I | re.ASCII)
+_FILE = r"\s*(?:an?\s+)?(?:[^\s,;]{1,80}\.)?"
+_EXPORT = re.compile(r"(?:(?:导出|另存|保存|输出|交付)(?:为|成|在)?(?:一[个份张])?|\b(?:export|save|deliver)\b(?: as)?)"
+                     + _FILE + "$", re.I)
+_JOIN = re.compile(r"(?:\s*(?:文件|files?))?\s*(?:和|与|及|、|and\b)" + _FILE, re.I)
+_SEPARATE = re.compile(r"分别|各一份|各一个|两个文件|\b(?:both|separately|two files)\b", re.I)
 _HOME_PLAN = re.compile(r"户型(?:平面)?图|(?:室内|住宅|公寓|家装|房屋|家居).{0,30}(?:平面图|布局图)|"
                         r"(?:residential|house|home|apartment|interior)[ -]+(?:design[ -]+)?floor[ -]?plan", re.I)
 _MAKE = re.compile(r"生成|制作|创建|导出|另存|保存|输出|写一份|\b(?:create|make|generate|export|save|write)\b", re.I)
@@ -187,17 +176,38 @@ class OpenCodeScratchImages:
 def _drawing_output(request):
     # Preserve output instructions directly following a reference, as in Pi.
     positive = re.sub(r"\b\w+\b\s*(?:作为|用作|仅供|仅作|作)\s*(?:参考|背景|素材)", "", request, flags=re.I | re.ASCII)
-    positive = re.sub(r"(?:参考|根据|\b(?:from|based on)\b)"
-                      r"(?:(?!生成|输出|导出|保存|制作|做成|\b(?:export|save|as)\b)[^,，;；。!?\n])*", "", positive, flags=re.I)
-    positive = re.sub(r"(?:不用|无需|不要|不需要|别用|\b(?:not|no)\b)[^,，;；。!?\n]*", "", positive, flags=re.I)
-    positive = re.sub(r"(?:使用|内嵌|\busing)\s*" + _FILE_STEM + r"\." + _IMAGE_FORMAT, "", positive, flags=re.I | re.ASCII)
-    return positive
+    positive = re.sub(r"(?:参考|根据|关于|\b(?:from|based on|about)\b)"
+                      r"(?:(?!生成|输出|导出|保存|制作|做成|\b(?:export|save|as)\b)[^,;。!?\n])*", "", positive, flags=re.I)
+    positive = re.sub(r"(?:不用|无需|不要|不需要|不是|(?<!\w)别|如果|若|\b(?:not|no|without|if|don't)\b)[^,;。!?\n]*",
+                      "", positive, flags=re.I)
+    return re.sub(r"(?:使用|内嵌|\busing)\s*[^\s,;]{1,80}\." + _VISUAL_FORMAT.pattern, "", positive, flags=re.I | re.ASCII)
+
+
+def _visual_exports(output):
+    """Bind each explicit export to its format or list of formats."""
+    exports = set()
+    separate = _SEPARATE.search(output)
+    for clause in re.split(r"[,;。!?\n]", output):
+        previous, end = "", 0
+        for marker in _VISUAL_FORMAT.finditer(clause):
+            kind = (marker[1] or "html").lower()
+            if kind == "jpg":
+                kind = "jpeg"
+            prefix, end = clause[end:marker.start()], marker.end()
+            image_format = kind != "html" and (clause[end:].lstrip().startswith("格式") or
+                                                re.search(r"\b(?:as|in|separate)\s+(?:an?\s+)?$", prefix, re.I))
+            if _EXPORT.search(prefix) or image_format:
+                exports.add(kind)
+            elif previous and _JOIN.fullmatch(prefix) and (previous in exports or separate or prefix.endswith(".")):
+                exports.update((previous, kind))
+            previous = kind
+    return exports
 
 
 def _drawing_page(output):
-    plan = _HOME_PLAN.search(output) and not re.search(
+    plan = not _VISUAL_FORMAT.search(output) and _HOME_PLAN.search(output) and not re.search(
         r"办公|商铺|厂房|商场|酒店|施工图|office|commercial|hotel|\b(?:cad|dxf|dwg)\b", output, re.I | re.ASCII)
-    return (plan or _DRAW_PAGE.search(output) or _PAGE_PAIR.search(output)
+    return (plan or re.search(_PAGE, output, re.I | re.ASCII)
             or "单页" in output and re.search(r"\b(?:svg|canvas)\b", output, re.I | re.ASCII))
 
 
@@ -216,27 +226,38 @@ def requested(run):
     drawing = _DRAW.search(text)
     verb = drawing or _MAKE.search(text)
     if verb:
-        # Only an explicit request for separate files needs two outputs.
-        # References and excluded formats must not add delivery requirements.
-        output = re.split(r"根据|参考|\b(?:using|from|based on)\b", text[verb.start():], maxsplit=1, flags=re.I)[0]
-        if drawing:
-            output = re.sub(r"(?:不用|无需|不要|不需要|别用|\b(?:not|no)\b)\s*" + _IMAGE_FORMAT,
-                            "", output, flags=re.I | re.ASCII)
+        request = text[verb.start():]
+        output = re.split(r"根据|参考|\b(?:using|from|based on)\b", request, maxsplit=1, flags=re.I)[0]
+        visual = drawing or re.search(_IMAGE_SUBJECT, output, re.I | re.ASCII) or (
+            re.search(_PAGE, output, re.I | re.ASCII) and re.search(_IMAGE_FORMAT, output, re.I | re.ASCII))
+        if visual:
+            # Use the same opt-out as artifact selection before removing
+            # negative clauses. The standalone bridge receives the resolved kind.
+            if __package__:
+                from . import local_artifacts
+            else:
+                local_artifacts = importlib.import_module("local_artifacts")
+            if local_artifacts.text_only(text):
+                return ""
+            output = _drawing_output(request)
         kinds = [kind for kind, pattern in _FORMATS if re.search(pattern, output, re.I | re.ASCII)]
-        if drawing or "image" in kinds or _PAGE_PAIR.search(output) or _NAMED_PAIR.search(output):
-            output = _drawing_output(text[verb.start():])
-            separate = _NAMED_PAIR.search(output) or _SEPARATE.search(text) and _PAGE_PAIR.search(output)
+        if visual:
+            exports = _visual_exports(output)
+            images = exports - {"html"}
             page = _drawing_page(output)
-            if separate or page:
-                text = re.sub(r"\binline\s+svg\b|不要生成\s*" + _IMAGE_FORMAT, "", text, flags=re.I | re.ASCII)
-            # A requested export takes precedence over the format of a texture or other input.
-            export = separate or _IMAGE_EXPORT.search(output)
-            if export:
-                image = (export[1] or export[2]).lower()
-                kinds = [("html+" if separate else "") + ("jpeg" if image == "jpg" else image)]
+            if page:
+                text = re.sub(r"\binline\s+svg\b|(?:不要生成|\b(?:do not|don't)\s+\w+(?:\s+an?)?)\s*" + _IMAGE_FORMAT,
+                              "", text, flags=re.I | re.ASCII)
+            if images:
+                image = images.pop() if len(images) == 1 else "image"
+                kinds = [("html+" if "html" in exports else "") + image]
             elif page:
-                kinds = [kind for kind, pattern in _FORMATS if kind not in {"image", "document", "svg"}
-                         and re.search(pattern, output, re.I | re.ASCII)] or ["html"]
+                # A raster is a separate file unless it was excluded as an
+                # input. SVG is also a native element inside an HTML page.
+                kinds = [kind for kind in kinds if kind not in {"image", "svg", "document"}
+                         and ("html" not in exports or not FORMATS[kind] <= FORMATS["image"])] or ["html"]
+            elif kinds == ["image"] and not re.search(_IMAGE, output, re.I | re.ASCII):
+                kinds = ["image" if _VISUAL_FORMAT.search(text) else "drawing"]
         if _INLINE.search(text):
             return ""
         specific = [kind for kind in kinds if not any(FORMATS[other] < FORMATS[kind] for other in kinds)]
@@ -247,7 +268,7 @@ def requested(run):
     if not drawing:
         return ""
     # A reference or excluded format must not authorize a page fallback.
-    return "image" if re.search(_PAGE + "|" + _IMAGE_FORMAT, text, re.I | re.ASCII) else "drawing"
+    return "image" if _VISUAL_FORMAT.search(text) else "drawing"
 
 
 def output_clause(text: str) -> str:
@@ -324,10 +345,14 @@ _MARKDOWN_LINK = re.compile(r"!?\[(?:\\.|[^\[\]\\])*\]\(\s*(?:<([^>\r\n]+)>|((?:
                             r"(?:\s+\"[^\"\r\n]*\")?\s*\)")
 
 
-def _destinations(answer, *, exclude_references=False):
-    targets = {unquote(m[1] or m[2]).replace("\\", "/").removeprefix("./")
-               for m in _MARKDOWN_LINK.finditer(answer)
-               if not exclude_references or not m[0].lstrip("![ ").lower().startswith(("参考", "reference"))}
+def _destinations(answer, *, references=None):
+    targets = set()
+    for m in _MARKDOWN_LINK.finditer(answer):
+        name = unquote(m[1] or m[2]).replace("\\", "/").removeprefix("./")
+        if references is not None and m[0].lstrip("![ ").lower().startswith(("参考", "reference")):
+            references.add(name)
+        else:
+            targets.add(name)
     return targets, _MARKDOWN_LINK.sub(" ", answer).replace("\\", "/")
 
 
@@ -370,36 +395,11 @@ def _visual_page(data):
     return parser.found
 
 
-def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_digests=None, published_image=False,
-           presented=frozenset()):
-    if not kind or len(answer) > 256 * 1024:
-        return [], ""
-    visual = FORMATS[kind] <= FORMATS["drawing"]
-    targets, prose = _destinations(answer, exclude_references=visual)
-    affirmative = claims_delivery(answer)
-    question = answer.rstrip().endswith(("?", "？")) and not affirmative
-    if visual and question and re.search(r"已(?:经)?完成|完成了|\b(?:done|completed)\b", prose, re.I):
-        question = False
-    claimed = correcting or bool(presented) or affirmative
-    if visual and not claimed and not _NEGATIVE.search(answer):
-        # A local product link can be the entire answer. Its wording should
-        # not determine which receipts are checked.
-        local_link = any(not re.match(r"^(?:[a-z][\w+.-]*:)?//", name, re.I)
-                         and Path(name).suffix.lower() in FORMATS["drawing"] for name in targets)
-        claimed = (local_link and not question) or ("+" in kind and bool(writes or published_image))
-    if not claimed and not writes:
-        return [], ""
-    if correcting and answer and (_NEGATIVE.search(answer) or question):
-        return [], ""
-    try:
-        root = _root(cwd, key)
-    except ValueError:
-        return [], ""
-    after = inventory(cwd, key, kind) if before is not None and claimed else None
-    changed = {name: stamp for name, stamp in (after or {}).items() if before.get(name) != stamp}
-    # A completed write is evidence even in a workspace too large to inventory.
+def _current_writes(root, writes, suffixes, before):
+    """Use only completed writes in this turn's delivery directory."""
+    current = {}
     for target in writes:
-        if not target.is_relative_to(root) or target.suffix.lower() not in FORMATS[kind]:
+        if not target.is_relative_to(root) or target.suffix.lower() not in suffixes:
             continue
         rel = target.relative_to(root)
         if (any(p.startswith(".") or p in _EXCLUDED for p in rel.parts)
@@ -408,10 +408,58 @@ def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_di
         try:
             if target.resolve(strict=True) == target:
                 info = target.lstat()
-                changed[rel.as_posix()] = (info.st_ino, info.st_size, info.st_mtime_ns)
+                stamp = (info.st_ino, info.st_size, info.st_mtime_ns)
+                if before is None or stamp != before.get(rel.as_posix()):
+                    current[rel.as_posix()] = stamp
         except (OSError, RuntimeError):
             continue
+    return current
+
+
+def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_digests=None, published_image=False,
+           presented=frozenset()):
+    if not kind or len(answer) > 256 * 1024:
+        return [], ""
+    visual = FORMATS[kind] <= FORMATS["drawing"]
+    references: set[str] = set()
+    targets, prose = _destinations(answer, references=references if visual else None)
+    try:
+        root = _root(cwd, key)
+    except ValueError:
+        return [], ""
     prefix = ".soduwork-drafts/%s/" % key if key else ""
+    current = _current_writes(root, writes, FORMATS["drawing"] if visual else FORMATS[kind], before)
+    if references:
+        references.difference_update(targets)
+        current = {name: stamp for name, stamp in current.items()
+                   if not {name, prefix + name, (root / name).as_posix()} & references}
+    affirmative = claims_delivery(answer)
+    question = answer.rstrip().endswith(("?", "？")) and not affirmative
+    if visual and question and re.search(r"已(?:经)?完成|完成了|\b(?:done|completed)\b", prose, re.I):
+        question = False
+    # A local product link or present receipt is a declaration even when
+    # the answer also describes an unsuccessful export.
+    declared_types: set[str] = set()
+    evidence = bool(presented)
+    if visual:
+        suffixes = {Path(name).suffix.lower() for name in targets
+                    if not re.match(r"^(?:[a-z][\w+.-]*:)?//", name, re.I)} & FORMATS["drawing"]
+        suffixes.update(path.suffix.lower() for path in presented)
+        # A declaration identifies one product. Never substitute a different
+        # .htm for the linked .html, or hide the other half of a pair.
+        for part in kind.split("+"):
+            if FORMATS[part] & suffixes:
+                declared_types.update(FORMATS[part])
+        evidence |= bool(current or published_image or suffixes and not question)
+    claimed = evidence or correcting or affirmative
+    if not claimed and not current:
+        return [], ""
+    if correcting and not evidence and answer and (_NEGATIVE.search(answer) or question):
+        return [], ""
+    after = inventory(cwd, key, kind) if before is not None and claimed else None
+    changed = {name: stamp for name, stamp in (after or {}).items() if before.get(name) != stamp}
+    # A completed write is evidence even in a workspace too large to inventory.
+    changed.update({name: stamp for name, stamp in current.items() if Path(name).suffix.lower() in FORMATS[kind]})
     # A label such as [puppy.png](missing.png) cannot vouch for its destination.
     remaining, links = set(kind.split("+")), []
     if published_image:
@@ -423,10 +471,13 @@ def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_di
     for name, stamp in changed.items():
         relative = prefix + name
         target = Path(cwd, relative)
-        linked = name in targets or relative in targets or target.as_posix() in targets
+        paths = {name, relative, target.as_posix()}
+        linked = bool(paths & targets)
         declared = linked or target in presented
         visual_page = kind == "drawing" and target.suffix.lower() in FORMATS["html"]
-        if not declared and (visual_page or target not in writes and not _mentions(prose, name, relative)):
+        if not declared and (target.suffix.lower() in declared_types or paths & references):
+            continue
+        if not declared and (visual_page or name not in current and not _mentions(prose, name, relative)):
             continue
         size = stamp[1]
         if size > budget:
@@ -440,6 +491,10 @@ def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_di
             continue
         digest = image_digests.get(target)
         if digest is not None and hashlib.sha256(data).digest() != digest:
+            # An externally replaced native image is not the original write.
+            # Suppress its automatic link without replaying a description.
+            if not (declared or affirmative or correcting or "+" in kind):
+                inconclusive = True
             continue
         if delivery_manifest.validate_bytes(name, data)["state"] != "passed":
             continue

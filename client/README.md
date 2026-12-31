@@ -381,6 +381,8 @@ The desktop saves the filename and original turn from confirmed requirement deli
 
 In an ordinary chat, successive verified edits of the same document share a delivery card. Open **Files** (Ctrl+Shift+O) to find earlier revisions and other workspace files. An old inline link still opens its own revision. An installation card covers the package and its resources. A separately delivered report remains accessible alongside it. Requirement submissions and acceptance evidence retain their original ownership. To deliver research notes alongside an HTML report, link each requested file in the final reply or declare it in the delivery manifest.
 
+For drawings in Pi, an explicit export such as PNG must match the file contents. If you request HTML and PNG as two files, both must be produced in the current turn. An SVG embedded in a page counts as page content. When you leave the format open, Pi can accept a verified image or a page containing SVG or Canvas identified by a product link or the current delivery manifest. A link alone cannot verify a file.
+
 The owner's history uses the same message, tool and result cards as the completed turn. The reader joins local runtime events and requirement receipts at their original positions. It opens verified screenshots from the execution workspace or its archive and reads expanded tool details on demand. A completed requirement keeps its review result and the chat composer.
 
 Ordinary local chats start and resume without reading or updating personal, organization or work memory. To use private memory, select it when starting a chat. The memory binding stays with your account. Anyone using the same desktop data directory can read and continue the local chat, including any text the chat quotes from that memory.

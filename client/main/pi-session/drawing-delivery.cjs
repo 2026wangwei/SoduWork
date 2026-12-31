@@ -10,8 +10,8 @@ const floorPlans = require('../../core/floor-plan-request');
 const DRAW = /^(?:(?:请|帮我|给我|麻烦|再|能不能|可以)\s*)*(?:绘制|画(?!面|质|风|法|笔|师|家))|^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:draw|paint|illustrate)\s+/i;
 const MAKE_IMAGE = /^(?:(?:请|帮我|给我|麻烦|再|能不能|可以)\s*)*(?:生成|制作|创作|设计)[^。！？\n]{0,80}(?:图片|图像|插画|插图|海报|图(?=$|[，。！？\s]))|^(?:(?:can|could|would) you\s+)?(?:please\s+)?(?:create|make|generate)\s+[^.!?\n]{0,80}\b(?:image|illustration|poster|drawing)\b/i;
 const IMAGE_SOFTWARE = /(?:图片|图像|插画|海报)[^。！？的\n]{0,12}(?:工具|软件|平台|应用|系统|器)|\b(?:image|illustration|poster|drawing)[ -]+(?:(?:processing|editing|sharing|compression) )?(?:viewer|reader|editor|generator|tool|app|platform|library|software)\b/i;
-const INLINE = /怎么|如何|提示词|教程|字符画|表情符号|(?:输出|提供|生成|给我|只要)(?:源|示例|SVG\s*)?代码|(?:不要|无需)(?:生成|绘制|画)|(?:只要|只需)(?:文字|链接)|\b(?:ascii|emoji|mermaid|inline|tutorial|prompt for|code snippet|source code|draw (?:inspiration|a conclusion|the conclusion))\b/i;
-const OTHER_FORMAT = /\b(?:bmp|avif|tiff?|ico|psd|heic|heif|apng|jxl)\b/i;
+const INLINE = /怎么|如何|提示词|教程|字符画|表情符号|(?:输出|提供|生成|给我|只要|只给)(?:源|示例|SVG\s*)?代码|(?:不要|无需)(?:生成|绘制|画)|(?:只要|只需)(?:文字|链接)|\b(?:ascii|emoji|mermaid|inline|tutorial|prompt for|code snippet|source code|draw (?:inspiration|a conclusion|the conclusion))\b/i;
+const OTHER_FORMAT = /\b(?:bmp|avif|tiff?|ico|psd|heic|heif|apng|jxl|pdf|docx?|word|pptx?|powerpoint|markdown|md|xlsx?|excel)\b|幻灯片|演示文稿/i;
 const FORMATS = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
   '.gif': 'image/gif', '.svg': 'image/svg+xml' };
 const RECOVERY = [
@@ -20,97 +20,98 @@ const RECOVERY = [
   '</soduwork-internal-output-continue>',
 ].join('\n');
 
-// The drawing can be the content of a page or document. Look for an
-// output instruction, not just a format in the subject or a reference.
-function outputPattern(formats) {
-  return new RegExp(
-    String.raw`(?:导出|保存|输出|交付|只要|给我|制作|生成|做成|制成|存成|格式|形式|用|以|[,;\n]|\b(?:as|in|using|with|into)\s+)` +
-    String.raw`\s*(?:为|成|是|:|an?\s+)?\s*(?:一[个份张]\s*)?(?:单文件|单页|(?:single(?:[- ]file)?|standalone)\s+)?(?:[^\s,;]{1,80}\.)?` + formats +
-    '|' + formats + String.raw`\s*(?:格式|文件|页面|网页|形式|版本|内嵌|实现|format\b|only\b)`, 'i');
-}
-const pageFormat = String.raw`(?:\b(?:html5?|htm|web\s*page)\b|网页)`;
-const pageOutput = outputPattern(pageFormat);
-const pageSuffix = new RegExp('(?:[\\u4e00-\\u9fff]|\\()\\s*' + pageFormat + '\\s*\\)?[。.!?]?\\s*$', 'i');
-const imageFormat = String.raw`\b(png|jpe?g|gif|webp|svg)\b`;
-const joinFormats = String.raw`\s*(?:和|与|及|、|\band\b)\s*`;
-const separate = /分别|各一份|各一个|\b(?:both|separately)\b/i;
-const paired = (a, b, join = joinFormats) => new RegExp(a + join + b + '|' + b + join + a, 'i');
-const pair = paired(pageFormat, imageFormat);
-const fileStem = '[^\\s,;]{1,80}';
-const imageNames = new RegExp(imageFormat, 'gi');
-const imageFile = new RegExp('\\.' + imageFormat, 'i');
-const namedPair = paired('\\.html?\\b', imageFile.source, joinFormats + fileStem);
-const asset = new RegExp('(?:使用|内嵌|\\busing)\\s*' + fileStem + imageFile.source, 'gi');
-const explicitFormat = new RegExp(pageFormat + '|' + imageFormat + '|图片|图像|插画|插图|海报|\\b(?:image|illustration|poster)\\b', 'i');
-const documentOutput = outputPattern(String.raw`(?:\b(?:pdf|docx?|word|pptx?|powerpoint|markdown|md|xlsx?|excel)\b|幻灯片|演示文稿)`);
+// Select constraints once, before the turn. A drawing subject or a mention of
+// an input format does not establish that a standalone image is required.
+const pageName = /\b(?:html5?|htm|web\s*page)\b|网页/i;
+const formatName = /\b(?:html5?|htm|web\s*page|png|jpe?g|gif|webp|svg)\b|网页/gi;
+const separate = /分别|各一份|各一个|两个文件|\b(?:both|separately|two files)\b/i;
+const joined = /^\s*(?:文件|files?)?\s*(?:和|与|及|、|and\b)\s*(?:an?\s+)?(?:[^\s,;]{1,80}\.)?$/i;
+const exportAction = /(?:(?:导出|保存|输出|交付|另存)(?:为|成|在)?(?:一[个份张])?|\b(?:export|save|deliver)\b(?: as)?)\s*(?:an?\s+)?(?:[^\s,;]{1,80}\.)?$/i;
 
-function outputIntent(value) {
-  const normalized = value.normalize('NFKC');
+function outputText(positive) {
+  return positive
+    .replace(/(?:使用|内嵌|\busing)\s*[^\s,;]+\.(?:png|jpe?g|gif|webp|svg)\b/gi, '')
+    .replace(/\b\w+\b\s*(?:作为|用作|仅供|仅作|作)\s*(?:参考|背景|素材)/gi, '')
+    .replace(/(?:参考|根据|关于|\b(?:from|based on|about)\b).*?(?=生成|输出|导出|保存|制作|做成|\b(?:export|save|as)\b|[,;。!?\n]|$)/gi, '')
+    .replace(/(?:不需要|无需|不用|不要|不是|(?<![\p{L}\d])别|如果|若|\b(?:without|not|no|if|don't)\b)[^,;。!?\n]*/giu, '');
+}
+
+function plan(text) {
+  const raw = String(text || '').trim();
+  if (!raw || raw.length > 2048) return;
+  const draw = DRAW.test(raw);
+  if (!draw && (!MAKE_IMAGE.test(raw) || IMAGE_SOFTWARE.test(raw))) return;
+  const normalized = raw.normalize('NFKC');
+  if (require('../conversation/delivery-intent.cjs').conversationOnly(normalized)) return;
   const { positive } = formatExclusions(normalized);
-  // A reference may be followed immediately by the actual output instruction.
-  const output = positive.replace(asset, '').replace(/\b\w+\b\s*(?:作为|用作|仅供|仅作|作)\s*(?:参考|背景|素材)/gi, '')
-    .replace(/(?:参考|根据|\b(?:from|based on)\b)(?:(?!生成|输出|导出|保存|制作|做成|\b(?:export|save|as)\b)[^,;。!?\n])*/gi, '')
-    .replace(/(?:不需要|无需|不用|不要|别用|\b(?:not|no)\b)[^,;。!?\n]*/gi, '');
-  return { normalized, positive, output };
+  const output = outputText(positive);
+  const page = pageName.test(output) || output.includes('单页') && /\b(?:svg|canvas)\b/i.test(output);
+  const request = page ? positive.replace(/\binline\s+svg\b/gi, ' ') : raw;
+  if (INLINE.test(request) || OTHER_FORMAT.test(output) || /\bhtml5?\s*(?:源码|源?代码|code\b)/i.test(output)) return;
+
+  // Bind an export to the next format and any coordinated formats. Using
+  // HTML to render a PNG is different from exporting HTML and PNG together.
+  const declared = new Set(), images = new Set();
+  const multiple = separate.test(output);
+  for (const clause of output.split(/[,;。!?\n]/)) {
+    let previous, end = 0;
+    for (const match of clause.matchAll(formatName)) {
+      const type = FORMATS['.' + match[0].toLowerCase()] || 'html';
+      const prefix = clause.slice(end, match.index);
+      end = match.index + match[0].length;
+      if (type !== 'html') images.add(type);
+      const standalone = type !== 'html' && (clause.slice(end).trimStart().startsWith('格式') ||
+        /\b(?:as|in|separate)\s+(?:an?\s+)?$/i.test(prefix));
+      if (exportAction.test(prefix) || standalone) declared.add(type);
+      else if (previous && joined.test(prefix) && (declared.has(previous) || multiple || prefix.endsWith('.'))) {
+        declared.add(previous);
+        declared.add(type);
+      }
+      previous = type;
+    }
+  }
+  const needsPage = declared.delete('html');
+  if (declared.size) return { kind: needsPage ? 'both' : 'image', types: declared };
+  // An embedded vector is ordinary page content. Raster file formats
+  // still describe an image export when HTML is just the drawing surface.
+  if (page) images.delete(FORMATS['.svg']);
+  if (page && (needsPage || !images.size)) return { kind: 'html' };
+  if (images.size) return { kind: 'image', types: images };
+  if (floorPlans.matches(output)) return { kind: 'html' };
+  if (pageName.test(normalized) || /图片|图像|\bimage\b/i.test(output)) return { kind: 'image' };
+  return { kind: 'drawing' };
 }
 
 function target(text) {
-  const value = String(text || '').trim();
-  if (value.length > 2048) return '';
-  const draw = DRAW.test(value);
-  if (!draw && (!MAKE_IMAGE.test(value) || IMAGE_SOFTWARE.test(value))) return '';
-  const { normalized, positive, output } = outputIntent(value);
-  const page = pageOutput.test(output) || pageSuffix.test(output) ||
-    output.includes('单页') && /\b(?:svg|canvas)\b/i.test(output);
-  const request = page ? positive.replace(/\binline\s+svg\b/gi, 'embedded SVG') : value;
-  if (INLINE.test(request) || OTHER_FORMAT.test(output) || /\bhtml5?\s*(?:源码|源?代码|code\b)/i.test(output)) return '';
-  if (separateExports(output)) return 'both';
-  if (requestedTypes(output, page ? 'html' : 'image').size) return 'image';
-  if (documentOutput.test(output)) return '';
-  if (page || floorPlans.matches(output)) return 'html';
-  // Unqualified drawings can be delivered as a linked visual page. References
-  // and explicit exclusions must never enable this fallback.
-  return draw && !explicitFormat.test(normalized) ? 'drawing' : 'image';
+  return plan(text)?.kind || '';
 }
 
 function requested(text) {
   return ['image', 'drawing', 'both'].includes(target(text));
 }
 
-function separateExports(text) {
-  return separate.test(text) && pair.exec(text) || namedPair.exec(text);
-}
-
-const exportedImage = new RegExp(
-  String.raw`(?:(?:导出|保存|输出|存)(?:成|为)?\s*|\b(?:as|in|export|save|separate)\s+(?:an?\s+)?)` +
-  '(?:' + fileStem + '\\.)?' + imageFormat + '|' + imageFormat + '\\s*格式', 'i');
-
-function requestedTypes(text, kind) {
-  const type = name => FORMATS['.' + name.toLowerCase()];
-  const match = kind === 'both' ? separateExports(text) : exportedImage.exec(text);
-  if (match) return new Set([type(match[1] || match[2])]);
-  // A bare SVG in a page request describes the artwork. With several bare
-  // alternatives, any requested image type is valid regardless of order.
-  const names = text.match(imageNames) || [];
-  return new Set(names.filter(name => kind !== 'html' || name.toLowerCase() !== 'svg').map(type));
-}
-
-function needsFile(state, firstMessage) {
+function needsFile(state, firstMessage, toolFrom = 0, outputRoot) {
   if (state.lastStopReason !== 'stop') return false;
-  // A reference may accompany an honest limitation or request for input.
-  // URL query strings and media declarations are not clarification questions.
-  const prose = lastAssistantText({ state }, firstMessage).slice(0, 32768)
+  // A final question or a limitation cannot waive validation of a real
+  // output. Only use prose to recognize a turn with no delivery attempt.
+  if (state.tools?.slice(toolFrom).some(tool => tool.state === 'done' &&
+      (tool.name === 'generate_image' || ['write', 'edit'].includes(tool.name) &&
+        ['image', 'website'].includes(namedFiles.kindOf(tool.args?.path))))) return true;
+  const answer = lastAssistantText({ state }, firstMessage);
+  const prose = answer.slice(0, 32768)
     .replace(/```[\s\S]*?(?:```|$)|https?:\/\/[^\s)>"']+|\{[^\n]*\}/gi, ' ');
-  const claimed = /(?:已(?:经)?|成功)(?:为你|帮你)?(?:生成|绘制|创建|画好|保存)|(?:画好|做好|画完)了|\b(?:I(?:'ve| have)? (?:drawn|generated|created|saved)|(?:image|drawing) is ready)\b/i.test(prose);
-  if (claimed) return true;
   const blocked = /(?:无法|不能|没法|未能|没有办法|尚未能)(?:实际|直接|为你|继续|在[^，。\n]{1,24})*(?:绘制|生成|创建|画|保存|写入|使用.{0,10}(?:工具|模型))|(?:生图|图片生成)(?:工具|模型)?(?:失败|不可用|未配置)|\b(?:unable to|cannot|can't|could not|couldn't) (?:generate|create|draw|paint|save|write)\b/i;
-  if (blocked.test(prose)) return false;
+
   const question = /(?:你(?:希望|想|喜欢|需要|偏好)|想要什么|请(?:先)?(?:告诉|确认|选择|提供)|需要.{0,8}确认)[^。！？?\n]{0,140}[?？]|\b(?:which|what|would you|do you|could you|can you)\b[^.!?\n]{0,180}\?/i.exec(prose);
-  if (!question) return true;
-  // Asking about changes after presenting a result is not a clarification.
+  const limitation = blocked.test(prose);
+  if (!limitation && !question) return true;
+  if (outputRoot && answer.includes('](')) {
+    const refs = require('../conversation/delivery-contract').replyReferences(outputRoot, answer);
+    if (productLinks(outputRoot, refs).size) return true;
+  }
+  if (limitation) return false;
+  // A question following a separate answer can be a request for feedback.
   const before = prose.slice(0, question.index);
-  if (/成品|作品如下|\bhere(?:'s| is| are)\s+(?:the|your)\s+(?:new |original )?(?:illustration|drawing|artwork|poster)\b/i.test(before))
-    return true;
   return /[。.!！]/.test(before) && !/参考|开始|先确认|为了|需要|可以画|\b(?:reference|before|clarif\w*|to (?:draw|create))\b/i.test(before);
 }
 
@@ -219,7 +220,39 @@ function isPage(bytes, requireDrawing) {
   return /<(?:svg|canvas)(?=[\s/>])/i.test(markup);
 }
 
-async function verify(ctx, toolFrom, firstMessage, userText, stopped, kind = target(userText)) {
+function productLinks(root, refs) {
+  const paths = new Set();
+  for (const target of refs.linked) {
+    if (refs.previews.has(target) || !['image', 'website'].includes(namedFiles.kindOf(target))) continue;
+    const name = path.relative(root, target).split(path.sep).join('/');
+    if (!namedFiles.isIncidentalMention(refs.context, name)) paths.add(target);
+  }
+  return paths;
+}
+
+// A declaration can identify a candidate, never prove its contents or origin.
+// Restrict manifest entries to the same turn and the same candidate inventory.
+function declarations(ctx, scanned, refs, root) {
+  const targets = productLinks(ctx.outputRoot, refs);
+  const journal = ctx.completedOutputJournal;
+  if (scanned.delivery?.source === 'manifest' && journal?.changes && journal.changes === scanned.fileChanges) {
+    const current = require('../conversation/delivery-contract').readTurnManifest(root, journal.startedAt, journal.changes);
+    if (current && current.manifest.presentation !== 'summary') {
+      const names = new Set(current.manifest.deliverables
+        .filter(item => item && item.primary !== false && item.role !== 'supporting' && !namedFiles.processRoles.has(item.role))
+        .map(item => item.path || item.entry));
+      for (const item of scanned.delivery.items) {
+        if (names.has(item.relative) && item.primary && !item.processEvidence) targets.add(item.path);
+      }
+    }
+  }
+  const kinds = new Set(Array.from(targets, namedFiles.kindOf));
+  return { targets, kinds };
+}
+
+async function verify(ctx, toolFrom, firstMessage, userText, stopped, requirement = plan(userText)) {
+  if (!requirement) return null;
+  const { kind, types: expected } = requirement;
   const tools = ctx.acc.state.tools.slice(toolFrom).filter(tool => tool.state === 'done' && !readOnly.has(tool.name));
   if (!tools.length) return null;
   const scanned = await ctx.handle.outputSnapshotAsync();
@@ -243,13 +276,14 @@ async function verify(ctx, toolFrom, firstMessage, userText, stopped, kind = tar
       if (changed.has(file.relative) && !captures.has(key)) candidates.push(file);
     }
   }
-  const refs = require('../conversation/delivery-contract').replyReferences(outputRoot, answer, candidates);
+  const contract = require('../conversation/delivery-contract');
+  const refs = contract.replyReferences(outputRoot, answer, candidates);
+  const declared = declarations(ctx, scanned, refs, root);
   const files = require('../conversation/device-history-artifacts.cjs');
   const storage = require('../conversation/device-artifact-archive.cjs');
   const validation = require('./local-image-validation.cjs');
   const versions = require('../conversation/runtime-artifacts.cjs');
   const signal = AbortSignal.timeout(30000);
-  const expected = kind === 'both' || kind === 'image' ? requestedTypes(outputIntent(userText).output, kind) : null;
   const pending = new Set(kind === 'both' ? ['html', 'image'] : [kind]);
   const links = [];
   for (const file of candidates) {
@@ -259,8 +293,10 @@ async function verify(ctx, toolFrom, firstMessage, userText, stopped, kind = tar
     const format = page ? 'html' : 'image';
     const slot = kind === 'drawing' ? kind : format;
     if (!pending.has(slot)) continue;
-    if (page && kind === 'drawing' && (!refs.linked.has(file.path) || namedFiles.isProcess(file) ||
-        namedFiles.isIncidentalMention(refs.context, file.relative))) continue;
+    const nominated = declared.targets.has(file.path);
+    const constrained = kind === 'drawing' ? declared.targets.size > 0 : declared.kinds.has(page ? 'website' : 'image');
+    if (!nominated && (constrained || refs.linked.has(file.path))) continue;
+    if (page && kind === 'drawing' && (!nominated || namedFiles.isProcess(file))) continue;
     if (page ? file.processEvidence : !type || expected?.size && !expected.has(type)) continue;
     if (file.unverifiedTurnReceipt || !file.size || file.size > validation.MAX_BYTES) continue;
     if (stopped() || signal.aborted) break;
@@ -299,7 +335,8 @@ async function verify(ctx, toolFrom, firstMessage, userText, stopped, kind = tar
     }
   }
   signal.throwIfAborted();
+  if (kind === 'drawing' && declared.kinds.has('website') && !declared.kinds.has('image')) return { missing: 'html' };
   return kind === 'both' ? { missing: pending.has('html') ? 'html' : 'image' } : null;
 }
 
-module.exports = { target, requested, needsFile, canCorrect, verify, RECOVERY };
+module.exports = { plan, target, requested, needsFile, canCorrect, verify, RECOVERY };

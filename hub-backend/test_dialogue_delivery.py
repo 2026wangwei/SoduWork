@@ -76,6 +76,23 @@ class DialogueDeliveryTests(unittest.TestCase):
             ("Draw an apple with a PNG texture, save as apple.svg.", "svg"),
             ("画一个苹果，PNG 或 JPG 都可以", "image"),
             ("画一张图，生成单页海报", "image"),
+            ("画一幅苹果插画", "drawing"), ("Draw an illustration of a cat", "drawing"),
+            ("画一个苹果，导出 HTML 和 PNG", "html+png"),
+            ("画一个苹果，导出 HTML，内嵌 SVG", "html"),
+            ("画一个苹果，导出 HTML，如果方便再导出 PNG", "html"),
+            ("画一个苹果，使用 HTML Canvas 导出 PNG", "png"),
+            ("画一个苹果，使用 HTML，用 PNG 格式", "png"),
+            ("画一张 PNG 图片，使用 HTML Canvas 绘制", "png"),
+            ("Draw a PNG image using HTML Canvas.", "png"),
+            ("画一个苹果，用 HTML 画布生成 PNG 文件", "png"),
+            ("画一个苹果，输出一个内嵌 SVG 的 HTML 页面", "html"),
+            ("画一个苹果，保存为带 SVG 的 HTML 文件", "html"),
+            ("画一个苹果，做成网页，不要生成文件", ""),
+            ("画一个苹果，做成HTML，不要生成文件，只给代码", ""),
+            ("画一个苹果，分别输出 HTML 文件和 PNG 文件", "html+png"),
+            ("Draw an apple, export an HTML file and a PNG file", "html+png"),
+            ("Draw an apple in HTML, do not export a PNG.", "html"),
+            ("Draw an apple with HTML as PNG", "png"),
             ("画一个苹果，使用内联 SVG 的单页", "html"),
             ("画一朵花，不要 HTML 格式", "image"), ("画一朵花，用 HTML 画布，导出 PNG", "png"),
             ("Draw a flower as PNG from a reference HTML file", "png"),
@@ -151,7 +168,7 @@ class DialogueDeliveryTests(unittest.TestCase):
         draft = self.root / ".soduwork-drafts" / self.key
         draft.mkdir(parents=True)
         page = draft / "apple.html"
-        for request in ("画一个苹果html", "画一个苹果 html", "画一个苹果"):
+        for request in ("画一个苹果html", "画一个苹果 html", "画一个苹果", "画一幅苹果插画"):
             for answer in ("已生成 [网页](apple.html)", "完成。[apple.html](apple.html) 是手绘 SVG 苹果。"):
                 with self.subTest(request=request, answer=answer):
                     def draw(_):
@@ -177,14 +194,115 @@ class DialogueDeliveryTests(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 self.assertTrue(delivery.assess(self.root, "", self.kind(prompt), before, answer, set())[1])
 
+    def test_page_format_and_verified_writes_do_not_depend_on_success_phrasing(self):
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+        page = draft / "apple.html"
+
+        def save(bridge):
+            bridge._write_text_file({"sessionId": "native-dsh", "path": str(page),
+                                     "content": "<html><body>Apple</body></html>"})
+            return "浏览器里打开试试看。"
+
+        for request in ("画一个苹果，保存在 apple.html 里", "画一个苹果，放到网页上",
+                        "画一个苹果，做成 HTML，别导出 PNG", "画一个苹果，做成 HTML，不是 PNG"):
+            with self.subTest(request=request):
+                self.assertEqual(self.run_turn([save], text=request, allow=False), 0)
+                self.assertEqual(self.events[-1]["part"]["text"], "[apple.html](apple.html)")
+                self.assertEqual(self.prompts, [request])
+
+    def test_export_pair_needs_both_products_even_with_a_short_answer(self):
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+
+        def export(bridge, files):
+            for ext in files:
+                path = draft / f"apple.{ext}"
+                path.write_bytes(self.png if ext == "png" else b"<html><svg></svg></html>")
+                bridge.chat_file_writes.add(path)
+            return "请查收。"
+
+        for request in ("画一个苹果，导出 HTML 和 PNG 两个文件", "画一个苹果，输出 HTML，另存一份 PNG"):
+            for only in ("png", "html"):
+                with self.subTest(request=request, only=only), self.assertRaises(acp_bridge.DeliveryError):
+                    self.run_turn([lambda b: export(b, [only])], text=request, allow=False)
+            self.assertEqual(self.run_turn([lambda b: export(b, ["png", "html"])], text=request, allow=False), 0)
+
+    def test_linked_product_must_match_the_current_write(self):
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+        request = "画一个苹果，保存为 apple.html"
+        (draft / "apple.html").write_text("<html>Old</html>")
+
+        def save(bridge, name):
+            bridge._write_text_file({"sessionId": "native-dsh", "path": str(draft / name),
+                                     "content": "<html>Apple</html>"})
+            return "[打开](apple.html)"
+
+        for other in ("other.html", "other.htm"):
+            with self.subTest(other=other), self.assertRaises(acp_bridge.DeliveryError):
+                self.run_turn([lambda b: save(b, other)], text=request, allow=False)
+        self.assertEqual(self.run_turn([lambda b: save(b, "apple.html")], text=request, allow=False), 0)
+
+    def test_declaring_one_export_does_not_hide_a_verified_write_of_the_other(self):
+        page, image = self.root / "apple.htm", self.root / "apple.png"
+        page.write_text("<html>Apple</html>")
+        image.write_bytes(self.png)
+        for linked, other in ((page, image), (image, page)):
+            links, issue = delivery.assess(self.root, "", "html+png", {}, f"[作品]({linked.name})", {other})
+            self.assertEqual((links, issue), ([f"[{other.name}]({other.name})"], ""))
+
+    def test_native_visual_write_requires_valid_bytes_even_with_a_short_answer(self):
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+
+        def save(bridge):
+            bridge._write_text_file({"sessionId": "native-dsh", "path": str(draft / "apple.png"),
+                                     "content": "invalid bytes"})
+            return "请查收。"
+
+        with self.assertRaises(acp_bridge.DeliveryError):
+            self.run_turn([save], text="画一个苹果，导出 PNG", allow=False)
+
+    def test_negative_wording_cannot_make_a_page_satisfy_a_requested_png(self):
+        request = "画一个苹果，用 HTML 绘制，导出 PNG"
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+
+        def save(bridge, answer):
+            bridge._write_text_file({"sessionId": "native-dsh", "path": str(draft / "apple.html"),
+                                     "content": "<html><svg></svg></html>"})
+            return answer
+
+        for answer in ("未能生成 PNG，先看 [网页](apple.html)。", "未能生成 PNG。", "请查收。", "要换个颜色吗？"):
+            with self.subTest(answer=answer), self.assertRaises(acp_bridge.DeliveryError):
+                self.run_turn([lambda b: save(b, answer)], text=request, allow=False)
+        self.assertEqual(self.run_turn(["未能生成 PNG。"], text=request, allow=False), 0)
+
     def test_reference_links_neither_require_nor_prove_a_drawing_delivery(self):
-        for label in ("参考文件", "Reference"):
-            link = f"[{label}](cat.html)"
-            self.assertEqual(delivery.assess(self.root, "", "drawing", {}, link, set()), ([], ""))
-            page = self.root / "cat.html"
-            page.write_text("<html><svg></svg></html>")
-            self.assertTrue(delivery.assess(self.root, "", "drawing", {}, "已生成。 " + link, {page})[1])
-            page.unlink()
+        for name, data in (("cat.html", b"<html><svg></svg></html>"), ("cat.png", self.png)):
+            for label in ("参考文件", "Reference"):
+                link = f"[{label}]({name})"
+                self.assertEqual(delivery.assess(self.root, "", "drawing", {}, link, set()), ([], ""))
+                target = self.root / name
+                target.write_bytes(data)
+                self.assertEqual(delivery.assess(self.root, "", "drawing", {}, link, {target}), ([], ""))
+                self.assertTrue(delivery.assess(self.root, "", "drawing", {}, "已生成。 " + link, {target})[1])
+                target.unlink()
+
+    def test_unmodified_native_write_record_does_not_revive_old_outputs(self):
+        page = self.root / "apple.html"
+        page.write_text("<html>Old</html>")
+        before = delivery.inventory(self.root, "", "html")
+        self.assertTrue(delivery.assess(self.root, "", "html", before, "[网页](apple.html)", {page})[1])
+
+    def test_replaced_native_image_cannot_satisfy_a_declared_product(self):
+        saved = self.root / "apple.png"
+        saved.write_bytes(self.png)
+        for kind, answer in (("png", "[图](apple.png)"), ("png", "已生成图片。"), ("html+png", "请查收。")):
+            with self.subTest(kind=kind, answer=answer):
+                self.assertTrue(delivery.assess(self.root, "", kind, {}, answer, {saved},
+                                                image_digests={saved: b"old"})[1])
 
     def test_dsh_present_declaration_requires_a_fresh_file_and_successful_root_call(self):
         draft = self.root / ".soduwork-drafts" / self.key
@@ -409,7 +527,8 @@ class DialogueDeliveryTests(unittest.TestCase):
         self.assertEqual(delivery.assess(self.root, self.key, "svg", before, "[View](eclipse.svg)", {saved}), ([], ""))
         self.assertEqual(delivery.assess(self.root, self.key, "svg", before, "A lunar eclipse.", set()), ([], ""))
         saved.write_text("invalid")
-        self.assertEqual(delivery.assess(self.root, self.key, "svg", before, "A lunar eclipse.", {saved}), ([], ""))
+        self.assertEqual(delivery.assess(self.root, self.key, "svg", before, "A lunar eclipse.", {saved}),
+                         ([], delivery.LINK_REQUEST))
 
     def test_completed_read_cannot_publish_an_in_place_change_before_open(self):
         target = self.root / "receipt.png"
