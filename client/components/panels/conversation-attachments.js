@@ -738,16 +738,17 @@
 
     async function openRowPreview(row) {
       if (!row) return;
-      const image = isImage(row);
+      // Draft thumbnails already have a local image URL. Sent images use a narrower native reader.
+      const imageUrl = row.url;
       const api = o.api || (global.soduWorkAPI &&
         (global.soduWorkAPI.conversationSession || global.soduWorkAPI.piSession));
       const nativeCopy = api && typeof api.copyImage === 'function'
         ? (png) => api.copyImage(png) : null;
       const view = previewShell({
         name: row.name, detail: size(row.size), say: notify,
-        copy: image && row.url ? preview => copyImageFile(row, nativeCopy, preview) : null,
+        copy: imageUrl ? preview => copyImageFile(row, nativeCopy, preview) : null,
       });
-      if (image && row.url) { view.image(row.url, row.name); return; }
+      if (imageUrl) { view.image(imageUrl, row.name); return; }
       let text = '';
       try { text = await row.file.text(); } catch (_) { text = '（内容读不出来）'; }
       view.text(text.slice(0, 200000));

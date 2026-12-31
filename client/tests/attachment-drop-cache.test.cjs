@@ -307,6 +307,26 @@ test('large SVG analysis reads a bounded text prefix and reports truncation with
   assert.equal(Buffer.from((await picker.refs({}))[0].data).toString(), xml);
 });
 
+test('draft images open their thumbnail URL without expanding sent image support', async () => {
+  let open;
+  const body = {};
+  const dialog = { addEventListener() {},
+    querySelector: key => key === '.catt-preview-body' ? body : { focus() {} } };
+  const document = { createElement: () => dialog, body: { appendChild() {} }, addEventListener() {} };
+  const api = loadComponent(null, { document });
+  const tray = { ...fakeTray(), closest: () => true, addEventListener: (_, listener) => { open = listener; } };
+  const picker = api.create({ tray });
+  for (const [name, type] of [['a.bmp', 'image/bmp'], ['b.avif', 'image/avif'], ['c.ico', 'image/x-icon']]) {
+    picker.add([new File([Uint8Array.of(0x42, 0x4d, 0, 0)], name, { type })], 'drop');
+    assert.match(tray.innerHTML, /catt-image-preview/);
+    open({ target: { closest: key => key.startsWith('.catt-openable') ? { dataset: { cattOpen: '0' } } : null } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(body.innerHTML, /^<img src='blob:stub'/, name);
+    assert.match(api.messageHtml([{ name, type, previewRef: 'att.ref' }]), /data-catt-message-file=/);
+    picker.clear();
+  }
+});
+
 test('a draft SVG opens as a passive image and copies only a bounded PNG from the decoded preview', async () => {
   let copied, decoded, drawn, open, click;
   const image = { naturalWidth: 10000, naturalHeight: 5000, decode: async () => { decoded = true; } };
