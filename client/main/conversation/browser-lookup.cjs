@@ -1,18 +1,13 @@
 'use strict';
 
-// Browser Use parses snapshots in an isolated temporary session. Only the host
-// makes network requests: bind public DNS answers to HTTPS sockets and never
-// navigate the browser to a search result, run page code or load subresources.
+// Only the host makes requests. Bind public DNS answers to HTTPS sockets
+// and parse snapshots without navigation, page scripts or subresources.
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
 const https = require('node:https');
-const { pathToFileURL } = require('node:url');
-const { randomUUID } = require('node:crypto');
-const run = require('node:util').promisify(require('node:child_process').execFile);
+const { parseSnapshots } = require('./lookup-html.cjs');
 const { publicLookup } = require('../package-media-request.cjs');
 const { publicUrl } = require('../personal-connectors/oauth-transport.cjs');
-const nodeRuntime = require('../node-runtime.cjs');
 const { vendorFor, allowedQuery } = require('./provider-search.cjs');
 
 const MODEL_CATALOGS = new Map([
@@ -31,7 +26,7 @@ const MAX_BYTES = 1024 * 1024;
 
 function failure(error, signal) {
   if (signal.aborted) return signal.reason?.name === 'TimeoutError' ? 'timeout' : 'blocked';
-  return error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT' || error?.killed ? 'timeout' : 'error';
+  return error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT' ? 'timeout' : 'error';
 }
 
 async function read(url, signal, search = false) {
@@ -63,31 +58,10 @@ async function read(url, signal, search = false) {
       if ((bytes += chunk.length) > MAX_BYTES) return { status: 'error' };
       chunks.push(chunk);
     }
-    return { url, data: Buffer.concat(chunks).toString('base64') };
+    return { url, data: Buffer.concat(chunks).toString('utf8') };
   } catch (error) {
     return { status: failure(error, deadline) };
   } finally { response?.destroy(); }
-}
-
-// Fixed expression for browser.mjs eval. No page, query or URL is interpolated
-// into the expression. Each detached template stays inert even for malformed HTML.
-function extract() {
-  return JSON.parse(document.querySelector('textarea').value).map(encoded => {
-    const template = document.createElement('template');
-    template.innerHTML = new TextDecoder().decode(Uint8Array.from(atob(encoded), c => c.charCodeAt(0)));
-    const page = template.content;
-    if (document.body.id === 'search') {
-      return [...page.querySelectorAll('li.b_algo h2 a[href]')].slice(0, 12)
-        .map(a => a.getAttribute('href')).filter(url => url.length <= 2048);
-    }
-    const title = (page.querySelector('title, h1')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160);
-    page.querySelectorAll('script, style, nav, noscript, aside, footer, svg, template, [hidden]').forEach(el => el.remove());
-    const root = page.querySelector('main, [role="main"]') || page.querySelector('article') || page;
-    const text = [];
-    const nodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let n; (n = nodes.nextNode());) text.push(n.textContent);
-    return {title, text: text.join(' ').replace(/\s+/g, ' ').trim().slice(0, 3000)};
-  });
 }
 
 function resultUrls(links) {
@@ -118,47 +92,24 @@ async function lookup({ skillDir, query, topic, signal, exclude = [], catalogOnl
   if (catalogOnly && !catalog && topic !== 'models') return { status: 'catalogOnly', rows: [] };
   const timeout = AbortSignal.timeout(20000);
   const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  const session = 'lookup-' + randomUUID();
-  let dir, command, started = false;
+  // Keep the Browser Use installation and grant checks even though
+  // processing a response no longer requires a browser subprocess.
   try {
-    // The caller authorizes the installed guide. Reject symlink/junction
-    // substitutions of either module in the executable chain as well.
     const scripts = path.join(await fs.realpath(path.dirname(skillDir)), path.basename(skillDir), 'scripts');
     for (const name of ['browser.mjs', 'browser-session.mjs']) {
       const file = path.join(scripts, name);
       if (path.relative(file, await fs.realpath(file)) || !(await fs.stat(file)).isFile())
         return { status: 'blocked', rows: [] };
     }
-    const script = path.join(scripts, 'browser.mjs');
-    const {node, env} = nodeRuntime.resolve({ minimum: 22 });
-    const clean = Object.fromEntries(Object.entries(env).filter(([name]) =>
-      /^(?:PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|HOME|USERPROFILE|LOCALAPPDATA|APPDATA|LANG|DISPLAY|ELECTRON_RUN_AS_NODE)$/i.test(name)));
-    // Reuse the desktop probe, including per-user installations on Windows.
-    const browser = require('./capabilities')._browserPath();
-    if (browser && path.isAbsolute(browser)) clean.SODUWORK_BROWSER = browser;
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'soduwork-lookup-'));
-    // Let Browser Use finish establishing ownership before close. Killing the
-    // launcher during startup can orphan the detached browser it just started.
-    command = args => run(node, [script, ...args, '--session', session], {
-      cwd: dir, env: clean, timeout: args[0] === 'close' ? 4000 : 12000, maxBuffer: 128 * 1024, windowsHide: true,
-    });
-    async function parse(pages, mode) {
-      // Only base64 data is written into the temporary file, never raw markup.
-      const file = path.join(dir, mode + '.html');
-      await fs.writeFile(file, '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'">' +
-        '<body id="' + mode + '"><textarea>' + JSON.stringify(pages) + '</textarea>', {mode: 0o600});
-      bounded.throwIfAborted();
-      started = true;
-      const {stdout} = await command(['eval', pathToFileURL(file).href, '(' + extract.toString() + ')()']);
-      bounded.throwIfAborted();
-      return JSON.parse(stdout);
-    }
+  } catch { return { status: 'unavailable', rows: [] }; }
+  try {
     const direct = catalog || (!catalogOnly && SOFTWARE_RELEASES.get(query));
     let urls = direct ? [direct] : [...MODEL_CATALOGS.values()];
     if (topic !== 'models' && !direct) {
       const results = await read('https://www.bing.com/search?q=' + encodeURIComponent(query), bounded, true);
       if (!results.data) return { status: results.status || 'empty', rows: [] };
-      const [links] = await parse([results.data], 'search');
+      const [links] = await parseSnapshots([results.data], 'search', bounded);
+      if (!links) return { status: 'error', rows: [] };
       urls = resultUrls(links);
     }
     // The caller can also skip catalogs already covered by a partial provider response.
@@ -170,7 +121,8 @@ async function lookup({ skillDir, query, topic, signal, exclude = [], catalogOnl
       const status = ['timeout', 'error', 'blocked'].find(key => loaded.some(row => row.status === key));
       return { status: status || 'empty', rows: [] };
     }
-    const parsed = await parse(pages.map(row => row.data), 'sources');
+    const parsed = await parseSnapshots(pages.map(row => row.data), 'sources', bounded);
+    if (parsed.every(row => !row)) return { status: 'error', rows: [] };
     const rows = parsed.map((row, index) => ({...row, url: pages[index].url}))
       .filter(row => row.title && row.text.length > 100 &&
         !/captcha|access denied|verify you are human|just a moment|page not found|^40[034]|验证码|安全验证/i.test(row.title));
@@ -179,10 +131,7 @@ async function lookup({ skillDir, query, topic, signal, exclude = [], catalogOnl
     // the catalogs still requested from this adapter.
     return { status: rows.length < urls.length ? 'partial' : 'ok', rows };
   } catch (error) {
-    return { status: !dir && !bounded.aborted ? 'unavailable' : failure(error, bounded), rows: [] };
-  } finally {
-    if (started) await command(['close']).catch(() => {});
-    if (dir) await fs.rm(dir, {recursive: true, force: true}).catch(() => {});
+    return { status: failure(error, bounded), rows: [] };
   }
 }
 
