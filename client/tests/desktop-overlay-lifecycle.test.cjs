@@ -495,6 +495,55 @@ test('native Wayland bounds input to a visible panel without polling global coor
   assert.equal(win.visible, false);
 });
 
+test('X11 iconification survives desktop restore and resume without withdrawing the host', t => {
+  for (const event of ['restore', 'resume', 'enable']) {
+    const h = companionFixture(t, { platform: 'linux', ozone: 'x11' });
+    const { controller, win } = h;
+    controller.start();
+    h.ready(win);
+    h.timers.tick(30);
+    let iconic = true;
+    win.isMinimized = () => iconic;
+    win.restore = () => { iconic = false; win.emit('restore'); };
+    win.calls.length = 0;
+    win.emit('minimize', { preventDefault() {} });
+    assert.ok(!win.calls.some(([op]) => op === 'hide'));
+    win.visible = false;
+    win.emit('hide');
+    if (event === 'restore') win.restore();
+    else if (event === 'resume') h.powerMonitor.emit('resume');
+    else controller.restorePanel();
+    h.timers.tick(500);
+    assert.equal(controller.window, win);
+    assert.equal(iconic, false);
+    assert.equal(win.visible, true);
+    assert.equal(win.calls.filter(([op]) => op === 'show').length, 1);
+    assert.equal(win.focusCount, 0);
+  }
+});
+
+test('late X11 recovery respects newer visibility choices and stale windows', t => {
+  for (const action of ['hide', 'emergency', 'workspace', 'close', 'quit']) {
+    const h = companionFixture(t, { platform: 'linux', ozone: 'x11' });
+    const { controller, win } = h;
+    controller.start();
+    h.ready(win);
+    h.timers.tick(30);
+    win.visible = false;
+    win.emit('minimize', { preventDefault() {} });
+    h.powerMonitor.emit('resume');
+    if (action === 'hide') controller.hide();
+    if (action === 'emergency') controller.emergencyPassthrough('test');
+    if (action === 'workspace') controller.setWorkspaceMaximized(true);
+    if (action === 'close') win.close();
+    if (action === 'quit') h.app.emit('before-quit');
+    win.emit('restore');
+    h.timers.tick(500);
+    assert.equal(win.visible, false, action);
+    assert.equal(h.windows.length, 1);
+  }
+});
+
 test('Wayland panel dismissals wait for an explicit enable and do not prevent quitting', t => {
   const h = harness(t, { platform: 'linux', ozone: 'wayland' });
   const { controller } = h;
