@@ -82,15 +82,7 @@ function plan(text) {
   return { kind: 'drawing' };
 }
 
-function target(text) {
-  return plan(text)?.kind || '';
-}
-
-function requested(text) {
-  return ['image', 'drawing', 'both'].includes(target(text));
-}
-
-function needsFile(state, firstMessage, toolFrom = 0, outputRoot) {
+function needsFile(state, firstMessage, toolFrom, outputRoot) {
   if (state.lastStopReason !== 'stop') return false;
   // A final question or a limitation cannot waive validation of a real
   // output. Only use prose to recognize a turn with no delivery attempt.
@@ -250,9 +242,7 @@ function declarations(ctx, scanned, refs, root) {
   return { targets, kinds };
 }
 
-async function verify(ctx, toolFrom, firstMessage, userText, stopped, requirement = plan(userText)) {
-  if (!requirement) return null;
-  const { kind, types: expected } = requirement;
+async function verify(ctx, toolFrom, firstMessage, { kind, types: expected }, stopped) {
   const tools = ctx.acc.state.tools.slice(toolFrom).filter(tool => tool.state === 'done' && !readOnly.has(tool.name));
   if (!tools.length) return null;
   const scanned = await ctx.handle.outputSnapshotAsync();
@@ -339,4 +329,4 @@ async function verify(ctx, toolFrom, firstMessage, userText, stopped, requiremen
   return kind === 'both' ? { missing: pending.has('html') ? 'html' : 'image' } : null;
 }
 
-module.exports = { plan, target, requested, needsFile, canCorrect, verify, RECOVERY };
+module.exports = { plan, needsFile, canCorrect, verify, RECOVERY };

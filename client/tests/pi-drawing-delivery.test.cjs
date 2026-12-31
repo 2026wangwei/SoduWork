@@ -395,7 +395,8 @@ test('a newly drawn raster cited in the reserved directory opens through the pre
 
 test('a reserved drawing needs an explicit reference, a matching drawing operation and current bytes', async t => {
   const journal = require('../main/conversation/file-change-journal');
-  const { verify } = require('../main/pi-session/drawing-delivery.cjs');
+  const { plan, verify } = require('../main/pi-session/drawing-delivery.cjs');
+  const requirement = plan('画一棵树');
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'drawing-evidence-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const cwd = path.join(root, 'temp', 'chat-abcdef-1234');
@@ -418,7 +419,7 @@ test('a reserved drawing needs an explicit reference, a matching drawing operati
     const messages = [{ role: 'assistant', blocks: [{ kind: 'text', text }] }];
     const handle = { outputSnapshotAsync: async () => ({ files: [], fileChanges }) };
     return verify({ opts: {}, handle, outputRoot: cwd, effectiveCwd: cwd, acc: { state: { tools, messages } } },
-      0, 0, '画一棵树', () => false);
+      0, 0, requirement, () => false);
   }
   assert.deepEqual(await check(reply, draw), { link: '' });
   assert.ok(await check('![tree](' + relative + ')', draw));

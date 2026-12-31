@@ -650,8 +650,7 @@ function create(ctx) {
             const verified = await ctx.finishTurnJournal(deliveryResult, async () => {
               let file;
               try {
-                file = !stopped() && await drawingDelivery.verify(ctx, toolFrom, initialFromMessage,
-                  inputPrepText, stopped, verifyPlan);
+                file = !stopped() && await drawingDelivery.verify(ctx, toolFrom, initialFromMessage, verifyPlan, stopped);
               } catch { return false; }
               if (stopped()) return false;
               if (!file || file.missing) {

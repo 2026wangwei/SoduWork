@@ -3,6 +3,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http');
 const generation = require('../main/conversation/chat-image-generation.cjs');
+const { plan, needsFile } = require('../main/pi-session/drawing-delivery.cjs');
 const image = { providerId: 'shared', name: 'configured-generator' };
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgMvoAAAF2AS0I82MqAAAAAElFTkSuQmCC', 'base64');
 function tmp(t) {
@@ -25,18 +26,16 @@ const stockReply = '技能确认：需要使用视觉设计技能来创作一只
 const answer = content => ({ index: 0, finish_reason: 'stop', delta: { role: 'assistant', content } });
 
 test('original drawing requests distinguish the subject from software, instructions and references', () => {
-  const { requested } = require('../main/pi-session/drawing-delivery.cjs');
   for (const text of ['画一个小猫', '帮我画小猫', '生成一张程序员写代码的插画', 'Please draw a poster about teaching code.'])
-    assert.equal(requested(text), true, text);
+    assert.equal(plan(text)?.kind, 'drawing', text);
   for (const text of ['如何画一个小猫', '设计一个图书管理系统', '制作一个图片压缩工具', 'Generate an image viewer.',
     'Draw inspiration from this artwork and show me an existing reference photo.', 'Draw an ASCII cat.'])
-    assert.equal(requested(text), false, text);
+    assert.equal(plan(text), undefined, text);
 });
 
 test('the requested deliverable distinguishes a drawing in a page from a standalone image', () => {
-  const { target } = require('../main/pi-session/drawing-delivery.cjs');
   for (const { prompt, expected } of require('./fixture/drawing-intents.json')) {
-    const kind = target(prompt);
+    const kind = plan(prompt)?.kind ?? '';
     assert.equal(kind === 'drawing' ? 'image' : kind, expected, prompt);
   }
   for (const request of ['画一张住宅户型图', '绘制一个户型平面图', '画一朵花，html格式', '画一朵花，输出为 花.htm',
@@ -48,25 +47,25 @@ test('the requested deliverable distinguishes a drawing in a page from a standal
     '画一朵花，用 HTML 和 SVG 做成一个网页', 'Draw a flower using HTML and SVG in a single HTML file.',
     '画一朵花，HTML 格式，不要生成 PNG', '画一朵花，不要图片，只要html', '画一朵花 html', 'Draw a flower using HTML, CSS and SVG.',
     'Draw a flower in HTML.', 'Draw a flower as a single HTML file.', 'Draw a flower as a web page.', 'Draw a cat as HTML, not PNG.'])
-    assert.equal(target(request), 'html', request);
+    assert.equal(plan(request)?.kind, 'html', request);
   for (const request of ['画一张住宅户型图，PNG格式', '画一朵花，不要 HTML 格式', '画一朵花，参考 flower.html', '画一张关于 HTML 的海报',
     '画一朵花，用 HTML 画布，导出 PNG', '画一朵花，SVG格式', '画一朵花，HTML 作为参考',
     '画一朵花，参考原来的 HTML 文件导出 SVG', 'Draw a flower in HTML and export SVG.',
     'Draw a flower based on an HTML file.', 'Draw a poster about HTML.', 'Draw in HTML and export as a PNG.',
     'Draw a poster about index.html.'])
-    assert.equal(target(request), 'image', request);
+    assert.equal(plan(request)?.kind, 'image', request);
   for (const request of ['画一朵花，HTML 和 PNG 各一份', '画一朵花，分别输出 SVG 和 HTML', 'Draw a flower, export both HTML and PNG.',
     '画一个苹果，保存为apple.png和apple.html'])
-    assert.equal(target(request), 'both', request);
+    assert.equal(plan(request)?.kind, 'both', request);
   for (const request of ['画一张海报，导出为 PDF', 'Draw a chart as a PPTX file.', '画一朵花，只要 HTML 代码', 'Draw inline SVG.'])
-    assert.equal(target(request), '', request);
+    assert.equal(plan(request), undefined, request);
 });
 
-test('asking for feedback about a presented drawing cannot waive evidence of delivery', () => {
-  const { needsFile } = require('../main/pi-session/drawing-delivery.cjs');
-  const required = text => needsFile({ lastStopReason: 'stop', messages: [
+test('asking for feedback about a presented drawing cannot waive evidence of delivery', t => {
+  const root = tmp(t);
+  const required = text => needsFile({ lastStopReason: 'stop', tools: [], messages: [
     { role: 'assistant', blocks: [{ kind: 'text', text }] },
-  ] }, 0);
+  ] }, 0, 0, root);
   assert.equal(required('这是你要的小猫图。[打开成品](cat.png) 你喜欢吗？'), true);
   assert.equal(required('Here is your illustration. Would you like another style?'), true);
   assert.equal(required('当前处于只读模式，无法写入文件，请切换为默认权限后再发送“继续”。'), false);
