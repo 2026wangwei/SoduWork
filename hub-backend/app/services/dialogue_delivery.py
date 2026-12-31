@@ -6,6 +6,7 @@ import importlib
 import os
 import re
 import stat
+import unicodedata
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -28,13 +29,15 @@ FORMATS = {
 # Keep a single inventory for a page and a separately requested image.
 FORMATS.update({"html+" + kind: FORMATS["html"] | suffixes for kind, suffixes in FORMATS.items()
                 if suffixes < FORMATS["image"]})
+# A drawing without an explicit format may be delivered as a visual page.
+FORMATS["drawing"] = FORMATS["html"] | FORMATS["image"]
 _FORMATS = (
     ("png", r"\bpng\b"), ("jpeg", r"\bjpe?g\b"), ("svg", r"\bsvg\b"), ("webp", r"\bwebp\b"), ("gif", r"\bgif\b"),
     ("pdf", r"\bpdf\b"), ("word", r"\b(?:doc|word)\b"), ("docx", r"\bdocx\b"),
     ("excel", r"\b(?:xls|excel)\b"), ("xlsx", r"\bxlsx\b"), ("csv", r"\bcsv\b"),
     ("slides", r"\b(?:ppt|powerpoint)\b|演示文稿|幻灯片"), ("pptx", r"\bpptx\b"),
     ("md", r"\.md\b|\bmarkdown\s*(?:文件|file)"), ("txt", r"\.txt\b|\btxt\s*(?:文件|file)"),
-    ("image", r"图片|图像|插画|海报|\b(?:image|illustration|poster)\b"),
+    ("image", r"图片|图像|插画|插图|海报|\b(?:image|illustration|poster)\b"),
     ("document", r"(?:报告|文档|文本)(?:文件|附件)|(?:报告|文档).*下载|\b(?:document file|report file)\b"),
 )
 _DRAW = re.compile(r"^(?:(?:请|帮我|给我|麻烦|帮忙|再|能不能|可以)\s*)*(?:绘制|画(?:一|个|张|只|幅)|画出)|"
@@ -43,14 +46,23 @@ _PAGE = r"(?:\b(?:html5?|htm|web\s*page)\b|网页)"
 _DRAW_PAGE = re.compile(
     r"(?:导出|保存|输出|交付|只要|给我|制作|生成|做成|制成|存成|格式|形式|用|以|[,，;；\n]|\b(?:as|in|using|with|into)\s+)"
     r"\s*(?:为|成|是|[:：]|an?\s+)?\s*(?:一[个份张]\s*)?(?:单文件|单页|(?:single(?:[- ]file)?|standalone)\s+)?"
-    r"(?:[^\s,，;；。]{1,80}\.)?" + _PAGE + r"|" + _PAGE + r"\s*(?:格式|文件|页面|网页|形式|版本|内嵌|实现|format\b)"
-    r"|[\u4e00-\u9fff]\s+html5?\s*[。.!]?\s*$", re.I | re.ASCII)
+    r"(?:[^\s,，;；。]{1,80}\.)?" + _PAGE + r"|" + _PAGE + r"\s*(?:格式|文件|页面|网页|形式|版本|内嵌|实现|format\b|only\b)"
+    r"|(?:[\u4e00-\u9fff]|\()\s*" + _PAGE + r"\s*\)?[。.!?]?\s*$", re.I | re.ASCII)
 _SEPARATE = re.compile(r"分别|各一份|各一个|\b(?:both|separately)\b", re.I)
-_IMAGE_FORMAT = r"\b(?:png|jpe?g|gif|webp|svg)\b"
+_IMAGE_FORMAT = r"\b(png|jpe?g|gif|webp|svg)\b"
 _JOIN = r"\s*(?:和|与|及|、|and\b)\s*"
-_PAGE_PAIR = re.compile(_PAGE + _JOIN + _IMAGE_FORMAT + "|" + _IMAGE_FORMAT + _JOIN + _PAGE, re.I | re.ASCII)
-_SVG_EXPORT = re.compile(r"(?:导出|保存|输出|存)(?:成|为)?\s*svg\b|\bsvg\s*格式|"
-                         r"\b(?:as|in|export|save|separate)\s+(?:an?\s+)?svg\b", re.I | re.ASCII)
+_FILE_STEM = r"[^\s,;]{1,80}"
+
+
+def _pair(page, image, join=_JOIN):
+    return re.compile(page + join + image + "|" + image + join + page, re.I | re.ASCII)
+
+
+_PAGE_PAIR = _pair(_PAGE, _IMAGE_FORMAT)
+_NAMED_PAIR = _pair(r"\.html?\b", r"\." + _IMAGE_FORMAT, _JOIN + _FILE_STEM)
+_IMAGE_EXPORT = re.compile(r"(?:(?:导出|保存|输出|存)(?:成|为)?\s*|\b(?:as|in|export|save|separate)\s+(?:an?\s+)?)"
+                           r"(?:" + _FILE_STEM + r"\.)?" + _IMAGE_FORMAT + "|" + _IMAGE_FORMAT + r"\s*格式",
+                           re.I | re.ASCII)
 _HOME_PLAN = re.compile(r"户型(?:平面)?图|(?:室内|住宅|公寓|家装|房屋|家居).{0,30}(?:平面图|布局图)|"
                         r"(?:residential|house|home|apartment|interior)[ -]+(?:design[ -]+)?floor[ -]?plan", re.I)
 _MAKE = re.compile(r"生成|制作|创建|导出|另存|保存|输出|写一份|\b(?:create|make|generate|export|save|write)\b", re.I)
@@ -172,15 +184,21 @@ class OpenCodeScratchImages:
         return links, published
 
 
-def _drawing_page(request):
+def _drawing_output(request):
     # Preserve output instructions directly following a reference, as in Pi.
     positive = re.sub(r"\b\w+\b\s*(?:作为|用作|仅供|仅作|作)\s*(?:参考|背景|素材)", "", request, flags=re.I | re.ASCII)
     positive = re.sub(r"(?:参考|根据|\b(?:from|based on)\b)"
                       r"(?:(?!生成|输出|导出|保存|制作|做成|\b(?:export|save|as)\b)[^,，;；。!?\n])*", "", positive, flags=re.I)
     positive = re.sub(r"(?:不用|无需|不要|不需要|别用|\b(?:not|no)\b)[^,，;；。!?\n]*", "", positive, flags=re.I)
-    plan = _HOME_PLAN.search(positive) and not re.search(
-        r"办公|商铺|厂房|商场|酒店|施工图|office|commercial|hotel|\b(?:cad|dxf|dwg)\b", positive, re.I | re.ASCII)
-    return positive if plan or _DRAW_PAGE.search(positive) or _PAGE_PAIR.search(positive) else ""
+    positive = re.sub(r"(?:使用|内嵌|\busing)\s*" + _FILE_STEM + r"\." + _IMAGE_FORMAT, "", positive, flags=re.I | re.ASCII)
+    return positive
+
+
+def _drawing_page(output):
+    plan = _HOME_PLAN.search(output) and not re.search(
+        r"办公|商铺|厂房|商场|酒店|施工图|office|commercial|hotel|\b(?:cad|dxf|dwg)\b", output, re.I | re.ASCII)
+    return (plan or _DRAW_PAGE.search(output) or _PAGE_PAIR.search(output)
+            or "单页" in output and re.search(r"\b(?:svg|canvas)\b", output, re.I | re.ASCII))
 
 
 def requested(run):
@@ -194,6 +212,7 @@ def requested(run):
     text = str(user.get("full") or user.get("text") or "").strip()
     if not text or len(text) > 2048:
         return ""
+    text = unicodedata.normalize("NFKC", text)
     drawing = _DRAW.search(text)
     verb = drawing or _MAKE.search(text)
     if verb:
@@ -204,22 +223,31 @@ def requested(run):
             output = re.sub(r"(?:不用|无需|不要|不需要|别用|\b(?:not|no)\b)\s*" + _IMAGE_FORMAT,
                             "", output, flags=re.I | re.ASCII)
         kinds = [kind for kind, pattern in _FORMATS if re.search(pattern, output, re.I | re.ASCII)]
-        if (drawing or "image" in kinds or _PAGE_PAIR.search(output)) and (page := _drawing_page(text[verb.start():])):
-            separate = _SEPARATE.search(text) and _PAGE_PAIR.search(page)
-            # SVG describes an HTML page's artwork unless a standalone export was requested.
-            if not separate and _DRAW_PAGE.search(page) and not _SVG_EXPORT.search(page):
-                page = re.sub(r"\bsvg\b", "", page, flags=re.I | re.ASCII)
-            text = re.sub(r"\binline\s+svg\b|不要生成\s*" + _IMAGE_FORMAT, "", text, flags=re.I | re.ASCII)
-            kinds = [kind for kind, pattern in _FORMATS if kind not in {"image", "document"}
-                     and re.search(pattern, page, re.I | re.ASCII)] or ["html"]
-            if len(kinds) == 1 and separate:
-                kinds = ["html+" + kinds[0]]
+        if drawing or "image" in kinds or _PAGE_PAIR.search(output) or _NAMED_PAIR.search(output):
+            output = _drawing_output(text[verb.start():])
+            separate = _NAMED_PAIR.search(output) or _SEPARATE.search(text) and _PAGE_PAIR.search(output)
+            page = _drawing_page(output)
+            if separate or page:
+                text = re.sub(r"\binline\s+svg\b|不要生成\s*" + _IMAGE_FORMAT, "", text, flags=re.I | re.ASCII)
+            # A requested export takes precedence over the format of a texture or other input.
+            export = separate or _IMAGE_EXPORT.search(output)
+            if export:
+                image = (export[1] or export[2]).lower()
+                kinds = [("html+" if separate else "") + ("jpeg" if image == "jpg" else image)]
+            elif page:
+                kinds = [kind for kind, pattern in _FORMATS if kind not in {"image", "document", "svg"}
+                         and re.search(pattern, output, re.I | re.ASCII)] or ["html"]
         if _INLINE.search(text):
             return ""
         specific = [kind for kind in kinds if not any(FORMATS[other] < FORMATS[kind] for other in kinds)]
+        if drawing and len(specific) > 1 and all(FORMATS[kind] <= FORMATS["image"] for kind in specific):
+            return "image"
         if specific:
             return specific[0] if len(specific) == 1 else ""
-    return "image" if drawing else ""
+    if not drawing:
+        return ""
+    # A reference or excluded format must not authorize a page fallback.
+    return "image" if re.search(_PAGE + "|" + _IMAGE_FORMAT, text, re.I | re.ASCII) else "drawing"
 
 
 def output_clause(text: str) -> str:
@@ -296,9 +324,10 @@ _MARKDOWN_LINK = re.compile(r"!?\[(?:\\.|[^\[\]\\])*\]\(\s*(?:<([^>\r\n]+)>|((?:
                             r"(?:\s+\"[^\"\r\n]*\")?\s*\)")
 
 
-def _destinations(answer):
+def _destinations(answer, *, exclude_references=False):
     targets = {unquote(m[1] or m[2]).replace("\\", "/").removeprefix("./")
-               for m in _MARKDOWN_LINK.finditer(answer)}
+               for m in _MARKDOWN_LINK.finditer(answer)
+               if not exclude_references or not m[0].lstrip("![ ").lower().startswith(("参考", "reference"))}
     return targets, _MARKDOWN_LINK.sub(" ", answer).replace("\\", "/")
 
 
@@ -309,28 +338,65 @@ def _mentions(prose, name, relative):
     return bool(re.search(r"(?<![\w./-])(?:\./)?(?:" + choices + r")(?![\w/-]|\.[a-zA-Z0-9])", prose))
 
 
-def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_digests=None, published_image=False):
+def presented_paths(update):
+    """Read the DSH present result as a declaration, never as proof of a write."""
+    value = update
+    for field in ("_meta", "dsh", "toolResult", "value", "files"):
+        value = value.get(field) if isinstance(value, dict) else None
+    if not isinstance(value, list):
+        return set()
+    return {Path(file["path"]) for file in value[:64] if isinstance(file, dict)
+            and isinstance(file.get("path"), str) and len(file["path"]) < 4096 and Path(file["path"]).is_absolute()}
+
+
+def _visual_page(data):
+    # A linked visual page can satisfy an unspecified drawing. A plain report,
+    # script or test fixture in the same directory cannot.
+    from html.parser import HTMLParser
+
+    class Visual(HTMLParser):
+        found = False
+
+        def handle_starttag(self, tag, attrs):
+            self.found |= tag in {"svg", "canvas"}
+
+    parser = Visual()
+    encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8"
+    try:
+        parser.feed(data[:65536].decode(encoding, errors="ignore"))
+    except AssertionError:
+        # HTMLParser rejects malformed declarations in untrusted HTML.
+        return False
+    return parser.found
+
+
+def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_digests=None, published_image=False,
+           presented=frozenset()):
     if not kind or len(answer) > 256 * 1024:
         return [], ""
-    claimed = correcting or claims_delivery(answer)
-    targets, prose = _destinations(answer)
-    if kind.startswith("html") and not claimed and not _NEGATIVE.search(answer):
-        # A completed page is often announced with just a link and "Done".
-        complete = re.search(r"已(?:经)?完成|完成了|\b(?:done|completed)\b", prose, re.I)
+    visual = FORMATS[kind] <= FORMATS["drawing"]
+    targets, prose = _destinations(answer, exclude_references=visual)
+    affirmative = claims_delivery(answer)
+    question = answer.rstrip().endswith(("?", "？")) and not affirmative
+    if visual and question and re.search(r"已(?:经)?完成|完成了|\b(?:done|completed)\b", prose, re.I):
+        question = False
+    claimed = correcting or bool(presented) or affirmative
+    if visual and not claimed and not _NEGATIVE.search(answer):
+        # A local product link can be the entire answer. Its wording should
+        # not determine which receipts are checked.
         local_link = any(not re.match(r"^(?:[a-z][\w+.-]*:)?//", name, re.I)
-                         and Path(name).suffix.lower() in FORMATS[kind] for name in targets)
-        claimed = (complete and local_link) or ("+" in kind and bool(writes or published_image))
+                         and Path(name).suffix.lower() in FORMATS["drawing"] for name in targets)
+        claimed = (local_link and not question) or ("+" in kind and bool(writes or published_image))
     if not claimed and not writes:
         return [], ""
-    if correcting and answer and (_NEGATIVE.search(answer) or
-                                 (not claims_delivery(answer) and answer.rstrip().endswith(("?", "？")))):
+    if correcting and answer and (_NEGATIVE.search(answer) or question):
         return [], ""
     try:
         root = _root(cwd, key)
     except ValueError:
         return [], ""
     after = inventory(cwd, key, kind) if before is not None and claimed else None
-    changed = {name: stamp[1] for name, stamp in (after or {}).items() if before.get(name) != stamp}
+    changed = {name: stamp for name, stamp in (after or {}).items() if before.get(name) != stamp}
     # A completed write is evidence even in a workspace too large to inventory.
     for target in writes:
         if not target.is_relative_to(root) or target.suffix.lower() not in FORMATS[kind]:
@@ -341,7 +407,8 @@ def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_di
             continue
         try:
             if target.resolve(strict=True) == target:
-                changed[rel.as_posix()] = target.lstat().st_size
+                info = target.lstat()
+                changed[rel.as_posix()] = (info.st_ino, info.st_size, info.st_mtime_ns)
         except (OSError, RuntimeError):
             continue
     prefix = ".soduwork-drafts/%s/" % key if key else ""
@@ -349,22 +416,25 @@ def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_di
     remaining, links = set(kind.split("+")), []
     if published_image:
         # The scratch collector only publishes verified, requested PNG/GIF files.
-        remaining.difference_update({"image", "png", "gif"})
+        remaining.difference_update({"drawing", "image", "png", "gif"})
     inconclusive = False
     budget = 16 * 1024 * 1024
     image_digests = image_digests or {}
-    for name, size in changed.items():
+    for name, stamp in changed.items():
         relative = prefix + name
         target = Path(cwd, relative)
         linked = name in targets or relative in targets or target.as_posix() in targets
-        if not linked and target not in writes and not _mentions(prose, name, relative):
+        declared = linked or target in presented
+        visual_page = kind == "drawing" and target.suffix.lower() in FORMATS["html"]
+        if not declared and (visual_page or target not in writes and not _mentions(prose, name, relative)):
             continue
+        size = stamp[1]
         if size > budget:
             inconclusive = True
             continue
         budget -= size
         try:
-            data = codex_generated_image._read_package_file(target)
+            data = codex_generated_image._read_package_file(target, expected_stamp=stamp)
         except (ValueError, OSError):
             inconclusive = True
             continue
@@ -373,8 +443,10 @@ def assess(cwd, key, kind, before, answer, writes, correcting=False, *, image_di
             continue
         if delivery_manifest.validate_bytes(name, data)["state"] != "passed":
             continue
+        if visual_page and not _visual_page(data):
+            continue
         remaining = {part for part in remaining if target.suffix.lower() not in FORMATS[part]}
-        # Only successful writes handled by this bridge can supply an unnamed file.
+        # The declaration or successful write identifies an unnamed file.
         if not linked and not any(ord(c) < 32 for c in name):
             links.append(_link(name))
     if not remaining or inconclusive or after is None:

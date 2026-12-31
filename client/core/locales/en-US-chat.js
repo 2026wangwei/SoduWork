@@ -313,6 +313,7 @@
     "会话设置已变化，请重新发送": "Chat settings changed. Send your message again.",
     "上一项尚未完成，请处理后继续队列": "The previous item is incomplete. Review it before resuming the queue.",
     "会话工具恢复超时，请重试；已有对话和文件均已保留": "Restoring chat tools timed out. Try again; your conversation and files are preserved.",
+    "暂时无法核实本轮成果。请先检查会话成果中的文件。": "Could not verify this turn's outputs right now. Check the files in the chat outputs first.",
     "本轮未能核实所需的 HTML 文件。请检查会话成果中的网页文件。": "Could not verify the requested HTML file for this turn. Check the web page in the chat outputs.",
     "本轮未能确认生成了可打开的本地图片。请检查会话成果和图片生成工具。": "No viewable local image could be verified for this turn. Check the chat outputs and image generation tools.",
     "模型未能完成本轮请求，已停止自动重试。已有内容和工具结果已保留，可以检查原因后重试。": "The model did not complete this request, so automatic retries have stopped. Your content and tool results are preserved. Review the issue before trying again.",

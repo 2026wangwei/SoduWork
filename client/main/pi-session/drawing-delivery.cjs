@@ -26,46 +26,73 @@ function outputPattern(formats) {
   return new RegExp(
     String.raw`(?:导出|保存|输出|交付|只要|给我|制作|生成|做成|制成|存成|格式|形式|用|以|[,;\n]|\b(?:as|in|using|with|into)\s+)` +
     String.raw`\s*(?:为|成|是|:|an?\s+)?\s*(?:一[个份张]\s*)?(?:单文件|单页|(?:single(?:[- ]file)?|standalone)\s+)?(?:[^\s,;]{1,80}\.)?` + formats +
-    '|' + formats + String.raw`\s*(?:格式|文件|页面|网页|形式|版本|内嵌|实现|format\b)`, 'i');
+    '|' + formats + String.raw`\s*(?:格式|文件|页面|网页|形式|版本|内嵌|实现|format\b|only\b)`, 'i');
 }
 const pageFormat = String.raw`(?:\b(?:html5?|htm|web\s*page)\b|网页)`;
 const pageOutput = outputPattern(pageFormat);
+const pageSuffix = new RegExp('(?:[\\u4e00-\\u9fff]|\\()\\s*' + pageFormat + '\\s*\\)?[。.!?]?\\s*$', 'i');
 const imageFormat = String.raw`\b(png|jpe?g|gif|webp|svg)\b`;
 const joinFormats = String.raw`\s*(?:和|与|及|、|\band\b)\s*`;
 const separate = /分别|各一份|各一个|\b(?:both|separately)\b/i;
-const pair = new RegExp(pageFormat + joinFormats + imageFormat + '|' + imageFormat + joinFormats + pageFormat, 'i');
+const paired = (a, b, join = joinFormats) => new RegExp(a + join + b + '|' + b + join + a, 'i');
+const pair = paired(pageFormat, imageFormat);
+const fileStem = '[^\\s,;]{1,80}';
+const imageNames = new RegExp(imageFormat, 'gi');
+const imageFile = new RegExp('\\.' + imageFormat, 'i');
+const namedPair = paired('\\.html?\\b', imageFile.source, joinFormats + fileStem);
+const asset = new RegExp('(?:使用|内嵌|\\busing)\\s*' + fileStem + imageFile.source, 'gi');
+const explicitFormat = new RegExp(pageFormat + '|' + imageFormat + '|图片|图像|插画|插图|海报|\\b(?:image|illustration|poster)\\b', 'i');
 const documentOutput = outputPattern(String.raw`(?:\b(?:pdf|docx?|word|pptx?|powerpoint|markdown|md|xlsx?|excel)\b|幻灯片|演示文稿)`);
 
 function outputIntent(value) {
-  const { positive } = formatExclusions(value.normalize('NFKC'));
+  const normalized = value.normalize('NFKC');
+  const { positive } = formatExclusions(normalized);
   // A reference may be followed immediately by the actual output instruction.
-  const output = positive.replace(/\b\w+\b\s*(?:作为|用作|仅供|仅作|作)\s*(?:参考|背景|素材)/gi, '')
+  const output = positive.replace(asset, '').replace(/\b\w+\b\s*(?:作为|用作|仅供|仅作|作)\s*(?:参考|背景|素材)/gi, '')
     .replace(/(?:参考|根据|\b(?:from|based on)\b)(?:(?!生成|输出|导出|保存|制作|做成|\b(?:export|save|as)\b)[^,;。!?\n])*/gi, '')
     .replace(/(?:不需要|无需|不用|不要|别用|\b(?:not|no)\b)[^,;。!?\n]*/gi, '');
-  return { positive, output };
+  return { normalized, positive, output };
 }
 
 function target(text) {
   const value = String(text || '').trim();
-  if (value.length > 2048 || !(DRAW.test(value) || MAKE_IMAGE.test(value) && !IMAGE_SOFTWARE.test(value))) return '';
-  const { positive, output } = outputIntent(value);
-  const page = pageOutput.test(output) || /[\u4e00-\u9fff]\s+html5?\s*[。.!]?\s*$/i.test(output);
+  if (value.length > 2048) return '';
+  const draw = DRAW.test(value);
+  if (!draw && (!MAKE_IMAGE.test(value) || IMAGE_SOFTWARE.test(value))) return '';
+  const { normalized, positive, output } = outputIntent(value);
+  const page = pageOutput.test(output) || pageSuffix.test(output) ||
+    output.includes('单页') && /\b(?:svg|canvas)\b/i.test(output);
   const request = page ? positive.replace(/\binline\s+svg\b/gi, 'embedded SVG') : value;
   if (INLINE.test(request) || OTHER_FORMAT.test(output) || /\bhtml5?\s*(?:源码|源?代码|code\b)/i.test(output)) return '';
-  if (separate.test(output) && pair.test(output)) return 'both';
-  if (requestedType(output) || /\b(?:png|jpe?g|webp|gif)\b/i.test(output)) return 'image';
+  if (separateExports(output)) return 'both';
+  if (requestedTypes(output, page ? 'html' : 'image').size) return 'image';
   if (documentOutput.test(output)) return '';
-  return page || floorPlans.matches(output) ? 'html' : 'image';
+  if (page || floorPlans.matches(output)) return 'html';
+  // Unqualified drawings can be delivered as a linked visual page. References
+  // and explicit exclusions must never enable this fallback.
+  return draw && !explicitFormat.test(normalized) ? 'drawing' : 'image';
 }
 
 function requested(text) {
-  return ['image', 'both'].includes(target(text));
+  return ['image', 'drawing', 'both'].includes(target(text));
 }
 
-function requestedType(text) {
-  const match = separate.test(text) && pair.exec(text) ||
-    /(?:导出|保存|输出|存)(?:成|为)?\s*(png|jpe?g|gif|webp|svg)\b|\b(png|jpe?g|gif|webp|svg)\s*格式|\b(?:as|in|export|save|separate)\s+(?:an?\s+)?(png|jpe?g|gif|webp|svg)\b/i.exec(text);
-  return match && FORMATS['.' + (match[1] || match[2] || match[3]).toLowerCase()];
+function separateExports(text) {
+  return separate.test(text) && pair.exec(text) || namedPair.exec(text);
+}
+
+const exportedImage = new RegExp(
+  String.raw`(?:(?:导出|保存|输出|存)(?:成|为)?\s*|\b(?:as|in|export|save|separate)\s+(?:an?\s+)?)` +
+  '(?:' + fileStem + '\\.)?' + imageFormat + '|' + imageFormat + '\\s*格式', 'i');
+
+function requestedTypes(text, kind) {
+  const type = name => FORMATS['.' + name.toLowerCase()];
+  const match = kind === 'both' ? separateExports(text) : exportedImage.exec(text);
+  if (match) return new Set([type(match[1] || match[2])]);
+  // A bare SVG in a page request describes the artwork. With several bare
+  // alternatives, any requested image type is valid regardless of order.
+  const names = text.match(imageNames) || [];
+  return new Set(names.filter(name => kind !== 'html' || name.toLowerCase() !== 'svg').map(type));
 }
 
 function needsFile(state, firstMessage) {
@@ -179,11 +206,17 @@ function stagedDrawing(file, digest, ctx, tools, journal) {
 }
 
 // Match the Runner's bounded standalone page check, including Windows
-// writers that emit a UTF-16 BOM. A drawing need not use any particular tag.
-function isPage(bytes) {
+// writers that emit a UTF-16 BOM. An explicit page can use any drawing technique.
+function isPage(bytes, requireDrawing) {
   const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' :
     bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
-  return /<!doctype\s+html\b|<(?:html|body|main)\b/i.test(new TextDecoder(encoding).decode(bytes.subarray(0, 65536)));
+  const text = new TextDecoder(encoding).decode(bytes.subarray(0, 65536));
+  if (!/<!doctype\s+html\b|<(?:html|body|main)\b/i.test(text)) return false;
+  if (!requireDrawing) return true;
+  // Ignore example markup in comments and scripts. This is a format check,
+  // never an instruction to execute or render untrusted page content.
+  const markup = text.replace(/<!--.*?(?:-->|$)|<(script|style)\b.*?(?:<\/\1\s*>|$)/gis, '');
+  return /<(?:svg|canvas)(?=[\s/>])/i.test(markup);
 }
 
 async function verify(ctx, toolFrom, firstMessage, userText, stopped, kind = target(userText)) {
@@ -216,15 +249,19 @@ async function verify(ctx, toolFrom, firstMessage, userText, stopped, kind = tar
   const validation = require('./local-image-validation.cjs');
   const versions = require('../conversation/runtime-artifacts.cjs');
   const signal = AbortSignal.timeout(30000);
-  const expected = kind === 'html' ? null : requestedType(outputIntent(userText).output);
+  const expected = kind === 'both' || kind === 'image' ? requestedTypes(outputIntent(userText).output, kind) : null;
   const pending = new Set(kind === 'both' ? ['html', 'image'] : [kind]);
   const links = [];
   for (const file of candidates) {
     const ext = path.extname(file.relative).toLowerCase();
     const page = /^\.html?$/.test(ext);
     const type = FORMATS[ext];
-    if (!pending.has(page ? 'html' : 'image')) continue;
-    if (page ? file.processEvidence : !type || expected && expected !== type) continue;
+    const format = page ? 'html' : 'image';
+    const slot = kind === 'drawing' ? kind : format;
+    if (!pending.has(slot)) continue;
+    if (page && kind === 'drawing' && (!refs.linked.has(file.path) || namedFiles.isProcess(file) ||
+        namedFiles.isIncidentalMention(refs.context, file.relative))) continue;
+    if (page ? file.processEvidence : !type || expected?.size && !expected.has(type)) continue;
     if (file.unverifiedTurnReceipt || !file.size || file.size > validation.MAX_BYTES) continue;
     if (stopped() || signal.aborted) break;
     let produced, write;
@@ -248,16 +285,20 @@ async function verify(ctx, toolFrom, firstMessage, userText, stopped, kind = tar
       const bytes = await storage.readVersion(root, file.relative, stamp);
       const written = bytes && typeof write?.args.content === 'string' && bytes.equals(Buffer.from(write.args.content));
       if (bytes && (generated || written || associatedChange && crypto.createHash('sha256').update(bytes).digest('hex') === digest) &&
-          (page ? isPage(bytes) : await validation.validate(bytes, signal, type) === type)) {
+          (page ? isPage(bytes, kind === 'drawing') : await validation.validate(bytes, signal, type) === type)) {
         const shown = refs.linked.has(path.resolve(file.path)) || scanned.delivery?.items?.some(item => item.path === file.path);
         const target = file.relative.split('/').map(encodeURIComponent).join('/').replace(/[()]/g, char =>
           '%' + char.charCodeAt(0).toString(16));
         if (!shown) links.push('[' + file.name.replace(/[\\[\]]/g, '\\$&') + '](' + target + ')');
-        pending.delete(page ? 'html' : 'image');
+        pending.delete(slot);
         if (!pending.size) return { link: links.join('\n') };
       }
-    } catch { /* Unreadable or invalid files cannot verify delivery. */ }
+    } catch (error) {
+      if (signal.aborted || error.name === 'TimeoutError') throw error;
+      // An invalid candidate cannot prove delivery. Check the remaining files.
+    }
   }
+  signal.throwIfAborted();
   return kind === 'both' ? { missing: pending.has('html') ? 'html' : 'image' } : null;
 }
 

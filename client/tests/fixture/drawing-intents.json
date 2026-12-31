@@ -1,0 +1,17 @@
+[
+  {"prompt":"画一个苹果html","expected":"html"},
+  {"prompt":"画一个苹果 html","expected":"html"},
+  {"prompt":"画一只猫（HTML）","expected":"html"},
+  {"prompt":"画一个苹果网页","expected":"html"},
+  {"prompt":"Draw an apple. HTML only.","expected":"html"},
+  {"prompt":"画一个苹果，使用内联 SVG 的单页","expected":"html"},
+  {"prompt":"画一个苹果，输出 HTML 页面，保存为 apple.html","expected":"html"},
+  {"prompt":"画一个苹果，分别输出 HTML 和 PNG","expected":"both"},
+  {"prompt":"画一个苹果，保存为 apple.html 和 apple.png","expected":"both"},
+  {"prompt":"画一个苹果","expected":"image"},
+  {"prompt":"画一张图，生成单页海报","expected":"image"},
+  {"prompt":"画一张关于 HTML 的海报","expected":"image"},
+  {"prompt":"画一个苹果，参考 flower.html","expected":"image"},
+  {"prompt":"画一个苹果，使用 HTML Canvas 导出 PNG","expected":"image"},
+  {"prompt":"画一个苹果，不要 HTML 格式","expected":"image"}
+]

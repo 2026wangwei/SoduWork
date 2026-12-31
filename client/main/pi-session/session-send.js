@@ -334,7 +334,7 @@ function create(ctx) {
           if (interrupted()) return { ok: true, cancelled: true, manualStop: true };
           const contract = require('../conversation/agent-contract');
           const drawingTarget = ordinaryChat && drawingDelivery.target(inputPrepText);
-          const drawingRequest = drawingTarget === 'image';
+          const drawingRequest = drawingTarget === 'image' || drawingTarget === 'drawing';
           const creationKind = ordinaryChat && !drawingRequest && !ctx.opts.readOnly && !selectedSkills.names.length &&
             !turn.modelRecovery && require('./edit-recovery.cjs').creationKind(inputPrepText);
           const tools = ctx.piSession.getActiveToolNames?.() || [];
@@ -645,18 +645,25 @@ function create(ctx) {
           if (verifyTarget && !stopped() && require('./task-turn').resultState(deliveryResult) === 'completed') {
             // Finalize once so asynchronous media downloads and the ordinary
             // delivery archive share the same turn boundary and file receipts.
-            let missing = verifyTarget;
+            let reason = 'unverified-delivery';
             const verified = await ctx.finishTurnJournal(deliveryResult, async () => {
-              const file = !stopped() && await drawingDelivery.verify(ctx, toolFrom, initialFromMessage,
-                inputPrepText, stopped, verifyTarget).catch(() => null);
-              if (file?.missing) missing = file.missing;
-              if (!file || file.missing || stopped()) return false;
+              let file;
+              try {
+                file = !stopped() && await drawingDelivery.verify(ctx, toolFrom, initialFromMessage,
+                  inputPrepText, stopped, verifyTarget);
+              } catch { return false; }
+              if (stopped()) return false;
+              if (!file || file.missing) {
+                const missing = file?.missing || verifyTarget;
+                reason = missing === 'image' || missing === 'drawing' ? 'missing-image' : 'missing-html';
+                return false;
+              }
               if (file.link) ctx.handle.appendTaskMessage('assistant', file.link, [], '', 'drawing:' + ctx.desktopControlScope, ctx.prep.model.id);
               return true;
             });
             if (interrupted() || ctx.closed) return (deliveryResult = { ok: true, cancelled: true, manualStop: true });
             if (!stopped() && !verified) {
-              ctx.acc.markIncomplete(missing === 'image' ? 'missing-image' : 'missing-html');
+              ctx.acc.markIncomplete(reason);
               deliveryResult = { ok: false, failureKind: 'output-incomplete', retrySafe: false,
                 reason: ctx.acc.snapshot().statusText };
             }

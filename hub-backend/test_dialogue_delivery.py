@@ -1,5 +1,6 @@
 """Real ACP turn settlement with controlled model answers and filesystem writes."""
 import base64
+import json
 import os
 import tempfile
 import unittest
@@ -27,7 +28,7 @@ class DialogueDeliveryTests(unittest.TestCase):
                                              {"kind": "user", "text": "queued, unrelated message", "seq": 4}]})
 
     def test_only_explicit_local_deliveries_activate_verification(self):
-        for text, expected in [("画一个小狗", "image"), ("请帮我画一幅画，保存为 PNG", "png"),
+        for text, expected in [("画一个小狗", "drawing"), ("请帮我画一幅画，保存为 PNG", "png"),
                                ("Create a PDF report", "pdf"), ("请生成Excel文件", "excel"),
                                ("导出 csv 文件", "csv"), ("给我讲一个故事", ""),
                                ("如何画一只小狗？", ""), ("用ASCII画一只小狗", ""),
@@ -66,16 +67,36 @@ class DialogueDeliveryTests(unittest.TestCase):
             ("Draw a flower in HTML and export SVG.", "svg"),
             ("画一朵花，HTML 格式，不要 PNG", "html"), ("画一张关于 HTML 的海报", "image"),
             ("画一朵花，保存为 flower.htm", "html"), ("画一朵花，参考 flower.html", "image"),
+            ("Draw a poster about index.html", "image"),
+            ("Draw an apple using ref.png, save as apple.html", "html"),
+            ("画一个苹果，保存为 foo.html；附图 logo.svg", "html"),
+            ("画一个苹果，用 HTML 画布导出 apple.svg", "svg"),
+            ("画一个苹果，分别输出 HTML 和 PNG 文件，在页面内嵌 SVG", "html+png"),
+            ("Draw a cat, save cat.jpg and cat.html", "html+jpeg"),
+            ("Draw an apple with a PNG texture, save as apple.svg.", "svg"),
+            ("画一个苹果，PNG 或 JPG 都可以", "image"),
+            ("画一张图，生成单页海报", "image"),
+            ("画一个苹果，使用内联 SVG 的单页", "html"),
             ("画一朵花，不要 HTML 格式", "image"), ("画一朵花，用 HTML 画布，导出 PNG", "png"),
             ("Draw a flower as PNG from a reference HTML file", "png"),
             ("画一朵花，导出 PDF", "pdf"), ("画一朵花，保存为 SVG", "svg"),
             ("画一张户型图", "html"), ("Draw a house floor plan as SVG", "svg"),
-            ("画一张住宅平面图，导出 PDF", "pdf"), ("绘制办公室平面图", "image"),
+            ("画一张住宅平面图，导出 PDF", "pdf"), ("绘制办公室平面图", "drawing"),
             ("画一朵花，只要 HTML 代码", ""), ("画一朵花，直接给HTML源码，不用保存文件", ""),
             ("创建 HTML 网页", ""),
         ]:
             with self.subTest(text=text):
                 self.assertEqual(self.kind(text), expected)
+
+    def test_shared_drawing_intents(self):
+        fixture = Path(__file__).resolve().parents[1] / "client/tests/fixture/drawing-intents.json"
+        if not fixture.is_file():
+            self.skipTest("Shared client fixtures not included in this checkout")
+        for case in json.loads(fixture.read_text(encoding="utf-8")):
+            with self.subTest(prompt=case["prompt"]):
+                kind = self.kind(case["prompt"])
+                intent = "both" if "+" in kind else "html" if kind == "html" else "image" if kind else ""
+                self.assertEqual(intent, case["expected"])
 
     def run_turn(self, replies, text="画一个小狗", allow=True, read_only=False):
         with patch.dict(os.environ, {"SODUWORK_APPROVAL_CHANNEL": "", "SODUWORK_RUNNER_INPUT_IMAGES": ""}):
@@ -126,9 +147,80 @@ class DialogueDeliveryTests(unittest.TestCase):
         self.assertEqual(delivery.assess(self.root, self.key, self.kind(request), before, "已生成 flower.svg", {image}),
                          ([], delivery.CORRECTION))
 
+    def test_visual_html_can_be_the_delivered_drawing_even_without_format_hints(self):
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+        page = draft / "apple.html"
+        for request in ("画一个苹果html", "画一个苹果 html", "画一个苹果"):
+            for answer in ("已生成 [网页](apple.html)", "完成。[apple.html](apple.html) 是手绘 SVG 苹果。"):
+                with self.subTest(request=request, answer=answer):
+                    def draw(_):
+                        page.write_text("<!doctype html><html><svg><circle/></svg></html>", encoding="utf-8")
+                        return answer
+                    self.assertEqual(self.run_turn([draw], text=request, allow=False), 0)
+                    self.assertEqual(self.prompts, [request])
+                    with self.assertRaises(acp_bridge.DeliveryError):
+                        self.run_turn([answer], text=request, allow=False)
+                    page.unlink()
+
+    def test_page_fallback_needs_visual_content_and_cannot_replace_an_export(self):
+        before = delivery.inventory(self.root, "", "drawing")
+        page = self.root / "apple.html"
+        answer = "完成。[网页](apple.html)"
+        for body in ("Report", "<!-- <svg> -->", "<img src='ref.jpg'>", "<script>const tag = '<svg>'</script>"):
+            page.write_text("<html>" + body + "</html>")
+            self.assertTrue(delivery.assess(self.root, "", "drawing", before, answer, set())[1])
+        page.write_text("<html><canvas></canvas></html>")
+        self.assertTrue(delivery.assess(self.root, "", "drawing", before, "已生成文件", {page})[1])
+        for prompt in ("画一个苹果，导出 PNG", "画一个苹果，参考 apple.html", "画一个苹果，不要 HTML 格式",
+                       "画一个苹果，保存为 apple.html 和 apple.png", "画一张图片"):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(delivery.assess(self.root, "", self.kind(prompt), before, answer, set())[1])
+
+    def test_reference_links_neither_require_nor_prove_a_drawing_delivery(self):
+        for label in ("参考文件", "Reference"):
+            link = f"[{label}](cat.html)"
+            self.assertEqual(delivery.assess(self.root, "", "drawing", {}, link, set()), ([], ""))
+            page = self.root / "cat.html"
+            page.write_text("<html><svg></svg></html>")
+            self.assertTrue(delivery.assess(self.root, "", "drawing", {}, "已生成。 " + link, {page})[1])
+            page.unlink()
+
+    def test_dsh_present_declaration_requires_a_fresh_file_and_successful_root_call(self):
+        draft = self.root / ".soduwork-drafts" / self.key
+        draft.mkdir(parents=True)
+        page = draft / "apple.html"
+        path = str(page)
+
+        def deliver(bridge, *, name="present", success=True, same=True, write=True):
+            if write:
+                page.write_text("<html><svg></svg></html>")
+            bridge._update({"sessionUpdate": "tool_call", "toolCallId": "t", "title": name,
+                            "name": name, "status": "in_progress"}, same_session=same)
+            bridge._update({"sessionUpdate": "tool_call_update", "toolCallId": "t",
+                            "status": "completed" if success else "failed",
+                            "rawOutput": {"output": "Presented " + path, "isError": not success},
+                            "_meta": {"dsh": {"toolResult": {"value": {"files": [{"path": path}]}}}}},
+                           same_session=same)
+            return "已生成网页。"
+
+        self.assertEqual(self.run_turn([deliver], allow=False), 0)
+        self.assertEqual(self.events[-1]["part"]["text"], "[apple.html](apple.html)")
+        for params in ({"write": False}, {"name": "read"}, {"success": False}, {"same": False}):
+            with self.subTest(params=params), self.assertRaises(acp_bridge.DeliveryError):
+                self.run_turn([lambda bridge: deliver(bridge, **params)], allow=False)
+        with self.assertRaises(acp_bridge.DeliveryError):
+            self.run_turn([deliver], text="画一个苹果，导出 PNG", allow=False)
+        with self.assertRaises(acp_bridge.DeliveryError):
+            self.run_turn([deliver], read_only=True)
+
     def test_page_completion_with_a_local_link_requires_an_actual_file(self):
         request = "画一朵花，HTML 格式"
         answer = "已完成。[打开花朵](flower.html)"
+        follow_up = "已完成。[作品](apple.html)，你还想调整颜色吗？"
+        self.assertEqual(delivery.assess(self.root, "", "html", {}, follow_up, set()), ([], delivery.CORRECTION))
+        self.assertEqual(delivery.assess(self.root, "", "html", {}, follow_up, set(), correcting=True),
+                         ([], delivery.CORRECTION))
         with self.assertRaises(acp_bridge.DeliveryError):
             self.run_turn([answer], text=request, allow=False)
         for reply in ("是否参考 [文件](flower.html)？", "已完成。[参考](https://example.org/flower.html)", "已完成。"):
