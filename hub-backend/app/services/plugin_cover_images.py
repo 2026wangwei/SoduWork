@@ -84,13 +84,18 @@ def _upload(value: str) -> bytes:
     return data
 
 
-def _check_canvas(size: tuple[int, int]) -> None:
+def _check_canvas(size: tuple[int, int], *, stored: bool = False) -> None:
     # Accommodate EXIF rotation when bounding memory before decoding.
+    if stored:
+        # Keep the same decoded pixel budget independent of the old aspect ratio.
+        if min(size) < 1 or max(size) > 4096 or size[0] * size[1] > 2400 * 1200:
+            raise _CoverError(_BAD_SIZE)
+        return
     if max(size) > 2400 or min(size) > 1200:
         raise _CoverError(_BAD_SIZE)
 
 
-def _artwork(data: bytes, *, legacy_link: bool = False) -> Image.Image:
+def _artwork(data: bytes, *, legacy_link: bool = False, stored: bool = False) -> Image.Image:
     mime = media_type(data)
     if not mime:
         raise _CoverError(_BAD_IMAGE)
@@ -100,14 +105,14 @@ def _artwork(data: bytes, *, legacy_link: bool = False) -> Image.Image:
             canvas = WebPImagePlugin._get_size(data[:30])
             if not canvas:
                 raise _CoverError(_BAD_IMAGE)
-            _check_canvas(canvas)
+            _check_canvas(canvas, stored=stored)
         elif mime == "image/png":
             # Check PNG chunk CRCs, which are skipped by the pixel decoder.
             with Image.open(BytesIO(data), formats=("PNG",)) as png:
-                _check_canvas(png.size)
+                _check_canvas(png.size, stored=stored)
                 png.verify()
         with Image.open(BytesIO(data), formats=_FORMATS) as source:
-            _check_canvas(source.size)
+            _check_canvas(source.size, stored=stored)
             if getattr(source, "n_frames", 1) != 1:
                 raise _CoverError(_BAD_IMAGE)
             image = ImageOps.exif_transpose(source).convert("RGBA")
@@ -117,7 +122,7 @@ def _artwork(data: bytes, *, legacy_link: bool = False) -> Image.Image:
         raise _CoverError(_BAD_IMAGE) from None
     width, height = image.size
     min_width = 750 if legacy_link else MIN_WIDTH
-    if not (min_width <= width <= 2400 and 320 <= height <= 1200 and 16 / 9 <= width / height <= 3):
+    if not stored and not (min_width <= width <= 2400 and 320 <= height <= 1200 and 16 / 9 <= width / height <= 3):
         raise _CoverError(_BAD_SIZE)
     if not image.getchannel("A").getbbox():
         raise _CoverError("推荐封面不能完全透明")
@@ -125,8 +130,8 @@ def _artwork(data: bytes, *, legacy_link: bool = False) -> Image.Image:
     return image
 
 
-def _render(data: bytes, *, legacy_link: bool = False) -> dict:
-    image = _artwork(data, legacy_link=legacy_link)
+def _render(data: bytes, *, legacy_link: bool = False, stored: bool = False) -> dict:
+    image = _artwork(data, legacy_link=legacy_link, stored=stored)
     width, height = image.size
     image.thumbnail((1120, 576), Image.Resampling.LANCZOS)
     # Channel spread weights saturation by brightness. Alpha weighting ignores
@@ -149,6 +154,12 @@ def _render(data: bytes, *, legacy_link: bool = False) -> dict:
             encoded = base64.b64encode(output.getvalue()).decode("ascii")
             return {"coverImage": "data:image/webp;base64," + encoded, "width": width, "height": height}
     raise _CoverError("无法生成推荐封面，请使用更简洁的图片")
+
+
+async def snapshot_stored_link(url: str) -> str:
+    """Recover an existing recommendation only. API inputs always go through prepare."""
+    data = await _download(url)
+    return (await asyncio.to_thread(_render, data, stored=True))["coverImage"]
 
 
 def digest(image: str) -> str:

@@ -18,7 +18,7 @@ from app.api import plugin_client_catalog, plugins
 from app.db import Base, get_session
 from app.deps import current_client, current_user
 from app.models import AppSetting, AuditLog, Client, OrgUnit, User
-from app.services import plugin_marketplace, plugin_service
+from app.services import plugin_cover_backfill, plugin_marketplace, plugin_service
 
 
 def _png(size=(1200, 500), color="#cbbce5"):
@@ -69,6 +69,126 @@ class RecommendationServiceTests(unittest.IsolatedAsyncioTestCase):
         async with self.sessions() as session:
             session.add_all(rows)
             await session.commit()
+
+    @patch("app.services.plugin_access.notify")
+    @patch("app.services.plugin_cover_images._download")
+    async def test_backfill_only_recovers_missing_published_policy_artwork(self, download, notify):
+        url = "https://example.org/previous.png"
+        for key in ("app", "plain", "stored", "disabled", "private", "off", "manifest", "broken"):
+            await self.seed(
+                _plugin(key, key, enabled=key != "disabled"),
+                _approved_version(key, cover=url, app=key != "plain"),
+                am.PluginCatalogPolicy(
+                    plugin_id=key, featured=key != "off",
+                    installation="not_available" if key == "private" else "available",
+                    cover_url="" if key == "manifest" else url + "?" + key,
+                    cover_image={"app": "", "stored": "unchanged"}.get(key)))
+
+        async def artwork(link):
+            if link.endswith("?broken"):
+                return b"invalid"
+            return _png(size=(750, 419) if link.endswith("?app") else (1200, 500))
+
+        download.side_effect = artwork
+        self.assertEqual(await plugin_cover_backfill.run(self.sessions), 2)
+        self.assertEqual(download.await_count, 3)
+        notify.assert_awaited_once()
+        self.assertTrue(notify.await_args.kwargs["catalog"])
+        async with self.sessions() as session:
+            for key in ("app", "plain"):
+                row = await plugin_marketplace.get(session, key)
+                self.assertEqual(row.cover_url, url + "?" + key)
+                self.assertTrue(row.cover_image.startswith("data:image/webp;base64,"))
+                with Image.open(BytesIO(base64.b64decode(row.cover_image.split(",")[1]))) as image:
+                    self.assertTrue(16 / 9 <= image.width / image.height <= 3)
+            self.assertEqual((await plugin_marketplace.get(session, "stored")).cover_image, "unchanged")
+            self.assertIsNone((await plugin_marketplace.get(session, "broken")).cover_image)
+        download.side_effect = None
+        download.return_value = _png()
+        self.assertEqual(await plugin_cover_backfill.run(self.sessions), 1)
+        self.assertEqual(await plugin_cover_backfill.run(self.sessions), 0)
+        self.assertEqual(download.await_count, 4)
+        self.assertEqual(notify.await_count, 2)
+
+    @patch("app.services.plugin_access.notify")
+    @patch("app.services.plugin_cover_images._download", return_value=_png())
+    async def test_backfill_refreshes_each_changed_audience_once(self, download, notify):
+        for key, org in (("first", "one"), ("second", "two"), ("third", "one")):
+            await self.seed(_plugin(key, key, org_id=org), _approved_version(key),
+                            am.PluginCatalogPolicy(plugin_id=key, featured=True,
+                                                   cover_url="https://example.org/previous.png"))
+        self.assertEqual(await plugin_cover_backfill.run(self.sessions), 3)
+        self.assertEqual(download.await_count, 3)
+        self.assertCountEqual([call.args[1].org_id for call in notify.await_args_list], ["one", "two"])
+
+    @patch("app.services.plugin_cover_images._download")
+    async def test_backfill_ignores_layout_limits_but_keeps_decode_budget(self, download):
+        await self.seed(_plugin("app", "app"), _approved_version("app"),
+                        am.PluginCatalogPolicy(plugin_id="app", featured=True,
+                                               cover_url="https://example.org/previous.png"))
+        for size in ((2401, 1200), (4097, 100)):
+            download.return_value = _png(size=size)
+            self.assertEqual(await plugin_cover_backfill.run(self.sessions), 0)
+        for size in ((749, 400), (750, 450), (750, 319), (2450, 900)):
+            download.return_value = _png(size=size)
+            self.assertEqual(await plugin_cover_backfill.run(self.sessions), 1)
+            async with self.sessions() as session:
+                row = await plugin_marketplace.get(session, "app")
+                self.assertTrue(row.cover_image.startswith("data:image/webp;base64,"))
+                row.cover_image = None
+                await session.commit()
+        self.assertEqual(download.await_count, 6)
+
+    @patch("app.services.plugin_access.notify")
+    @patch("app.services.plugin_cover_images._download")
+    async def test_backfill_discards_download_after_policy_or_publication_change(self, download, notify):
+        url = "https://example.org/previous.png"
+        for key in ("replace", "cancel", "revoke", "upload"):
+            await self.seed(_plugin(key, key), _approved_version(key),
+                            am.PluginCatalogPolicy(plugin_id=key, featured=True, cover_url=url + "?" + key))
+
+        async def change(link):
+            key = link.split("?")[1]
+            async with self.sessions() as session:
+                row = await plugin_marketplace.get(session, key)
+                if key == "replace":
+                    row.cover_url = url
+                elif key == "cancel":
+                    row.featured = False
+                elif key == "upload":
+                    row.cover_image = "newer"
+                else:
+                    version = await session.scalar(select(am.PluginVersion).where(am.PluginVersion.plugin_id == key))
+                    version.enabled = False
+                await session.commit()
+            return _png(size=(750, 419))
+
+        download.side_effect = change
+        self.assertEqual(await plugin_cover_backfill.run(self.sessions), 0)
+        self.assertEqual(download.await_count, 4)
+        notify.assert_not_awaited()
+        async with self.sessions() as session:
+            for key in ("replace", "cancel", "revoke", "upload"):
+                row = await plugin_marketplace.get(session, key)
+                self.assertEqual(row.cover_image, "newer" if key == "upload" else None)
+
+    @patch("app.services.plugin_cover_images._download")
+    async def test_backfill_skips_link_cancelled_while_previous_download_waits(self, download):
+        url = "https://example.org/previous.png"
+        for key in ("first", "second"):
+            await self.seed(_plugin(key, key), _approved_version(key),
+                            am.PluginCatalogPolicy(plugin_id=key, featured=True, cover_url=url + "?" + key))
+
+        async def cancel_next(link):
+            async with self.sessions() as session:
+                row = await plugin_marketplace.get(session, "second")
+                row.featured = False
+                await session.commit()
+            return _png()
+
+        download.side_effect = cancel_next
+        self.assertEqual(await plugin_cover_backfill.run(self.sessions), 1)
+        download.assert_awaited_once_with(url + "?first")
 
     async def test_sync_creates_updates_and_removes_in_place(self):
         await self.seed(_plugin("p1", "日报助手"))

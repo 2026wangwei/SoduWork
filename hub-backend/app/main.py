@@ -205,6 +205,7 @@ async def lifespan(app: FastAPI):
         cloud_recovery,
         dispatch_reconcile,
         managed_grant_cleanup,
+        plugin_cover_backfill,
         pty_term,
         repository_catalog,
         repository_issue_worker,
@@ -226,6 +227,7 @@ async def lifespan(app: FastAPI):
     from .services import account_mail, account_privacy, task_notifications
     from .services import im_worker
     factories = [
+        ("plugin_cover_backfill", plugin_cover_backfill.run),
         ("account_mail", account_mail.worker_loop),
         ("account_privacy", account_privacy.tick_loop),
         ("managed_grant_cleanup", managed_grant_cleanup.sweep_loop),
