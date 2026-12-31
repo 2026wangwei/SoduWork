@@ -4,7 +4,12 @@ import logging
 from sqlalchemy import or_, select
 
 from .. import automation_models as am
-from . import plugin_access, plugin_cover_images, plugin_lifecycle_notifications, plugin_marketplace
+from . import (
+    plugin_access,
+    plugin_cover_images,
+    plugin_lifecycle_notifications,
+    plugin_marketplace,
+)
 
 log = logging.getLogger("uvicorn.error")
 
