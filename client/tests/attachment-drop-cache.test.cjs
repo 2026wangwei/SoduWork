@@ -217,6 +217,39 @@ test('a dropped extensionless WeCom cache image gains its real type, suffix and 
   assert.equal(kept[0], 0x89);
 });
 
+for (const stage of ['header', 'contents']) {
+  for (const action of ['remove', 'clear', 'destroy']) {
+    test('draft ' + action + ' stops image hydration during the ' + stage + ' read', async () => {
+      let click, finish, fullReads = 0, urls = 0;
+      const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a).buffer;
+      const pending = new Promise(resolve => { finish = resolve; });
+      const file = {
+        name: 'cache', type: '', size: png.byteLength,
+        slice: () => ({ arrayBuffer: () => stage === 'header' ? pending : Promise.resolve(png) }),
+        arrayBuffer() { fullReads++; return stage === 'contents' ? pending : Promise.resolve(png); },
+      };
+      const api = loadComponent(null, { window: { URL: {
+        createObjectURL() { urls++; return 'blob:late'; }, revokeObjectURL() { urls--; },
+      } } });
+      const tray = { ...fakeTray(), addEventListener: (_, listener) => { click = listener; } };
+      const picker = api.create({ tray });
+      picker.add([file], 'drop');
+      await new Promise(resolve => setImmediate(resolve));
+      const expectedReads = stage === 'contents' ? 1 : 0;
+      assert.equal(fullReads, expectedReads);
+      if (action === 'remove') {
+        click({ target: { closest: key => key === '[data-catt-remove]' ? { dataset: { cattRemove: '0' } } : null } });
+      } else picker[action]();
+      assert.equal(picker.has(), false);
+      finish(png);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(urls, 0);
+      assert.equal(fullReads, expectedReads);
+      assert.equal(tray.innerHTML, '');
+    });
+  }
+}
+
 test('an unreadable virtual file is refused up front with a plain-language reason', async () => {
   const api = loadComponent();
   const warnings = [];
