@@ -90,6 +90,17 @@ test('display updates have an isolated, removable preload subscription', () => {
   stopThrowing();
 });
 
+test('preload does not replay pet motion when updating a geometry revision', async () => {
+  const h = bridgeHarness();
+  const query = h.bridge.getOverlayShape();
+  h.bridge.setOverlayShape([], [], [], [], true);
+  assert.equal(h.sent.at(-1)[6], true);
+  h.replies.shift()({ revision: 2, supported: true });
+  await query;
+  assert.equal(h.sent.at(-1)[2], 2);
+  assert.equal(h.sent.at(-1).length, 6);
+});
+
 test('visual-only regions survive revision replay without becoming input regions', async () => {
   const h = bridgeHarness();
   const input = [], visual = [{ x: 8, y: 12, width: 220, height: 72 }];
