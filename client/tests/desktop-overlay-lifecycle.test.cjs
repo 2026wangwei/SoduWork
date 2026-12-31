@@ -383,6 +383,192 @@ test('composited X11 paints through the gap, uses separate scaled targets and dr
   assert.equal(writes.length, 3, 'late acknowledgement cannot restore a closed overlay');
 });
 
+for (const dock of [false, true]) test('composited X11 keeps pet hover, press and release bounded with dock=' + dock, t => {
+  const { win, send, report, ack, writes, controller, ipcMain, sender, frame } = composited(t);
+  const layer = enabled => ipcMain.emit('window-companion-layer', { sender, senderFrame: frame }, enabled);
+  layer(true);
+  const rail = { x: 1850, y: 250, width: 60, height: 230 };
+  const regions = pet => dock ? [pet, rail] : [pet];
+  const pet = { x: 1300, y: 650, width: 80, height: 80 };
+  report(regions(pet));
+  ack('R');
+  ack();
+  const count = () => win.calls.filter(c => c[0] === 'bounds').length;
+  const before = count();
+  const paint = rect => {
+    report(regions(rect));
+    ack();
+    assert.deepEqual(writes.at(-1), regions(rect).map(r =>
+      [r.x - win.bounds.x, r.y - win.bounds.y, r.width, r.height]));
+  };
+  const ring = { x: 1210, y: 560, width: 260, height: 260 };
+  paint(ring);
+  assert.equal(count(), before, 'entering the pet must not resize the native surface');
+  send('window-set-overlay-dragging', win, true);
+  paint(pet);
+  send('window-set-overlay-dragging', win, false);
+  assert.equal(count(), before, 'a stationary press and release must not resize');
+  send('window-set-overlay-dragging', win, true);
+  const tile = { x: 1160, y: 510, width: 360, height: 360 };
+  paint(tile);
+  paint({ ...tile, x: 1060 });
+  assert.equal(count(), before, 'moving a tile inside the surface needs no native update');
+  assert.ok(win.bounds.width < 1920 && win.bounds.height < 1080);
+  paint({ ...tile, x: 100, y: 100 });
+  const moved = count();
+  assert.equal(moved, before + 1);
+  const end = { ...pet, x: 240, y: 240 };
+  paint(end);
+  assert.equal(count(), moved, 'settled report can precede capture release');
+  send('window-set-overlay-dragging', win, false);
+  assert.equal(count(), moved, 'release must retain the bounded surface');
+  controller.hide();
+  assert.equal(win.isVisible(), false);
+  controller.show();
+  assert.equal(win.isVisible(), true);
+  layer(false);
+  report([rail]);
+  assert.deepEqual(win.bounds, rail, 'do not retain pet padding after disabling the pet');
+  report([]);
+  assert.equal(win.isVisible(), false);
+});
+
+for (const dock of [false, true]) test('X11 pins only long pet drags and releases the paint buffer after settling, dock=' + dock, t => {
+  const h = composited(t);
+  const { win, send, timers, ack, writes } = h;
+  h.ipcMain.emit('window-companion-layer', { sender: h.sender, senderFrame: h.frame }, true);
+  const paint = (x, moving = false) => {
+    const rects = [{ x, y: 450, width: 80, height: 80 }];
+    if (dock) rects.push({ x: 1850, y: 100, width: 50, height: 180 });
+    send('window-set-overlay-shape', win, rects, 0, rects, rects, [], moving);
+    ack();
+  };
+  const count = () => win.calls.filter(c => c[0] === 'bounds').length;
+  h.report([{ x: 1500, y: 450, width: 80, height: 80 }]);
+  ack('R');
+  ack();
+  paint(1500);
+  const before = count();
+  send('window-set-overlay-dragging', win, true);
+  paint(1450, true);
+  assert.equal(count(), before, 'a short drag stays inside the existing buffer');
+  paint(120, true);
+  for (const x of [1700, 15, 1500, 130, 1250]) {
+    paint(x, true);
+    assert.deepEqual(writes.at(-1)[0], [x - win.bounds.x, 450 - win.bounds.y, 80, 80]);
+  }
+  assert.equal(count(), before + 1, 'no repeated host adjustments across large reversals');
+  paint(1270);
+  send('window-set-overlay-dragging', win, false);
+  timers.tick(100);
+  assert.equal(count(), before + 1);
+  send('window-set-overlay-dragging', win, true);
+  paint(40, true);
+  timers.tick(500);
+  assert.equal(count(), before + 1, 'the previous release cannot shrink a new drag');
+  paint(1696);
+  const origin = win.child.bounds;
+  const input = writes.at(-1);
+  send('window-set-overlay-dragging', win, false);
+  timers.tick(299);
+  assert.equal(count(), before + 1);
+  timers.tick(201);
+  assert.equal(count(), before + 2);
+  assert.ok(win.bounds.width < 1920 && win.bounds.height < 1080);
+  assert.equal(win.bounds.x, h.screen.display.bounds.x);
+  assert.equal(win.bounds.y, h.screen.display.bounds.y);
+  assert.equal(win.child.bounds, origin, 'settling must not reposition the view');
+  assert.deepEqual(writes.at(-1), input, 'settling must not shift input targets');
+  assert.deepEqual(writes.at(-1)[0], [1696 - win.bounds.x, 450 - win.bounds.y, 80, 80]);
+  // The hover ring can reopen one frame after the delayed trim.
+  paint(1792);
+  paint(1696);
+  assert.equal(count(), before + 2, 'ordinary reports must not recenter after settling');
+  send('window-set-overlay-dragging', win, true);
+  paint(140, true);
+  paint(140);
+  send('window-set-overlay-dragging', win, false);
+  timers.tick(500);
+  assert.equal(win.child.bounds, origin);
+  if (!dock) assert.ok(win.bounds.width < 600, 'release unused space on the next long drag');
+});
+
+for (const pet of [false, true]) test('X11 keeps the rail stable across reversals with pet=' + pet, t => {
+  const h = composited(t);
+  const { win, send, timers, ack, writes } = h;
+  h.ipcMain.emit('window-companion-layer', { sender: h.sender, senderFrame: h.frame }, pet);
+  const rects = x => [{ x, y: 240, width: 40, height: 160 },
+    ...(pet ? [{ x: 1800, y: 740, width: 80, height: 80 }] : [])];
+  const report = (x, moving) => {
+    const targets = rects(x);
+    send('window-set-overlay-shape', win, targets, 0, targets, targets, [], moving);
+    ack();
+  };
+  const count = () => win.calls.filter(c => c[0] === 'bounds').length;
+  h.report(rects(1880));
+  ack('R');
+  ack();
+  const before = count();
+  send('window-set-overlay-dragging', win, true);
+  for (const x of [100, 1850, 0, 1880, 620]) report(x, true);
+  assert.equal(count(), before + 1);
+  assert.deepEqual(win.bounds, h.screen.display.bounds);
+  report(800, false);
+  send('window-set-overlay-dragging', win, false);
+  timers.tick(299);
+  assert.equal(count(), before + 1);
+  const exact = rects(800).map(r => [r.x, r.y, r.width, r.height]);
+  assert.deepEqual(writes.at(-1), exact);
+  timers.tick(201);
+  assert.equal(count(), before + 2);
+  assert.equal(win.bounds.x, 0);
+  assert.equal(win.bounds.y, 0);
+  assert.deepEqual(writes.at(-1), exact);
+});
+
+for (const cancel of ['hide', 'blur', 'close', 'worker']) test('X11 cancels a pending paint reset on ' + cancel, t => {
+  const h = composited(t);
+  const { win, send, timers, ack, controller, worker } = h;
+  h.ipcMain.emit('window-companion-layer', { sender: h.sender, senderFrame: h.frame }, true);
+  const pet = [{ x: 1500, y: 450, width: 80, height: 80 }];
+  h.report(pet);
+  ack('R');
+  ack();
+  send('window-set-overlay-dragging', win, true);
+  const moved = [{ ...pet[0], x: 10 }];
+  send('window-set-overlay-shape', win, moved, 0, moved, moved, [], true);
+  ack();
+  assert.deepEqual(win.bounds, h.screen.display.bounds);
+  send('window-set-overlay-dragging', win, false);
+  if (cancel === 'hide') controller.hide();
+  if (cancel === 'blur') win.emit('blur');
+  if (cancel === 'close') win.close();
+  if (cancel === 'worker') worker.emit('exit', 1);
+  timers.tick(1);
+  const before = win.calls.filter(c => c[0] === 'bounds').length;
+  timers.tick(500);
+  assert.equal(win.calls.filter(c => c[0] === 'bounds').length, before);
+  if (cancel === 'hide') assert.equal(win.isVisible(), false);
+  if (cancel === 'worker') assert.ok(win.bounds.width < 100);
+});
+
+test('X11 returns to clipped drag tiles when the input worker exits during capture', t => {
+  const { win, send, report, ack, worker } = composited(t);
+  const tile = { x: 120, y: 130, width: 350, height: 340 };
+  report([{ x: 260, y: 270, width: 70, height: 60 }]);
+  ack('R');
+  ack();
+  send('window-set-overlay-dragging', win, true);
+  report([tile]);
+  worker.emit('exit', 1);
+  const shape = win.calls.filter(c => c[0] === 'shape').at(-1)[1];
+  assert.ok(win.bounds.width < 400 && win.bounds.height < 400);
+  assert.equal(shape[0].x + win.bounds.x, tile.x);
+  assert.equal(shape[0].y + win.bounds.y, tile.y);
+  assert.equal(shape[0].width, tile.width);
+  assert.equal(shape[0].height, tile.height);
+});
+
 test('X11 keeps the paint envelope stable as only the visible controls change', t => {
   const { win, writes, ack, send, query } = composited(t);
   const visual = [{ x: 1600, y: 800, width: 120, height: 120 }];
@@ -493,6 +679,55 @@ test('native Wayland bounds input to a visible panel without polling global coor
   report([pet]);
   assert.equal(win.ignored, true);
   assert.equal(win.visible, false);
+});
+
+test('X11 iconification survives desktop restore and resume without withdrawing the host', t => {
+  for (const event of ['restore', 'resume', 'enable']) {
+    const h = companionFixture(t, { platform: 'linux', ozone: 'x11' });
+    const { controller, win } = h;
+    controller.start();
+    h.ready(win);
+    h.timers.tick(30);
+    let iconic = true;
+    win.isMinimized = () => iconic;
+    win.restore = () => { iconic = false; win.emit('restore'); };
+    win.calls.length = 0;
+    win.emit('minimize', { preventDefault() {} });
+    assert.ok(!win.calls.some(([op]) => op === 'hide'));
+    win.visible = false;
+    win.emit('hide');
+    if (event === 'restore') win.restore();
+    else if (event === 'resume') h.powerMonitor.emit('resume');
+    else controller.restorePanel();
+    h.timers.tick(500);
+    assert.equal(controller.window, win);
+    assert.equal(iconic, false);
+    assert.equal(win.visible, true);
+    assert.equal(win.calls.filter(([op]) => op === 'show').length, 1);
+    assert.equal(win.focusCount, 0);
+  }
+});
+
+test('late X11 recovery respects newer visibility choices and stale windows', t => {
+  for (const action of ['hide', 'emergency', 'workspace', 'close', 'quit']) {
+    const h = companionFixture(t, { platform: 'linux', ozone: 'x11' });
+    const { controller, win } = h;
+    controller.start();
+    h.ready(win);
+    h.timers.tick(30);
+    win.visible = false;
+    win.emit('minimize', { preventDefault() {} });
+    h.powerMonitor.emit('resume');
+    if (action === 'hide') controller.hide();
+    if (action === 'emergency') controller.emergencyPassthrough('test');
+    if (action === 'workspace') controller.setWorkspaceMaximized(true);
+    if (action === 'close') win.close();
+    if (action === 'quit') h.app.emit('before-quit');
+    win.emit('restore');
+    h.timers.tick(500);
+    assert.equal(win.visible, false, action);
+    assert.equal(h.windows.length, 1);
+  }
 });
 
 test('Wayland panel dismissals wait for an explicit enable and do not prevent quitting', t => {

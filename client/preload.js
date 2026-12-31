@@ -344,12 +344,12 @@ function observeOverlayShapeState(info) {
   return info;
 }
 
-function publishOverlayShape() {
+function publishOverlayShape(movingWidget = false) {
   ipcRenderer.send('window-set-overlay-shape', lastOverlayShapeRects, overlayShapeRevision,
-    lastOverlayVisualRects, lastOverlayPetPriorityRects, lastOverlayKeyboardRects);
+    lastOverlayVisualRects, lastOverlayPetPriorityRects, lastOverlayKeyboardRects, ...(movingWidget === true ? [true] : []));
 }
 
-function sendOverlayShape(rects, visualRects, petPriorityRects = [], keyboardRects) {
+function sendOverlayShape(rects, visualRects, petPriorityRects = [], keyboardRects, movingWidget = false) {
   lastOverlayShapeRects = Array.isArray(rects)
     ? rects.map(rect => rect && typeof rect === 'object' ? { ...rect } : rect)
     : rects;
@@ -360,7 +360,8 @@ function sendOverlayShape(rects, visualRects, petPriorityRects = [], keyboardRec
     ? petPriorityRects.map(rect => rect && typeof rect === 'object' ? { ...rect } : rect) : [];
   lastOverlayKeyboardRects = Array.isArray(keyboardRects)
     ? keyboardRects.map(rect => ({ ...rect })) : undefined;
-  publishOverlayShape();
+  // Blur can replay geometry, but must never replay a gesture.
+  publishOverlayShape(movingWidget);
 }
 
 ipcRenderer.on('overlay-window-blur', (_event, revision) => {
