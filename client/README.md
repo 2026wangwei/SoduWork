@@ -14,6 +14,8 @@ In ordinary full-access chats, a narrow set of public questions, including “Wh
 
 This check supports managed streaming text models without function calling. An offline instruction, a local-only model or restricted access prevents automatic public lookup. If verification fails, the reply states the limitation. Unrecognized topics, explicit plugin tasks and conversations with attachments retain their usual workflow. Run `node --test tests/pi-fresh-answers.test.cjs tests/freshness.test.cjs` from `client/` for the isolated checks.
 
+When a request combines a current model comparison with a report or a web page, Pi can call `check_public_sources` during that turn and keep working on the file. A short follow-up that names another vendor can use the same tool. The tool accepts no free-form query and reuses the first lookup on repeated calls. Its availability depends on the model, chat permissions and configured search channels. A reply distinguishes unavailable access, service failures and missing evidence. Any official links offered for manual review are labeled separately from verified excerpts.
+
 ## Create in chat
 
 Choose **Build a plugin**, **Create a skill** or **Add connection** in the capability center to open a regular new chat with the corresponding built-in plugin selected. The welcome message and recommendations stay the same. Creation drafts are saved separately. Use **+** in an existing chat to keep the current conversation and attachments. Use × to remove a chip before sending. Sending clears plugin and skill creation chips and pasted text attachments from the composer. Connection setup stays active until you finish or close it.

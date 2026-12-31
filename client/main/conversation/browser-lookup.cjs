@@ -13,6 +13,7 @@ const run = require('node:util').promisify(require('node:child_process').execFil
 const { publicLookup } = require('../package-media-request.cjs');
 const { publicUrl } = require('../personal-connectors/oauth-transport.cjs');
 const nodeRuntime = require('../node-runtime.cjs');
+const { vendorFor, allowedQuery } = require('./provider-search.cjs');
 
 const MODEL_CATALOGS = new Map([
   ['OpenAI', 'https://help.openai.com/en/articles/9624314-model-release-notes'],
@@ -28,34 +29,44 @@ const SOFTWARE_RELEASES = new Map([
 ]);
 const MAX_BYTES = 1024 * 1024;
 
+function failure(error, signal) {
+  if (signal.aborted) return signal.reason?.name === 'TimeoutError' ? 'timeout' : 'blocked';
+  return error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT' || error?.killed ? 'timeout' : 'error';
+}
+
 async function read(url, signal, search = false) {
   signal.throwIfAborted();
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(6000)]);
-  const response = await new Promise((resolve, reject) => {
-    https.get(url, {
-      lookup: publicLookup, agent: false, signal: deadline,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SoduWork/1.0; +https://github.com/mdiri-ai/SoduWork)',
-        Accept: 'text/html', 'Accept-Encoding': 'identity' },
-    }, resolve).once('error', reject);
-  });
+  let response;
   try {
+    response = await new Promise((resolve, reject) => {
+      https.get(url, {
+        lookup: publicLookup, agent: false, signal: deadline,
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SoduWork/1.0; +https://github.com/mdiri-ai/SoduWork)',
+          Accept: 'text/html', 'Accept-Encoding': 'identity' },
+      }, resolve).once('error', reject);
+    });
     const headers = response.headers;
     // Bing may send a regional redirect. Rebuild the known URL rather than
     // following a server-supplied path, parameters or other redirects.
     if (search && response.statusCode === 302 && headers.location?.startsWith('https://cn.bing.com/search?')) {
       return read(url.replace('https://www.bing.com/', 'https://cn.bing.com/'), signal);
     }
+    if ([401, 403].includes(response.statusCode)) return { status: 'blocked' };
+    if ([408, 504].includes(response.statusCode)) return { status: 'timeout' };
     if (response.statusCode !== 200 || !/^text\/html(?:;|$)/i.test(headers['content-type']) ||
         (headers['content-encoding'] && headers['content-encoding'] !== 'identity') ||
-        Number(headers['content-length']) > MAX_BYTES) return null;
+        Number(headers['content-length']) > MAX_BYTES) return { status: 'error' };
     const chunks = [];
     let bytes = 0;
     for await (const chunk of response) {
-      if ((bytes += chunk.length) > MAX_BYTES) return null;
+      if ((bytes += chunk.length) > MAX_BYTES) return { status: 'error' };
       chunks.push(chunk);
     }
-    return Buffer.concat(chunks).toString('base64');
-  } finally { response.destroy(); }
+    return { url, data: Buffer.concat(chunks).toString('base64') };
+  } catch (error) {
+    return { status: failure(error, deadline) };
+  } finally { response?.destroy(); }
 }
 
 // Fixed expression for browser.mjs eval. No page, query or URL is interpolated
@@ -98,9 +109,9 @@ function resultUrls(links) {
   return [...sites.values()];
 }
 
-async function lookup({ skillDir, query, topic, signal }) {
-  if (typeof skillDir !== 'string' || !path.isAbsolute(skillDir) || signal?.aborted || typeof query !== 'string' ||
-      !/^[\p{L}\p{N} ._+-]{1,100}$/u.test(query)) return [];
+async function lookup({ skillDir, query, topic, signal, exclude = [] }) {
+  if (typeof skillDir !== 'string' || !path.isAbsolute(skillDir)) return { status: 'unavailable', rows: [] };
+  if (signal?.aborted || !allowedQuery(query, exclude)) return { status: 'blocked', rows: [] };
   const timeout = AbortSignal.timeout(20000);
   const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const session = 'lookup-' + randomUUID();
@@ -111,7 +122,8 @@ async function lookup({ skillDir, query, topic, signal }) {
     const scripts = path.join(await fs.realpath(path.dirname(skillDir)), path.basename(skillDir), 'scripts');
     for (const name of ['browser.mjs', 'browser-session.mjs']) {
       const file = path.join(scripts, name);
-      if (path.relative(file, await fs.realpath(file)) || !(await fs.stat(file)).isFile()) return [];
+      if (path.relative(file, await fs.realpath(file)) || !(await fs.stat(file)).isFile())
+        return { status: 'blocked', rows: [] };
     }
     const script = path.join(scripts, 'browser.mjs');
     const {node, env} = nodeRuntime.resolve({ minimum: 22 });
@@ -141,22 +153,33 @@ async function lookup({ skillDir, query, topic, signal }) {
     let urls = direct ? [direct] : [...MODEL_CATALOGS.values()];
     if (topic !== 'models' && !direct) {
       const results = await read('https://www.bing.com/search?q=' + encodeURIComponent(query), bounded, true);
-      if (!results) return [];
-      const [links] = await parse([results], 'search');
+      if (!results.data) return { status: results.status || 'empty', rows: [] };
+      const [links] = await parse([results.data], 'search');
       urls = resultUrls(links);
     }
-    const loaded = await Promise.all(urls.map(async url => ({url, data: await read(url, bounded).catch(() => null)})));
+    // The caller can also skip catalogs already covered by a partial provider response.
+    urls = urls.filter(url => !exclude.includes(vendorFor(url)));
+    const loaded = await Promise.all(urls.map(url => read(url, bounded)));
+    bounded.throwIfAborted();
     const pages = loaded.filter(row => row.data);
-    if (!pages.length) return [];
-    const rows = await parse(pages.map(row => row.data), 'sources');
-    return rows.map((row, index) => ({...row, url: pages[index].url}))
+    if (!pages.length) {
+      const status = ['timeout', 'error', 'blocked'].find(key => loaded.some(row => row.status === key));
+      return { status: status || 'empty', rows: [] };
+    }
+    const parsed = await parse(pages.map(row => row.data), 'sources');
+    const rows = parsed.map((row, index) => ({...row, url: pages[index].url}))
       .filter(row => row.title && row.text.length > 100 &&
         !/captcha|access denied|verify you are human|just a moment|page not found|^40[034]|验证码|安全验证/i.test(row.title));
-  } catch { return []; }
-  finally {
+    if (!rows.length) return { status: 'empty', rows: [] };
+    // A single page can complete a provider's partial lookup. Only count
+    // the catalogs still requested from this adapter.
+    return { status: rows.length < urls.length ? 'partial' : 'ok', rows };
+  } catch (error) {
+    return { status: !dir && !bounded.aborted ? 'unavailable' : failure(error, bounded), rows: [] };
+  } finally {
     if (started) await command(['close']).catch(() => {});
     if (dir) await fs.rm(dir, {recursive: true, force: true}).catch(() => {});
   }
 }
 
-module.exports = { lookup };
+module.exports = { lookup, modelCatalogs: () => [...MODEL_CATALOGS] };

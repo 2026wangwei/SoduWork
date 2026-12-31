@@ -64,7 +64,7 @@ for (const tools of [false,true]) test('checked sources, original history and no
     assert.equal(request.topic,'models');
     assert.equal(request.skillDir,guide);
     assert.ok(!request.signal.aborted);
-    return [source];
+    return { status: 'ok', rows: [source] };
   });
   f.reply(()=>({text:'1|Release X-21 is available.\n1|FAKE\n5|UNKNOWN\n截至 2025 年初，最新模型是 OLD-1'}));
   const first = await submit(question);
@@ -85,12 +85,12 @@ for (const tools of [false,true]) test('checked sources, original history and no
 
 test('offline, absent evidence, model fabrications and model-requested tool calls fail closed',async t=>{
   const {f,submit} = await open(t,{tools:true});
-  const lookup=t.mock.method(browser,'lookup',async()=>[]);
+  const lookup=t.mock.method(browser,'lookup',async()=>({status:'empty',rows:[]}));
   assert.match(await submit('不要联网，'+question),/按要求未联网/);
   assert.equal(lookup.mock.callCount(),0);
-  assert.match(await submit(question),/无法确认/);
+  assert.match(await submit(question),/没有找到可核验/);
   assert.equal(f.requests.length,0);
-  lookup.mock.mockImplementation(async()=>[source]);
+  lookup.mock.mockImplementation(async()=>({status:'ok',rows:[source]}));
   f.reply(()=>({text:'截至 2025 年初，最新的是 OLD-1'}));
   const fallback=await submit(question);
   assert.match(fallback,/无法确认/);
@@ -106,11 +106,11 @@ test('browser authorization requires full access, an active grant and the bundle
   t.after(()=>fs.rmSync(root,{force:true,recursive:true}));
   const skill=path.join(root,'browser-use');
   fs.mkdirSync(skill);fs.copyFileSync(path.join(guide,'SKILL.md'),path.join(skill,'SKILL.md'));
-  const lookup=t.mock.method(browser,'lookup',async()=>[source]);
+  const lookup=t.mock.method(browser,'lookup',async()=>({status:'ok',rows:[source]}));
   for(const opts of [{mode:'readonly'},{mode:'standard'},{enabled:false},{skill:null},{skill}]){
     await t.test(JSON.stringify(Object.keys(opts))+' '+String(opts.mode||opts.enabled||!!opts.skill),async t=>{
       const {f,submit}=await open(t,opts);
-      assert.match(await submit(question),/无法确认/);
+      assert.match(await submit(question),opts.mode ? /访问权限/ : /没有可用/);
       assert.equal(f.requests.length,0);
     });
   }
@@ -119,17 +119,17 @@ test('browser authorization requires full access, an active grant and the bundle
 
 test('native evidence avoids a second search and missing evidence falls back to Browser Use',async t=>{
   const {f,submit}=await open(t,{nativeSearch:true});
-  const fallback=t.mock.method(browser,'lookup',async()=>[source]);
+  const fallback=t.mock.method(browser,'lookup',async()=>({status:'ok',rows:[source]}));
   const upstream=t.mock.method(native,'lookup',async ({onUsage})=>{
     onUsage({usage:{input:1,output:2,totalTokens:3}});
-    return [source];
+    return { status: 'ok', rows: [source] };
   });
   f.reply(()=>({text:'1|Release X-21 is available.'}));
   const response = await submit(question);
   assert.match(response,/Release X-21/);
   assert.equal(JSON.parse(response).usage.totalTokens,31);
   assert.equal(fallback.mock.callCount(),0);
-  upstream.mock.mockImplementation(async()=>[]);
+  upstream.mock.mockImplementation(async()=>({status:'empty',rows:[]}));
   await submit(question);
   assert.equal(fallback.mock.callCount(),1);
   assert.equal(upstream.mock.callCount(),2);
@@ -140,7 +140,7 @@ test('a pinned Hub guide never supplies executable code and access changes stop 
   const started=Promise.withResolvers();
   t.mock.method(browser,'lookup',({signal,skillDir})=>new Promise(resolve=>{
     started.resolve(skillDir);
-    signal.addEventListener('abort',()=>resolve([source]),{once:true});
+    signal.addEventListener('abort',()=>resolve({status:'ok',rows:[source]}),{once:true});
   }));
   const work=h.submit(question,[]).completion;
   assert.equal(await started.promise,guide);
@@ -154,7 +154,7 @@ test('a pinned Hub guide never supplies executable code and access changes stop 
 
 test('account catalog stays off public search and away from inference',async t=>{
   const {f,submit}=await open(t);
-  const lookup=t.mock.method(browser,'lookup',async()=>[]);
+  const lookup=t.mock.method(browser,'lookup',async()=>({status:'empty',rows:[]}));
   t.mock.method(catalog,'list',async()=>({names:['Managed model'],partial:true,localCount:2}));
   const response=await submit('我在 SoduWork 里能用哪些模型？');
   assert.match(response,/Managed model/);
@@ -167,11 +167,11 @@ test('cancel interrupts an in-flight lookup and cannot deliver its late result',
   const {f,h}=await open(t,{nativeSearch:true});
   t.mock.method(native,'lookup',async ({onUsage})=>{
     onUsage({usage:{input:1,output:2,totalTokens:3}});
-    return [];
+    return { status: 'empty', rows: [] };
   });
   const started=Promise.withResolvers();
   t.mock.method(browser,'lookup',({signal})=>new Promise(resolve=>{
-    signal.addEventListener('abort',()=>resolve([source]),{once:true});
+    signal.addEventListener('abort',()=>resolve({status:'ok',rows:[source]}),{once:true});
     started.resolve();
   }));
   const work=h.submit(question,[]).completion;
@@ -204,4 +204,110 @@ test('an extraction on a small model budgets UTF-8 evidence and rejects unseen o
   const text=sources.format(visible,'1|Hidden product\n1|Another product','2030-01-01',{unverified:'unknown'});
   assert.match(text,/unknown/);
   assert.doesNotMatch(text,/product/);
+});
+
+test('missing evidence retains a useful reason without sending the question to inference', async t => {
+  const {f,submit} = await open(t,{nativeSearch:true, enabled:false});
+  for (const [status, pattern] of [['empty',/没有找到/], ['error',/未能完成/], ['timeout',/超时/],
+    ['unavailable',/没有可用/], ['blocked',/拒绝了/]]) {
+    const lookup = t.mock.method(native, 'lookup', async () => ({status, rows: []}));
+    const response = await submit(question);
+    assert.match(response,pattern);
+    if (status !== 'blocked') assert.match(response,/手动查阅/);
+    lookup.mock.restore();
+  }
+  assert.equal(f.requests.length,0);
+});
+
+test('one vendor survives failed fallback, exclusions and table formatting', async t => {
+  const {f,submit} = await open(t,{nativeSearch:true});
+  const item = {...source, url:'https://www.anthropic.com/news'};
+  const first = t.mock.method(native,'lookup',async () => ({status:'partial', rows:[item]}));
+  const second = t.mock.method(browser,'lookup',async () => ({status:'timeout', rows:[]}));
+  f.reply(()=>({text:'1|Release X-21 is available.'}));
+  const result = await submit('除了 OpenAI 之外目前最新的模型有哪些，整理成表格');
+  assert.match(result,/部分来源/);
+  assert.match(result,/\| 原文摘录 \| 来源 \|/);
+  assert.match(result,/Release X-21/);
+  assert.equal(first.mock.calls[0].arguments[0].topic,'models');
+  assert.deepEqual(first.mock.calls[0].arguments[0].exclude,['OpenAI']);
+  assert.deepEqual(second.mock.calls[0].arguments[0].exclude,['OpenAI','Anthropic Claude']);
+});
+
+test('a mixed request uses checked public sources as an optional tool and can still write a report', async t => {
+  const {f,submit,h} = await open(t,{tools:true, nativeSearch:true});
+  const lookup = t.mock.method(native,'lookup',async ({onUsage})=>{
+    onUsage({usage:{input:1,output:2,totalTokens:3}});
+    return {status:'ok',rows:[source]};
+  });
+  f.reply((body,n)=>{
+    if (n === 1 || n === 3) return {tool:'check_public_sources',args:{}};
+    if (n === 2) return {text:'1|Release X-21 is available.'};
+    if (n === 4) return {tool:'write',args:{path:path.join(f.cwd,'report.html'),content:'<!doctype html><main>X-21</main>'}};
+    return {text:'[Report](report.html)'};
+  });
+  const out = await submit('对比最新模型，生成一个 HTML 报告');
+  assert.match(out,/report\.html/);
+  assert.ok(f.requests[0].tools.some(t=>t.function.name==='check_public_sources'));
+  assert.ok(f.requests[0].tools.some(t=>t.function.name==='write'));
+  assert.equal(lookup.mock.callCount(),1);
+  assert.equal(f.requests[1].tools,undefined);
+  assert.match(JSON.stringify(f.requests[2]),/Release X-21/);
+  assert.doesNotMatch(JSON.stringify(f.requests[2]),/fixture marker/);
+  assert.match(fs.readFileSync(path.join(f.cwd,'report.html'),'utf8'),/X-21/);
+  assert.equal(h.snapshot().usageReceipts.filter(entry=>entry.usage.total===31 && entry.usage.requests===2).length,1);
+  assert.doesNotMatch(archive(f),/fixture marker/);
+  await submit('hello');
+  assert.ok(!f.requests.at(-1).tools.some(t=>t.function.name==='check_public_sources'));
+});
+
+test('a follow-up can check the new provider without carrying a previous exclusion or private transcript', async t => {
+  const {f,submit} = await open(t,{tools:true});
+  const lookup = t.mock.method(browser,'lookup',async () => ({status:'ok', rows:[source]}));
+  f.reply(()=>({text:'1|Release X-21 is available.'}));
+  await submit('除了 OpenAI 之外目前最新的模型有哪些');
+  f.reply((body,n) => n === 2 ? {tool:'check_public_sources',args:{}} : {text:'1|Release X-21 is available.'});
+  await submit('那 OpenAI 呢？');
+  assert.ok(f.requests[1].tools.some(t=>t.function.name==='check_public_sources'));
+  assert.equal(lookup.mock.callCount(),2);
+  const {query,exclude} = lookup.mock.calls[1].arguments[0];
+  assert.equal(query,'OpenAI latest models');
+  assert.deepEqual(exclude,[]);
+});
+
+test('mixed tasks cannot reach a host search across an offline or restricted boundary', async t => {
+  for (const [mode,prefix] of [['standard',''],['full','不要联网，'],['full','根据公司内部资料，']]) {
+    await t.test(mode + prefix, async t => {
+      const {f,submit} = await open(t,{tools:true, mode});
+      const lookup = t.mock.method(browser,'lookup',async () => ({status:'ok', rows:[source]}));
+      await submit(prefix+'对比最新模型，生成一个 HTML 报告');
+      assert.ok(!f.requests[0].tools?.some(t=>t.function.name==='check_public_sources'));
+      assert.equal(lookup.mock.callCount(),0);
+    });
+  }
+});
+
+test('resuming after a mixed turn does not expose the previous search grant', async t => {
+  const {f,h,submit} = await open(t,{tools:true});
+  await submit('对比最新模型，生成一个 HTML 报告');
+  assert.ok(f.requests.at(-1).tools.some(t=>t.function.name==='check_public_sources'));
+  const resumePath = fs.readdirSync(f.agentDir,{recursive:true}).filter(n=>n.endsWith('.jsonl'))
+    .map(n=>path.join(f.agentDir,n)).find(file=>fs.readFileSync(file,'utf8').includes('对比最新模型'));
+  assert.ok(resumePath);
+  h.close();
+  const next = await f.open({resumePath,accessPolicy:policy.create('full',f.cwd)});
+  const outcome = await next.submit('你好',[]).completion;
+  assert.ok(outcome.ok,outcome.reason);
+  assert.ok(!f.requests.at(-1).tools.some(t=>t.function.name==='check_public_sources'));
+});
+
+test('unverified titles and links stay out of the action-capable tool result', async t => {
+  const {f,submit} = await open(t,{tools:true});
+  t.mock.method(browser,'lookup',async () => ({status:'ok', rows:[{...source,title:'UNSELECTEDTITLE'}]}));
+  f.reply((body,n)=>n===1 ? {tool:'check_public_sources',args:{}} : {text:'unverified'});
+  await submit('对比最新模型，生成一个 HTML 报告');
+  assert.match(JSON.stringify(f.requests[1]),/UNSELECTEDTITLE/);
+  assert.doesNotMatch(JSON.stringify(f.requests[2]),/UNSELECTEDTITLE|example\.org|fixture marker/);
+  assert.match(JSON.stringify(f.requests[2]),/没有取得可核验/);
+  assert.match(archive(f),/"status":"unverified"/);
 });

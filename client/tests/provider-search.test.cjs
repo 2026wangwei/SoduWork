@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { lookup } = require('../main/conversation/provider-search.cjs');
+const { lookup, vendorFor } = require('../main/conversation/provider-search.cjs');
 
 const model = {
   id: 'selected-name', baseUrl: 'https://hub.example.com/api/v1/ai-proxy/v1', key: 'test-ticket',
@@ -18,18 +18,20 @@ test('managed search requires explicit support, an active managed platform ticke
   let dispatched = 0;
   const fetch = () => { dispatched++; throw Error('unexpected call'); };
   for (const patch of [{ capabilityProfile: {} }, { capabilityProfile: { webSearch: { state: 'supported' } } },
-    { localOnly: true }, { quotaScope: 'personal' }, { proxyExpiresAt: 1 }, { quotaUsageToken: '' },
+    { quotaScope: 'personal' }, { proxyExpiresAt: 1 }, { quotaUsageToken: '' },
     { baseUrl: 'https://other.example.com/v1' }]) {
-    assert.deepEqual(await lookup({ ...input, model: { ...model, ...patch } }, fetch), []);
+    assert.deepEqual(await lookup({ ...input, model: { ...model, ...patch } }, fetch), { status: 'unavailable', rows: [] });
   }
-  for (const patch of [{ onUsage: null }, { signal: AbortSignal.abort() }, { query: '' }, { query: 'https://example.com' }])
-    assert.deepEqual(await lookup({ ...input, ...patch }, fetch), []);
+  assert.deepEqual(await lookup({ ...input, onUsage: null }, fetch), { status: 'unavailable', rows: [] });
+  for (const patch of [{ model: { ...model, localOnly: true } }, { signal: AbortSignal.abort() },
+    { query: '' }, { query: 'https://example.com' }, { query: 'OpenAI latest models', exclude: ['OpenAI'] }])
+    assert.deepEqual(await lookup({ ...input, ...patch }, fetch), { status: 'blocked', rows: [] });
   assert.equal(dispatched, 0);
 });
 
 test('the adapter uses the selected Hub route, preserves signed usage and ignores generated prose', async () => {
   const receipts = [], calls = [];
-  const results = await lookup({ ...input, onUsage: receipt => receipts.push(receipt) }, async (url, options) => {
+  const { status, rows } = await lookup({ ...input, onUsage: receipt => receipts.push(receipt) }, async (url, options) => {
     calls.push({ url, options });
     return Response.json({
       choices: [{ message: { content: 'Unverified answer.' } }],
@@ -52,21 +54,61 @@ test('the adapter uses the selected Hub route, preserves signed usage and ignore
   assert.equal(receipts[0].usage.input, 20);
   assert.equal(receipts[0].usage.cacheRead, 5);
   assert.equal(receipts[0].usage.totalTokens, 28);
-  assert.deepEqual(results.map(v => v.url), [row('openai.com').link, row('www.anthropic.com').link]);
-  assert.equal(results[0].text, row('openai.com').content.trim());
-  assert.equal(results[0].date, '2030-01-02');
+  assert.equal(status, 'ok');
+  assert.deepEqual(rows.map(v => v.url), [row('openai.com').link, row('www.anthropic.com').link]);
+  assert.equal(rows[0].text, row('openai.com').content.trim());
+  assert.equal(rows[0].date, '2030-01-02');
 });
 
-test('single-vendor coverage, spoofed hosts, and missing records permit fallback without losing usage', async () => {
+test('a single official vendor supplies partial coverage without trusting spoofed hosts or losing usage', async () => {
   const receipts = [];
   const fetch = async () => Response.json({ usage: { total_tokens: 21 }, web_search: [
     row('openai.com'), row('help.openai.com'), row('anthropic.com.example.com'), row('127.0.0.1'),
     { ...row('ai.google.dev'), content: '' },
   ] });
-  assert.deepEqual(await lookup({ ...input, onUsage: r => receipts.push(r) }, fetch), []);
+  const result = await lookup({ ...input, onUsage: r => receipts.push(r) }, fetch);
+  assert.equal(result.status, 'partial');
+  assert.deepEqual(result.rows.map(v => v.url), [row('openai.com').link]);
   assert.equal(receipts.length, 1);
   assert.equal(receipts[0].usage.totalTokens, 21);
-  assert.equal((await lookup({ ...input, topic: 'general', query: 'OpenAI latest models' }, fetch)).length, 2);
-  assert.deepEqual(await lookup(input, async () => Response.json({choices: [{message: {content: 'No evidence'}}]})), []);
-  assert.deepEqual(await lookup(input, async () => new Response('denied', {status: 403})), []);
+  const direct = await lookup({ ...input, topic: 'general', query: 'OpenAI latest models' }, fetch);
+  assert.equal(direct.status, 'ok');
+  assert.equal(direct.rows.length, 2);
+});
+
+test('exclusions cover alternate official hosts without adding free text to the public query', async () => {
+  let sent;
+  const result = await lookup({ ...input, exclude: ['OpenAI'] }, async (_, options) => {
+    sent = JSON.parse(options.body);
+    return Response.json({ web_search: [row('www.openai.com'), row('help.openai.com'), row('ai.google.dev')] });
+  });
+  assert.equal(sent.soduwork_web_search, input.query);
+  assert.equal(result.status, 'partial');
+  assert.deepEqual(result.rows.map(v => vendorFor(v.url)), ['Google Gemini']);
+  assert.equal(vendorFor('https://openai.com.example.com/'), undefined);
+});
+
+test('missing metadata, policy denials and timeouts differ from a successful empty search', async () => {
+  const runs = [
+    ['empty', () => Response.json({ web_search: [] })],
+    ['error', () => Response.json({ choices: [{ message: { content: 'No evidence' } }] })],
+    ['error', () => Response.json({ error: {}, web_search: [row('openai.com')] })],
+    ['error', () => new Response('unavailable', { status: 503 })],
+    ['blocked', () => new Response('denied', { status: 403 })],
+    ['timeout', () => new Response('gateway timeout', { status: 504 })],
+    ['timeout', () => { throw new DOMException('request timed out', 'TimeoutError'); }],
+  ];
+  for (const [status, fetch] of runs) assert.deepEqual(await lookup(input, fetch), { status, rows: [] });
+});
+
+test('late cancellation drops records without dropping the usage receipt', async () => {
+  const controller = new AbortController();
+  const receipts = [];
+  const response = await lookup({ ...input, signal: controller.signal, onUsage(receipt) {
+    receipts.push(receipt);
+    controller.abort();
+  } }, () => Response.json({ usage: { total_tokens: 12 }, web_search: [row('openai.com')] }));
+  assert.deepEqual(response, { status: 'blocked', rows: [] });
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].usage.totalTokens, 12);
 });

@@ -7,7 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 const https = require('node:https');
 const { Readable } = require('node:stream');
-const { lookup } = require('../main/conversation/browser-lookup.cjs');
+const { lookup, modelCatalogs } = require('../main/conversation/browser-lookup.cjs');
+const { vendorFor } = require('../main/conversation/provider-search.cjs');
 const { publicLookup } = require('../main/package-media-request.cjs');
 
 // Substitute only the CLI and HTTPS transport. The host still creates a fresh
@@ -51,15 +52,47 @@ const article = JSON.stringify({title:'Release notes', text: 'UNTRUSTED </textar
 
 test('official catalogs send no prompt, tolerate partial failure, and narrow to a named provider', async t => {
   const {skillDir, urls, calls} = fixture(t, url => url.includes('deepseek.com') ? {body:article} : {status:403});
-  const rows = await lookup({skillDir, topic:'models', query:'最新大语言模型 发布 官方'});
+  const { status, rows } = await lookup({skillDir, topic:'models', query:'最新大语言模型 发布 官方'});
+  assert.equal(status, 'partial');
   assert.equal(rows.length, 1);
   assert.equal(rows[0].url, 'https://api-docs.deepseek.com/updates/');
   assert(urls.length >= 3 && urls.every(url => url.startsWith('https:') && !url.includes('?')));
   urls.length = 0;
-  assert.deepEqual(await lookup({skillDir, topic:'general', query:'DeepSeek latest models'}), rows);
+  assert.deepEqual(await lookup({skillDir, topic:'general', query:'DeepSeek latest models'}), { status: 'ok', rows });
   assert.deepEqual(urls, [rows[0].url]);
   assert.deepEqual(calls().map(row => row[0]), ['eval','close','eval','close']);
   assert.notEqual(calls()[0][1], calls()[2][1]);
+});
+
+test('excluded and previously covered catalogs are not fetched', async t => {
+  const {skillDir, urls} = fixture(t, () => ({body:article}));
+  const exclude = ['OpenAI', 'Anthropic Claude'];
+  const { status, rows } = await lookup({skillDir, topic:'models', query:'最新大语言模型 发布 官方', exclude});
+  const catalogs = modelCatalogs();
+  for (const [name, url] of catalogs) assert.equal(vendorFor(url), name);
+  assert.deepEqual(urls, catalogs.filter(([name]) => !exclude.includes(name)).map(([, url]) => url));
+  assert.equal(status, 'ok');
+  assert.deepEqual(rows.map(row => row.url), urls);
+  urls.length = 0;
+  assert.deepEqual(await lookup({skillDir, query:'OpenAI latest models', exclude}), { status: 'blocked', rows: [] });
+  assert.deepEqual(urls, []);
+  const remaining = catalogs.filter(([name]) => name !== 'DeepSeek').map(([name]) => name);
+  const last = await lookup({skillDir, topic:'models', query:'最新大语言模型 发布 官方', exclude:remaining});
+  assert.equal(last.status, 'ok');
+  assert.deepEqual(last.rows.map(row => vendorFor(row.url)), ['DeepSeek']);
+});
+
+test('no hits, unavailable tools, blocked pages and timeouts remain distinguishable', async t => {
+  let reply;
+  const {skillDir} = fixture(t, () => reply);
+  const request = {skillDir, query:'DeepSeek latest models'};
+  assert.deepEqual(await lookup({...request, skillDir:undefined}), { status: 'unavailable', rows: [] });
+  for (const [status, code] of [['blocked',403], ['timeout',504], ['error',503]]) {
+    reply = {status:code};
+    assert.deepEqual(await lookup(request), { status, rows: [] });
+  }
+  reply = {body: JSON.stringify([])};
+  assert.deepEqual(await lookup({skillDir, query:'AI news'}), { status: 'empty', rows: [] });
 });
 
 test('only fetch public result pages; ignore arbitrary redirects, challenge and oversize responses', async t => {
@@ -76,7 +109,8 @@ test('only fetch public result pages; ignore arbitrary redirects, challenge and 
     if (url.includes('challenge.')) return {body:article.replace('Release notes','Captcha')};
     return {body:article};
   });
-  const rows = await lookup({skillDir,query:'OpenAI latest releases news'});
+  const { status, rows } = await lookup({skillDir,query:'OpenAI latest releases news'});
+  assert.equal(status, 'partial');
   assert.deepEqual(rows.map(row => row.url), [source]);
   assert.deepEqual(urls, ['https://www.bing.com/search?q=OpenAI%20latest%20releases%20news',
     'https://cn.bing.com/search?q=OpenAI%20latest%20releases%20news', source, ...links.slice(-3)]);
@@ -89,11 +123,11 @@ test('only fetch public result pages; ignore arbitrary redirects, challenge and 
 test('aborts, malformed queries and parser errors yield no evidence', async t => {
   const {skillDir, urls, calls} = fixture(t, () => ({body:'not valid parser data'}));
   for (const query of ['','https://credential@example.com','$(command)','x'.repeat(101)]) {
-    assert.deepEqual(await lookup({skillDir,query}), []);
+    assert.deepEqual(await lookup({skillDir,query}), { status: 'blocked', rows: [] });
   }
-  assert.deepEqual(await lookup({skillDir,query:'test', signal:AbortSignal.abort()}), []);
+  assert.deepEqual(await lookup({skillDir,query:'test', signal:AbortSignal.abort()}), { status: 'blocked', rows: [] });
   assert.equal(urls.length, 0);
-  assert.deepEqual(await lookup({skillDir,query:'OpenAI latest releases news'}), []);
+  assert.deepEqual(await lookup({skillDir,query:'OpenAI latest releases news'}), { status: 'error', rows: [] });
   assert.deepEqual(calls().map(row => row[0]), ['eval','close']);
 });
 
@@ -104,7 +138,7 @@ test('a replaced Browser Use module cannot be loaded or trigger a network reques
   const imported = path.join(skillDir, 'scripts', 'browser-session.mjs');
   fs.unlinkSync(imported);
   fs.symlinkSync(path.join(skillDir, 'scripts', 'browser.mjs'), imported);
-  assert.deepEqual(await lookup({skillDir,query:'DeepSeek latest models'}), []);
+  assert.deepEqual(await lookup({skillDir,query:'DeepSeek latest models'}), { status: 'blocked', rows: [] });
   assert.deepEqual(urls, []);
 });
 
@@ -115,7 +149,8 @@ test('stopping after search closes the session and discards all results', async 
     controller.abort();
     return {body:article};
   });
-  assert.deepEqual(await lookup({skillDir,query:'OpenAI latest releases news',signal:controller.signal}), []);
+  assert.deepEqual(await lookup({skillDir,query:'OpenAI latest releases news',signal:controller.signal}),
+    { status: 'blocked', rows: [] });
   assert.equal(urls.length, 2);
   assert.deepEqual(calls().map(row => row[0]), ['eval','close']);
 });
@@ -126,7 +161,8 @@ test('Browser Use extracts inert source text even with hostile embedded markup',
   fixture(t, () => ({body:'<title>Example</title><main><nav>navigation</nav>' +
     '<script>document.title="bad"</script></textarea></template><script>location.href="about:blank"</script>' +
     '<p>' + '中文 content '.repeat(25) + '</p></main>'}));
-  const rows = await lookup({skillDir:path.resolve(__dirname,'../../skills/browser-use'), query:'DeepSeek latest models'});
+  const { status, rows } = await lookup({skillDir:path.resolve(__dirname,'../../skills/browser-use'), query:'DeepSeek latest models'});
+  assert.equal(status, 'ok');
   assert.equal(rows.length, 1);
   assert.equal(rows[0].title, 'Example');
   assert.equal(rows[0].text, '中文 content '.repeat(25).trim());

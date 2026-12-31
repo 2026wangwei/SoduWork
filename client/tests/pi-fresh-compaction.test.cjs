@@ -38,7 +38,7 @@ test('Pi compacts old messages before a current-facts turn without replacing sum
   const session = await f.open({ accessPolicy: policy.create('full', f.cwd) });
   const search = t.mock.method(native, 'lookup', async ({ onUsage }) => {
     onUsage({ usage: { input: 1, output: 2, totalTokens: 3 } });
-    return [{ title: 'Updates', url: 'https://example.org/releases', text: 'Fixture X-21 is available.' }];
+    return { status: 'ok', rows: [{ title: 'Updates', url: 'https://example.org/releases', text: 'Fixture X-21 is available.' }] };
   });
   f.reply(body => ({ text: JSON.stringify(body.messages).includes('Fixture X-21')
     ? '1|Fixture X-21 is available.' : 'Saved context summary' }));

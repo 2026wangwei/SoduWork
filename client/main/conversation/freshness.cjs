@@ -9,11 +9,11 @@ const noNetwork = [
   /\b(?:only|solely|just)\b.{0,25}\b(?:training|knowledge|memory)\b/i,
   /\boffline\b|\b(?:no|without|never|do not|don['’]t|avoid)\b.{0,30}\b(?:web|internet|online|network|search\w*|brows\w*|tools?|external|look\w* up|websites?|sites?|urls?)\b/i,
 ];
+const quotation = /\b(?:translate|rewrite|rephrase|example|copy|repeat)\b|翻译|译成|改写|润色|造句|示例|举例|模拟|假设|复制|原样|原封不动|转换为|转成|复述|这句话|下列文字|文字内容|什么叫|定义|一词|这个词/i;
 const otherTask = [
-  /翻译|译成|改写|润色|造句|示例|举例|模拟|假设|复制|原样|原封不动|转换为|转成|复述|这句话|下列文字|文字内容|什么叫|定义|一词|这个词/,
-  /写作|写一|帮我写|生成|编写|制作|创建|绘制|设计|整理成|脚本|编程|切换到|设置为|改成/,
+  /写作|写一|帮我写|生成|编写|制作|创建|绘制|设计|脚本|编程|切换到|设置为|改成/,
   /如何(?:查|搜|写|获取|实现|判断|部署|安装)|怎么(?:查|找|写|获取|实现|搜索)|为什么|解释|升级到|更新到|修改|运行|部署|提交|下载|发送|打开|访问链接|安装(?!了|的)/,
-  /\b(?:translate|rewrite|rephrase|example|write|generate|create|install|deploy|download|open|implement|explain|copy|repeat|convert|draft|design|why|how (?:can|do|to))\b/i,
+  /\b(?:write|generate|create|install|deploy|download|open|implement|explain|convert|draft|design|why|how (?:can|do|to))\b/i,
 ];
 const privateContext = [
   /附件|文档中|截图|本地(?!时间)|本机|项目|仓库|数据库|代码|文件|插件|内网|私有|内部|团队|公司里|密钥|密码|凭证|令牌/,
@@ -46,30 +46,59 @@ const software = [
   [/\b(?:chrome|chromium)\b/i, 'Chrome'],
 ];
 
+// Output formatting is orthogonal to the need for public evidence. A file
+// request must stay in the agent loop so it can use its native writing tools.
+const table = /表格|列表形式|\btable\b/i;
+const deliverable = /报告|报表|网页|\b(?:html|excel|xlsx?|docx?|pdf|pptx?|report|spreadsheet)\b/i;
+const generalModels = '最新大语言模型 发布 官方';
+
 function classify(input) {
   const text = typeof input === 'string' ? input.normalize('NFKC').trim() : '';
   const offline = noNetwork.some(pattern => pattern.test(text));
   function route(kind, query = '', topic = 'general') {
     return { kind, topic, query: offline ? '' : query, offline };
   }
-  if (!text || text.length > 220 || otherTask.some(pattern => pattern.test(text))) return route('stable');
+  if (!text || text.length > 220 || quotation.test(text)) return route('stable');
+  const search = explicit.test(text);
+  const changing = current.test(text);
+  const mixed = deliverable.test(text);
+  if (mixed) {
+    // The public lookup is optional on a compound turn. Never replace a
+    // catalog request, translation or other action with an automatic lookup.
+    if (offline || catalog.test(text) || !(changing || search) || !modelList.test(text)) return route('stable');
+  } else if (otherTask.some(pattern => pattern.test(text)) ||
+      text.includes('整理成') && !table.test(text)) return route('stable');
   if (models.test(text) && nonAiModel.test(text)) return route('stable');
   if (models.test(text) && catalog.test(text) && /哪些|可选|可用|能用|可使用|列表|目录|清单|列出|\b(?:available|list|what|which)\b/i.test(text)) {
     return route('catalog');
   }
   if (privateContext.some(pattern => pattern.test(text))) return route('stable');
 
-  const search = explicit.test(text);
-  const changing = current.test(text);
   // Asking whether Python can be used to solve a problem isn't a release check.
   const product = software.find(([pattern]) => pattern.test(text))?.[1];
-  if (product) {
+  if (product && !mixed) {
     if (version.test(text) || (changing || search) && /版本|发布|\b(?:versions?|releases?)\b/i.test(text)) {
       return route('web', product + ' latest stable release');
     }
     return route('stable');
   }
   const subjects = providers.filter(([pattern]) => pattern.test(text));
+  if (models.test(text) && (changing || search)) {
+    const excludedClause = text.match(/(?:除了?|排除|不含|不包括|\bexcept(?: for)?|\bexcluding|\bother than)\s*([^,;。!?]+)/i);
+    const negative = excludedClause?.[1].split(/以外|之外/)[0] || '';
+    const exclude = subjects.filter(([pattern]) => pattern.test(negative)).map(([, label]) => label);
+    const include = subjects.map(([, label]) => label).filter(label => !exclude.includes(label));
+    if (include.length > 1) {
+      // Only use the named catalogs; an unrelated vendor cannot fill gaps.
+      const omitted = providers.map(([, label]) => label).filter(label => !include.includes(label));
+      return { ...route('web', include.join(' ') + ' latest model releases', 'models'), exclude: omitted, ...(mixed && { mixed }) };
+    }
+    if (mixed || exclude.length) {
+      const plan = include.length === 1 ? route('web', include[0] + ' latest models') :
+        route('web', generalModels, 'models');
+      return { ...plan, ...(mixed && { mixed }), ...(exclude.length && { exclude }) };
+    }
+  }
   const subject = subjects.length === 1 ? subjects[0][1] : undefined;
   if (subject && (availability.test(text) || version.test(text) ||
     (changing || search) && /模型|版本|发布|动态|推出|可用|支持|新闻|\b(?:models?|versions?|release\w*|news|updates?)\b/i.test(text))) {
@@ -79,7 +108,7 @@ function classify(input) {
     return route('web', subject + ' ' + detail);
   }
   if ((changing || search) && (modelList.test(text) || (subjects.length > 1 && models.test(text)))) {
-    return route('web', '最新大语言模型 发布 官方', 'models');
+    return route('web', generalModels, 'models');
   }
   if (changing && /人工智能|\bAI\b/i.test(text) && /行业|动态|新闻|发生|\b(?:industry|news|happened)\b/i.test(text)) {
     return route('web', 'AI 行业 最新动态');
@@ -96,4 +125,17 @@ function classify(input) {
   return route('stable');
 }
 
-module.exports = { classify };
+// A short follow-up can inherit a topic, never a query or private history.
+// Only an explicit public vendor alias can specialize the previous request.
+function planFor(input, previous) {
+  const plan = classify(input);
+  if (plan.kind === 'web' && table.test(input)) plan.table = true;
+  if (plan.kind !== 'stable' || plan.offline || !previous || typeof input !== 'string' || input.length > 60) return plan;
+  const subject = providers.find(([pattern]) => pattern.test(input));
+  if (!subject || !/^(?:那|那么|还有|and |how about |what about )?\s*[?？呢啊呀。! ]*$/i.test(input.replace(subject[0], '').trim())) return plan;
+  const last = classify(previous());
+  if (last.kind !== 'web' || last.offline || !(last.topic === 'models' || last.query.endsWith(' latest models'))) return plan;
+  return { kind: 'web', offline: false, query: subject[1] + ' latest models', topic: 'general', mixed: true };
+}
+
+module.exports = { classify, planFor };

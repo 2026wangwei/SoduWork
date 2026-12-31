@@ -3,6 +3,18 @@
 const attribution = require('./usage-attribution');
 const history = require('./history-seed');
 
+function record(ctx, manager, message) {
+  const receipt = history.accountingReceipt({ message, timestamp: Date.now() }, 'pi');
+  if (!receipt) return;
+  // Freeze the settled worker prefix before adding an auxiliary call. The
+  // reporter relies on immutable, chronological prefixes across snapshots.
+  const state = ctx.acc.state;
+  state.accountingHistory = [...require('./event-snapshot').accountingReceipts(state), receipt];
+  state.accountingMessageFrom = state.messages.length;
+  try { manager.appendCustomEntry(history.GOAL_USAGE_ENTRY, receipt); }
+  catch { /* Preserve live accounting even if the journal is closing. */ }
+}
+
 // The verifier and presenter have private SDK sessions but share the lifetime
 // and accounting of the goal turn that opened them, including direct resumes.
 function start(ctx) {
@@ -17,15 +29,7 @@ function start(ctx) {
     finish: resolve,
     prep,
     record(message) {
-      const receipt = history.accountingReceipt({ message, timestamp: Date.now() }, 'pi');
-      if (!receipt) return;
-      // Freeze the settled worker prefix before adding an auxiliary call. The
-      // reporter relies on immutable, chronological prefixes across snapshots.
-      const state = ctx.acc.state;
-      state.accountingHistory = [...require('./event-snapshot').accountingReceipts(state), receipt];
-      state.accountingMessageFrom = state.messages.length;
-      try { manager.appendCustomEntry(history.GOAL_USAGE_ENTRY, receipt); }
-      catch { /* Preserve live accounting even if the journal is closing. */ }
+      record(ctx, manager, message);
     },
   };
 }
@@ -54,4 +58,4 @@ function attach(session, accumulator, turn) {
   };
 }
 
-module.exports = { start, attach };
+module.exports = { start, attach, record };

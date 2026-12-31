@@ -306,6 +306,7 @@ function create(ctx) {
               ctx.opts.recallPersonal, ctx.acc.state.messages);
             if (stopped()) return { ok: true, cancelled: true, manualStop: true };
           }
+          require('./fresh-answer.cjs').reset(ctx.piSession);
           releaseImageTool = require('./image-generation-tool.cjs').prepare(ctx, ordinaryChat,
             turn.submissionId || ctx.desktopControlScope);
           releaseSetupTool = require('./agent-setup-tool.cjs').prepare(ctx.piSession, ordinaryChat);
