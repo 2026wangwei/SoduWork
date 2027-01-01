@@ -4,6 +4,12 @@
 
 Connector Management under capability configuration is at `/#/connector-reviews`. It handles managed read-only MCP declarations for ordinary Pi chat and metadata for synthetic browser views. The existing catalog still manages ordinary MCP services. Personal grants stay on the desktop.
 
+## Search and publication diagnostics
+
+The management page uses `POST /api/v1/admin/connector-reviews/search`. Send a JSON object with optional `source`, `status`, `q`, `page` and `limit` (default 30, maximum 100). The UI can include matching driver IDs in `labels` for localized source names. Use the first response's `anchor` on subsequent pages and reset it on refresh or filter changes. Newer submissions appear after refresh. Review decisions can still change counts. The existing unpaged GET remains available. Submitters only see their own versions and counts. Open a detail to inspect the review note.
+
+When no publication target is available, super administrators can use the detail's `targetIssue` to check the managed read switches (`READS_DISABLED`), deployment file (`DEPLOYMENT_UNAVAILABLE`), matching declaration and mapping (`NO_MATCHING_MAPPING`), application registration (`APPLICATION_UNAVAILABLE`) or browser replay evidence (`REPLAY_UNAVAILABLE`). These codes carry no credentials, addresses or exception messages. The publication check remains authoritative.
+
 ## Review a synthetic browser adapter
 
 1. Migrate all nodes to `0108_merge_history_reviews`. Use the [author kit](../../../../tools/contracts/connector-read/kit/README.md) in isolation to generate [PPM](ppm.browser.json) or [ERP](erp.browser.json). An integration author submits it and a separate super administrator verifies the source, view, version and field changes. Driver and site stay pinned even after return or withdrawal.

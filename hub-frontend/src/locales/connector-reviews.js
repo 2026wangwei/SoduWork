@@ -123,6 +123,21 @@ const copy = {
   ],
   '版本详情': ['Version details', 'バージョンの詳細', '버전 세부 정보'],
   '需由提交人以外的超级管理员审核。': ['A super administrator other than the submitter must review this version.', '提出者以外のスーパー管理者による審査が必要です。', '제출자가 아닌 최고 관리자가 검토해야 합니다.'],
+  '受管读取未启用。请由运维核对连接器读取和 MCP 开关。': [
+    'Managed reads are disabled. Ask operations to check the connector read and MCP settings.',
+    '管理対象の読み取りが無効です。コネクタの読み取りと MCP の設定を運用担当者に確認してください。',
+    '관리형 읽기가 꺼져 있습니다. 운영팀에 커넥터 읽기 및 MCP 설정 확인을 요청하세요.',
+  ],
+  '无法读取受管部署配置。请由运维检查配置文件后重试。': [
+    'The managed deployment configuration cannot be read. Ask operations to check the file and retry.',
+    '管理対象のデプロイ設定を読み取れません。運用担当者に設定ファイルの確認を依頼してから再試行してください。',
+    '관리형 배포 설정을 읽을 수 없습니다. 운영팀에 설정 파일 확인을 요청한 후 다시 시도하세요.',
+  ],
+  '已匹配策略，但应用配置不可用。请由运维核对应用注册和凭据引用。': [
+    'A policy matches, but its application is unavailable. Ask operations to check the app registration and credential references.',
+    '一致するポリシーがありますが、アプリ設定を利用できません。アプリ登録と認証情報の参照を運用担当者に確認してください。',
+    '일치하는 정책이 있지만 앱 설정을 사용할 수 없습니다. 운영팀에 앱 등록과 자격 증명 참조 확인을 요청하세요.',
+  ],
   '尚无匹配策略。请先由运维部署已独立审核的受管映射。': [
     'No matching policy. Ask operations to deploy an independently reviewed managed mapping first.',
     '一致するポリシーがありません。別途審査済みの管理対象マッピングの配備を運用担当者に依頼してください。',

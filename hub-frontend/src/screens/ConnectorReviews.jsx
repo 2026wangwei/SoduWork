@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
 import { translateText as tx, useLocale } from '../i18n.js'
 import { ErrorState, Icon, Loading, Modal, toast, useAsync } from '../ui.jsx'
@@ -42,32 +42,43 @@ function Timestamp({ value }) {
 }
 
 export default function ConnectorReviews({ me }) {
-  const catalog = useAsync(api.connectorReviews)
+  const locale = useLocale()
   const [screen, setScreen] = useState(null)
   const [filter, setFilter] = useState('all')
   const [source, setSource] = useState('')
-  const [current, setCurrent] = useState(1)
+  const [paging, setPaging] = useState({ page: 1 })
   const [search, setSearch] = useState('')
-  const [refreshing, setRefreshing] = useState(false)
-  const rows = catalog.data?.items || []
+  const [catalog, setCatalog] = useState(null)
+  const [error, setError] = useState(null)
+  const [refreshing, setRefreshing] = useState(true)
+  const rows = error ? [] : catalog?.items || []
   const tabs = { all: tx('全部版本'), pending: tx('待审核'), approved: tx('待上架'), published: tx('已上架') }
-  const query = search.trim().toLowerCase()
-  const scoped = source ? rows.filter(row => (row.driver || 'mcp.http/1') === source) : rows
-  const matches = scoped.filter(row => (filter === 'all' || row.status === filter)
-    && [row.connectorId, row.version, row.provider, row.submittedBy, row.site, sourceLabel(row)]
-      .some(text => text?.toLowerCase().includes(query)))
+  const query = search.trim()
+  const filtered = !!(source || query || filter !== 'all')
+  const pages = Math.max(1, Math.ceil((catalog?.total || 0) / PAGE_SIZE))
 
-  const pages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE))
-  const page = Math.min(current, pages)
-
-  async function refresh() {
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
     setRefreshing(true)
-    await catalog.reload()
-    setRefreshing(false)
-  }
+    setError(null)
+    const labels = query ? ['mcp.http/1', webDriver].filter(driver =>
+      sourceLabel({ driver }).toLowerCase().includes(query.toLowerCase())) : []
+    const load = () => api.searchConnectorReviews({
+      ...paging, limit: PAGE_SIZE, source, status: filter, q: query, labels,
+    }, signal).then(result => {
+      if (!signal.aborted) { setCatalog(result); setRefreshing(false) }
+    }).catch(e => {
+      if (!signal.aborted) { setError(e); setRefreshing(false) }
+    })
+    const timer = query ? setTimeout(load, 200) : null
+    if (timer === null) load()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [filter, source, query, paging, locale])
+
+  function refresh() { setPaging({ page: 1 }) }
   function saved(row) {
     setScreen(null)
-    setCurrent(1)
     setFilter('all')
     setSource('')
     setSearch('')
@@ -75,13 +86,12 @@ export default function ConnectorReviews({ me }) {
     refresh()
   }
 
-  if (catalog.loading) return <Loading />
-  if (catalog.error) return <ErrorState msg={catalog.error.message} onRetry={refresh} />
+  if (!catalog) return error ? <ErrorState msg={error.message} onRetry={refresh} /> : <Loading />
   return <section className="crev-page" aria-label={tx('连接器管理')}>
     <header className="crev-bar">
       <div className="cap-admin-tabs crev-tabs" role="group" aria-label={tx('审核状态')}>
-        {Object.entries(tabs).map(([key, label]) => <button key={key} aria-pressed={filter === key} onClick={() => { setCurrent(1); setFilter(key) }}>
-          {label}<span>{key === 'all' ? scoped.length : scoped.filter(r => r.status === key).length}</span>
+        {Object.entries(tabs).map(([key, label]) => <button key={key} aria-pressed={filter === key} onClick={() => { refresh(); setFilter(key) }}>
+          {label}<span>{catalog.counts[key] || 0}</span>
         </button>)}
       </div>
       <div className="crev-line">
@@ -97,21 +107,23 @@ export default function ConnectorReviews({ me }) {
           ? tx('审核版本和权限变更。个人账号仍需在桌面端授权。')
           : tx('这里只显示你提交的版本。请由超级管理员审核。')}</p></div>
         <div className="crev-line crev-filters">
-          <FilterSelect className="f-sel" aria-label={tx('连接器来源')} value={source} onChange={e => { setCurrent(1); setSource(e.target.value) }}>
+          <FilterSelect className="f-sel" aria-label={tx('连接器来源')} value={source} onChange={e => { refresh(); setSource(e.target.value) }}>
             <option value="">{tx('全部来源')}</option>
             <option value="mcp.http/1">MCP</option>
             <option value={webDriver}>{tx('网页适配')}</option>
           </FilterSelect>
-          <FilterInput type="search" placeholder={tx('搜索连接器、版本或提交人')} value={search} onChange={e => { setCurrent(1); setSearch(e.target.value) }} />
+          <FilterInput type="search" maxLength={128} placeholder={tx('搜索连接器、版本或提交人')} value={search}
+            onChange={e => { refresh(); setSearch(e.target.value) }} />
         </div>
       </div>
       <div className="crev-list" aria-busy={refreshing}>
-        {!matches.length && <div className="crev-empty">
-          <Icon name={rows.length ? 'search' : 'sitemap'} aria-hidden="true" />
-          <b>{rows.length ? tx('没有匹配的版本') : tx('还没有受管连接器')}</b>
-          <p>{rows.length ? tx('试试其他状态或搜索条件。') : tx('导入第三方提供的 JSON 声明，预检通过后即可送审。')}</p>
+        {error && <ErrorState msg={error.message} onRetry={refresh} />}
+        {!error && !rows.length && <div className="crev-empty">
+          <Icon name={filtered ? 'search' : 'sitemap'} aria-hidden="true" />
+          <b>{filtered ? tx('没有匹配的版本') : tx('还没有受管连接器')}</b>
+          <p>{filtered ? tx('试试其他状态或搜索条件。') : tx('导入第三方提供的 JSON 声明，预检通过后即可送审。')}</p>
         </div>}
-        {matches.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map(row => <article key={row.id} className="crev-row">
+        {rows.map(row => <article key={row.id} className="crev-row">
           <div className="crev-identity">
             <Icon name={isWeb(row) ? 'monitor' : 'sitemap'} aria-hidden="true" />
             <div><b>{row.connectorId}</b><p>v{row.version} · {sourceLabel(row)}
@@ -126,7 +138,8 @@ export default function ConnectorReviews({ me }) {
         </article>)}
       </div>
     </div>
-    <ListPager total={matches.length} page={page} pages={pages} onChange={setCurrent} />
+    <ListPager total={catalog.total} page={catalog.page} pages={pages} disabled={refreshing || !!error}
+      onChange={page => setPaging({ page, anchor: catalog.anchor })} />
     {screen?.importing && <ImportDeclaration original={screen.original} onClose={() => setScreen(null)} onSaved={saved} />}
     {screen?.id && <ReviewDetail id={screen.id} onClose={() => setScreen(null)} onSaved={saved}
       onResubmit={original => setScreen({ importing: true, original })} onConflict={() => { setScreen(null); refresh() }} />}
@@ -276,6 +289,15 @@ function decisionStyle(key) {
   return ['approve', 'publish'].includes(key) ? 'btn-primary' : 'btn-ghost'
 }
 
+function deploymentHint(issue) {
+  switch (issue) {
+    case 'READS_DISABLED': return tx('受管读取未启用。请由运维核对连接器读取和 MCP 开关。')
+    case 'DEPLOYMENT_UNAVAILABLE': return tx('无法读取受管部署配置。请由运维检查配置文件后重试。')
+    case 'APPLICATION_UNAVAILABLE': return tx('已匹配策略，但应用配置不可用。请由运维核对应用注册和凭据引用。')
+    default: return tx('尚无匹配策略。请先由运维部署已独立审核的受管映射。')
+  }
+}
+
 function ReviewDetail({ id, onClose, onSaved, onResubmit, onConflict }) {
   const { data: row, error, loading, reload } = useAsync(() => api.connectorReview(id))
   const [action, setAction] = useState(null)
@@ -304,10 +326,10 @@ function ReviewDetail({ id, onClose, onSaved, onResubmit, onConflict }) {
       {row.status === 'pending' && !row.canReview && <p>{tx('需由提交人以外的超级管理员审核。')}</p>}
       {publishable && !targets.length && <p className="crev-warning">{web
         ? tx('缺少有效回放证据。请由运维核对站点、适配版本和回放摘要后再上架。')
-        : tx('尚无匹配策略。请先由运维部署已独立审核的受管映射。')}</p>}
+        : deploymentHint(row.targetIssue)}</p>}
       {row.status === 'published' && row.canManage && !active && <p className="crev-warning">{web
         ? tx('已上架版本的回放证据已失效。请核对部署记录，必要时下架。')
-        : tx('当前上架策略已失效，请检查受管映射。')}</p>}
+        : row.targetIssue ? deploymentHint(row.targetIssue) : tx('当前上架策略已失效，请检查受管映射。')}</p>}
       {active && <div className="crev-block"><h3>{web ? tx('上架回放证据') : tx('当前企业策略')}</h3><Target target={active} /></div>}
       {web && row.canManage && !active && targets.length > 0 && (publishable || row.status === 'pending') &&
         <div className="crev-block"><h3>{tx('匹配的回放证据')}</h3>

@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -365,6 +366,120 @@ class Reviews(GraphFixture):
         approved = await self.decide(await self.submit("author"), "approve")
         await self.decide(approved, "revoke", who="author", note="退回", status=403)
         await self.decide(approved, "publish", who="author", targetId="a", status=403)
+
+    async def test_review_search_preserves_visible_history_counts_and_submission_order(self):
+        # Include equal submission times, historical versions and a provider
+        # that should not be discoverable by the author through search.
+        submitted = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        async with self.sessions() as session:
+            for n in range(1000):
+                session.add(models.ConnectorReview(
+                    id=f"row-{n:04}", connector_id=f"example.{n}", version="2.0.1", definition="a" * 64,
+                    submitted_by="author" if n % 2 else "other", submitter_name="Test_Name" if n == 1 else "Writer",
+                    driver="browser.read/1" if n == 999 else "mcp.http/1", site="erp" if n == 999 else "",
+                    status="superseded" if n < 5 else "rejected", submitted_at=submitted,
+                    report={}, declaration={}, provider="hidden-provider", events=[{"note": "detail only"}]))
+            await session.commit()
+        first = await self.api("/search", {"limit": 10}, "author")
+        self.assertEqual(first["total"], 500)
+        self.assertEqual(first["counts"], {"all": 500, "rejected": 498, "superseded": 2})
+        self.assertEqual(first["anchor"], "row-0999")
+        self.assertNotIn("hidden-provider", json.dumps(first))
+        self.assertNotIn("detail only", json.dumps(first))
+        self.assertEqual([r["id"] for r in first["items"]], [f"row-{n:04}" for n in range(999, 979, -2)])
+        newest = await self.submit("author")
+        later = await self.api("/search", {"limit": 10, "page": 2, "anchor": first["anchor"]}, "author")
+        self.assertEqual(later["total"], first["total"])
+        self.assertEqual([r["id"] for r in later["items"]], [f"row-{n:04}" for n in range(979, 959, -2)])
+        last = await self.api("/search", {"page": 1001, "limit": 10}, "author")
+        self.assertEqual((last["total"], last["page"], len(last["items"])), (501, 51, 1))
+        self.assertEqual(last["items"][0]["id"], "row-0001")
+        maximal = await self.api("/search", {"page": 2**31 - 1, "limit": 100}, "other")
+        self.assertEqual((maximal["total"], maximal["page"], len(maximal["items"])), (500, 5, 100))
+        empty = await self.api("/search", {"page": 2, "status": "approved"}, "author")
+        self.assertEqual((empty["total"], empty["page"], empty["items"], empty["counts"]["all"]), (0, 1, [], 501))
+        pending = await self.api("/search", {"status": "pending", "source": "mcp.http/1"}, "author")
+        self.assertEqual((pending["counts"]["all"], pending["total"]), (500, 1))
+        self.assertEqual(pending["items"][0]["id"], newest["id"])
+        for who, query, total in [
+            ("author", {"q": "hidden-provider"}, 0), ("reviewer", {"q": "HIDDEN-provider"}, 1000),
+            ("author", {"q": "_"}, 1), ("author", {"q": "%"}, 0),
+            ("author", {"q": "erp"}, 1), ("author", {"q": "  test_naMe  "}, 1),
+            ("author", {"q": "网页", "labels": ["browser.read/1"]}, 1),
+            ("author", {"source": "browser.read/1", "status": "rejected"}, 1),
+            ("other", {"source": "browser.read/1"}, 0),
+        ]:
+            result = await self.api("/search", query, who)
+            self.assertEqual(result["total"], total)
+            self.assertEqual(len(result["items"]), min(30, total))
+        await self.api("/search", {"anchor": "row-0999"}, "other", status=400)
+
+    async def test_review_search_treats_unicode_names_and_punctuation_as_literal_text(self):
+        async with self.sessions() as session:
+            author = await session.get(models.User, "author")
+            author.display_name = "Émile [A+B] 范例 Ω"
+            await session.commit()
+        row = await self.submit("author")
+        for term in ("émile", "ÉMILE [a+b]", "[A+B]", "范例 ω"):
+            result = await self.api("/search", {"q": term}, "author")
+            self.assertEqual([item["id"] for item in result["items"]], [row["id"]])
+        self.assertEqual((await self.api("/search", {"q": ".*"}, "author"))["total"], 0)
+
+    async def test_review_search_keeps_the_last_page_consistent_during_approval(self):
+        first = await self.submit("author")
+        self.browser_fixture("erp")
+        second = await self.submit("author")
+        filters = {"page": 2, "limit": 1, "status": "pending"}
+        before = await self.api("/search", filters, "author")
+        async with self.sessions() as session:
+            author = await session.get(models.User, "author")
+            execute = session.execute
+
+            async def approve_after_count(statement, *args, **kwargs):
+                result = await execute(statement, *args, **kwargs)
+                if "count(" in str(statement).lower():
+                    await self.decide(second, "approve")
+                return result
+
+            with patch.object(session, "execute", approve_after_count):
+                result = await review_service.search(session, author, filters)
+        self.assertEqual(result, before)
+        fresh = await self.api("/search", filters, "author")
+        self.assertEqual((fresh["counts"]["pending"], fresh["total"], fresh["page"]), (1, 1, 1))
+        self.assertEqual([item["id"] for item in fresh["items"]], [first["id"]])
+
+    async def test_review_search_rejects_invalid_filters_without_echo(self):
+        self.assertEqual(await self.api("/search", {"page": 9}),
+                         {"items": [], "counts": {"all": 0}, "total": 0, "page": 1, "anchor": ""})
+        await self.api("/search", {}, who=None, status=401)
+        await self.api("/search", {}, who="ordinaryUser", status=403)
+        for body in ({"limit": 0}, {"limit": 101}, {"page": False}, {"page": 0}, {"q": "x" * 129},
+                     {"source": "unknown"}, {"status": "invalid"}, {"labels": ["private"]},
+                     {"q": "fixture-app-key\x00"}, {"includeHidden": True}, {"anchor": "unknown"}):
+            await self.api("/search", body, status=400)
+
+    async def test_publish_blockers_are_fixed_codes_only_visible_to_admins(self):
+        checked = await self.decide(await self.submit("author"), "approve")
+        path = "/" + checked["id"]
+        valid = await self.api(path)
+        self.assertNotIn("targetIssue", valid)
+        target, = valid["targets"]
+        for reason, context in (
+            ("READS_DISABLED", patch.dict(os.environ, SODUWORK_CONNECTOR_READS="0")),
+            ("DEPLOYMENT_UNAVAILABLE", patch.object(review_service.managed_bindings, "deployment",
+                                                   side_effect=ValueError("fixture-app-key"))),
+            ("NO_MATCHING_MAPPING", patch.object(review_service.connector_read_policy, "unseal",
+                                                side_effect=ValueError("fixture-app-key"))),
+            ("APPLICATION_UNAVAILABLE", patch.object(review_service.managed_bindings, "application",
+                                                    side_effect=ValueError("fixture-app-key"))),
+        ):
+            with context:
+                detail = await self.api(path)
+                self.assertEqual((detail["targets"], detail["targetIssue"]), ([], reason))
+                self.assertNotIn("targetIssue", await self.api(path, who="author"))
+                await self.decide(checked, "publish", targetId=target["targetId"], status=409)
+        published = await self.decide(checked, "publish", targetId=target["targetId"])
+        self.assertEqual(published["status"], "published")
 
     async def test_untrusted_sources_and_notes_do_not_persist(self):
         for body in ({"source": self.body["source"].replace("{", '{"id":"example.ppm",', 1)},

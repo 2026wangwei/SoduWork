@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import case, select
+from sqlalchemy import case, func, literal, or_, select, true
 from sqlalchemy.orm import defer
 
 from ..models import ConnectorReview as Review
@@ -73,23 +74,26 @@ def _mappings(data):
                 continue
 
 
-def targets(review):
+def _target_options(review):
     """Only operator-sealed MCP policies or operator-attested replays are candidates."""
     if review.driver == browser_review.DRIVER:
-        return browser_review.targets(review)
+        items = browser_review.targets(review)
+        return items, None if items else "REPLAY_UNAVAILABLE"
     if review.driver != _MCP or not connector_read_policy.enabled():
-        return []
+        return [], "READS_DISABLED"
     try:
         data = managed_bindings.deployment()
     except ValueError:
-        return []
+        return [], "DEPLOYMENT_UNAVAILABLE"
     items = []
+    issue = "NO_MATCHING_MAPPING"
     for binding, mapping in _mappings(data):
         if mapping.definition != review.definition or mapping.declaration != review.declaration:
             continue
         try:
             managed_bindings.application(data, binding)
         except ValueError:
+            issue = "APPLICATION_UNAVAILABLE"
             continue
         target = hashlib.sha256(binding.readMapping.encode()).hexdigest()
         fields = {binding.names[0]: mapping.fields}
@@ -98,7 +102,11 @@ def targets(review):
                       "environment": binding.environment, "slot": mapping.slot, "fields": fields,
                       "subjectCount": len(mapping.subjects), "expiresAt": mapping.expiresAt,
                       "active": review.status == "published" and review.target_id == target})
-    return items
+    return items, None if items else issue
+
+
+def targets(review):
+    return _target_options(review)[0]
 
 
 def _legacy_targets(connector_id):
@@ -122,14 +130,14 @@ def _visible(user):
     return query if user.is_super else query.where(Review.submitted_by == user.id)
 
 
-def summary(row, user):
+def summary(row, user, *, include_note=True):
     mine = row.submitted_by == user.id
     return {"id": row.id, "connectorId": row.connector_id, "version": row.version,
             "driver": row.driver, "site": row.site,
             "definition": row.definition, "status": row.status, "submittedBy": row.submitter_name,
             "submittedAt": iso_utc(row.submitted_at), "updatedAt": iso_utc(row.updated_at),
             "revision": row.revision, "provider": row.provider if user.is_super else "",
-            "note": row.events[-1]["note"] if row.events else "",
+            "note": row.events[-1]["note"] if include_note and row.events else "",
             "canReview": user.is_super and not mine and row.status == "pending",
             "canWithdraw": mine and row.status == "pending", "canManage": user.is_super}
 
@@ -140,14 +148,99 @@ async def listing(session, user):
     return {"items": [summary(row, user) for row in rows]}
 
 
+async def search(session, user, body):
+    """Bound the catalog query and restrict both matches and counts to the same viewer."""
+    if set(body) - {"status", "source", "q", "labels", "page", "limit", "anchor"}:
+        raise ValueError()
+    page, limit = body.get("page", 1), body.get("limit", 30)
+    source, status = body.get("source", ""), body.get("status", "all")
+    text, labels, anchor = body.get("q", ""), body.get("labels", []), body.get("anchor", "")
+    drivers = (_MCP, browser_review.DRIVER)
+    statuses = ("all", "pending", "approved", "published", "offline", "rejected", "withdrawn", "revoked", "superseded")
+    if (type(page) is not int or not 1 <= page <= 2**31 - 1 or type(limit) is not int or not 1 <= limit <= 100
+            or source not in ("", *drivers) or status not in statuses
+            or not isinstance(text, str) or len(text) > 128 or not isinstance(anchor, str) or len(anchor) > 36
+            or not isinstance(labels, list) or len(labels) > 2 or any(d not in drivers for d in labels)
+            or any(ord(c) < 32 for c in text + anchor)):
+        raise ValueError()
+
+    # Hold the newest visible submission across page changes. Fresh submissions
+    # show up on refresh instead of shifting every subsequent page by one row.
+    order = (Review.submitted_at.desc(), Review.id.desc())
+    query = _visible(user)
+    newest = query.with_only_columns(Review.id, Review.submitted_at)
+    boundary = (await session.execute(newest.where(Review.id == anchor) if anchor else
+                                      newest.order_by(*order).limit(1))).one_or_none()
+    if not boundary:
+        if anchor:
+            raise ValueError()
+        return {"items": [], "counts": {"all": 0}, "total": 0, "page": 1, "anchor": ""}
+    query = query.where(or_(Review.submitted_at < boundary.submitted_at,
+                            (Review.submitted_at == boundary.submitted_at) & (Review.id <= boundary.id)))
+    if source:
+        query = query.where(Review.driver == source)
+    term = text.strip()
+    if term:
+        # Match only fields the caller can see. Labels are localized by the UI.
+        fields = [Review.connector_id, Review.version, Review.site]
+        if user.is_super:
+            fields.append(Review.provider)
+        matches = [f.icontains(term, autoescape=True) for f in fields]
+        if session.get_bind().dialect.name == "sqlite":
+            # SQLite LIKE folds ASCII only. SQLAlchemy's SQLite REGEXP uses
+            # Python's Unicode matching. Keep the user's input literal.
+            matches.append(Review.submitter_name.regexp_match("(?i)" + re.escape(term)))
+        else:
+            # PostgreSQL clusters using the C locale fold ASCII only. Map
+            # one-to-one non-ASCII case pairs in the term without assuming ICU.
+            letters = "".join(dict.fromkeys(
+                c for c in term if not c.isascii() and c.isalpha() and len(c.lower()) == len(c.upper()) == 1
+            ))
+            name = Review.submitter_name
+            if letters:
+                name = func.translate(name, letters.upper(), letters.lower())
+            matches.append(name.icontains(term.lower(), autoescape=True))
+        if labels:
+            matches.append(Review.driver.in_(labels))
+        query = query.where(or_(*matches))
+    # Count and page in one statement so a concurrent decision cannot empty
+    # the last page between reads. The aggregate also survives an empty page.
+    totals = query.with_only_columns(
+        func.count().label("all"),
+        *(func.count().filter(Review.status == state).label(state) for state in statuses[1:]),
+    ).cte("totals")
+    if status != "all":
+        query = query.where(Review.status == status)
+    offset = 0
+    if page > 1:
+        # The requested offset can exceed a 32-bit bind even for valid pages.
+        requested = literal((page - 1) * limit)
+        size = totals.c[status]
+        offset = select(case((size > requested, requested), (size > 0, (size - 1) // limit * limit),
+                             else_=0)).scalar_subquery()
+    keys = query.with_only_columns(Review.id).order_by(*order).offset(offset).limit(limit).cte("page_keys")
+    # Keep declaration, diagnostic, deployment and audit data on the detail path.
+    statement = (select(totals, Review).select_from(totals).outerjoin(keys, true())
+                 .outerjoin(Review, Review.id == keys.c.id).order_by(*order)
+                 .options(defer(Review.events), defer(Review.declaration), defer(Review.report),
+                          defer(Review.browser_policy), defer(Review.legacy_targets)))
+    rows = (await session.execute(statement)).mappings().all()
+    counts = {state: rows[0][state] for state in statuses if state == "all" or rows[0][state]}
+    total = counts.get(status, 0)
+    page = min(page, max(1, (total + limit - 1) // limit))
+    items = [summary(row[Review], user, include_note=False) for row in rows if row[Review] is not None]
+    return {"items": items, "counts": counts, "total": total, "page": page, "anchor": boundary.id}
+
+
 async def detail(session, user, key):
     row = await session.scalar(_visible(user).where(Review.id == key))
     if row is None:
         return None
+    options, issue = _target_options(row) if user.is_super else ([], None)
     return {**summary(row, user), "declaration": row.declaration,
             "report": row.report if user.is_super else _author_report(row.declaration, row.report.get("previousVersion")),
             "events": row.events if user.is_super else [dict(e, provider="") for e in row.events],
-            "targets": targets(row) if user.is_super else []}
+            "targets": options, **({"targetIssue": issue} if issue else {})}
 
 
 def _event(session, row, user, action, note):

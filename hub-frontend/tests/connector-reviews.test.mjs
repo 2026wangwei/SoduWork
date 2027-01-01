@@ -22,10 +22,11 @@ function text(item) {
 async function mount(t, component, props = {}, api = {}, data = null) {
   setLocale('zh-CN')
   const saved = []
-  const ui = { Modal: 'Modal', Icon: 'Icon', useAsync: () => ({ data }) }
+  const ui = { Modal: 'Modal', Icon: 'Icon', Loading: 'Loading', ErrorState: 'ErrorState', useAsync: () => ({ data }) }
   const page = await createComponentHarness(new URL('../src/screens/ConnectorReviews.jsx', import.meta.url), {
     privateExports: [component], exportName: component, props: { row, onSaved: value => saved.push(value), ...props },
-    dependencies: { '../api.js': { api }, '../ui.jsx': ui, '../FilterControls.jsx': {}, '../ListPager.jsx': 'Pager',
+    dependencies: { '../api.js': { api }, '../ui.jsx': ui, '../ListPager.jsx': 'Pager',
+      '../FilterControls.jsx': { FilterInput: 'FilterInput', FilterSelect: 'FilterSelect' },
       './connector-reviews.css': {} },
   })
   t.after(() => page.unmount())
@@ -38,6 +39,61 @@ async function mount(t, component, props = {}, api = {}, data = null) {
   }
   return { page, saved, select, buttons, last, field }
 }
+
+test('server paging keeps the anchor, cancels stale reads and resets when filtering', async t => {
+  const reads = []
+  const f = await mount(t, 'ConnectorReviews', { me: { isSuper: true } }, {
+    searchConnectorReviews: (params, signal) => new Promise(resolve => reads.push({ params, signal, resolve })),
+  })
+  const { page } = f
+  const field = type => page.nodes(n => n.type === type)[0].props
+  const respond = async (request, total, name) => {
+    request.resolve({ page: request.params.page, anchor: 'latest', total, counts: { all: total, approved: 5 },
+      items: [{ ...row, submittedAt: '2026-01-01T00:00:00Z', connectorId: name }] })
+    await page.flush()
+  }
+  page.render()
+  await respond(reads[0], 35, 'first.provider')
+  assert.equal(field('Pager').pages, 2)
+  assert.match(text(page.render()), /待上架5/)
+  page.act(() => field('Pager').onChange(2))
+  assert.deepEqual(reads[1].params, { limit: 30, page: 2, anchor: 'latest', source: '', status: 'all', q: '', labels: [] })
+  await respond(reads[1], 35, 'second.provider')
+  assert.match(text(page.render()), /second.provider/)
+  const tab = page.nodes(n => n.type === 'button' && text(n) === '待上架5')[0]
+  page.act(() => tab.props.onClick())
+  assert.equal(reads[2].params.status, 'approved')
+  assert.equal(reads[2].params.page, 1)
+  assert.equal(reads[2].params.anchor, undefined)
+  page.act(() => field('FilterSelect').onChange({ target: { value: web.driver } }))
+  assert.ok(reads[2].signal.aborted)
+  assert.equal(reads[3].params.source, web.driver)
+  await respond(reads[3], 2, 'web.provider')
+  await respond(reads[2], 70, 'stale.provider')
+  assert.equal(field('Pager').total, 2)
+  assert.doesNotMatch(text(page.render()), /stale.provider/)
+  for (const value of ['网', ' 网页适配 ']) page.act(() => field('FilterInput').onChange({ target: { value } }))
+  await new Promise(resolve => setTimeout(resolve, 250))
+  assert.equal(reads.length, 5)
+  assert.deepEqual(reads[4].params, { limit: 30, page: 1, source: web.driver, status: 'approved',
+    q: '网页适配', labels: [web.driver] })
+})
+
+test('only managers see fixed publication hints and an unavailable target never enables publish', async t => {
+  for (const [targetIssue, hint] of [
+    ['READS_DISABLED', /读取未启用/], ['DEPLOYMENT_UNAVAILABLE', /无法读取受管部署配置/],
+    ['APPLICATION_UNAVAILABLE', /应用注册和凭据引用/], ['NO_MATCHING_MAPPING', /尚无匹配策略/],
+    ['unexpected raw error', /尚无匹配策略/],
+  ]) {
+    const data = { ...row, targetIssue, status: 'approved' }
+    const admin = await mount(t, 'ReviewDetail', {}, {}, { ...data, canManage: true })
+    assert.equal(admin.last().disabled, true)
+    assert.match(text(admin.page.render()), hint)
+    assert.doesNotMatch(text(admin.page.render()), /unexpected raw error/)
+    const author = await mount(t, 'ReviewDetail', {}, {}, data)
+    assert.doesNotMatch(text(author.page.render()), hint)
+  }
+})
 
 test('first submission requires explicit publication acknowledgement and submits the exact previewed source', async t => {
   const source = ' { "id":"example.ppm" }\n'

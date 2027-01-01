@@ -38,19 +38,21 @@ async def _body(request, limit):
     return obj
 
 
-async def _actor(request, session, user):
+async def _actor(request, session, user, *, write=True):
     # A slow upload may outlive the login, a role change or a revocation. End
     # the authentication read transaction and lock the current actor for the write.
     actor_id, version = user.id, user.auth_version
     await session.rollback()
     auth = request.headers.getlist("authorization")
     claims = verify_user_claims(auth[0][7:]) if len(auth) == 1 and auth[0].startswith("Bearer ") else None
-    actor = await session.scalar(select(User).where(User.id == actor_id).with_for_update())
+    query = select(User).where(User.id == actor_id)
+    actor = await session.scalar(query.with_for_update() if write else query)
     if (not claims or claims.get("uid") != actor_id or not actor or not actor.is_active
             or actor.account_deleted_at or actor.auth_version != version):
         raise HTTPException(401, "登录授权已变更，请重新登录")
     if not actor.is_super:
-        permissions = await session.scalar(select(Role.permissions).where(Role.id == actor.role_id).with_for_update())
+        role = select(Role.permissions).where(Role.id == actor.role_id)
+        permissions = await session.scalar(role.with_for_update() if write else role)
         if "integration.manage" not in (permissions or []):
             raise HTTPException(403, "无该操作权限")
     return actor
@@ -86,6 +88,17 @@ async def _prepare(request, session, user, submit):
 @router.get("")
 async def listing(user: User = Depends(_admin), session: AsyncSession = Depends(get_session)):
     return _response(await reviews.listing(session, user))
+
+
+@router.post("/search")
+async def search(request: Request, user: User = Depends(_admin), session: AsyncSession = Depends(get_session)):
+    # Keep search terms out of access log URLs and validation error responses.
+    try:
+        body = await _body(request, 4096)
+        actor = await _actor(request, session, user, write=False)
+        return _response(await reviews.search(session, actor, body))
+    except (ValueError, RecursionError, OverflowError):
+        raise HTTPException(400, "请核对审核筛选条件并刷新列表") from None
 
 
 @router.get("/{key}")

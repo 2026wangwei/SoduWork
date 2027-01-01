@@ -4,6 +4,12 @@
 
 「能力配置 → 连接器管理」位于 `/#/connector-reviews`。支持供普通 Pi 对话使用的受管只读 MCP，以及仅发布目录信息的合成网页适配。「能力目录 → 连接器」仍管理普通 MCP，个人授权在桌面管理。
 
+## 检索和上架诊断
+
+管理页使用 `POST /api/v1/admin/connector-reviews/search`。可在 JSON 中传入 `source`、`status`、`q`、`page` 和 `limit`（默认 30，最大 100）。页面可通过 `labels` 补充匹配本地化来源名称的驱动 ID。翻页沿用首屏的 `anchor`，刷新或切换条件时重置。更新的提交刷新后可见，审核状态变化仍可能改变计数。旧版不分页的 GET 保留。普通提交人只能检索自己的版本及相关计数。审核意见在详情中查看。
+
+没有可上架目标时，超级管理员可根据详情的 `targetIssue` 检查受管读取开关（`READS_DISABLED`）、部署文件（`DEPLOYMENT_UNAVAILABLE`）、声明与映射（`NO_MATCHING_MAPPING`）、应用注册（`APPLICATION_UNAVAILABLE`）或网页回放证据（`REPLAY_UNAVAILABLE`）。原因码不含凭据、地址和原始异常，最终以上架时的核验结果为准。
+
 ## 审核合成网页适配
 
 1. 所有节点迁移至 `0108_merge_history_reviews`。先在隔离环境用[作者工具包](../../../../tools/contracts/connector-read/kit/README.zh-CN.md)生成 [PPM](ppm.browser.json) 或 [ERP](erp.browser.json) 声明。以接入人员提交，再由另一名超级管理员核对来源、视图、版本和字段变化。相同 ID 锁定驱动和站点，退回或撤回后也不允许切换。

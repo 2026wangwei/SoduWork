@@ -473,7 +473,9 @@ export const api = {
   modelRuntime: () => call('GET', '/admin/model-runtime'),
   saveModelRuntime: (body) => call('PUT', '/admin/model-runtime', body),
   // Discover and enable compatible Agent Skills.
-  connectorReviews: () => call('GET', '/admin/connector-reviews'),
+  searchConnectorReviews: (filters, signal) => authenticatedData('/admin/connector-reviews/search', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(filters), signal,
+  }),
   connectorReview: id => call('GET', '/admin/connector-reviews/' + encodeURIComponent(id)),
   preflightConnectorReview: source => call('POST', '/admin/connector-reviews/preflight', { source }),
   submitConnectorReview: source => call('POST', '/admin/connector-reviews/submit', { source }),

@@ -336,14 +336,15 @@ test('connector review preserves declaration text, encoded review IDs and the pu
   const f = await fixture(t)
   const source = '{ "id": "example.ppm", "id": "duplicate" }'
   const decision = { action: 'publish', revision: 4, targetId: 'synthetic-target', note: '' }
-  await f.api.connectorReviews()
+  const filters = { source: 'mcp.http/1', status: 'approved', page: 2, q: 'User name', anchor: 'review' }
+  await f.api.searchConnectorReviews(filters)
   await f.api.preflightConnectorReview(source)
   await f.api.submitConnectorReview(source)
   await f.api.connectorReview('a/b')
   await f.api.decideConnectorReview('a/b', decision)
   const root = '/api/v1/admin/connector-reviews'
   assert.deepEqual(f.requests.map(r => [r.method, r.path, r.body && JSON.parse(r.body)]), [
-    ['GET', root, ''],
+    ['POST', root + '/search', filters],
     ['POST', root + '/preflight', { source }],
     ['POST', root + '/submit', { source }],
     ['GET', root + '/a%2Fb', ''],

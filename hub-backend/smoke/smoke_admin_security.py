@@ -215,15 +215,16 @@ async def connector_review_audits(client, author, author_headers, reviewer, revi
     body = {"source": fixture.read_text(encoding="utf-8")}
     verified = set()
     with patch.dict(os.environ, SODUWORK_CONNECTOR_CATALOG_REQUIRED="1", SODUWORK_BROWSER_REVIEW_FILE=""):
-        preview = await client.post(root + "/preflight", headers=author_headers, json=body)
-        async with SessionLocal() as session:
-            unchanged = (preview.status_code == 200
-                         and await session.scalar(select(models.ConnectorReview.id)) is None
-                         and await session.scalar(select(models.AuditLog.id).where(
-                             models.AuditLog.target_type == "connector_review")) is None)
-        check("connector review preflight creates no review or audit", unchanged, preview.status_code)
-        if unchanged:
-            verified.add(("POST", root + "/preflight"))
+        for name, payload in (("preflight", body), ("search", {"limit": 1})):
+            result = await client.post(root + "/" + name, headers=author_headers, json=payload)
+            async with SessionLocal() as session:
+                unchanged = (result.status_code == 200
+                             and await session.scalar(select(models.ConnectorReview.id)) is None
+                             and await session.scalar(select(models.AuditLog.id).where(
+                                 models.AuditLog.target_type == "connector_review")) is None)
+            check(f"connector review {name} creates no review or audit", unchanged, result.status_code)
+            if unchanged:
+                verified.add(("POST", root + "/" + name))
 
         key = None
         for path, action, status, actor, headers in [
