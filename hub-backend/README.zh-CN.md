@@ -167,6 +167,10 @@ curl --fail --silent --show-error -H "Authorization: Bearer $HUB_TOKEN" "$HUB_UR
 
 ## 排查派活排队
 
+排查云端自动化时，请先核对运行记录及其原始交接回执。Hub 根据归属账号、设备以及由计划 ID 和运行 ID 生成的交接 ID 关联两者。应答丢失后继续核对原请求。处于 `cloud_pending` 的记录会等待云端恢复服务确认，请勿通过再次启动来检查进度。云端受理前的失败仍可按计划配置重试。
+
+客户端调用 `POST /tasks/{tid}/ai-stop` 时可以在 JSON 请求体中传入 `expectedRef`。如果当前执行记录已变化，Hub 在停止前返回 HTTP 409。旧客户端可以省略该字段。
+
 Runner 首次接收派活时会在日志中记录执行引用和队列位置。任务排队期间，
 `GET /api/v1/tasks/{tid}/ai-status` 可返回 `runner.waitReason`。
 `resource_pressure` 表示资源准入策略暂停启动新任务。
@@ -366,6 +370,8 @@ python3 quality_gate.py --list
 冒烟脚本集中在 [`smoke/`](smoke/) 目录。单独运行时，在 `hub-backend/` 目录使用模块命令，例如 `python3 -m smoke.smoke_capabilities`；质量门禁会选择已登记的模块。单元测试和 `tests/` 集成辅助脚本保留现有位置。
 
 ## DeepSeek Harness 回合完成状态
+
+收到绘图请求时，Runner 核验本轮实际写入或变更的文件。成品链接或 DeepSeek Harness 成功的 `present` 回执可指明交付文件，但不能单独证明写入成功。未限定格式时，可通过链接或 `present` 交付含 SVG 或 Canvas 的 HTML 网页。明确要求导出时，文件内容需与指定格式相符。要求交付 HTML 和 PNG 两个文件时，即使回复很简短，两份文件也都要通过核验。
 
 DeepSeek ACP 适配器 0.4.40 和 0.4.41 可能在子代理仍运行时返回完成。SoduWork 的宿主专用预加载器通过原生 `waitForChildren` 服务等待正在推进的后代，再复查父代理空闲状态及会话序号。子代理结果唤醒父代理的新回合后，会保留最后回合的输出上限或错误。取消会结束等待，驻留但空闲的子代理不会使已完成提示永久等待。
 

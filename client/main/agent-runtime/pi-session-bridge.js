@@ -226,12 +226,15 @@ function createPiSessionBridge(options) {
     return /acpbridge|unauthori[sz]ed|凭证|credential|expired|session.*(invalid|expired|not found)|\b401\b/.test(text);
   }
 
-  async function openNative(legacyOptions) {
+  async function openNative(legacyOptions, previousModelQuestion = false) {
     assertOpen();
     const adapterId = String(legacyOptions.adapterId || 'pi');
     // Only the bounded handover belongs in the native process. The transcript
     // and the desktop authorization grant stay with the logical conversation.
     const { deviceHistoryRecovery, deviceContinuationGrant, createConnectorReader, ...nativeOptions } = legacyOptions;
+    // A topic is derived by the host, never from caller-supplied options.
+    delete nativeOptions.previousModelQuestion;
+    if (adapterId === 'pi' && previousModelQuestion) nativeOptions.previousModelQuestion = true;
     let native;
     if (createConnectorReader) {
       // Only a host-installed adapter with native turn isolation can receive a
@@ -339,7 +342,9 @@ function createPiSessionBridge(options) {
       }
       let opened;
       try {
-        opened = await openNative(legacyOptions);
+        const previous = restored?.active.started === false ? restored : historyRecovery;
+        opened = await openNative(legacyOptions, adapterId === 'pi' && !deviceContinuation &&
+          switchable.previousModelQuestion(previous));
       } catch (error) {
         if (error.code === 'RUNNER_SEGMENT_NOT_ADMITTED' && restored && error.snapshot) {
           const old = restored.active, previous = restored.prefix || { messages: [], tools: [] };
@@ -360,7 +365,7 @@ function createPiSessionBridge(options) {
             contextPrompts: [...(openOptions.contextPrompts || []), restored.deviceHistoryComplete
               ? require('../conversation/device-history-handover.cjs').brief(prefix, { row: restored.deviceHistoryContext || restored,
                 cwd: legacyOptions.cwd, attachments: restored.deviceHistoryContext?.attachments || restored.historyRecovery?.attachments || [] })
-              : runtimeSegments.brief(prefix)] };
+              : runtimeSegments.brief(prefix, legacyOptions.cwd)] };
           opened = await openNative(legacyOptions);
           record = opened.record;
           for (const binding of error.taskBindings || []) {

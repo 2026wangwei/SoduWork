@@ -50,6 +50,50 @@ test('automatic checks sleep in the background, resume on focus and retire after
   assert.equal(timers.size, 0);
 });
 
+test('manual history discards late results and errors when the workspace changes', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../components/release-notes/release-notes.js'), 'utf8');
+  const events = {}, notices = [], created = [];
+  const notes = { release: async () => {} };
+  const page = {
+    addEventListener(name, handler) { events[name] = handler; },
+    document: { addEventListener() {}, getElementById() {}, createElement(tag) { created.push(tag); } },
+    clearTimeout, soduWorkAPI: { releaseNotes: notes }, SoduWorkI18n: { getLocale: () => 'en-US', t: key => key },
+    petSay: text => notices.push(text),
+  };
+  page.window = page;
+  vm.runInNewContext(source, page);
+  const { openHistory } = page.SoduWorkReleaseNotes;
+
+  let finishList, finishVersion, failList;
+  notes.list = () => new Promise(resolve => { finishList = resolve; });
+  notes.version = async () => '1.0.0';
+  const loadingList = openHistory();
+  events['soduwork-data-scope-changed']();
+  finishList([]);
+  await loadingList;
+  assert.deepEqual(created, []);
+
+  notes.list = async () => [];
+  notes.version = () => new Promise(resolve => { finishVersion = resolve; });
+  const loadingVersion = openHistory();
+  await new Promise(resolve => setImmediate(resolve));
+  events['soduwork-device-auth']({ detail: { state: 'signed-out' } });
+  finishVersion('1.0.0');
+  await loadingVersion;
+  assert.deepEqual(created, []);
+
+  notes.list = () => new Promise((_, reject) => { failList = reject; });
+  const failed = openHistory();
+  events['soduwork-data-scope-changed']();
+  failList(new Error('previous workspace unavailable'));
+  await failed;
+  assert.deepEqual(notices, []);
+
+  notes.list = async () => { throw new Error('current workspace unavailable'); };
+  await openHistory();
+  assert.deepEqual(notices, ['releaseNotes.error']);
+});
+
 function fixture(t, initial = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'soduwork-release-notes-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));

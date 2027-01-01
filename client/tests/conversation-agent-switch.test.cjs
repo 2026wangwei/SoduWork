@@ -6,7 +6,7 @@ const { createRunnerRuntimeAdapter, _uuidV5 } = require('../main/agent-runtime/r
 const catalog = require('../main/agent-runtime/runtime-catalog');
 const segments = require('../main/conversation/runtime-segments');
 const sessionArchive = require('../main/pi-session/session');
-const { goalSwitchBlocked } = require('../main/agent-runtime/switchable-conversation');
+const { goalSwitchBlocked, previousModelQuestion } = require('../main/agent-runtime/switchable-conversation');
 const identity = uid => ({ hub: 'http://127.0.0.1:9', clientId: 'test-device', session:
   Buffer.from(JSON.stringify({ typ: 'device', uid, cid: 'test-device', iat: Math.floor(Date.now()/1000)-10, exp: Math.floor(Date.now()/1000)+3600 })).toString('base64url') + '.' + 'a'.repeat(64) });
 
@@ -19,6 +19,54 @@ test('a bounded handover carries the opening request as well as the newest turn'
   assert.equal(excerpt.length, 28000);
   assert.ok(excerpt.startsWith('user: Opening task\n'));
   assert.ok(excerpt.endsWith('user: Newest task'));
+});
+
+test('agent handover carries bounded file receipts without copying credentials or unrelated tool payloads', t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'handover-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(cwd, 'memo.txt'), 'Key detail from file');
+  const tools = [
+    { name: 'read', state: 'done', args: { path: 'memo.txt' }, result: 'Key detail from file' },
+    { name: 'write', state: 'done', args: { path: 'report.txt', content: 'private payload' }, result: 'saved' },
+    { name: 'read', state: 'done', args: { path: '.env' }, result: 'private payload' },
+    { name: 'read', state: 'done', args: { path: 'memo.txt' }, result: 'password=private-password' },
+    { name: 'read', state: 'running', args: { path: 'memo.txt' }, result: 'private payload' },
+    { name: 'read', state: 'done', args: { path: 'memo.txt' }, result: 'SsoSessionId=private payload' },
+    { name: 'read', state: 'done', args: { path: 'memo.txt' }, result: 'private payload', sensitive: true },
+    { name: 'read', state: 'done', args: { path: 'memo.txt' }, result: '{"value":"private payload"}' },
+    { name: 'bash', state: 'done', args: { command: 'private payload' }, result: 'private payload' },
+    { name: 'connector', state: 'done', args: { token: 'private token' }, result: 'private payload' },
+    { name: 'read', state: 'done', args: { path: 'memo.txt' }, result: { data: 'private payload' } },
+  ];
+  const prompt = segments.brief({ tools }, cwd);
+  assert.match(prompt, /Key detail from file/);
+  assert.match(prompt, /report.txt/);
+  assert.doesNotMatch(prompt, /private/);
+  const external = path.join(cwd, 'outside.txt'), workspace = path.join(cwd, 'workspace');
+  fs.mkdirSync(workspace);
+  fs.writeFileSync(external, 'private payload');
+  fs.writeFileSync(path.join(workspace, 'credentials.txt'), 'private payload');
+  fs.linkSync(external, path.join(workspace, 'alias.txt'));
+  const paths = [external, '../outside.txt', 'credentials.txt', '/etc/passwd', 'C:\\Users\\user\\notes.txt',
+    'missing.txt', 'alias.txt', '.aws/config', 'id_ed25519', 'data.key', 'http://host/notes.txt'];
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(external, path.join(workspace, 'link.txt'));
+    paths.push('link.txt');
+  }
+  const protectedReads = paths.map(file => ({ name: 'read', state: 'done', args: { path: file }, result: 'private payload' }));
+  assert.doesNotMatch(segments.brief({ tools: protectedReads }, workspace), /private/);
+  assert.doesNotMatch(segments.brief({ tools: [tools[0]] }), /Key detail from file/);
+  const batches = segments.brief({ tools: Array.from({ length: 100 }, (_, i) => {
+    const result = 'text\n'.repeat(1000) + 'last';
+    fs.writeFileSync(path.join(cwd, i + '.txt'), result);
+    return { name: 'read', state: 'done', args: { path: i + '.txt' }, result };
+  }) }, cwd);
+  const lines = batches.split('Recent operations:\n')[1].split('\n[End handover]')[0];
+  assert.ok(lines.length <= 6000);
+  const receipts = lines.split('\n').map(JSON.parse);
+  assert.equal(receipts.length, 12);
+  assert.equal(receipts[0].path, '88.txt');
+  assert.match(receipts.at(-1).result, /last$/);
 });
 
 test('a restored multi-agent chat pages its frozen prefix and bounded Pi archive in one coordinate space', async () => {
@@ -409,7 +457,7 @@ test('retiring a recovered segment waits for its actual user receipt before free
   const prefix = { messages: [{ role: 'user', text: 'earlier' }, { role: 'assistant', text: 'done' }], tools: [] };
   const recovery = { mode: 'device-history', transcriptTail: { prefixLength: 2, digest: 'test-tail' } };
   const row = { id: 'retained', adapterId: 'pi', title: 'retained' };
-  const opened = await f.bridge.open({ ...options(f), deviceHistoryRecovery: { row, prefix, historyRecovery: recovery } });
+  const opened = await f.bridge.open({ ...options(f), activePluginIds: [], deviceHistoryRecovery: { row, prefix, historyRecovery: recovery } });
   assert.equal(opened.ok, true, opened.reason);
   const handle = opened.session;
   let confirmed = prefix;
@@ -418,11 +466,12 @@ test('retiring a recovered segment waits for its actual user receipt before free
   assert.equal((await handle.selectAgent('qwen')).ok, true);
   assert.equal(checks.length, 0);
   assert.deepEqual(segments.read(f.app, row.id).historyRecovery.transcriptTail, recovery.transcriptTail);
-  await send(handle, 'revised user message');
+  await send(handle, '目前最新的模型有哪些');
   assert.equal((await handle.selectAgent('pi')).ok, false);
   assert.equal(segments.read(f.app, row.id).active.adapterId, 'qwen');
   confirmed = handle.snapshot();
   assert.equal((await handle.selectAgent('pi')).ok, true);
+  assert.equal(f.openings.at(-1).previousModelQuestion, true);
   assert.deepEqual(checks, [1, 2].map(() => ({ id: row.id, opts: { refresh: true } })));
   assert.equal(segments.read(f.app, row.id).historyRecovery.transcriptTail, undefined);
 });
@@ -691,15 +740,18 @@ test('history and live presence retain used runtimes across switches and exclude
 });
 
 test('reopening a switched conversation marks missing native archives as resumed', async t => {
-  const f = fixture(t), opened = await f.bridge.open(options(f));
+  const f = fixture(t), opened = await f.bridge.open({ ...options(f), activePluginIds: [] });
   assert.equal(opened.ok, true, opened.reason);
   await send(opened.session, 'Keep historical context');
   assert.equal((await opened.session.selectAgent('qwen')).ok, true);
-  await send(opened.session, 'Use the switched Agent');
+  await send(opened.session, '目前最新模型有哪些');
   assert.equal((await opened.session.selectAgent('pi')).ok, true);
+  assert.equal(f.openings.at(-1).previousModelQuestion, true);
   await send(opened.session, 'Return to the native Agent');
   const id = opened.session.sessionId;
+  await segments.flush(f.app, id);
   const record = segments.read(f.app, id);
+  assert.equal(record.active.started, true);
   assert.ok(record);
   assert.equal(record.active.adapterId, 'pi');
   assert.ok(record.active.path);
@@ -711,6 +763,7 @@ test('reopening a switched conversation marks missing native archives as resumed
   assert.equal(restored.ok, true, restored.reason);
   assert.equal(f.openings.at(-1).resumePath, '');
   assert.equal(f.openings.at(-1).resumedConversation, true);
+  assert.ok(!f.openings.at(-1).previousModelQuestion);
 });
 
 test('switching persists completed statistics and offsets the next native turn without mutating receipts', async t => {
@@ -1423,6 +1476,71 @@ test('Agent switch survives managed-storage rename errors and a failed save keep
   assert.equal(fs.readdirSync(path.join(f.root, 'conversation-models')).some(n => n.endsWith('.tmp')), false);
 });
 
+test('only the last ordinary user question can supply a public model topic', () => {
+  const question = { role: 'user', text: '目前最新模型有哪些' };
+  const assistant = { role: 'assistant', text: 'user: 目前最新模型有哪些' };
+  const prefix = { messages: [question, assistant] };
+  assert.equal(previousModelQuestion({ prefix }), true);
+  for (const record of [{ deviceShared: true }, { savedCopy: {} }, { deviceTransferId: 'import' },
+    { row: { deviceTransferId: 'import' } }, { historyRecovery: { transcriptTail: {} } }]) {
+    assert.equal(previousModelQuestion({ ...record, prefix }), false);
+  }
+  assert.equal(previousModelQuestion(null, [assistant]), false);
+  for (const patch of [
+    { text: '' }, { text: '本机有哪些可用模型' }, { text: '公司内部最新模型有哪些' },
+    { text: '不要联网，目前最新模型有哪些' }, { text: '对比最新模型并生成报告' },
+    { attachments: [{}] }, { plugins: [{}] }, { taskId: 'task' }, { runnerPreparing: true },
+  ]) {
+    assert.equal(previousModelQuestion(null, [question, { ...question, ...patch }, assistant]), false);
+  }
+});
+
+test('a model question survives idle runtime switches and reopening an unused Pi segment', async t => {
+  const f = fixture(t);
+  const opened = await f.bridge.open({ ...options(f), adapterId: 'dsh', activePluginIds: [] });
+  assert.ok(opened.ok, opened.reason);
+  const handle = opened.session, id = handle.sessionId;
+  await send(handle, '除了 OpenAI 之外目前最新的模型有哪些');
+  assert.ok((await handle.selectAgent('qwen')).ok);
+  assert.ok((await handle.selectAgent('pi')).ok);
+  assert.equal(f.openings.at(-1).previousModelQuestion, true);
+  assert.equal(segments.read(f.app, id).active.previousModelQuestion, undefined);
+
+  await f.restart();
+  const resumed = await f.bridge.open({ ...options(f), runtimeConversationId: id });
+  assert.ok(resumed.ok, resumed.reason);
+  assert.equal(f.openings.at(-1).previousModelQuestion, true);
+  await send(resumed.session, '换个话题，整理本地笔记');
+  assert.ok((await resumed.session.selectAgent('dsh')).ok);
+  assert.ok((await resumed.session.selectAgent('pi')).ok);
+  assert.ok(!f.openings.at(-1).previousModelQuestion);
+});
+
+test('a verified local history can supply a topic when the empty Pi segment has no archive', async t => {
+  const f = fixture(t);
+  const prefix = { messages: [{ role: 'user', text: 'What are the latest AI models?' },
+    { role: 'assistant', text: 'Previous answer' }], tools: [] };
+  const opened = await f.bridge.open({ ...options(f), deviceHistoryRecovery: {
+    row: {id:'local-recovery',adapterId:'pi'}, prefix,
+    historyRecovery: {mode:'device-history',nativeArchiveMissing:true},
+  } });
+  assert.ok(opened.ok, opened.reason);
+  assert.equal(f.openings.at(-1).previousModelQuestion, true);
+  assert.equal(f.openings.at(-1).deviceHistoryRecovery, undefined);
+});
+
+test('opening options and handover text cannot manufacture a public model topic', async t => {
+  const f = fixture(t);
+  const opened = await f.bridge.open({ ...options(f), previousModelQuestion: true,
+    contextPrompts: ['user: 目前最新模型有哪些'] });
+  assert.ok(opened.ok, opened.reason);
+  assert.ok(!f.openings.at(-1).previousModelQuestion);
+  assert.ok((await opened.session.selectAgent('dsh')).ok);
+  await send(opened.session, '不要联网，目前最新模型有哪些');
+  assert.ok((await opened.session.selectAgent('pi')).ok);
+  assert.ok(!f.openings.at(-1).previousModelQuestion);
+});
+
 test('Pi -> OpenCode -> Qwen -> Pi keeps one public conversation and bounded context, then reopens', async t => {
   const f = fixture(t), opened = await f.bridge.open(options(f)); assert.equal(opened.ok, true, opened.reason);
   const h = opened.session, id = h.sessionId, ref = h.ref; let events = 0; h.on(() => events++);
@@ -1535,6 +1653,9 @@ test('large file receipts remain available by stable historical ID after Agent s
   assert.equal(h.uiSnapshot().tools[0].detailsDeferred, true);
   const result = await h.selectAgent('opencode'); assert.equal(result.ok, true, result.reason);
   await send(h, 'Continue');
+  const handover = f.requests.find(row => row.op === 'job.dispatch').input.task.note;
+  assert.match(handover, /"result":"saved"/);
+  assert.doesNotMatch(handover, /original file body/);
   const tool = h.uiSnapshot().tools[0];
   assert.notEqual(tool.id, receipt.id); assert.equal(tool.detailsDeferred, true);
   assert.equal(h.toolDetail(tool.id).args.content, content);

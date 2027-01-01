@@ -225,14 +225,14 @@ _REPORT = re.compile(r"报告|总结|方案|纪要|\b(?:report|summary|plan|minu
 _WEBSITE = re.compile(r"网页|网站|页面|\b(?:web\s*(?:site|page)|site|page|html?)\b", re.I)
 
 
-def _text_only(request: str) -> bool:
+def text_only(request: str) -> bool:
     return bool(_ONLY_TEXT.search(request) or (_QUESTION.search(request) and not _PRODUCT.search(request)))
 
 
 def _output_roots(run: dict, paths: dict[str, str], answer: str, request: str) -> set[str]:
     """Prefer explicit deliveries over format inference and unlabelled workspace writes."""
     from . import delivery_manifest, dialogue_delivery
-    if _text_only(request):
+    if text_only(request):
         return set()
     output = dialogue_delivery.output_clause(request)
     requested = dialogue_delivery.output_extensions(output)
@@ -333,7 +333,7 @@ def report_entries(run: dict, entries: list[tuple[str, float]], declared: list[t
     pages = {name for name in roots if name.lower().endswith((".html", ".htm"))}
     site_update = previous.intersection(paths) and (
         not roots or _WEBSITE.search(request) or any(name in answer for name in prior_site.get("pages") or ()))
-    if previous.intersection(pages) or (site_update and not _text_only(request)):
+    if previous.intersection(pages) or (site_update and not text_only(request)):
         for name in previous - paths.keys():
             path = _safe_work_file(run, name)
             if path:

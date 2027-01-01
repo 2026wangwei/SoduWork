@@ -193,6 +193,10 @@ The projects response is a JSON array. An empty array means the account can see 
 
 ## Diagnosing queued dispatches
 
+For a scheduled cloud conversation, check the schedule run and its original handoff before retrying. The Hub links them by owner and the transfer ID derived from the schedule and run IDs. A lost reply keeps the original request under reconciliation. A run in `cloud_pending` waits for confirmation from the cloud recovery worker. Do not launch another run to check progress. Failures before cloud admission can still use the configured retry policy.
+
+Clients can include `expectedRef` in the JSON body of `POST /tasks/{tid}/ai-stop`. A different current execution returns HTTP 409 before cancellation. Older clients can omit the field.
+
 When the Runner first accepts a dispatch, its log records the execution reference and queue position.
 While it is queued, `GET /api/v1/tasks/{tid}/ai-status` can return `runner.waitReason`.
 `resource_pressure` means the Runner's resource budget is blocking new starts.
@@ -394,6 +398,8 @@ Permission-controlled turns confirm that their execution host has exited before 
 Smoke checks live in [`smoke/`](smoke/). To run one directly, use its module from the `hub-backend/` directory, for example `python3 -m smoke.smoke_capabilities`. The quality gate selects the appropriate registered modules. Unit tests and `tests/` integration helpers keep their existing locations.
 
 ## DeepSeek Harness turn completion
+
+For drawing requests, the Runner checks files written or changed in this turn. A product link or a successful DeepSeek Harness `present` receipt can identify a file but cannot prove that it was written. When the format is open, a linked or presented HTML page containing SVG or Canvas can deliver a drawing. Explicit exports must match the requested format. A request for two files such as HTML and PNG requires both, even if the reply is brief.
 
 DeepSeek runtime preflight checks the archive-locked sharp, koffi and ripgrep
 packages for Windows, macOS and Linux on x64/arm64. macOS/Linux also require

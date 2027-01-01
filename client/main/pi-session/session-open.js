@@ -200,7 +200,10 @@ async function open(opts) {
     ? prep.model.imageChoice || modelName : require('./local-model-runtime-privacy.cjs').reference(prep.model);
   else if (!modelName) modelName = prep.model.id;
   const questions = require('./ask-user-question.cjs').create(state);
-  const imageTools = resources => require('./image-generation-tool.cjs').definitions(state, resources);
+  const chatTools = resources => [
+    ...require('./image-generation-tool.cjs').definitions(state, resources),
+    ...require('./fresh-answer.cjs').definitions(state, resources),
+  ];
   const MODEL_TICKET_REFRESH_SKEW_MS = 2 * 60 * 1000;
   const MODEL_TICKET_FALLBACK_MS = 10 * 60 * 1000;
   const contextPrompts = Array.isArray(opts.contextPrompts)
@@ -319,7 +322,7 @@ async function open(opts) {
      * Wrap the SDK Bash tool with a default timeout while retaining its native cancellation
      * and process-tree termination behavior.
      */
-    args.customTools = [prepared[1], ...imageTools(resources), ...setupTools(accessPolicy), questions.definition,
+    args.customTools = [prepared[1], ...chatTools(resources), ...setupTools(accessPolicy), questions.definition,
       ...require('./connector-reader.cjs').definitions(state, accessPolicy, resources),
       require('./vision-read-tool').create(sdk, args.cwd, identity, () => prep.model)];
     created = await require('./background-process').run(() => sdk.createAgentSession(args));
@@ -459,7 +462,7 @@ async function open(opts) {
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.sessionManager,
         ...(policy.mode === 'readonly' ? { tools: ['read', 'list', 'glob', 'grep', questions.definition.name] } : {}),
-        customTools: [bash, ...imageTools(nextResources), ...setupTools(policy), questions.definition,
+        customTools: [bash, ...chatTools(nextResources), ...setupTools(policy), questions.definition,
           ...require('./connector-reader.cjs').definitions(state, policy, nextResources),
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));
@@ -739,7 +742,7 @@ async function open(opts) {
         modelRuntime: runtime, cwd: effectiveCwd, agentDir: prep.agentDir,
         settingsManager: nextResources.settingsManager, resourceLoader: nextResources.resourceLoader,
         sessionManager: previous.session.sessionManager,
-        customTools: [bash, ...imageTools(nextResources), ...setupTools(previous.policy), questions.definition,
+        customTools: [bash, ...chatTools(nextResources), ...setupTools(previous.policy), questions.definition,
           ...require('./connector-reader.cjs').definitions(state, previous.policy, nextResources),
           require('./vision-read-tool').create(sdk, effectiveCwd, identity, () => prep.model)],
       }));

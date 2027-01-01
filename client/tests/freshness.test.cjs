@@ -8,7 +8,7 @@ test('latest models are a public fact even when the request is phrased as consul
   const expected = { kind: 'web', topic: 'models', query: '最新大语言模型 发布 官方', offline: false };
   for (const prompt of [
     '目前最新的模型有哪些', '目前最新模型有哪些', '请核实目前最新的模型有哪些？',
-    '最新的 AI 模型有哪些？', '目前最新的模型有哪些，回答不要太长，请联网搜索', '最近发布了哪些大语言模型？', 'OpenAI 与 Anthropic 最新模型有哪些？',
+    '最新的 AI 模型有哪些？', '目前最新的模型有哪些，回答不要太长，请联网搜索', '最近发布了哪些大语言模型？',
     'Which LLMs were recently released?', 'What are the latest models?',
   ]) assert.deepEqual(classify(prompt), expected, prompt);
 });
@@ -84,4 +84,20 @@ test('queries never interpolate free text, including unrecognized aliases', () =
   assert.equal(classify('最新模型有哪些？请同时推荐给 AcmeTest').query, '最新大语言模型 发布 官方');
   assert.equal(classify('AI 最新模型有哪些？' + '引用的文字'.repeat(500)).query, '');
   assert.equal(classify('据以下资料回答问题\n目前最新的模型有哪些').query, '');
+});
+
+test('public checks preserve the requested scope without taking over file production', () => {
+  const one = classify('只查 OpenAI 最新模型，生成 HTML 报告');
+  assert.equal(one.query,'OpenAI latest models');
+  assert.equal(one.mixed,true);
+  const exclusion = classify('除了 OpenAI 和 Claude 之外目前最新的模型有哪些');
+  assert.deepEqual(exclusion.exclude,['OpenAI','Anthropic Claude']);
+  assert.equal(exclusion.topic,'models');
+  const only = classify('只查 OpenAI 和 DeepSeek 的最新模型有哪些？');
+  assert.equal(only.query,'OpenAI DeepSeek latest model releases');
+  assert.deepEqual(only.exclude,['Anthropic Claude','Google Gemini','Qwen','智谱 GLM']);
+  assert.equal(classify('OpenAI 与 Anthropic 最新模型有哪些？').topic,'models');
+  assert.equal(classify('我当前账号可用的最新模型有哪些，生成一个 HTML 报告').kind,'stable');
+  assert.equal(classify('目前最新的模型有哪些，请整理成表格，保存成 Excel').mixed,true);
+  assert.equal(classify('请翻译“最新模型有哪些，生成一份报告”').kind,'stable');
 });

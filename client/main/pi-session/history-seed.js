@@ -10,6 +10,7 @@ const usageValues = require('../agent-runtime/usage-values');
 const localImage = require('./local-image-turn.cjs');
 const turnOutcome = require('./turn-outcome');
 const turnMetrics = require('./turn-metrics');
+const GOAL_USAGE_ENTRY = 'soduwork.goal.usage';
 const SCOPE_ENTRY_TYPE = 'soduwork.message.scope';
 
 // Custom activity can be appended after the SDK has already saved a result.
@@ -154,6 +155,18 @@ function _seed(acc, piSession, options) {
     }
     const inTail = sequenceIndex >= tailStart;
     if (entry && entry.type === 'custom') {
+      if (entry.customType === GOAL_USAGE_ENTRY) {
+        const data = entry.data;
+        if (!page && data?.usage && messageTime.epoch(data.at)) {
+          const receipt = accountingReceipt({ message: {
+            role: 'assistant', usage: data.usage, completedAt: data.at, model: data.model,
+            provider: data.provider, usageLocalOnly: data.localOnly, quotaUsageToken: data.quotaUsageToken,
+            usageProvider: data.reportable === false ? '' : data.provider,
+          } }, 'pi');
+          if (receipt) accountingHistory.push(receipt);
+        }
+        return;
+      }
       if (entry.customType === localImage.USAGE_ENTRY) {
         const receipt = !page && localImage.imageReceipt(entry.data?.model, entry.data?.usage, entry.data?.at);
         if (receipt) accountingHistory.push(receipt);
@@ -366,4 +379,4 @@ function _seed(acc, piSession, options) {
   return n;
 }
 
-module.exports = { seed: _seed, SCOPE_ENTRY_TYPE };
+module.exports = { seed: _seed, SCOPE_ENTRY_TYPE, GOAL_USAGE_ENTRY, accountingReceipt };

@@ -349,6 +349,8 @@ class AcpBridge:
         self.scratch_images: dialogue_delivery.OpenCodeScratchImages | None = None
         self.delivery_answer_parts: list[str] = []
         self.chat_file_writes: set[Path] = set()
+        self.dsh_present_calls: set[str] = set()
+        self.chat_presented: set[Path] = set()
         self.chat_image_digests: dict[Path, bytes] = {}
         self.terminals: dict[str, _Terminal] = {}
         self.stderr_head: list[str] = []
@@ -929,6 +931,13 @@ class AcpBridge:
         text = self.codex_tool_output.finish(update, _text(update.get("content")))
         receipt = {"type": "tool_execution_end", "toolName": self.tools.get(tool_id, "Tool"),
                    "toolCallId": tool_id, **self.transition.result_fields(update), "result": text[:2000]}
+        if same_session and self.prompt_active and tool_id in self.dsh_present_calls:
+            self.dsh_present_calls.discard(tool_id)
+            raw = update.get("rawOutput")
+            if (update.get("status") == "completed" and not receipt.get("isError")
+                    and not (isinstance(raw, dict) and raw.get("isError"))
+                    and self.permission == "workspace" and self.access.mode != "readonly" and len(self.chat_presented) < 256):
+                self.chat_presented.update(dialogue_delivery.presented_paths(update))
         native_call = same_session and self.prompt_active and tool_id in self.native_image_calls
         if native_call and update.get("status") == "failed":
             self.native_images.pop(tool_id, None)
@@ -1091,6 +1100,10 @@ class AcpBridge:
             raw = update.get("rawInput")
             raw_input = raw if isinstance(raw, dict) else {}
             if same_session and self.prompt_active and tool_id:
+                if self.agent_name == "dsh" and self.expected_chat_file:
+                    self.dsh_present_calls.discard(tool_id)
+                    if update.get("name") == "present" and len(self.dsh_present_calls) < 64:
+                        self.dsh_present_calls.add(tool_id)
                 if (self.agent_name in _CODEX_AGENTS and title == "Image generation"
                         and update.get("kind") == "other" and raw_input.get("id", tool_id) == tool_id):
                     self.native_image_calls.add(tool_id)
@@ -1182,6 +1195,7 @@ class AcpBridge:
         self.answered_question = ""
         self.initial_tool_receipts.clear()
         self.native_image_calls.clear()
+        self.dsh_present_calls.clear()
         self.dsh_root_usage_seen = False
         try:
             result = self.request("session/prompt", {"sessionId": self.session_id, "prompt": content})
@@ -1384,7 +1398,7 @@ class AcpBridge:
                     links, issue = dialogue_delivery.assess(
                         self.cwd, self.delivery_workspace_key, self.expected_chat_file, delivery_before,
                         answer, self.chat_file_writes, correcting_delivery, image_digests=self.chat_image_digests,
-                        published_image=published)
+                        published_image=published, presented=self.chat_presented)
                     if published:
                         links = list(dict.fromkeys([*links, *scratch_links]))
                     if links:

@@ -3205,18 +3205,59 @@
      * Queue a message on the execution record rather than attaching to a TTY. Pending work
      * receives it in the next run; active work is not interrupted.
      */
-    async aiSay(tid, text) {
-      var r = await jfetch('/tasks/' + encodeURIComponent(tid) + '/ai-say',
-        { method: 'POST', body: JSON.stringify({ text: text || '' }) });
-      mark(true); return r;
+    async aiSay(tid, text, expectedRef) {
+      // Persist only a pending submission ID. The fingerprint finds a retry after
+      // a lost response or a renderer restart without saving the message text.
+      const scope = taskStorageKey('ops');
+      const failure = message => Object.assign(Error(message), { consoleMessage: message });
+      const bytes = new TextEncoder().encode(JSON.stringify([scope, tid, expectedRef, text]));
+      const hash = await global.crypto.subtle.digest('SHA-256', bytes);
+      const key = 'soduwork-console-pending:' + Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('');
+      const send = async () => {
+        if (scope !== taskStorageKey('ops')) throw staleTaskScope();
+        let pending, messageId;
+        try {
+          pending = localStorage.getItem(key);
+          messageId = pending ?? global.crypto.randomUUID();
+          if (!/^[a-f0-9-]{36}$/i.test(messageId)) throw Error();
+          if (pending === null) localStorage.setItem(key, messageId);
+          if (localStorage.getItem(key) !== messageId) throw Error();
+        } catch (_) { throw failure('无法保存发送记录，请检查客户端存储后重试'); }
+        const clear = () => {
+          if (localStorage.getItem(key) === messageId) localStorage.removeItem(key);
+        };
+        let r;
+        try {
+          r = await jfetch('/tasks/' + encodeURIComponent(tid) + '/ai-say', {
+            method: 'POST', taskScope: scope, body: JSON.stringify({ text, messageId, expectedRef }),
+          });
+        } catch (error) {
+          // A refusal on a later attempt does not resolve a previous lost ACK.
+          if (!pending && [400, 403, 404, 409, 413, 422].includes(error.status)) clear();
+          throw error;
+        }
+        if (r?.messageId !== messageId || r.pending || r.uncertain ||
+            !(r.delivery === 'rejected' || (r.ok && ['accepted', 'queued'].includes(r.delivery)))) {
+          throw Error('Missing or uncertain console message receipt');
+        }
+        clear();
+        if (r.delivery === 'rejected') throw failure(r.error || '执行机未接收这条消息，请重试');
+        return r;
+      };
+      // Do not queue a second window's click behind a successful submission.
+      if (!global.navigator?.locks) return send();
+      return global.navigator.locks.request(key, { ifAvailable: true }, lock => {
+        if (!lock) throw failure('正在发送这条消息，请稍后查看');
+        return send();
+      });
     },
     /*
      * Request cancellation of the active local run. Hosted noninteractive agents without
      * cancellation support return 409 with a reason.
      */
-    async aiStop(tid) {
+    async aiStop(tid, expectedRef) {
       var r = await jfetch('/tasks/' + encodeURIComponent(tid) + '/ai-stop',
-        { method: 'POST', body: '{}' });
+        { method: 'POST', taskScope: taskStorageKey('ops'), body: JSON.stringify({ expectedRef }) });
       mark(true); return r;
     },
     /* Request delivery by adding a reminder to the execution record. */

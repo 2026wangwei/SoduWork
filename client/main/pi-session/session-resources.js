@@ -227,6 +227,8 @@ async function initializeExtensions(session, resources, currentReportPath) {
 
 async function independentReview(options) {
   const value = options || {};
+  const signal = value.goalTurn?.signal;
+  signal?.throwIfAborted();
   const deterministic = goalReview.machine({
     cwd: value.outputRoot || value.cwd,
     profile: value.profile,
@@ -250,6 +252,7 @@ async function independentReview(options) {
       value.sdk, value.cwd, value.agentDir, [],
       [goalQuality.verifierSystemPrompt()], { accessPolicy: value.accessPolicy },
     );
+    signal?.throwIfAborted();
     const created = await value.sdk.createAgentSession({
       model: value.model, modelRuntime: value.runtime,
       cwd: value.cwd, agentDir: value.agentDir,
@@ -280,9 +283,7 @@ async function independentReview(options) {
       };
     }
     const verifierAcc = stream.create();
-    unsubscribe = reviewSession.subscribe((event) => {
-      try { verifierAcc.push(event); } catch (error) { /* isolated verifier */ }
-    });
+    unsubscribe = require('./goal-helper.cjs').attach(reviewSession, verifierAcc, value.goalTurn);
     let reviewed = null;
     let reviewImages = [];
     try {
@@ -298,6 +299,7 @@ async function independentReview(options) {
       reviewImages = await attachments.images(visualFiles);
     } catch (error) { reviewImages = []; }
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      signal?.throwIfAborted();
       const prompt = attempt === 0
         ? goalQuality.verificationPrompt(value.goal, value.spec, reviewEvidence)
         : [
@@ -306,6 +308,7 @@ async function independentReview(options) {
             'with verdict, summary, every required score, gaps, evidence and deliverables. No markdown.',
           ].join(' ');
       await require('./background-process').run(() => reviewSession.prompt(prompt, { images: reviewImages }));
+      signal?.throwIfAborted();
       reviewed = goalReview.outcome(
         sessionHelpers.lastAssistantText(verifierAcc.snapshot()), { deterministic, spec: value.spec });
       if (reviewed.source !== 'verifier-protocol') return reviewed;
@@ -316,6 +319,7 @@ async function independentReview(options) {
       reason: '\u72ec\u7acb\u590d\u6838\u8fde\u7eed\u4e24\u6b21\u6ca1\u6709\u8fd4\u56de\u6709\u6548\u7ed3\u8bba\uff0c\u5df2\u505c\u6b62\u907f\u514d\u9519\u8bef\u653e\u884c',
     };
   } catch (error) {
+    signal?.throwIfAborted();
     return {
       phase: 'blocked', retryable: false, source: 'verifier-runtime',
       reason: '\u72ec\u7acb\u590d\u6838\u5668\u6ca1\u6709\u6b63\u5e38\u8fd0\u884c\uff0c\u4e0d\u80fd\u628a\u672a\u590d\u6838\u7684\u7ed3\u679c\u5f53\u4f5c\u4ea4\u4ed8',

@@ -62,6 +62,16 @@ app.whenReady().then(async () => {
         messages: [{ role: 'user', text: 'Keep the report title unchanged.' }] }),
       historyRow: () => ({ title: 'Integrated cloud delivery' }), bindTask: async () => ({ ok: true }), close() {},
       cancel() {}, submit() { localStarts++; return { accepted: true }; }, appendTaskMessage() {}, appendTaskTool() {} };
+    if (agent.id === 'freehand') {
+      // FreeHand has no remote target. A refused transfer must leave the local session intact.
+      await assert.rejects(cloud.preview(current), /FreeHand 仅支持本机普通对话/);
+      assert.equal(localStarts, 0);
+      assert.equal(current.submit('continue on this device').accepted, true);
+      assert.equal(localStarts, 1);
+      current.close(); current = null;
+      report.checks.push({ agent: agent.id, handoffRefused: true, localSessionRetained: true });
+      continue;
+    }
     const reviewed = await cloud.preview(current);
     const target = reviewed.targets.find(item => item.agentId === agent.id);
     assert.ok(target, agent.id + ' must be discovered from the real Hub');

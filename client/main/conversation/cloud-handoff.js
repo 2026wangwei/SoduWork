@@ -111,7 +111,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   const root = path.join(app.getPath('userData'), 'conversation-handoffs');
   const previews = new Map(), records = new Map(), remoteRecords = new Map(), watches = new WeakMap(), operations = new Map(), writes = new Map();
   const taskViews = new Map();
-  const issueViewReceipts = new WeakMap();
+  const projectionBindings = new WeakMap();
   const taskExecution = require('./task-execution-view');
   let remoteDirectoryPromise = null, remoteDirectoryAt = 0, remoteDirectoryScope = '';
   const remoteDirectoryTtl = 5000, remoteDirectoryPageSize = 100, remoteDirectoryMaxPages = 20;
@@ -137,6 +137,25 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     const title = directoryTitle({ title: directory.title, titleFromContent: true }, record);
     return title.titleFromContent && directory.firstUserTitleRead && !directory.titleFromContent
       ? { title: directory.title, firstUserTitleRead: true, titleFromContent: false } : title;
+  }
+  function newerExecution(aliases, execution) {
+    let latest;
+    if (execution?.ref) for (const alias of aliases) {
+      if (alias.ref !== execution.ref ||
+          (execution.runnerId && execution.runnerId !== alias.target?.runnerId)) continue;
+      if (alias.at > (latest?.at ?? execution.stateAt)) latest = alias;
+    }
+    return latest;
+  }
+  // The history list can display a newer execution than its local receipt.
+  // Use that same observation while opening, without persisting directory data.
+  function openingState(record) {
+    if (record.remoteProjection) return record.hasDirectoryState ? record.remoteState : '';
+    const aliases = [...remoteRecords.values()].filter(row =>
+      !row.issueExecution && row.owner === record.owner && row.taskId === record.taskId);
+    const latest = newerExecution(aliases, { ref: record.ref, runnerId: record.target?.runnerId,
+      stateAt: Math.max(Number(record.at) || 0, Number(record.remoteStateAt) || 0) });
+    return latest?.hasDirectoryState ? latest.remoteState : remoteHistory.directoryState(record.remoteState, '');
   }
   function read(id) {
     const record = readReceipt(id) || taskViews.get(id) || remoteRecords.get(id) || null;
@@ -380,12 +399,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       const aliases = remote.filter(alias => !alias.issueExecution && alias.taskId === row.taskId && alias.owner === owner);
       // Keep the replayable ID, but don't let a stale receipt hide a later Hub
       // result. A task can have several runs. Never merge across refs or runners.
-      const execution = executions.get(row.id);
-      let latest;
-      if (execution) for (const alias of aliases) {
-        if (alias.ref !== execution.ref || (execution.runnerId && execution.runnerId !== alias.target?.runnerId)) continue;
-        if (alias.at > (latest?.at ?? execution.stateAt)) latest = alias;
-      }
+      const latest = newerExecution(aliases, executions.get(row.id));
       const owned = aliases.find(alias => alias.ownerClientId);
       let title = aliases.find(alias => alias.conversationReview);
       if (!title && aliases.length && (row.titleFromContent || isDirectoryLabel(row.title))) {
@@ -395,7 +409,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       // Only authenticated directory provenance can associate an account sync
       // row with a replay receipt; the receipt's local ID alone is not proof.
       return { ...row, ...(owned ? { owner: owned.owner, ownerClientId: owned.ownerClientId } : {}),
-        ...(latest && !row.needsAttention && latest.hasDirectoryState ? { state: latest.remoteState } : {}),
+        ...(latest?.hasDirectoryState && !row.needsAttention ? { state: latest.remoteState } : {}),
         ...(latest?.target?.runnerKind ? remoteHistory.locationFields(latest.target) : {}),
         ...(title ? { title: title.title, titleFromContent: title.titleFromContent } : {}),
         historyAliasIds: aliases.filter(alias => alias.sessionId !== row.id).map(alias => alias.sessionId) };
@@ -428,8 +442,10 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
   }
   function guard(handle) {
     const record = read(handle.sessionId);
-    const receipt = issueViewReceipts.get(native(handle));
-    if (receipt && record?.transferId !== receipt) return null;
+    const bound = projectionBindings.get(native(handle));
+    if (bound && (!record?.remoteProjection || record.owner !== bound.owner || record.taskId !== bound.taskId ||
+        record.ref !== bound.ref || record.transferId !== bound.transferId ||
+        (bound.runnerId && record.target?.runnerId !== bound.runnerId))) return null;
     return record && record.phase !== 'aborted' ? record : null;
   }
   function protect(handle) {
@@ -441,7 +457,9 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       if (typeof handle[method] !== 'function') continue;
       const original = handle[method];
       handle[method] = function (...args) {
-        if (guard(handle)) {
+        // A stale projection has no current remote authority and must
+        // never fall back to a native executor after a directory refresh.
+        if (projectionBindings.has(native(handle)) || guard(handle)) {
           const result = { ok: false, reason: '这条会话正在交接或在云端执行，已阻止本地重复运行' };
           return method === 'submit' ? { accepted: false, result } : result;
         }
@@ -481,6 +499,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     protect(handle);
     const old = guard(handle);
     if (old) { const current = await identity(old); return { ok: true, handoff: publicRecord(old), service: serviceInfo(current) }; }
+    if (projectionBindings.has(native(handle))) throw Error('云端执行记录已变化，请重新打开');
     assertPortable(handle);
     const current = await identity(null, handle);
     const origin = source(handle), cwd = handle.cwd, agentId = origin.adapterId || 'pi';
@@ -646,9 +665,31 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       permitted(watch?.state) && !watch.closed && executionProjection.outputDrained(watch.state, watch.cursor, watch.more) &&
       watch.outputFinished === record.ref + ':' + watch.cursor;
   }
+  // Only a matching progress page confirms output and timing. Directory
+  // observations can bridge an offline first poll, never override live pages.
+  function progress(record, watch) {
+    if (watch?.state) return watch.state;
+    if (!record.ref || !record.taskId || record.phase !== 'committed') return null;
+    const cached = record.syncSnapshot;
+    const matching = cached && (!cached.ref || cached.ref === record.ref) &&
+      (!cached.taskId || cached.taskId === record.taskId) && (!record.syncState || record.syncState.ref === record.ref);
+    const initial = openingState(record);
+    if (matching && (!initial || cached.status === initial)) return cached;
+    return initial ? { status: initial } : null;
+  }
+  function playbackRecord(record, handle) {
+    const current = handle ? guard(handle) : record;
+    if (!current) return { ...record, remoteState: '', canSend: false };
+    const remoteState = progress(current, watches.get(handle))?.status || '';
+    return remoteState === current.remoteState ? current : { ...current, remoteState };
+  }
   function view(handle, snapshot) {
-    const record = guard(handle); if (!record) return snapshot;
-    const watch = watches.get(handle), remote = watch?.state || record.syncSnapshot;
+    const record = guard(handle);
+    if (!record) {
+      if (!projectionBindings.has(native(handle))) return snapshot;
+      return { ...snapshot, statusText: '云端执行记录已变化，请重新打开', cloudHandoff: { canSend: false } };
+    }
+    const watch = watches.get(handle), remote = progress(record, watch);
     const handoff = publicRecord(record);
     if (snapshot.messages?.length && issueHistoryReady(record, watch, true)) handoff.canOpenHistoryCopy = true;
     // Older handoff records predate the reachable-host field. The session API
@@ -748,11 +789,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     await identity(record);
     if (record.remoteProjection) {
       const saved = record.saved || remoteSaved(record, record.adapterId, record.options?.model || '');
-      const recordOf = () => {
-        const current = read(record.sessionId);
-        return !record.issueExecution || current?.transferId === record.transferId ? current : record;
-      };
       let handle;
+      const recordOf = () => playbackRecord(record, handle);
       handle = await require('./cloud-conversation-view').create({ app, ref, record, saved,
         recordOf, artifactDirectory: () => outputCache.directory(app, recordOf()),
         // The projection never executes locally. These callbacks append a
@@ -761,8 +799,9 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         sendRemote: record.canSend === true
           ? (view, text, attachments, options) => send(view, text, attachments, options) : undefined,
         stopRemote: record.canSend === true ? view => stop(view) : undefined });
+      projectionBindings.set(handle, { owner: record.owner, taskId: record.taskId, ref: record.ref,
+        transferId: record.transferId, runnerId: record.target?.runnerId });
       if (record.issueExecution) {
-        issueViewReceipts.set(handle, record.transferId);
         handle.verifyIndependentDraft = async purpose => {
           const latest = await refreshTaskExecution(sessionId, true);
           await identity(record);
@@ -802,8 +841,9 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     if (!path.isAbsolute(saved.cwd || '') || !Array.isArray(saved.snapshot?.messages)) {
       throw Error('云端会话的本地展示记录无效，未启动新的本地执行');
     }
-    const handle = await require('./cloud-conversation-view').create({ app, ref, record, saved,
-      recordOf: () => read(record.sessionId), artifactDirectory: () => outputCache.directory(app, read(record.sessionId)) });
+    let handle;
+    handle = await require('./cloud-conversation-view').create({ app, ref, record, saved,
+      recordOf: () => playbackRecord(record, handle), artifactDirectory: () => outputCache.directory(app, read(record.sessionId)) });
     if (record.phase !== 'committed') {
       const snapshot = handle.snapshot, close = handle.close;
       handle.snapshot = () => view(handle, snapshot());
@@ -857,7 +897,9 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       watch.pending = true; watch.more = false;
       let collected = false;
       try {
-        const live = guard(handle), current = await identity(live);
+        const live = guard(handle);
+        if (!live) throw Error('云端执行记录已变化，请重新打开');
+        const current = await identity(live);
         if (record.issueExecution && live?.transferId !== record.transferId)
           throw Error('需求已有新的执行记录，请关闭原会话后重新打开');
         watch.identity = current;
@@ -868,7 +910,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
           encodeURIComponent(live.ref) + '&since=' + watch.cursor + '&limit=400');
         await identity(live);
         if (!page) throw Error('云端执行记录尚未就绪，请稍后同步');
-        if (page.ref && page.ref !== live.ref) throw Error('云端执行标识不一致，请核对任务');
+        if ((page.ref && page.ref !== live.ref) || (page.taskId && page.taskId !== live.taskId))
+          throw Error('云端执行标识不一致，请核对任务');
         if (record.issueExecution && (page.ref !== record.ref || page.taskId !== record.taskId ||
             page.workflowRunId !== record.workflowRunId ||
             read(handle.sessionId)?.transferId !== record.transferId))
@@ -876,8 +919,10 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         if (page.persistedThrough !== undefined && (!Number.isSafeInteger(page.last) || page.last > page.persistedThrough))
           throw Error('云端执行连续水位无效，请重新同步');
         if (watch.closed) return;
+        const latest = guard(handle);
+        if (!latest || latest.owner !== live.owner || latest.taskId !== live.taskId || latest.ref !== live.ref)
+          throw Error('云端执行记录已变化，请重新打开');
         watch.state = page; watch.error = '';
-        const latest = read(handle.sessionId);
         const metadata = details?.conversation;
         const recovery = latest.issueExecution ? taskExecution.workflowRecovery(page, latest.workflowRunId, latest.ref) : null;
         const attempt = latest.issueExecution ? taskExecution.workflowAttempt(page) : null;
@@ -985,6 +1030,8 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
       reason: '请从需求详情上传执行所需的业务材料' };
     const current = await identity(record);
     const files = attachments?.length ? await cloudStart.readTurnFiles(attachments) : [];
+    if (record.remoteProjection && (!record.ref || guard(handle)?.canSend !== true))
+      return { ok: false, reason: '云端执行记录已变化，请重新打开' };
     const message = String(text || '').trim() || (files.length ? '请根据本轮附件处理。' : '');
     if (!message || message.length > 50000) return { ok: false, reason: '云端补充说明需为 1 到 50000 字，可将长材料作为本轮附件发送' };
     const fileSignature = files.length ? digest(JSON.stringify(files.map(file => [file.name, file.type, file.sha256]))) : '';
@@ -998,7 +1045,7 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
     try {
       receipt = await request(current, '/tasks/' + encodeURIComponent(record.taskId) + '/ai-say',
         json({ text: message, messageId: id,
-          ...(record.taskExecutionView ? { expectedRef: record.ref } : {}),
+          ...(record.ref ? { expectedRef: record.ref } : {}),
           ...(files.length ? { files: files.map(file => ({ name: file.name, data: file.bytes.toString('base64'),
             contentType: file.type || 'application/octet-stream' })) } : {}), ...(selection ? { executionSelection: selection } : {}) }));
       if (!receipt?.ok || receipt.pending || receipt.uncertain) throw Object.assign(
@@ -1026,7 +1073,11 @@ function create({ app, identityOf, request = http, workspace = portable, notify 
         if (!current.canSend) throw Error('当前账号暂不能停止这条远程需求');
       }
       const record = guard(handle); if (!record || record.phase !== 'committed') return { ok: false, reason: '交接尚未完成' };
-      const receipt = await request(await identity(record), '/tasks/' + encodeURIComponent(record.taskId) + '/ai-stop', json({}));
+      const current = await identity(record);
+      if (!record.ref || (record.remoteProjection && guard(handle)?.canSend !== true))
+        throw Error('当前会话只读，不能停止远程任务');
+      const receipt = await request(current, '/tasks/' + encodeURIComponent(record.taskId) + '/ai-stop',
+        json({ expectedRef: record.ref }));
       observe(handle); return receipt;
     } catch (error) { notify(handle, { kind: 'error', reason: String(error.message || error) }); return { ok: false, reason: error.message }; }
   }

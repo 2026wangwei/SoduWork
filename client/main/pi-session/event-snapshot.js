@@ -50,7 +50,7 @@ function _snapshotCache(state) {
   return state._snapshotCache;
 }
 
-function accountingReceipts(state, cache) {
+function accountingReceipts(state, cache = _snapshotCache(state)) {
   if (cache.receiptRevision === state.usageRevision && cache.receiptMessages === state.messages &&
       cache.receiptCount === state.messages.length && cache.receiptHistory === state.accountingHistory && cache.receipts) return cache.receipts;
   cache.receiptRevision = state.usageRevision;
@@ -288,4 +288,4 @@ function snapshot(state, options, { SCOPES, deriveStatus, statusText }) {
   return result;
 }
 
-module.exports = { snapshot, mergeContinuation };
+module.exports = { snapshot, mergeContinuation, accountingReceipts };

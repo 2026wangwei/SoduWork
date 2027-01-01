@@ -140,3 +140,89 @@ test('a conversational Pi goal preserves its exact answer without tools or a doc
   assert.equal(f.handle.snapshot().tools.length, 0);
   assert.equal(messageText(f.handle.snapshot().messages.findLast(message => message.role === 'assistant')), '你好。');
 });
+
+for (const [role, action] of [
+  ['review', 'cancel'], ['present', 'cancel'], ['review', 'pauseGoal'], ['present', 'disableGoal'],
+]) {
+  test(action + ' interrupts the Pi ' + (role === 'review' ? 'verifier' : 'presenter') + ' without publishing or retrying', { timeout: 20000 }, async t => {
+    const goal = '计算 7 加 5。';
+    const f = await fixture(t, goal, '结果等于12。');
+    const held = Promise.withResolvers(), closed = Promise.withResolvers();
+    const calls = [];
+    f.reply(body => {
+      const current = isolatedRole(body);
+      calls.push(current);
+      if (current === role) return { respond(response) {
+        response.once('close', closed.resolve);
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.flushHeaders();
+        held.resolve();
+      } };
+      if (current === 'review') return reviewReply(promptFacts(body), false);
+      return { text: '7 + 5 = 12。' };
+    });
+    // Cover the direct send path used for goal continuation as well as the queue.
+    const completion = role === 'review' ? f.handle.submit(goal, [], { submissionId: 'stop-' + role }).completion
+      : f.handle.send(goal, [], { internal: true, goalMode: true });
+    await held.promise;
+    if (action === 'cancel') {
+      const stop = await f.handle.cancel({ userInitiated: true });
+      assert.equal(stop.stopped, true);
+      assert.equal(f.handle.inFlight(), false);
+    } else assert.equal(f.handle[action]().ok, true);
+    assert.equal(resultState(await completion), action === 'pauseGoal' ? 'waiting' : 'stopped');
+    await closed.promise;
+    assert.deepEqual(calls, role === 'review' ? ['worker', 'review'] : ['worker', 'review', 'present']);
+    const snap = f.handle.snapshot();
+    assert.equal(snap.status, 'aborted');
+    assert.equal(snap.messages.some(m => m.scope === 'goal-final'), false);
+    if (action === 'disableGoal') {
+      assert.equal(snap.execution.quality.phase, 'cancelled');
+      assert.equal(snap.execution.canContinue, false);
+      return;
+    }
+    assert.equal(snap.execution.harness.state, 'paused');
+    assert.equal(snap.execution.quality.phase, 'paused');
+    assert.equal(snap.execution.canContinue, true);
+    const resumePath = f.handle.resumeLocation();
+    f.handle.close();
+    const restored = await f.open({ resumePath, resumeCwd: f.cwd });
+    assert.equal(restored.snapshot().execution.harness.state, 'paused');
+    assert.equal(restored.snapshot().execution.canContinue, true);
+    assert.equal(restored.snapshot().messages.some(m => m.scope === 'goal-final'), false);
+  });
+}
+
+test('Pi records every private review and presenter attempt once across reopen', { timeout: 20000 }, async t => {
+  const goal = '计算 7 加 5。';
+  const f = await fixture(t, goal, '结果等于12。');
+  const calls = [];
+  let facts;
+  f.reply(body => {
+    const role = isolatedRole(body);
+    calls.push(role);
+    if (role === 'worker') return { text: '7 + 5 = 12。' };
+    if (calls.filter(r => r === role).length === 1) {
+      if (role === 'review') facts = promptFacts(body);
+      return { text: 'private malformed helper reply' };
+    }
+    return role === 'review' ? reviewReply(facts, false) : presentationReply(promptFacts(body));
+  });
+  const result = await f.handle.submit(goal).completion;
+  assert.equal(resultState(result), 'completed');
+  assert.deepEqual(calls, ['worker', 'review', 'review', 'present', 'present']);
+  const ledger = handle => handle.snapshot().usageReceipts.map(r =>
+    [r.at, r.agent, r.provider, r.model, r.usage.total ?? r.usage.totalTokens]);
+  const live = ledger(f.handle);
+  assert.equal(live.length, calls.length);
+  assert.ok(live.every(([at, agent, provider, model, tokens]) =>
+    at > 0 && agent === 'pi' && provider === 'soduwork' && model === 'fixture-model' && tokens === 28));
+  const resumePath = f.handle.resumeLocation();
+  f.handle.close();
+  assert.doesNotMatch(fs.readFileSync(resumePath, 'utf8'), /private malformed helper reply/);
+  const restored = await f.open({ resumePath, resumeCwd: f.cwd });
+  assert.deepEqual(ledger(restored), live);
+  assert.doesNotMatch(JSON.stringify(restored.uiSnapshot()), /private malformed helper reply|usageReceipts/);
+  await restored.submit('Thanks.').completion;
+  assert.equal(ledger(restored).length, live.length + 1);
+});

@@ -22,8 +22,8 @@
 
 let _con = {
 
-  tid: '', ref: '', last: 0, follow: true, tab: 'term',
-  timer: null, cur: null, rawLen: 0,
+  tid: '', scope: '', ref: '', last: 0, follow: true, tab: 'term',
+  timer: null, cur: null, liveRequest: null, stale: false, rawLen: 0,
 };
 let _term = { t: null, ws: null, ro: null, tid: '', dead: false, mode: 'session' };
 
@@ -99,9 +99,11 @@ function _conPanelNode() {
 function openConsole(tid) {
   if (!tid) return;
   const p = _conPanelNode();
-  const changed = _con.tid !== tid;
+  const scope = SoduWorkAPI.taskStorageKey('ops');
+  const changed = _con.tid !== tid || _con.scope !== scope;
+  _con.scope = scope;
   _con.tid = tid;
-  if (changed) { _con.last = 0; _con.rawLen = 0; _con.cur = null; _termStop(); }
+  if (changed) { _con.ref = ''; _con.last = 0; _con.rawLen = 0; _con.cur = null; _termStop(); }
   /*
    * Reuse the DOM for an already-open task console; rebuilding would detach xterm while
    * leaving a stale terminal reference.
@@ -197,7 +199,7 @@ function _conShellHtml() {
           : '再交代它一轮（接着上一次的上下文干）') + '">' +
       '<button class="con-send" data-act="con-say">发送</button>' +
     '</div>' +
-    '<div class="con-foot" id="conFoot"></div>';
+    '<div class="con-foot" id="conFoot" role="status"></div>';
 }
 
 const _CON_FOOT = {
@@ -288,8 +290,19 @@ function _conRowHtml(it) {
 async function _conLoad(reset) {
   const box = document.getElementById('conBody');
   if (!box || !_con.tid || _con.tab !== 'live') return;
-  if (reset) { _con.last = 0; box.innerHTML = '<div class="con-blank">正在拉…</div>'; }
-  const r = await SoduWorkAPI.aiSession(_con.tid, _con.last);
+  // A reset reuses the same DOM. Invalidate polls from the previous transcript
+  // and wait for the replacement snapshot before requesting incremental rows.
+  if (!reset && (_con.liveRequest || _con.stale)) return;
+  const request = {};
+  _con.liveRequest = request;
+  if (reset) { _con.stale = false; _con.ref = ''; _con.last = 0; box.innerHTML = '<div class="con-blank">正在拉…</div>'; }
+  let r;
+  try {
+    r = await SoduWorkAPI.aiSession(_con.tid, _con.last);
+    if (request !== _con.liveRequest) return;
+  } finally {
+    if (request === _con.liveRequest) _con.liveRequest = null;
+  }
   const cur = document.getElementById('conBody');
   if (cur !== box || _con.tab !== 'live') return;
   if (!r || !r.ok) {
@@ -300,6 +313,15 @@ async function _conLoad(reset) {
     }
     return;
   }
+  // Pin sends to the execution shown in this transcript. The console list
+  // may already include a replacement run for the same task.
+  if (_con.ref && r.ref !== _con.ref) {
+    _con.stale = true;
+    _con.ref = '';
+    _conNotice('执行会话已切换，请重新点击「实况」加载当前记录');
+    return;
+  }
+  _con.ref = r.ref || '';
   const rows = (r.items || []).filter(x => x.seq > _con.last);
   if (reset) box.innerHTML = rows.length ? '' : '<div class="con-blank">它还没开口，稍等…</div>';
   if (rows.length) {
@@ -341,7 +363,7 @@ function _conMerge(r) {
 async function _conRefresh(first) {
   const r = await SoduWorkAPI.aiConsoles();
   const me = ((r && r.runs) || []).find(x => x.taskId === _con.tid);
-  if (me) { _con.cur = Object.assign(_con.cur || {}, me); _con.ref = me.ref; }
+  if (me) _con.cur = Object.assign(_con.cur || {}, me);
   _conPatchHead();
   if (first) {
     const p = document.getElementById('aiConsolePanel');
@@ -403,17 +425,27 @@ async function _conTick() {
   }
 }
 
+function _conNotice(message) {
+  const foot = document.getElementById('conFoot');
+  if (foot && _con.tab === 'live') foot.textContent = message;
+  if (typeof petSay === 'function') petSay(message);
+}
+
 async function _conStopClick(b) {
+  if (_con.scope !== SoduWorkAPI.taskStorageKey('ops')) return;
+  const ref = _con.tab === 'live' ? _con.ref : _con.cur?.ref;
+  if (!ref) return _conNotice('尚未确认执行会话，请刷新实况后重试');
+  const { tid, scope } = _con;
+  const current = () => _con.tid === tid && scope === SoduWorkAPI.taskStorageKey('ops');
   b.disabled = true; b.textContent = '正在停…';
   try {
-    await SoduWorkAPI.aiStop(_con.tid);
+    await SoduWorkAPI.aiStop(tid, ref);
+    if (!current()) return;
     if (typeof petSay === 'function') petSay('已经把它停下来了');
     await _conRefresh(false);
   } catch (e) {
     b.disabled = false; b.textContent = '叫停';
-    if (typeof petSay === 'function') {
-      petSay(typeof _humanErr === 'function' ? _humanErr(e, '没停成') : '没停成');
-    }
+    if (current()) _conNotice(typeof _humanErr === 'function' ? _humanErr(e, '没停成') : e.detail || '没停成');
   }
 }
 
@@ -611,34 +643,59 @@ function _bindConsole() {
       if (box) box.scrollTop = box.scrollHeight;
     }
   });
+  const inp = document.getElementById('conSay');
+  const button = p.querySelector('[data-act="con-say"]');
+  const { tid, scope } = _con;
+  const current = () => _con.tid === tid && scope === SoduWorkAPI.taskStorageKey('ops') &&
+    inp === document.getElementById('conSay');
+  const foot = document.getElementById('conFoot');
+  const clearNotice = () => {
+    if (foot && _con.tab === 'live' && foot.innerHTML !== _CON_FOOT.live) foot.innerHTML = _CON_FOOT.live;
+  };
+  let draft;
+  inp?.addEventListener('input', () => {
+    if (draft && inp.value.trim() !== draft.text) draft = null;
+    clearNotice();
+  });
   const send = async () => {
-    const inp = document.getElementById('conSay');
-    const txt = ((inp || {}).value || '').trim();
-    if (!txt) return;
-    inp.value = '';
-    const box = document.getElementById('conBody');
-    if (box && _con.tab === 'live') {
-      /* Keep at in ISO timestamp format; _conRowHtml extracts time with slice(11,19). */
-      box.insertAdjacentHTML('beforeend', _conRowHtml({
-        kind: 'sys', tool: '你说', text: txt,
-        at: '0000-00-00T' + new Date().toTimeString().slice(0, 8),
-      }));
-      box.scrollTop = box.scrollHeight;
+    const txt = inp?.value.trim();
+    if (!txt || button.disabled || !current()) return;
+    const ref = _con.ref;
+    if (!ref) return _conNotice('尚未确认执行会话，请刷新实况后重试');
+    // A failed send may already have reached the old run. Changing tabs must
+    // never turn an unchanged retry into a fresh message to a replacement run.
+    if (draft?.text === txt && draft.ref !== ref) {
+      return _conNotice('执行会话已切换。请先核对原消息，编辑后再发送到当前会话。');
     }
+    const attempt = { text: txt, ref };
+    draft = attempt;
+    clearNotice();
+    button.disabled = true;
     try {
-      const r = await SoduWorkAPI.aiSay(_con.tid, txt);
-      if (r && r.queued && typeof petSay === 'function') {
-        petSay('它这轮还在跑，你这句排在后面，跑完立刻接上~');
+      const r = await SoduWorkAPI.aiSay(tid, txt, ref);
+      if (!current()) return;
+      if (draft === attempt && inp.value.trim() === txt) inp.value = '';
+      draft = null;
+      if (ref !== _con.ref) return;
+      const box = document.getElementById('conBody');
+      if (box && _con.tab === 'live') {
+        box.insertAdjacentHTML('beforeend', _conRowHtml({
+          kind: 'sys', tool: '你说', text: txt, at: '0000-00-00T' + new Date().toTimeString().slice(0, 8),
+        }));
+        box.scrollTop = box.scrollHeight;
       }
+      if (r.queued && typeof petSay === 'function') petSay('它这轮还在跑，你这句排在后面，跑完立刻接上~');
     } catch (e) {
-      if (typeof petSay === 'function') {
-        petSay(typeof _humanErr === 'function' ? _humanErr(e, '没发出去') : '没发出去');
+      if (current()) {
+        const note = '送达状态未确认，请用原消息重试以核对回执';
+        _conNotice(e.consoleMessage || (typeof _humanErr === 'function' && e.status ? _humanErr(e, note) : e.detail || note));
       }
+    } finally {
+      button.disabled = false;
     }
   };
   on('[data-act="con-say"]', send);
-  const inp = document.getElementById('conSay');
-  if (inp) inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+  if (inp) inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) send(); });
   /*
    * Disable following when the user scrolls upward and restore it at the bottom; polling
    * must not interrupt history reading.

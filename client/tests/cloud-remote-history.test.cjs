@@ -301,6 +301,7 @@ test('a newer Hub state updates only the matching cached execution without dismi
       target: key === 'other-runner' ? { runnerKind: 'cloud', runnerId: 'another' } : null,
       remoteStateAt: key === 'fresh-page' ? 300 : undefined,
       cloudApprovals: key === 'pending' ? [{ id: 'approval' }] : [] }));
+    await fs.writeFile(path.join(receipts, key + '.view.json'), JSON.stringify({ cwd: root, adapterId: 'pi', snapshot: { messages: [] } }));
     chats.push({ sessionId: 'remote-' + key, taskId, ref: key === 'other-ref' ? 'previous' : 'run',
       state: 'interrupted', at: key === 'older' ? 50 : 200, target: { runnerId: 'pc', runnerKind: 'work-computer' } });
     if (key === 'multiple') chats.push({ ...chats.at(-1), at: 300, state: 'failed', sessionId: 'latest' });
@@ -319,6 +320,15 @@ test('a newer Hub state updates only the matching cached execution without dismi
   assert.equal(row('fresh-page').state, 'running');
   assert.equal(row('older').state, 'running');
   assert.equal(row('pending').state, 'waiting');
+  for (const key of ['matching', 'other-ref', 'other-runner', 'older', 'multiple', 'fresh-page']) {
+    const view = await controller.reopen('cached-' + key, 'view-' + key);
+    try {
+      assert.equal(view.historyRow().state, row(key).state);
+      assert.equal(view.status(), row(key).state);
+      assert.equal(view.inFlight(), row(key).state === 'running');
+      assert.equal(view.snapshot().execution.active, view.inFlight());
+    } finally { view.close(); }
+  }
 });
 
 test('a verified remote alias repairs the visible title of a legacy receipt for the same task', async t => {
@@ -437,4 +447,111 @@ test('remote directory and persisted sync receipt expose one history row per tas
   assert.deepEqual(await controller.forget(cachedId), { ok: true, id: cachedId });
   assert.deepEqual((await controller.history({ includeAliases: true })).chats.map(row => row.id), ['mobile-other']);
   assert.deepEqual((await openController().history()).chats.map(row => row.id), ['mobile-other']);
+});
+
+test('a verified directory bridges the first cloud poll and an offline retry without overriding completion', async t => {
+  const { canStopGeneration } = require('../components/panels/panels-chat-status');
+  for (const state of ['queued', 'running', 'dispatching']) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'directory-reopen-'));
+    const progress = Promise.withResolvers(), offline = Promise.withResolvers(), settled = Promise.withResolvers();
+    const stops = [];
+    let polls = 0;
+    const controller = create({ app: { getPath: () => root }, identityOf: () => identity(), remoteDirectory: true,
+      interval: 60000, notify: handle => {
+        const snapshot = handle.snapshot();
+        if (snapshot.statusText === 'offline') offline.resolve();
+        if (!snapshot.execution.active) settled.resolve();
+      },
+      request: async (_, route, options) => {
+        if (route.startsWith('/cloud-conversations/issue-executions')) return { chats: [] };
+        if (route.startsWith('/cloud-conversations?')) return { chats: [
+          { sessionId: 'session', taskId: 'task', ref: 'run', state, canSend: true },
+        ] };
+        if (route.includes('/ai-session?')) {
+          if (++polls === 1) return progress.promise;
+          return { ref: 'run', status: 'done', last: 0, items: [] };
+        }
+        if (route.endsWith('/ai-stop')) { stops.push(JSON.parse(options.body)); return { ok: true }; }
+        if (route.endsWith('/attachments')) return [];
+        throw Error('Unexpected route ' + route);
+      } });
+    await controller.history();
+    const handle = await controller.reopen('session', 'view');
+    t.after(async () => { handle.close(); await fs.rm(root, { recursive: true, force: true }); });
+    function active() {
+      const snap = handle.uiSnapshot();
+      assert.equal(snap.status, state === 'queued' ? 'queued' : 'streaming');
+      assert.equal(snap.execution.active, true);
+      assert.equal(snap.execution.running, state !== 'queued');
+      assert.equal(snap.deliveryPending, true);
+      assert.equal(canStopGeneration(snap), true);
+    }
+    active();
+    progress.reject(Error('offline'));
+    await offline.promise;
+    active();
+    assert.equal((await handle.cancel()).ok, true);
+    assert.deepEqual(stops, [{ expectedRef: 'run' }]);
+    await settled.promise;
+    assert.equal(handle.snapshot().status, 'idle');
+    assert.equal(handle.inFlight(), false);
+    assert.equal(canStopGeneration(handle.snapshot()), false);
+  }
+});
+
+test('missing, unverified and read-only directory states cannot grant the stop action', async t => {
+  const { canStopGeneration } = require('../components/panels/panels-chat-status');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'directory-read-only-'));
+  const rows = [{ state: 'done' }, { state: 'running', ref: '' }, {}, { state: 'running', canSend: false }];
+  const controller = create({ app: { getPath: () => root }, identityOf: () => identity(), remoteDirectory: true,
+    request: async (_, route) => {
+      if (route.startsWith('/cloud-conversations/issue-executions')) return { chats: [] };
+      if (route.startsWith('/cloud-conversations?')) return { chats: rows.map((row, index) => ({
+        sessionId: 'session' + index, taskId: 'task' + index, ref: 'run', canSend: true, ...row,
+      })) };
+      throw Error('offline');
+    } });
+  t.after(async () => { await fs.rm(root, { recursive: true, force: true }); });
+  await controller.history();
+  for (const [index, row] of rows.entries()) {
+    const handle = await controller.reopen('session' + index, 'view');
+    try {
+      assert.equal(canStopGeneration(handle.snapshot()), false);
+      if (row.canSend === false) assert.equal((await handle.cancel()).ok, false);
+    } finally { handle.close(); }
+  }
+});
+
+test('a replaced directory execution invalidates the old view and a delayed page without any local fallback', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'directory-replaced-'));
+  const page = Promise.withResolvers(), started = Promise.withResolvers(), notified = Promise.withResolvers();
+  let ref = 'first';
+  const actions = [];
+  const controller = create({ app: { getPath: () => root }, identityOf: () => identity(), remoteDirectory: true,
+    interval: 60000, notify: () => notified.resolve(), request: async (_, route) => {
+      if (route.startsWith('/cloud-conversations/issue-executions')) return { chats: [] };
+      if (route.startsWith('/cloud-conversations?')) return { chats: [
+        { sessionId: 'session', taskId: 'task', ref, state: 'running', canSend: true },
+      ] };
+      if (route.includes('/ai-session?')) { started.resolve(); return page.promise; }
+      actions.push(route);
+      throw Error('unexpected action');
+    } });
+  await controller.history();
+  const handle = await controller.reopen('session', 'view');
+  t.after(async () => { handle.close(); await fs.rm(root, { recursive: true, force: true }); });
+  await started.promise;
+  ref = 'replacement';
+  // Discovery for a missing archive forces a directory refresh.
+  assert.equal(await controller.reopen('unlisted', 'probe'), null);
+  page.resolve({ ref: 'first', status: 'running', last: 1, items: [{ kind: 'say', text: 'old result', seq: 1 }] });
+  await notified.promise;
+  assert.equal(handle.inFlight(), false);
+  assert.equal(handle.uiSnapshot().cloudHandoff.canSend, false);
+  assert.equal(handle.snapshot().messages.length, 0);
+  assert.equal(handle.submit('local').accepted, false);
+  assert.equal((await handle.send('remote')).ok, false);
+  assert.equal((await handle.cancel()).ok, false);
+  await assert.rejects(controller.preview(handle), /重新打开/);
+  assert.deepEqual(actions, []);
 });
