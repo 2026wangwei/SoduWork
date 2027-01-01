@@ -43,12 +43,130 @@ function harness(options = {}) {
     api._restoreConversationDraft();
     ctx._ref = 'ref-' + key;
   }
-  return { ctx, api, picker, input, storage, notices, restored, switchTo,
+  return { ctx, api, picker, input, storage, notices, restored, switchTo, window, timers,
     pick(rows) { picks = rows; }, picks: () => picks, action(value) { action = value; },
     files(rows) { files = rows; }, getFiles: () => files };
 }
 const plugin = (pluginId, inputValues) => ({ pluginId, name: pluginId, ...(inputValues ? { inputValues } : {}) });
 const failed = () => ({ text: 'failed request', plugins: [plugin('a', { roomId: 'original' })], files: [] });
+
+function failedCleanup(ordinary = true) {
+  const h = harness();
+  h.window.CreationCredentials = require('../core/creation-credentials');
+  h.window.SoduWorkAPI = { taskStorageKey: () => 'first-owner' };
+  const rows = [{ key: 'a', text: 'password=fixture-only' }];
+  if (ordinary) rows.push({ key: 'b', text: 'original' });
+  h.storage.set('drafts', JSON.stringify(rows));
+  const operation = ordinary ? 'setItem' : 'removeItem';
+  const original = h.window.localStorage[operation];
+  h.window.localStorage[operation] = () => { throw Error('Synthetic storage failure'); };
+  h.ctx._draftStorageLoaded = false;
+  assert.equal(h.api._conversationDraftText('a'), rows[0].text);
+  assert.match(h.storage.get('drafts'), /fixture-only/);
+  h.window.localStorage[operation] = original;
+  return h;
+}
+
+test('a failed private draft cleanup retries against the latest shared rows and preserves other windows', () => {
+  const h = failedCleanup();
+  const others = [{ key: 'b', text: 'new edit', skills: [] }, { key: 'other', text: 'from another window', skills: [] }];
+  h.storage.set('drafts', JSON.stringify([JSON.parse(h.storage.get('drafts'))[0], ...others]));
+  const retry = [...h.timers.values()][0];
+  assert.equal(typeof retry, 'function');
+  retry();
+  assert.deepEqual(JSON.parse(h.storage.get('drafts')), others);
+  h.api._flushConversationDrafts();
+  assert.deepEqual(JSON.parse(h.storage.get('drafts')), others);
+  assert.equal(h.api._conversationDraftText('a'), 'password=fixture-only');
+  assert.deepEqual(h.notices, []);
+});
+
+test('an ordinary edit can be saved while a private draft cleanup is pending', () => {
+  const h = failedCleanup();
+  h.api._rememberConversationText('new', 'local edit');
+  h.api._rememberConversationText('b', 'older local edit');
+  const rowsBefore = JSON.parse(h.storage.get('drafts'));
+  rowsBefore[1] = { key: 'b', text: 'newer edit', updatedAt: Date.now() + 1, unrelated: 'fixture-only' };
+  h.storage.set('drafts', JSON.stringify(rowsBefore));
+  h.api._flushConversationDrafts();
+  const rows = JSON.parse(h.storage.get('drafts'));
+  assert.deepEqual(rows.map(row => row.text).sort(), ['local edit', 'newer edit']);
+  assert.doesNotMatch(h.storage.get('drafts'), /fixture-only/);
+  assert.equal(h.timers.size, 0);
+});
+
+test('a deletion during cleanup does not remove a later edit made in another window', () => {
+  for (const remove of [api => api._rememberConversationText('b', ''), api => api._clearConversationDraft('b'),
+    api => api._moveConversationDraft('b', 'moved')]) {
+    const h = failedCleanup();
+    remove(h.api);
+    const rows = JSON.parse(h.storage.get('drafts'));
+    rows[1] = { key: 'b', text: 'newer edit', updatedAt: Date.now() + 1 };
+    h.storage.set('drafts', JSON.stringify(rows));
+    h.api._flushConversationDrafts();
+    assert.equal(JSON.parse(h.storage.get('drafts')).find(row => row.key === 'b')?.text, 'newer edit');
+    assert.doesNotMatch(h.storage.get('drafts'), /fixture-only/);
+  }
+  const h = failedCleanup();
+  h.api._clearConversationDraft('b');
+  h.api._flushConversationDrafts();
+  assert.equal(h.storage.has('drafts'), false);
+});
+
+test('native service credentials stay local before setup and during recovery of older drafts', () => {
+  const credentials = require('../core/creation-credentials');
+  for (const text of ['只测试 Gmail 只读，GOOGLE_ACCESS_TOKEN 是 fixture-only',
+    '只测试 airtable 只读，AIRTABLE_PAT = fixture-only', '先验证 Figma，figma_pat 为 fixture-only',
+    'Connect to Trello read only TRELLO_KEY = fixture-only', '测试 Gmail TOKEN = example',
+    '测试 Gmail 只读，令牌 是 fixture-only', '连接 Gmail 只读，google_access_token 为 fixture-only',
+    'AIRTABLE_PAT = fixture-only', 'GOOGLE_ACCESS_TOKEN 是 fixture-only']) {
+    const h = harness();
+    h.window.CreationCredentials = credentials;
+    assert.equal(credentials.sensitiveSubmission(text), true, text);
+    assert.doesNotMatch(credentials.publicText(text), /fixture-only|example/);
+    h.storage.set('drafts', JSON.stringify([{ key: 'old', text }]));
+    h.ctx._draftStorageLoaded = false;
+    assert.equal(h.api._conversationDraftText('old'), text);
+    assert.equal(h.storage.has('drafts'), false);
+    h.api._rememberConversationText('new', text);
+    h.api._flushConversationDrafts();
+    assert.equal(h.storage.has('drafts'), false);
+    assert.equal(h.api._conversationDraftText('new'), text);
+  }
+});
+
+test('the early privacy check covers every bundled secret field without loading a catalog in the client', () => {
+  const credentials = require('../core/creation-credentials');
+  const providers = require('../../skills/mcp-studio/references/connectors.json');
+  for (const provider of providers) {
+    for (const field of provider.fields || []) {
+      if (!field.secret) continue;
+      for (const separator of [' 是 ', ' 为 ', ' = ', '：', ':']) {
+        const text = '只测试 ' + provider.id + ' 只读，' + field.key + separator + 'fixture-only';
+        assert.equal(credentials.sensitiveSubmission(text), true, field.key);
+        assert.doesNotMatch(credentials.publicText(text), /fixture-only/);
+      }
+    }
+  }
+});
+
+test('failed private draft removal retries on flush, without carrying a cleanup into another login', () => {
+  const h = failedCleanup(false);
+  h.api._flushConversationDrafts();
+  assert.equal(h.storage.has('drafts'), false);
+  assert.equal(h.timers.size, 0);
+  for (const change of ['scope', 'account']) {
+    const f = failedCleanup(false);
+    const retry = [...f.timers.values()][0];
+    if (change === 'scope') f.ctx._draftScopeEpoch++;
+    else f.window.SoduWorkAPI.taskStorageKey = () => 'other-owner';
+    const unrelated = JSON.stringify([{ key: 'b', text: 'password=another-fixture' }]);
+    f.storage.set('drafts', unrelated);
+    retry();
+    assert.equal(f.storage.get('drafts'), unrelated);
+    assert.equal(f.timers.size, 0);
+  }
+});
 
 test('a refused first turn can restore its complete live selection or a known text-only history draft', () => {
   const row = { intentId: 'i', attemptId: 'one', sessionId: 'a', status: 'failed', canAttachFailed: true, text: 'original' };

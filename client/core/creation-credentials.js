@@ -75,9 +75,17 @@
     if (!start[1] && !setup && !/^\s*connect\b/i.test(value)) return false;
     return /^(?:(?:(?:只读|读写|可读写)(?:模式)?|仅读取|仅查询|自定义权限|(?:启用|使用|打开|开启|关闭|禁用)\s*(?:TLS|SSL)|(?:只|仅|先)?测试|(?:确认|直接)?保存|全部资源)(?:$|[\s,，。;；、])|叫|命名为|权限(?:是|为)|\S{1,8}范围(?:是|为|\s))/i.test(body);
   }
+  // The service setup parser can accept native provider keys before a
+  // catalog is available. Treat their values as opaque, even placeholders.
+  const serviceCommand = /^\s*(?:请|麻烦)?(?:帮我|给我|为我|我想|我要)?(?:(?:只|仅|先)?(?:测试|验证|测一下|试试)|连接|接入|连上|配置|新增|添加|connect\b(?: to\b)?)\s*「?[a-z][\w-]{0,62}」?(?:账号|连接器)?[\s，,]/i;
+  const serviceSecret = /(?<![\w-])(?:(?:[a-z][\w-]{0,60}_)?(?:token|api_key)|[a-z][\w-]{0,60}_(?:pat|key|key_id|secret|secret_id|password|pem)|令牌|密钥)\s*[:=：是为]\s*\S/i;
+  const nativeSecret = /\b(?:[a-z][\w-]{0,60}_(?:pat|token|access_key(?:_id)?|secret(?:_key|_id)?|private_key|api_key|password|ca_pem)|trello_key|elevenlabs_key)\s*(?:[:=：]|[是为](?!什么|否|如何|怎么|啥|用于|用来))\s*(?![<\s]|\$\{)\S/i;
+  function serviceCredential(value) {
+    return nativeSecret.test(value) || serviceCommand.test(value) && serviceSecret.test(value);
+  }
   function configuration(value, setup = false) {
     if (typeof value !== 'string' || !value) return false;
-    if (databaseUri.test(value) || postgresEnv.test(value) || localDatabaseInput(value, setup)) return true;
+    if (databaseUri.test(value) || postgresEnv.test(value) || localDatabaseInput(value, setup) || serviceCredential(value)) return true;
     // A pasted endpoint assignment stays local even before a creator is selected.
     // Limit this to literal fields so ordinary documentation links remain usable.
     if (/(?:^|[\s{,，;；、"])["']?(?:(?:[a-z0-9]+_)*(?:host(?:name)?|ip)|主机(?:名|地址)?|服务器地址)["']?[ \t]*[:=：][ \t]*["']?[\p{L}\d_[]/iu.test(value)) return true;
@@ -114,7 +122,7 @@
   function detect(value, { ordinary = false, html = false, reference = false } = {}) {
     if (typeof value !== 'string' || !value) return false;
     if (credential.test(value) || /\b(?:ya29\.[\w.-]{16,}|GOCSPX-[\w-]{16,}|xox[baprs]-[\w-]{12,})/.test(value)) return true;
-    if (setupContext.test(value) && hasCompactCredential(value, html)) return true;
+    if (serviceCredential(value) || setupContext.test(value) && hasCompactCredential(value, html)) return true;
     let blocked = false;
     const prose = value.replace(databaseAddress, (uri, address) => {
       if (hasDatabaseCredential(address)) blocked = true;

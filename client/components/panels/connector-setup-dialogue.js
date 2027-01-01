@@ -3,6 +3,9 @@
   'use strict';
   const t = text => global.SoduWorkI18n?.translateText?.(text) || text;
   const clean = value => String(value || '').trim().replace(/[。.!！]$/, '').toLowerCase();
+  const assignment = /\s*(?:=|:|：|是|为)\s*/.source;
+  const inlineField = new RegExp(/^([a-z][a-z0-9_-]{0,62}|访问令牌|令牌|密钥|账号|邮箱)/.source +
+    assignment + /([^\s，,；;。、]+)/.source, 'i');
   const vocabulary = {
     read: ['只读', '仅查询'], write: ['读写', '允许写入'], probe: ['测试', '测试连接'],
     save: ['确认保存', '保存', '启用', '保存并启用', 'save'], retry: ['重试', '重新试一次'],
@@ -35,7 +38,7 @@
     const fields = new Map();
     for (let count = 0; (rest = rest.replace(/^[\s，,；;。！!、]+/, '')); count++) {
       if (count > 40) return;
-      const part = rest.match(/^([a-z][a-z0-9_-]{0,62}|访问令牌|令牌|密钥|账号|邮箱)(?:=|:|：|是|为)([^\s，,；;。、]+)/i);
+      const part = rest.match(inlineField);
       if (part) {
         const id = part[1].toUpperCase();
         if (fields.has(id) || /^(?:ALLOW_WRITES|ENABLED_TOOLS|__PROTO__|PROTOTYPE|CONSTRUCTOR)$/.test(id)) return;
@@ -80,7 +83,8 @@
     const escape = value => value.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
     const keys = new Map();
     for (const field of fields) {
-      const aliases = onIntent && /(?:^|_)TOKEN$/.test(field.key) ? ['TOKEN', '令牌', '访问令牌'] : [];
+      const aliases = onIntent && /(?:^|_)TOKEN$/.test(field.key) ? ['TOKEN', '令牌', '访问令牌'] :
+        field.key === 'ES_API_KEY' ? ['API Key', 'API_KEY', '密钥'] : [];
       for (const name of [field.key, field.label, t(field.label), ...aliases].filter(Boolean)) {
         const key = name.toLowerCase();
         if (keys.has(key) && keys.get(key) !== field) keys.set(key, null);
@@ -88,7 +92,7 @@
       }
     }
     const labels = [...keys.keys()].sort((a, b) => b.length - a.length).map(escape);
-    const regex = new RegExp('(?:^|[\\s，,；;]+)(' + labels.join('|') + ')\\s*(?:=|:|：|是|为|改为|改成)\\s*', 'gi');
+    const regex = new RegExp('(?:^|[\\s，,；;]+)(' + labels.join('|') + ')(?:' + assignment + '|\\s*(?:改为|改成)\\s*)', 'gi');
     const found = Array.from(text.matchAll(regex));
     if (!found.length) return single ? [[single, text]] : [];
     if (found[0].index !== 0) return [];

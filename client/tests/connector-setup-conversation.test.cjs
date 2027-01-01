@@ -82,6 +82,27 @@ test('known service inline credentials are bound to the exact template and test-
   }
 });
 
+test('service credentials use the same spacing and delimiters on initial and follow-up turns', async () => {
+  for (const token of ['令牌= fixture-only', '访问令牌 是 fixture-only', 'TOKEN = fixture-only', '令牌 ： fixture-only']) {
+    for (const inline of [true, false]) {
+      const f = fixture();
+      const api = f.window.SoduWorkConnectorSetupConversation;
+      const command = '只测试 Gmail 只读' + (inline ? '，' + token : '');
+      const request = api.serviceRequest(command);
+      assert.equal(request?.exactTemplate, 'connector-gmail');
+      assert.doesNotMatch(f.window.CreationCredentials.publicText(inline ? command : token), /fixture-only/);
+      assert.doesNotMatch(JSON.stringify(request), /fixture-only/);
+      await f.window.SoduWorkConnectorChat.start(f.flow, request);
+      if (!inline) await f.reply(token);
+      assert.equal(f.probes.length, 1, f.displayed.join('\n'));
+      assert.equal(f.probes[0].env.GOOGLE_ACCESS_TOKEN, 'fixture-only');
+      assert.equal(f.saves.length, 0);
+      assert.doesNotMatch(f.displayed.join('\n'), /fixture-only/);
+      assert.equal(api.serviceRequest('连接 Gmail ' + token, { templateKey: 'connector-jira' }), undefined);
+    }
+  }
+});
+
 test('a lost save receipt for a verified service is terminal and cannot repeat', async () => {
   const f = fixture();
   let attempts = 0;
@@ -138,6 +159,153 @@ test('testing a writable database needs no write scope and issues no write grant
   await f.reply('只测试，不保存');
   assert.equal(f.probes.length, 1, f.displayed.join('\n'));
   assert.equal(f.saves.length, 0);
+});
+
+function authChallenge(f, attempts = 1) {
+  const probe = f.api.probeMyMcpServer;
+  f.api.probeMyMcpServer = async spec => {
+    if (attempts-- <= 0) return probe(spec);
+    f.probes.push(spec);
+    return { ok: false, connectionState: 'needs_auth', message: 'upstream fixture-only' };
+  };
+}
+
+test('a rejected anonymous Redis probe requests only a password for the same default user', async () => {
+  const f = fixture();
+  authChallenge(f);
+  await f.start('只测试 Redis 主机=cache.invalid 端口=6380');
+  assert.match(f.last(), /请补充密码/);
+  assert.doesNotMatch(f.last(), /请补充.*(?:端口|用户|主机)/);
+  await f.reply('  fixture-only  ');
+  assert.equal(f.probes.length, 2, f.displayed.join('\n'));
+  assert.equal(f.probes[1].env.REDIS_PASSWORD, '  fixture-only  ');
+  assert.equal(f.probes[1].env.REDIS_HOST, 'cache.invalid');
+  assert.equal(f.probes[1].env.REDIS_PORT, '6380');
+  assert.equal(f.saves.length, 0);
+  assert.match(f.last(), /仅测试/);
+  assert.doesNotMatch(f.displayed.join('\n'), /fixture-only/);
+});
+
+test('Elasticsearch accepts either API key or Basic credentials after an anonymous probe', async () => {
+  for (const replies of [['fixture-only'], ['API Key = fixture-only'], ['账号=viewer 密码=fixture-only'], ['账号=viewer', 'fixture-only']]) {
+    const f = fixture();
+    authChallenge(f);
+    await f.start('只测试 Elasticsearch 地址=https://search.invalid');
+    assert.match(f.last(), /API Key/);
+    assert.match(f.last(), /账号.*密码/);
+    for (const reply of replies) await f.reply(reply);
+    const basic = replies[0].startsWith('账号');
+    assert.equal(f.probes.length, 2, f.displayed.join('\n'));
+    const env = f.probes[1].env;
+    assert.equal(env.ES_URL, 'https://search.invalid');
+    assert.equal(env[basic ? 'ES_PASSWORD' : 'ES_API_KEY'], 'fixture-only');
+    assert.equal(!!env.ES_USERNAME, basic);
+    assert.ok(!env[basic ? 'ES_API_KEY' : 'ES_PASSWORD']);
+    assert.equal(f.saves.length, 0);
+    assert.doesNotMatch(f.displayed.join('\n'), /fixture-only/);
+  }
+});
+
+test('Elasticsearch binds a labeled password only after asking for the missing account', async () => {
+  for (const [password, user] of [
+    ['密码=fixture-only，只测试', 'viewer'],
+    ['密码=fixture-only', '账号=viewer，不保存'],
+    ['密码=fixture-only', 'viewer，只测试'],
+  ]) {
+    const f = fixture();
+    authChallenge(f);
+    await f.start('连接 Elasticsearch 只读 地址=https://search.invalid');
+    await f.reply(password);
+    assert.equal(f.probes.length, 1);
+    assert.match(f.last(), /请补充用户名/);
+    assert.doesNotMatch(f.last(), /API Key|密码|地址/);
+    await f.reply(user);
+    assert.equal(f.probes.length, 2, f.displayed.join('\n'));
+    const env = f.probes[1].env;
+    assert.equal(env.ES_USERNAME, 'viewer');
+    assert.equal(env.ES_PASSWORD, 'fixture-only');
+    assert.ok(!env.ES_API_KEY);
+    assert.equal(f.saves.length, 0);
+    assert.doesNotMatch(f.displayed.join('\n'), /fixture-only/);
+  }
+});
+
+test('changing the Elasticsearch destination before supplying the account drops the pending password', async () => {
+  const f = fixture();
+  authChallenge(f);
+  await f.start('只测试 Elasticsearch 地址=https://search.invalid');
+  await f.reply('ES_PASSWORD = fixture-only');
+  assert.equal(f.probes.length, 1);
+  assert.match(f.last(), /请补充用户名/);
+  await f.reply('地址改成 https://other.invalid 账号=viewer');
+  assert.equal(f.probes[1]?.env.ES_URL, 'https://other.invalid');
+  assert.doesNotMatch(JSON.stringify(f.probes), /fixture-only/);
+  assert.doesNotMatch(f.displayed.join('\n'), /fixture-only/);
+  assert.equal(f.saves.length, 0);
+});
+
+test('only the latest explicit credential is used while awaiting the Elasticsearch account', async () => {
+  for (const key of [true, false]) {
+    const f = fixture();
+    authChallenge(f);
+    await f.start('只测试 Elasticsearch 地址=https://search.invalid');
+    await f.reply('密码=old-fixture');
+    await f.reply(key ? 'API Key=new-fixture' : '密码=new-fixture');
+    if (!key) await f.reply('viewer');
+    assert.equal(f.probes.length, 2);
+    const env = f.probes[1].env;
+    assert.equal(env[key ? 'ES_API_KEY' : 'ES_PASSWORD'], 'new-fixture');
+    assert.ok(!env[key ? 'ES_PASSWORD' : 'ES_API_KEY']);
+    assert.doesNotMatch(JSON.stringify(f.probes), /old-fixture/);
+    assert.doesNotMatch(f.displayed.join('\n'), /fixture/);
+    assert.equal(f.saves.length, 0);
+  }
+});
+
+test('only labeled Elasticsearch keys carry trailing restrictions and cannot promote a test into a save', async () => {
+  for (const [command, reply, key] of [
+    ['连接', 'API Key=fixture-only，不保存', 'fixture-only'],
+    ['连接', '密钥 = fixture-only 只测试', 'fixture-only'],
+    ['只测试', 'API_KEY=fixture-only，保存', 'fixture-only'],
+    ['只测试', 'fixture-only，保存', 'fixture-only，保存'],
+  ]) {
+    const f = fixture();
+    authChallenge(f);
+    await f.start(command + ' Elasticsearch 只读 地址=https://search.invalid');
+    await f.reply(reply);
+    assert.equal(f.probes.length, 2, f.displayed.join('\n'));
+    assert.equal(f.probes[1].env.ES_API_KEY, key);
+    assert.equal(f.saves.length, 0);
+    assert.match(f.last(), /仅测试/);
+    assert.doesNotMatch(f.displayed.join('\n'), /fixture-only/);
+  }
+});
+
+test('an ambiguous rejection with credentials offers a retry without asking for a secret again', async () => {
+  const f = fixture();
+  authChallenge(f, 2);
+  await f.start('只测试 Redis 主机=cache.invalid');
+  await f.reply('fixture-only');
+  assert.match(f.last(), /权限/);
+  assert.doesNotMatch(f.last(), /请补充|fixture-only/);
+  await f.reply('重试');
+  assert.equal(f.probes.length, 3, f.displayed.join('\n'));
+  assert.equal(f.probes[2].env.REDIS_PASSWORD, 'fixture-only');
+  assert.equal(f.saves.length, 0);
+});
+
+test('rejected credentials are not reused across a transport or address change', async () => {
+  for (const edit of ['关闭 TLS', '主机改成 other.invalid']) {
+    const f = fixture();
+    authChallenge(f, 2);
+    await f.start('只测试 Redis 主机=cache.invalid 开启 TLS');
+    await f.reply('fixture-only');
+    await f.reply(edit);
+    assert.equal(f.probes.length, 3, f.displayed.join('\n'));
+    assert.ok(!f.probes[2].env.REDIS_PASSWORD);
+    assert.equal(f.saves.length, 0);
+    assert.doesNotMatch(f.displayed.join('\n'), /fixture-only/);
+  }
 });
 
 test('a failed test keeps an explicit read-only selection for the corrected save', async () => {

@@ -16,6 +16,9 @@
   const pluginDrafts = new Map();
   const actionDrafts = new Map();
   let restoringDraft = false;
+  // A migrated window may have a stale copy of the public drafts. Track
+  // only its own edits when merging them into the shared storage.
+  let migratedMirror;
   // Restoring controls fires input/change events synchronously; suppress writes until the complete draft is restored.
   function _withConversationDraftRestore(restore) {
     const previous = restoringDraft;
@@ -110,9 +113,11 @@
     const key = _draftKeyForCurrentSession(), row = _visibleDraft(key);
     ctx._conversationDrafts.set(key, { ...row, updatedAt: Date.now(),
       rework: { taskId: task.id, requestId, owner: _draftOwnerScope() } });
-    _scheduleDraftStorage();
+    _scheduleDraftStorage(key);
   }
   function _clearConversationDraftScope() {
+    if (migratedMirror?.timer) clearTimeout(migratedMirror.timer);
+    migratedMirror = undefined;
     ctx._draftScopeEpoch += 1;
     ctx._viewEpoch += 1;
     _discardComposerRework();
@@ -174,7 +179,10 @@
       });
       // Remove legacy credentials before a window can close or reload. The
       // active editor can still recover its text from the in-memory map.
-      if (privateRows) _flushConversationDrafts();
+      if (privateRows) {
+        migratedMirror = { owner: _draftOwnerScope(), epoch: ctx._draftScopeEpoch, edits: new Map(), delay: 500 };
+        _flushConversationDrafts();
+      }
     } catch (_) { /* a corrupt browser draft must never block the chat */ }
   }
   function _flushConversationDrafts() {
@@ -182,10 +190,31 @@
       clearTimeout(ctx._draftStorageTimer);
       ctx._draftStorageTimer = 0;
     }
-    const storage = _draftStorage();
-    if (!storage) return;
+    const mirror = migratedMirror;
+    if (mirror) {
+      if (mirror.timer) clearTimeout(mirror.timer);
+      mirror.timer = 0;
+      if (mirror.owner !== _draftOwnerScope() || mirror.epoch !== ctx._draftScopeEpoch ||
+          !mirror.delay && !mirror.edits.size) return;
+    }
     try {
-      const rows = [...ctx._conversationDrafts.entries()]
+      const storage = _draftStorage();
+      if (!storage) throw Error('Draft storage unavailable');
+      let drafts = ctx._conversationDrafts;
+      if (mirror) {
+        // A different window may have changed the shared mirror while writes
+        // were unavailable. Only apply local edits and remove private text.
+        const latest = JSON.parse(storage.getItem(ctx._draftStorageKey) || '[]');
+        if (!Array.isArray(latest)) return;
+        drafts = new Map([...drafts].filter(([key]) => mirror.edits.has(key)));
+        for (const row of latest.slice(-30)) {
+          const key = String(row?.key || '').trim();
+          if (!key || privateDraft(String(row.text || ''), key.startsWith('create:'))) continue;
+          if (mirror.edits.has(key) && !(Number(row.updatedAt) > mirror.edits.get(key))) continue;
+          drafts.set(key, row);
+        }
+      }
+      const rows = [...drafts.entries()]
         .filter(([, row]) => (!row.rework || row.rework.owner) && !row.memoryOnly)
         .sort((a, b) => a[1].updatedAt - b[1].updatedAt)
         .slice(-30)
@@ -193,9 +222,23 @@
           updatedAt: row.updatedAt, ...(row.rework ? { rework: row.rework } : {}), ...(row.review ? { review: row.review } : {}), ...(row.firstSendRetry ? { firstSendRetry: row.firstSendRetry } : {}) }));
       if (rows.length) storage.setItem(ctx._draftStorageKey, JSON.stringify(rows));
       else storage.removeItem(ctx._draftStorageKey);
-    } catch (_) { /* memory storage remains the source of truth if quota is full */ }
+      if (mirror) {
+        mirror.delay = 0;
+        mirror.edits.clear();
+      }
+    } catch (_) {
+      if (!mirror?.delay) return;
+      // Keep only scope and keys in the retry, never serialized draft data.
+      mirror.timer = setTimeout(() => {
+        if (migratedMirror === mirror && mirror.delay) _flushConversationDrafts();
+      }, mirror.delay);
+      mirror.delay = Math.min(30000, mirror.delay * 2);
+    }
   }
-  function _scheduleDraftStorage() {
+  function _scheduleDraftStorage(...keys) {
+    // Deleted and moved drafts need a timestamp even after the local row is gone.
+    if (migratedMirror) for (const key of keys)
+      migratedMirror.edits.set(key, ctx._conversationDrafts.get(key)?.updatedAt ?? Date.now());
     if (ctx._draftStorageTimer) return;
     ctx._draftStorageTimer = setTimeout(_flushConversationDrafts, 120);
   }
@@ -215,7 +258,7 @@
     const stored = ctx._conversationDrafts.get(ctx._sessionId);
     if (stored?.rework) {
       delete stored.rework;
-      _scheduleDraftStorage();
+      _scheduleDraftStorage(ctx._sessionId);
     }
   }
   function _rememberConversationText(key, value, selections, creating = false) {
@@ -268,7 +311,7 @@
       if (!oldest) break;
       ctx._conversationDrafts.delete(oldest[0]);
     }
-    _scheduleDraftStorage();
+    _scheduleDraftStorage(resolvedKey);
   }
   function _rememberConversationDraft(key, composer) {
     if (restoringDraft) return;
@@ -322,7 +365,7 @@
     actionDrafts.delete(resolvedKey);
     if (!options?.preserveRequirement || !ctx._failedConversationDrafts.get(resolvedKey)?.draft.requirement)
       ctx._failedConversationDrafts.delete(resolvedKey);
-    _scheduleDraftStorage();
+    _scheduleDraftStorage(resolvedKey);
   }
   function _moveConversationDraft(from, to) {
     if (!from || !to || from === to) return;
@@ -334,7 +377,7 @@
       if (!occupied && store.has(from)) store.set(to, store.get(from));
       store.delete(from);
     }
-    _scheduleDraftStorage();
+    _scheduleDraftStorage(from, to);
   }
   function _restoreConversationDraft(key, composer) {
     _loadConversationDrafts();
@@ -408,7 +451,7 @@
           firstSendRetry: marker, updatedAt: Date.now() });
       }
       ctx._failedConversationDrafts.delete(key);
-      _scheduleDraftStorage();
+      _scheduleDraftStorage(key);
       return true;
     }
     if (!['editable', 'starter'].includes(state)) return false;
@@ -517,7 +560,7 @@
       if (sameAttempt(retained?.draft.firstSendRetry, draft.firstSendRetry)) retained.restored = true;
       const row = ctx._conversationDrafts.get(key) || { text: input.value, skills: draft.skills || [], updatedAt: Date.now() };
       ctx._conversationDrafts.set(key, { ...row, firstSendRetry: draft.firstSendRetry });
-      _scheduleDraftStorage();
+      _scheduleDraftStorage(key);
     }
   }
   async function _recoverRequirementDraft(draft) {

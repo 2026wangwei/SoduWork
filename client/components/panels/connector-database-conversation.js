@@ -34,7 +34,7 @@
     const scopes = config().databaseScopes;
     let revision = 0, access, tls, intent = options.intent, preferred = input?.name, missing = [], needScope = false;
     let needsPassword = false, checkExtra = false, awaitingChoice = !options.copyFrom && !options.dependency && plan.existing.length > 0;
-    let collecting = true;
+    let collecting = true, authChallenge = false, pendingPassword;
     const field = key => plan.fields.find(item => item.key === key);
     const roleKeys = () => {
       const s = plan.setup;
@@ -53,7 +53,9 @@
     }
     function ask(hint) {
       const lines = [hint && t(hint)];
-      if (missing.length) lines.push(t('请补充') + missing.map(label).join('、') + '。');
+      if (missing.some(item => item.key === plan.setup.auth?.apiKey))
+        lines.push(t('请补充 API Key，或提供账号和密码。'));
+      else if (missing.length) lines.push(t('请补充') + missing.map(label).join('、') + '。');
       if (!access && plan.canAllowWrites && intent !== 'test')
         lines.push(t('这个连接在 SoduWork 中只读，还是允许读写？也可以指定各项操作的范围。'));
       if (needScope) lines.push(t(access === 'write'
@@ -75,6 +77,34 @@
       const edit = /^修改配置[\s，,：:]+(\S[\s\S]*)$/.exec(text);
       const context = { plan, values, field: edit ? undefined : single };
       const parse = global.SoduWorkConnectorSetupLanguage.parse;
+      const apiKey = plan.setup.auth?.apiKey;
+      // Only a labeled key may carry a trailing restriction. A key cannot
+      // turn a test into a save, even if it ends in an affirmative command.
+      const restrictIntent = apiKey && (choice => {
+        if (intent !== 'test' && choice !== 'save') intent = choice;
+      });
+      if (apiKey && (single?.key === apiKey || pendingPassword) && !edit) {
+        if (pendingPassword) {
+          const answer = global.SoduWorkConnectorSetupLanguage.intentTail(text);
+          if (answer.intent) restrictIntent(answer.intent);
+          text = answer.text;
+        }
+        const basic = parse(text, context);
+        if (basic?.values?.[plan.setup.user]) return update(basic);
+        if (basic?.needsPassword) {
+          if (basic.fresh || Object.keys(basic.values).length) return ask(invalid);
+          // Keep the labeled reply local until the one-shot password reader
+          // can bind it to both the challenged endpoint and the supplied user.
+          pendingPassword = () => parse(text, { plan, values })?.takePassword;
+          return update({ intent: basic.intent });
+        }
+        const parts = global.SoduWorkConnectorSetupConversation.parts(text, [field(apiKey)],
+          pendingPassword ? undefined : single, restrictIntent);
+        if (pendingPassword && !parts.length) return basic && !basic.invalid ? update(basic) : ask(invalid);
+        if (!parts.length || /\s/.test(parts[0][1])) return ask('请核对凭据的格式。');
+        pendingPassword = undefined;
+        return update({ credentials: { [apiKey]: parts[0][1] } });
+      }
       // A lone credential is opaque, even when the password reads like an edit.
       const opaque = single && (single.secret || single.key === plan.setup.auth?.password);
       if (edit) text = edit[1];
@@ -85,7 +115,7 @@
         const extra = plan.credentialFields(values, tls).filter(item =>
           item.key === plan.setup.tls?.ca || item.key === plan.setup.auth?.apiKey);
         const parts = global.SoduWorkConnectorSetupConversation.parts(text, extra,
-          extra.find(item => item.key === context.field?.key));
+          extra.find(item => item.key === context.field?.key), restrictIntent);
         if (parts.length) delta = { credentials: Object.fromEntries(parts.map(([item, value]) => [item.key, value])) };
       }
       if (!delta || delta.invalid) {
@@ -116,11 +146,13 @@
       return true;
     }
     function credentials() {
+      if (pendingPassword) return [field(plan.setup.user)];
       const fields = plan.credentialFields(values, tls);
       const { auth, tls: transport } = plan.setup;
       const caNeeded = tls && transport?.mode === 'disable' && !config().tlsEnabled(plan.setup, values);
+      const requested = authChallenge && (auth.apiKey && !values[plan.setup.user] ? auth.apiKey : auth.password);
       return fields.filter(item => (item.required || item.key === transport?.ca && caNeeded ||
-        needsPassword && item.key === auth?.password) && !values[item.key]);
+        item.key === requested || needsPassword && item.key === auth?.password) && !values[item.key]);
     }
     function applyScopes(delta) {
       const granted = delta.scopes || {};
@@ -175,10 +207,14 @@
       const roles = roleKeys();
       const bound = plan.fields.some(item => item.secret && values[item.key]);
       const changed = roles.some(key => Object.hasOwn(incoming, key) &&
+        !(pendingPassword && key === plan.setup.user && !values[key]) &&
         (values[key] || bound && (key !== plan.setup.database || field(key)?.default)) &&
         (values[key] || field(key)?.default) !== incoming[key]);
       const newAccount = delta.fresh && !initial;
-      if (newAccount || changed) {
+      const changedTransport = (bound || pendingPassword) && tls !== undefined && delta.tls !== undefined && delta.tls !== tls;
+      if (newAccount || changed || changedTransport) {
+        authChallenge = false;
+        pendingPassword = undefined;
         for (const item of plan.fields) if (newAccount || item.secret || readKeys.includes(item.key)) delete values[item.key];
         clearScopes();
         if (newAccount) access = tls = undefined;
@@ -221,6 +257,10 @@
           hint = '当前地址不支持所选的 TLS 设置。';
       }
       const key = setup.auth?.password;
+      if (pendingPassword && values[setup.user]) {
+        if (!delta.takePassword) delta = { ...delta, needsPassword: true, takePassword: pendingPassword() };
+        pendingPassword = undefined;
+      }
       if (delta.needsPassword || delta.takePassword) {
         const password = !hint && delta.takePassword?.(plan, values, key);
         if (password && plan.acceptsCredential(key, password)) {
@@ -259,9 +299,14 @@
       if (!current(turn)) return;
       if (!verified.ok) {
         if (verified.state === 'expired') return stop(service.errorMessage(verified));
-        if (verified.code === 'dbAuth' && plan.setup.auth?.password) {
-          delete values[plan.setup.auth.password];
+        const auth = plan.setup.auth;
+        // A needs_auth response may also mean the account cannot run the
+        // probe. Never discard an existing credential or ask for it again.
+        if (verified.code === 'dbAuth' && ['acl', 'alternative'].includes(auth?.mode) &&
+            !values[auth.password] && !values[auth.apiKey]) {
+          authChallenge = true;
           missing = credentials();
+          if (missing.length) return ask();
         }
         return ask([service.errorMessage(verified) || t('测试未通过，请检查连接信息。'), t(retryHint)].join(' '));
       }
@@ -296,7 +341,7 @@
         result.tagsSaved === false && t('连接已保存，标签未保存，请更新 Hub 后重试。'),
         !result.available && t('管理员尚未开放 mcp-tools，当前暂不可用。')].filter(Boolean).join(' · '), true, result.id);
     }
-    flow.onDispose(() => { revision++; });
+    flow.onDispose(() => { revision++; pendingPassword = undefined; });
     return update(input || {}, true);
   }
   global.SoduWorkConnectorDatabaseConversation = Object.freeze({ start });
