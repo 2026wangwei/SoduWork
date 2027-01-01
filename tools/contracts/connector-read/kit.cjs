@@ -11,6 +11,7 @@ const { evidence } = require('./mcp-evidence.cjs');
 const { replay } = require('./kit-replay.cjs');
 const { compare } = require('../../../client/main/connector-platform/declaration-changes.cjs');
 
+const outputFolder = 'outputs/connector-v1';
 const commands = {
   'browser-draft': 'plan.json',
   'browser-check': 'connector.json',
@@ -18,6 +19,7 @@ const commands = {
   'browser-replay': 'connector.json',
   generate: 'source.json plan.json',
   'managed-draft': 'catalog.json plan.json',
+  'managed-prepare': 'catalog.json plan.json cases.json',
   'managed-check': 'connector.json catalog.json [candidate.json]',
   'managed-template': 'connector.json catalog.json',
   check: 'connector.json',
@@ -193,14 +195,74 @@ function doctor(summary, spec, target) {
 }
 
 function acceptsCount(command, count) {
+  if (command === 'managed-prepare') return count === 3;
   if (command === 'doctor') return count === 1 || count === 2;
   if (command === 'verify') return count >= 4 && count <= 20;
   if (command === 'managed-check') return count === 2 || count === 3;
   return count === ({ check: 1, reference: 3, 'reference-check': 4 }[command] ?? 2);
 }
 
+function publicReport(result) {
+  return { ...result, format: 'soduwork.connector-check/v1alpha1', enabled: false, reviewRequired: true };
+}
+
+// Validate one immutable set of inputs. Save only the projected declaration,
+// an unsealed comparison worksheet and a report without synthetic responses.
+function prepareManaged(summary, checked, [catalog, , input]) {
+  let cases;
+  try { cases = parse(input); }
+  catch (error) { return fail(error instanceof RangeError ? 'LIMIT_EXCEEDED' : 'INVALID_JSON', 'cases'); }
+  const replayed = replay(checked.spec, cases);
+  if (!replayed.ok) return { ...replayed, stage: 'replay' };
+  const profile = doctor(summary, checked.spec, 'managed');
+  if (!profile.ok) return profile;
+  const declaration = encode(checked.spec);
+  const managed = require('./kit-managed.cjs');
+  const worksheet = managed.check('managed-template', [declaration, catalog], cases);
+  if (worksheet.problem) return worksheet.problem;
+  const candidate = encode(worksheet.candidate);
+  const comparison = managed.check('managed-check', [declaration, catalog, candidate]);
+  if (comparison.problem) return comparison.problem;
+  const folder = outputFolder;
+  const report = publicReport({ ...profile, ...replayed, stage: 'prepare', scope: 'managed-plan',
+    catalog: comparison.catalog, output: folder + '/connector.json' });
+  const created = [];
+  let ownsFolder = false;
+  try {
+    try { fs.mkdirSync('outputs', { mode: 0o700 }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    if (!fs.lstatSync('outputs').isDirectory()) throw Error();
+    fs.mkdirSync(folder, { mode: 0o700 });
+    ownsFolder = true;
+    // Write the only importable document last. Never replace an earlier kit.
+    for (const [name, data] of [['candidate.json', candidate], ['report.json', encode(report)],
+      ['connector.json', declaration]]) {
+      const file = folder + '/' + name;
+      const fd = fs.openSync(file, 'wx', 0o600);
+      created.push(file);
+      try { fs.writeFileSync(fd, data); } finally { fs.closeSync(fd); }
+    }
+    return report;
+  } catch {
+    for (const file of created) {
+      try { fs.unlinkSync(file); } catch { /* Leave unrelated entries untouched. */ }
+    }
+    if (ownsFolder) {
+      try { fs.rmdirSync(folder); } catch { /* Never remove a nonempty directory. */ }
+    }
+    return fail('OUTPUT_UNAVAILABLE', 'publish');
+  }
+}
+
 async function run([command, ...paths]) {
-  if (command === '--help' && !paths.length) return { ok: true, commands, output: 'outputs/connector-v1/connector.json' };
+  if (command === '--help' && !paths.length) return {
+    ok: true, commands, output: outputFolder + '/connector.json',
+    managedPrepare: {
+      submitToHub: outputFolder + '/connector.json',
+      offlineDiagnostics: outputFolder + '/report.json',
+      comparisonOnly: outputFolder + '/candidate.json',
+    },
+  };
   if (!Object.hasOwn(commands, command)) return fail('USAGE', 'arguments');
   const count = paths.length;
   if (command.startsWith('browser-')) {
@@ -211,13 +273,16 @@ async function run([command, ...paths]) {
   if (command === 'doctor' && count === 2 && !['desktop', 'standalone', 'managed'].includes(paths[1]))
     return fail('USAGE', 'arguments');
   let checked;
-  if (command.startsWith('managed-')) checked = require('./kit-managed.cjs').check(command, paths.map(read));
+  const inputs = command.startsWith('managed-') && paths.map(read);
+  if (command === 'managed-prepare') checked = require('./kit-managed.cjs').check('managed-draft', inputs.slice(0, 2));
+  else if (inputs) checked = require('./kit-managed.cjs').check(command, inputs);
   else if (command === 'generate') checked = generate(read(paths[0]), read(paths[1]));
   else checked = declaration(read(paths[0]), command === 'diff' ? 'previous' : 'connector');
   if (checked.problem) return checked.problem;
   const { report, configuration, spec } = checked;
   const summary = { ok: true, command, stage: report.stage, code: report.code, definition: report.definition,
     requiredCapability: report.requiredCapability, driver: spec.driver, configuration, tools: spec.tools.length };
+  if (command === 'managed-prepare') return prepareManaged(summary, checked, inputs);
   if (command === 'doctor') return doctor(summary, spec, paths[1]);
   if (command === 'reference' || command === 'reference-check') return reference(summary, spec, paths);
   if (checked.catalog) summary.catalog = checked.catalog;
@@ -246,7 +311,7 @@ async function main(args) {
   catch (error) {
     result = error instanceof SourceError ? fail(error.message, 'input') : fail('CHECK_UNAVAILABLE', 'internal');
   }
-  const report = { ...result, format: 'soduwork.connector-check/v1alpha1', enabled: false, reviewRequired: true };
+  const report = publicReport(result);
   process.stdout.write(JSON.stringify(report) + '\n');
   if (!result.ok) process.exitCode = 1;
 }

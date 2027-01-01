@@ -30,7 +30,9 @@ function author(python) {
     };
     const catalog = 'kit/examples/ppm.tools.example.json', plan = 'kit/examples/ppm.managed.example.json';
     const file = 'outputs/connector-v1/connector.json';
-    const draft = cli('managed-draft', catalog, plan);
+    const draft = cli('managed-prepare', catalog, plan, 'kit/examples/ppm.extended.cases.example.json');
+    assert.equal(draft.steps, 4);
+    assert.equal(draft.catalog.candidateCompared, true);
     const doctor = cli('doctor', file, 'desktop');
     assert.equal(doctor.definition, draft.definition);
     assert.equal(doctor.targets.desktop.route, 'managed');

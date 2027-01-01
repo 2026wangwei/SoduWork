@@ -77,7 +77,12 @@ def verify_author(author):
     catalog = "examples/ppm.tools.example.json"
     plan = "examples/ppm.managed.example.json"
     source = "outputs/connector-v1/connector.json"
-    draft = cli("managed-draft", catalog, plan)
+    draft = cli("managed-prepare", catalog, plan, "examples/ppm.extended.cases.example.json")
+    require(draft == json.loads((author / "outputs/connector-v1/report.json").read_bytes())
+            and draft["catalog"]["warning"] == "EXAMPLE_AUTH_PLACEHOLDERS",
+            "Expected an offline review worksheet")
+    verified = cli("managed-check", source, catalog, "outputs/connector-v1/candidate.json")
+    require(verified["catalog"] == draft["catalog"], "Worksheet does not match the catalog")
     check = cli("doctor", source, "desktop")
     replay = cli("verify", source, "examples/ppm.extended.cases.example.json", catalog, plan)
     require(draft["definition"] == check["definition"] == replay["definition"]
@@ -102,6 +107,7 @@ def verify_sdk(sdk, source, contract):
     discovery = json.loads(run(sdk, *NODE, "connector-sdk/example.cjs"))
     require(sample["apiVersion"] == mcp["apiVersion"] == contract and sorted(discovery["drivers"]) == drivers
             and discovery["missing"] == [{"key": "MYSQL_PASSWORD", "secret": True}]
+            and any(t["name"] == "query_sql" and "transaction" in t["modes"] for t in discovery["databaseTools"])
             and discovery["verification"] == "configuration"
             and discovery["capabilities"]["driver"] == sample["driver"]
             and discovery["tools"] == [tool["name"] for tool in sample["tools"]],

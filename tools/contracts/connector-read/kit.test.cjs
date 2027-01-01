@@ -41,6 +41,11 @@ before(() => {
   }
   fs.writeFileSync(path.join(root, 'offline.cjs'),
     "require('node:net').Socket.prototype.connect = () => process.exit(88);\n" +
+    "const fs = require('node:fs'), open = fs.openSync;\n" +
+    "fs.openSync = function(file, flags, ...args) {\n" +
+    "  if (flags === 'wx' && fs.existsSync('fail-first-write')) throw Error('No file handles');\n" +
+    "  return open(file, flags, ...args);\n" +
+    "};\n" +
     "require('node:dns').lookup = () => process.exit(89);\n");
 });
 
@@ -49,7 +54,7 @@ before(() => {
 function invoke(cwd, ...args) {
   const flags = ['--no-global-search-paths', '--permission', '--allow-fs-read=' + root,
     '--require', path.join(root, 'offline.cjs')];
-  if (['generate', 'managed-draft', 'browser-draft', 'reference'].includes(args[0])) flags.push('--allow-fs-write=' + cwd);
+  if (['generate', 'managed-draft', 'managed-prepare', 'browser-draft', 'reference'].includes(args[0])) flags.push('--allow-fs-write=' + cwd);
   const result = spawnSync(process.execPath, [...flags, entry, ...args], { ...options, cwd });
   assert.ifError(result.error);
   assert.equal(result.stderr, '');
@@ -116,7 +121,11 @@ test('the published commands work from the extracted archive without a desktop o
     return report;
   });
   const [help, generated, verified, checked, mcp, replay, diff, extended, reference, validated] = results;
-  assert.deepEqual(Object.keys(help.commands).sort(), ['browser-check', 'browser-diff', 'browser-draft', 'browser-replay', 'check', 'diff', 'doctor', 'generate', 'managed-check', 'managed-draft', 'managed-template', 'reference', 'reference-check', 'replay', 'verify']);
+  assert.deepEqual(help.managedPrepare, {
+    submitToHub: help.output, offlineDiagnostics: 'outputs/connector-v1/report.json',
+    comparisonOnly: 'outputs/connector-v1/candidate.json',
+  });
+  assert.deepEqual(Object.keys(help.commands).sort(), ['browser-check', 'browser-diff', 'browser-draft', 'browser-replay', 'check', 'diff', 'doctor', 'generate', 'managed-check', 'managed-draft', 'managed-prepare', 'managed-template', 'reference', 'reference-check', 'replay', 'verify']);
   assert.equal(verified.definition, generated.definition);
   assert.equal(verified.scope, 'source');
   assert.equal(verified.definition, preflight(fs.readFileSync(draft(directory))).report.definition);
@@ -147,37 +156,29 @@ test('the published commands work from the extracted archive without a desktop o
   });
   const folder = path.join(directory, 'managed');
   fs.mkdirSync(folder);
-  const reviewed = [];
-  for (const line of managed.split('\n').filter(line => line.startsWith('node '))) {
-    if (line.startsWith('node -e ')) {
-      // Exercise only the documented fixed exporter, with access to this folder.
-      const script = JSON.parse(line.slice('node -e '.length));
-      const result = spawnSync(process.execPath, ['--permission', '--allow-fs-read=' + root,
-        '--allow-fs-write=' + folder, '--require', path.join(root, 'offline.cjs'), '-e', script],
-      { ...options, cwd: folder });
-      assert.equal(result.status, 0, result.stderr);
-      assert.deepEqual(json(path.join(folder, 'candidate.json')), reviewed.at(-1).candidate);
-      continue;
-    }
-    const [command, redirect] = line.split(' > ');
-    const [, script, ...args] = command.split(' ');
-    assert.equal(path.resolve(folder, script), entry);
-    const report = invoke(folder, ...args);
-    assert.ok(report.ok, report.code);
-    assert.equal(report.definition, extended.definition);
-    if (redirect) {
-      assert.equal(redirect, 'worksheet.json');
-      fs.writeFileSync(path.join(folder, redirect), JSON.stringify(report), { flag: 'wx' });
-    }
-    reviewed.push(report);
-  }
-  assert.equal(reviewed.length, 6);
-  assert.equal(reviewed[3].scope, 'managed-plan');
-  assert.equal(reviewed[5].catalog.candidateCompared, true);
-  for (const report of reviewed.slice(4)) assert.equal(report.catalog.warning, 'EXAMPLE_AUTH_PLACEHOLDERS');
-  assert.deepEqual(reviewed[0].catalog, reviewed[1].catalog);
-  assert.equal(reviewed[2].steps, 4);
+  const steps = managed.split('\n').filter(line => line.startsWith('node '));
+  assert.equal(steps.length, 1);
+  const [, script, ...args] = steps[0].split(' ');
+  assert.equal(path.resolve(folder, script), entry);
+  const prepared = invoke(folder, ...args);
+  assert.equal(prepared.ok, true, prepared.code);
+  assert.equal(prepared.scope, 'managed-plan');
+  assert.equal(prepared.definition, extended.definition);
+  assert.equal(prepared.steps, 4);
+  assert.equal(prepared.targets.standalone.code, 'AUTH_UNSUPPORTED');
+  assert.equal(prepared.catalog.candidateCompared, true);
+  assert.equal(prepared.catalog.warning, 'EXAMPLE_AUTH_PLACEHOLDERS');
+  const destination = path.dirname(draft(folder));
+  assert.deepEqual(fs.readdirSync(destination).sort(), ['candidate.json', 'connector.json', 'report.json']);
   assert.deepEqual(json(draft(folder)), json(source('ppm.extended.connector')));
+  assert.deepEqual(json(path.join(destination, 'report.json')), prepared);
+  const candidate = path.join(destination, 'candidate.json');
+  const template = invoke(folder, 'managed-template', draft(folder), source('ppm.tools.example'));
+  assert.deepEqual(json(candidate), template.candidate);
+  assert.equal(invoke(folder, 'managed-check', draft(folder), source('ppm.tools.example'), candidate).ok, true);
+  const original = sha(candidate);
+  assert.equal(invoke(folder, ...args).code, 'OUTPUT_UNAVAILABLE');
+  assert.equal(sha(candidate), original);
   const next = path.join(directory, 'next-draft');
   fs.mkdirSync(next);
   const revised = revision.split('\n').filter(line => line.startsWith('node '));
@@ -188,6 +189,36 @@ test('the published commands work from the extracted archive without a desktop o
     const outcome = invoke(next, ...args);
     assert.equal(outcome.definition, mcp.definition);
   }
+});
+
+test('managed preparation verifies the complete offline replay before publishing anything', () => {
+  const cwd = workspace();
+  const prepare = ['managed-prepare', source('ppm.tools.example'), source('ppm.managed.example')];
+  const cases = json(source('ppm.extended.cases.example'));
+  assert.equal(invoke(cwd, ...prepare).code, 'USAGE');
+  assert.equal(invoke(cwd, ...prepare, fixture(cwd, { version: 1, steps: cases.steps.slice(0, 1) })).code,
+    'COVERAGE_INCOMPLETE');
+  assert.equal(invoke(cwd, ...prepare, fixture(cwd, { version: 1, steps: [] })).code, 'CASES_INVALID');
+  assert.equal(fs.existsSync(path.join(cwd, 'outputs')), false);
+  fs.writeFileSync(path.join(cwd, 'outputs'), 'untouched');
+  assert.equal(invoke(cwd, ...prepare, source('ppm.extended.cases.example')).code, 'OUTPUT_UNAVAILABLE');
+  assert.equal(fs.readFileSync(path.join(cwd, 'outputs'), 'utf8'), 'untouched');
+});
+
+test('a failed first file open permits retry but never claims another output directory', () => {
+  const cwd = workspace(), marker = path.join(cwd, 'fail-first-write');
+  const args = ['managed-prepare', source('ppm.tools.example'), source('ppm.managed.example'),
+    source('ppm.extended.cases.example')];
+  fs.writeFileSync(marker, '');
+  assert.equal(invoke(cwd, ...args).code, 'OUTPUT_UNAVAILABLE');
+  fs.unlinkSync(marker);
+  const folder = path.dirname(draft(cwd));
+  assert.equal(fs.existsSync(folder), false);
+  fs.mkdirSync(folder);
+  assert.equal(invoke(cwd, ...args).code, 'OUTPUT_UNAVAILABLE');
+  assert.ok(fs.statSync(folder).isDirectory());
+  fs.rmdirSync(folder);
+  assert.equal(invoke(cwd, ...args).ok, true);
 });
 
 test('source verification binds the generated definition and does not rewrite it on failures', () => {

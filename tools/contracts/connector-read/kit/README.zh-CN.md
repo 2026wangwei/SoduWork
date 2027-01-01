@@ -52,15 +52,11 @@ PPM 样例在桌面端需要走受管路径，个人密钥 SDK 无法使用该�
 ```sh
 mkdir managed
 cd managed
-node ../connector.cjs managed-draft ../examples/ppm.tools.example.json ../examples/ppm.managed.example.json
-node ../connector.cjs managed-check outputs/connector-v1/connector.json ../examples/ppm.tools.example.json
-node ../connector.cjs replay outputs/connector-v1/connector.json ../examples/ppm.extended.cases.example.json
-node ../connector.cjs verify outputs/connector-v1/connector.json ../examples/ppm.extended.cases.example.json ../examples/ppm.tools.example.json ../examples/ppm.managed.example.json
-node ../connector.cjs managed-template outputs/connector-v1/connector.json ../examples/ppm.tools.example.json > worksheet.json
-node -e "const w=require('./worksheet.json');if(!w.ok)process.exit(1);require('node:fs').writeFileSync('candidate.json',JSON.stringify(w.candidate,null,2),{flag:'wx'})"
-node ../connector.cjs managed-check outputs/connector-v1/connector.json ../examples/ppm.tools.example.json candidate.json
+node ../connector.cjs managed-prepare ../examples/ppm.tools.example.json ../examples/ppm.managed.example.json ../examples/ppm.extended.cases.example.json
 cd ..
 ```
+
+命令会核对合成目录和计划，执行完整回放，检查适用环境，并在本例的 `managed/outputs/connector-v1/` 创建三个文件。仅向 Hub 提交 `connector.json`。保留 `report.json` 供离线诊断，`candidate.json` 仅供管理员独立比对。草稿含认证占位符，不能直接部署。更换输入后请使用新目录。原有的 `managed-draft`、`managed-template`、`verify` 和 `managed-check` 可继续分步使用。
 
 - 资料只放 `{"tools":[...]}`，每个工具名唯一。选中的操作必须显式只读。计划中 `authNeeds` 必须同时保留 `userOAuth` 和 `organizationHeader`。独立核实服务支持的认证方式与操作副作用。计划不含密钥、登录令牌或地址。
 - 选择 1 至 8 个工具，先写无参数根列表，再写子列表或详情。列表的 `items` 是数组字段，`key` 为不可展示的必填整数。子项的 `from` 指明先前列表、必填引用参数以及响应根对象中核对该键的整数字段。单对象详情也使用 `root` 校验。可在子列表增加一个 `select`，指定参数、逐行核对的字段和可选值。模型和用例使用枚举数组，宿主再编码为逗号分隔的字符串。回放里的 `from.step` 和 `row` 从零开始。

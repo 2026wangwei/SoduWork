@@ -52,15 +52,11 @@ Run these commands in the extracted directory. A complete synthetic single-page 
 ```sh
 mkdir managed
 cd managed
-node ../connector.cjs managed-draft ../examples/ppm.tools.example.json ../examples/ppm.managed.example.json
-node ../connector.cjs managed-check outputs/connector-v1/connector.json ../examples/ppm.tools.example.json
-node ../connector.cjs replay outputs/connector-v1/connector.json ../examples/ppm.extended.cases.example.json
-node ../connector.cjs verify outputs/connector-v1/connector.json ../examples/ppm.extended.cases.example.json ../examples/ppm.tools.example.json ../examples/ppm.managed.example.json
-node ../connector.cjs managed-template outputs/connector-v1/connector.json ../examples/ppm.tools.example.json > worksheet.json
-node -e "const w=require('./worksheet.json');if(!w.ok)process.exit(1);require('node:fs').writeFileSync('candidate.json',JSON.stringify(w.candidate,null,2),{flag:'wx'})"
-node ../connector.cjs managed-check outputs/connector-v1/connector.json ../examples/ppm.tools.example.json candidate.json
+node ../connector.cjs managed-prepare ../examples/ppm.tools.example.json ../examples/ppm.managed.example.json ../examples/ppm.extended.cases.example.json
 cd ..
 ```
+
+The command checks the catalog and plan, replays the cases and checks compatibility. It writes three files under `managed/outputs/connector-v1/` in this example. Submit only `connector.json` to the Hub. Keep `report.json` for offline diagnostics and use `candidate.json` only for independent comparison. The candidate contains authentication placeholders and cannot be deployed. Use a new directory for revised inputs. The separate `managed-draft`, `managed-template`, `verify` and `managed-check` commands remain available.
 
 - Supply only `{"tools":[...]}` with unique names and explicit read-only hints on selected operations. Confirm authentication and side effects independently. Keep both `userOAuth` and `organizationHeader` in the plan's `authNeeds`. Keep secrets, login tokens and addresses out of the plan.
 - Select one to eight tools. Start with a zero-argument list, then add lists or details. Each list declares its array in `items` and a hidden required integer `key`. A child's `from` names an earlier list, a required reference parameter and the response root field that echoes the integer key. Use a `root` check for single-object details too. A child list can add one `select` with a parameter, a per-row field and allowed choices. The model and cases use an array of enum values. The host joins them with commas. Replay uses zero-based `from.step` and `row`.
