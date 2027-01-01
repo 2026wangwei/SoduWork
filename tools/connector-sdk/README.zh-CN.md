@@ -26,7 +26,7 @@ async function lookup(id) {
 
 ## 只补问缺少的数据库配置
 
-0.2.0 为七种数据库新增两个同步接口，0.1.0 的 `drivers()` 和 `connect()` 用法仍然有效。需要兼容旧包时，先检查新接口是否存在。
+0.2.0 为七种数据库新增两个同步配置接口，0.1.0 的 `drivers()` 和 `connect()` 用法仍然有效。需要兼容旧包时，先检查新接口是否存在。
 
 ```js
 const { describeConnection, validateConfig } = require('./connector-sdk');
@@ -48,12 +48,16 @@ const questions = fields.filter(field => missing.includes(field.key));
 | 接口 | 作用 |
 |---|---|
 | `drivers()` | 离线列出支持的驱动、连接字段名称、事务和 SQL 能力。只代表驱动能力 |
+| `describeTools(driver)` | 无需凭据、Python 或数据库连接即可读取数据库工具名、描述、输入结构、只读提示和执行模式。写操作可按 `operationModes` 区分。REST 和 MCP 的工具取决于具体声明 |
 | `connect(settings)` | 数据库使用 `provider`、`env`。REST 和 MCP 使用 `declaration`、`target`、`credential`，MCP 另需 `catalog` 和必要的 `mirrors`。声明和目录以原始 JSON 字节传入。两种配置不可混用 |
 | `capabilities()` | 返回 `driver`、`transactions`、`querySql` 和 `writes`。连接能力与实际账号权限分开 |
 | `await listTools()` | 按名称发现操作与输入 Schema。使用声明中的参数名，不要推测 HTTP 参数名 |
+| `await db.validateQuery(args)` | 使用支持自定义 SQL 的数据库连接做本地预检。SQLite 仅检查开头和参数等，MySQL 和 PostgreSQL 可离线编译。表、权限和行级安全策略仍由执行时核实 |
 | `await health()` | 核对 `verificationScope`、`connectivityTested` 和 `authenticationTested`。网络声明只做本地配置检查 |
 | `await call(name, args)` | 执行已选择的操作。保留各工具原有返回结构。按错误的 `code` 处理，`OUTCOME_UNKNOWN` 需要先核对目标系统 |
 | `await close()` | 释放当前连接。关闭后新请求返回 `CLOSED`。挂起事务会中止，已提交的操作不会撤销 |
+
+例如，`describeTools('mysql').find(t => t.name === 'database_change').operationModes.update` 可查询驱动支持的更新方式。账号实际权限仍需单独确认。数据库连接缓存首次成功取得的工具清单，每次返回独立副本。首次失败后可以重试。
 
 数据库适配器从 `listTools()` 读取 `execution`，用 `execution.operations[operation]` 中的 `required`、`optional`、`modes` 判断变更需要哪些参数、能否加入调用方事务。不要从描述文案推断，也不要自动切换提交方式。`query_sql` 通过 `execution.query` 提供 SQL 方言、语法类型和上限。详见[执行方式与查询示例](../connector-runtime/README.zh-CN.md#供调用方发现的执行方式)。
 

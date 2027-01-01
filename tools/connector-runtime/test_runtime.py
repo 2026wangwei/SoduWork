@@ -260,6 +260,48 @@ class Distribution(unittest.TestCase):
                     self.assertEqual(error.exception.code, "INVALID_REQUEST")
 
 
+class OfflineValidation(unittest.TestCase):
+    def test_srv_rejects_a_port_the_driver_would_ignore(self):
+        env = {"MONGO_HOST": "cluster.invalid", "MONGO_DATABASE": "orders", "MONGO_SRV": "true"}
+        with self.assertRaises(sdk.ConnectorError) as failure:
+            sdk.connect("mongodb", env={**env, "MONGO_PORT": "28123"})
+        self.assertEqual(failure.exception.code, "INVALID_REQUEST")
+        for options in ({}, {"MONGO_PORT": ""}, {"MONGO_PORT": "27017"},
+                        {"MONGO_PORT": "28123", "MONGO_SRV": "false"}):
+            with sdk.connect("mongodb", env={**env, **options}) as db:
+                self.assertFalse(db.capabilities()["querySql"])
+                with self.assertRaises(sdk.ConnectorError) as failure:
+                    db.validate_query({"sql": "SELECT id FROM orders"})
+                self.assertEqual(failure.exception.code, "INVALID_REQUEST")
+
+    def test_query_preflight_checks_parameters_and_dialect_without_opening_databases(self):
+        query = {"sql": "SELECT id FROM private_marker WHERE id = ?", "params": ["private_value"]}
+        targets = {"sqlite": {"SQLITE_PATH": str(root / "never-opened.db")}}
+        for kind, prefix in (("mysql", "MYSQL_"), ("postgres", "PG_")):
+            targets[kind] = {prefix + k: v for k, v in {
+                "HOST": "db.invalid", "USER": "reader", "DATABASE": "orders", "PASSWORD": "fixture"}.items()}
+        with patch.object(sqlite3, "connect") as opened, patch.object(sdk.database, "connect") as dial:
+            for kind, env in targets.items():
+                with self.subTest(kind=kind), sdk.connect(kind, env=env) as db:
+                    scope = "parameters" if kind == "sqlite" else "compiled"
+                    self.assertEqual(db.validate_query(query), {
+                        "ok": True, "dialect": kind, "verificationScope": scope, "connectivityTested": False})
+                    invalid = [{**query, "params": []}, {**query, "limit": 0}, {**query, "extra": True},
+                               {"sql": "DELETE FROM private_marker"}, {**query, "params": [float("inf")]}]
+                    if kind != "sqlite":
+                        invalid.append({"sql": "SELECT * FROM private_marker"})
+                    for args in invalid:
+                        with self.assertRaises(sdk.ConnectorError) as failure:
+                            db.validate_query(args)
+                        self.assertEqual(failure.exception.code, "INVALID_REQUEST")
+                        self.assertNotIn("private_", repr(failure.exception))
+                with self.assertRaises(sdk.ConnectorError) as failure:
+                    db.validate_query(query)
+                self.assertEqual(failure.exception.code, "CLOSED")
+            opened.assert_not_called()
+            dial.assert_not_called()
+
+
 class SQLite(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

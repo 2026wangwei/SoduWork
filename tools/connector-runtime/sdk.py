@@ -303,6 +303,14 @@ class _Connection:
         except Exception as error:
             return health_result("needs_auth" if _denied(error) else "error")
 
+    def validate_query(self, arguments):
+        """Check a query locally without dispatching it or touching an active transaction."""
+        args = self._prepare("query_sql", arguments)
+        _prepare_query(self._kind, args)
+        # SQLite parses and authorizes SQL only against the real schema at execution.
+        scope = "parameters" if self._kind == "sqlite" else "compiled"
+        return {"ok": True, "dialect": self._kind, "verificationScope": scope, "connectivityTested": False}
+
     def begin(self):
         """Start a caller-owned transaction. Context exit never commits."""
         # Reserve a slot before opening a socket. close() must not succeed

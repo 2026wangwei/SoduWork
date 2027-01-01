@@ -66,6 +66,10 @@ def select(matrix, paths=None):
             mark(rows, "personal-runtime")
         elif path.startswith("client/main/connector-platform/") and path.endswith(".cjs"):
             mark(pilots, "desktop-reader")
+        elif path == "hub-backend/requirements-runner.txt":
+            # The published SDK extracts its network requirements from this
+            # shared lock. The path alone cannot identify the changed driver.
+            mark(database, "direct-sdk")
         elif path.startswith(("tools/connector-runtime/", "tools/connector-sdk/")) and path.endswith(
                 (".py", ".cjs", ".js", ".json", ".ts")):
             mark(database, "direct-sdk")

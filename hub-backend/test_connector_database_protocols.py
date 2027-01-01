@@ -191,6 +191,19 @@ class DatabaseProtocolTests(unittest.TestCase):
                 self.assertEqual(health(target)["connectionState"], "verified")
                 self.assertEqual(len(calls), 1)
 
+    def test_mongo_srv_cannot_silently_discard_a_custom_port(self):
+        args = {"MONGO_HOST": "cluster.invalid", "MONGO_DATABASE": "orders", "MONGO_PORT": "28123"}
+        with self.assertRaisesRegex(extra.InputError, "SRV"):
+            db.config(spec("mongodb", MONGO_SRV="true", **args))
+        with patch("pymongo.MongoClient") as client:
+            _, direct = db.config(spec("mongodb", **args))
+            with extra._mongo_connection(direct, 3):
+                self.assertEqual(client.call_args.kwargs["port"], 28123)
+            _, srv = db.config(spec("mongodb", **{**args, "MONGO_SRV": "true", "MONGO_PORT": "27017"}))
+            with extra._mongo_connection(srv, 3):
+                self.assertEqual(client.call_args.args, ("mongodb+srv://cluster.invalid",))
+                self.assertNotIn("port", client.call_args.kwargs)
+
     def test_mongo_real_driver_ping_find_and_cursor_cleanup(self):
         import pymongo
         self.assertEqual(pymongo.__version__, "4.18.3")

@@ -38,6 +38,11 @@ export type QueryCapabilities = {
   windowFunctions: string[];
 });
 
+export type QueryValidation = { ok: true; connectivityTested: false } & (
+  { dialect: 'sqlite'; verificationScope: 'parameters' } |
+  { dialect: 'mysql' | 'postgres'; verificationScope: 'compiled' }
+);
+
 export interface Tool {
   name: string;
   description: string;
@@ -85,6 +90,8 @@ export interface Connection {
   /** Driver capabilities. Database privileges are checked during execution. */
   listTools(): Promise<Tool[]>;
   health(): Promise<Health>;
+  /** Offline query_sql checks. SQLite defers SQL parsing to execution. */
+  validateQuery(args: Readonly<Record<string, Json>>): Promise<QueryValidation>;
   /** Large integers outside the JS safe range use strings. Never replay an unknown outcome. */
   call(tool: string, args?: Readonly<Record<string, Json>>): Promise<Json>;
   /** SQLite, PostgreSQL and MySQL. One private worker, closed after 60 seconds idle. */

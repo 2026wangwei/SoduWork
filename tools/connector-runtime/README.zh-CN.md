@@ -12,6 +12,10 @@ SQLite、PostgreSQL 和 MySQL 现在支持 `tx.call("query_sql", args)`。先确
 
 两种方式使用相同的参数、语法和结果限制。PostgreSQL 事务内查询另要求目标表未启用行级安全策略。策略表达式在可写事务中可能产生副作用，SDK 保留原策略并拒绝这类查询。如需读取这类表，可在提交后另行执行独立只读查询。
 
+如需在开启事务前离线预检，在 Node.js 中用 `await db.validateQuery(args)`，在 Python 中用 `db.validate_query(args)`。参数与 `query_sql` 相同。成功时返回 `ok: true`、`dialect`、`verificationScope` 和 `connectivityTested: false`。SQLite 检查语句开头、参数类型、占位符和上限（`parameters`），到执行时才解析 SQL。MySQL 和 PostgreSQL 还会编译所支持的 SQL 子集（`compiled`）。预检失败不会改变已有事务。执行时会重新校验请求，并核实实际表、账号权限及适用的 PostgreSQL 行级安全策略。
+
+MongoDB 使用 SRV 发现时，省略 `MONGO_PORT` 或保留默认值 `27017`，实际端口由 DNS 提供。若要指定其他端口，请使用主机直连并设置 `MONGO_SRV=false`。同时指定 SRV 和自定义端口会被拒绝。
+
 ## 从 0.3.x 迁移
 
 0.4.0 保留显式事务用法。新增 `driver` 和 `capabilities()`，可在本机获取驱动名称、`transactions`、`querySql` 和 `writes`，无需访问数据库。配置字段按驱动固定，未知字段会被拒绝。
@@ -87,6 +91,8 @@ const orders = connect({
 });
 async function ship(orderId) {
   if (!Number.isSafeInteger(orderId) || orderId < 1) throw Error('Invalid order');
+  const query = { sql: 'SELECT status FROM orders WHERE id = ?', params: [orderId] };
+  await orders.validateQuery(query);
   const tx = await orders.begin();
   try {
     await tx.call('database_change', {
@@ -95,9 +101,7 @@ async function ship(orderId) {
     await tx.call('database_change', {
       operation: 'insert', table: 'events', values: { order_id: orderId, kind: 'shipped' },
     });
-    const result = await tx.call('query_sql', {
-      sql: 'SELECT status FROM orders WHERE id = ?', params: [orderId],
-    });
+    const result = await tx.call('query_sql', query);
     if (result.rows[0]?.[0] !== 'shipped') throw Error('Unexpected order status');
     await tx.commit();
   } finally {
@@ -118,6 +122,8 @@ orders = connect("sqlite", env={"SQLITE_PATH": os.environ["ORDERS_DB"]})
 def ship(order_id):
     if type(order_id) is not int or order_id < 1:
         raise ValueError("Invalid order")
+    query = {"sql": "SELECT status FROM orders WHERE id = ?", "params": [order_id]}
+    orders.validate_query(query)
     with orders.begin() as tx:
         tx.call("database_change", {
             "operation": "update", "table": "orders", "where": {"id": order_id}, "values": {"status": "shipped"}
@@ -125,9 +131,7 @@ def ship(order_id):
         tx.call("database_change", {
             "operation": "insert", "table": "events", "values": {"order_id": order_id, "kind": "shipped"}
         })
-        result = tx.call("query_sql", {
-            "sql": "SELECT status FROM orders WHERE id = ?", "params": [order_id]
-        })
+        result = tx.call("query_sql", query)
         if result["rows"] != [["shipped"]]:
             raise ValueError("Unexpected order status")
         tx.commit()
@@ -147,6 +151,7 @@ result = orders.call("query_sql", {
 |---|---|
 | `connect` | 复制数据库类型和连接配置。`env` 中的值均为字符串。Node 在首次请求时校验驱动配置 |
 | `listTools()` / `list_tools()` | 返回驱动支持的完整工具清单、参数结构和操作枚举。执行时数据库仍可因账号权限不足而拒绝请求 |
+| `db.validateQuery(args)` / `db.validate_query(args)` | 在本机预检 `query_sql` 请求。参数无效时抛出 `INVALID_REQUEST`，报告不含 SQL 或参数值 |
 | `health()` | 只读检查连接。业务权限需要单独核对 |
 | `db.call(tool, args)` | 查询或调用其他四种驱动的原生操作。每次工具参数上限 32 KiB，无 `confirmed` 参数 |
 | `db.autocommit(change)` | 由调用方选择单独提交一次 SQL 变更。新增返回 `inserted` 和可能为空的 `insertId`，其他成功变更返回 `completed` |

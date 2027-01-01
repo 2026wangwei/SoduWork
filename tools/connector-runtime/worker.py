@@ -50,13 +50,15 @@ def _execute(body):
     keys = {"action", "connection"}
     if action == "call":
         keys |= {"tool", "arguments"}
-    elif action == "autocommit":
+    elif action in ("autocommit", "validate_query"):
         keys.add("arguments")
     connection = _connection(body, keys)
     if action == "list":
         return connection.list_tools()
     if action == "health":
         return connection.health()
+    if action == "validate_query":
+        return connection.validate_query(body["arguments"])
     if action == "call":
         return connection.call(body["tool"], body["arguments"])
     if action == "autocommit":

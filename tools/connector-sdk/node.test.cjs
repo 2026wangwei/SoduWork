@@ -26,6 +26,13 @@ after(() => fs.rmSync(dir, { recursive: true, force: true }));
 test('the two independent components keep their contents and versions in a reproducible kit', () => {
   py(path.join(__dirname, 'build.py'), 'second.zip');
   assert.deepEqual(fs.readFileSync(path.join(dir, 'first.zip')), fs.readFileSync(path.join(dir, 'second.zip')));
+  for (const guide of ['README.md', 'README.zh-CN.md']) {
+    const quickStart = load(guide).toString();
+    assert.match(quickStart, /node connector-sdk\/example\.cjs/);
+    for (const [, file] of quickStart.matchAll(/\]\(([^)#]+)(?:#[^)]*)?\)/g)) {
+      assert.ok(!file.startsWith('../') && fs.statSync(path.join(root, file)).isFile(), file);
+    }
+  }
   for (const [folder, version] of Object.entries(JSON.parse(load('versions.json')))) {
     assert.equal(JSON.parse(load(folder + '/package.json')).version, version);
     assert.ok(require(path.join(root, folder)).connect);
@@ -68,6 +75,23 @@ test('offline field descriptions match each packaged database and the source che
   }
 });
 
+test('a planner can inspect a database without a connection, interpreter or child process', () => {
+  const script = `
+    const kit = require('.');
+    const first = kit.describeTools('mysql');
+    first[0].inputSchema.type = 'mutated';
+    first.pop();
+    process.stdout.write(JSON.stringify(kit.describeTools('mysql')));
+  `;
+  const result = execFileSync(process.execPath, ['--permission', '--allow-fs-read=' + root, '-e', script],
+    { cwd: root, env: { SystemRoot: process.env.SystemRoot }, encoding: 'utf8' });
+  const tools = JSON.parse(result);
+  assert.equal(tools.length, 5);
+  assert.equal(tools[0].inputSchema.type, 'object');
+  for (const driver of ['mcp.http/1', 'rest.http/1', '__proto__', null, { toString() { throw Error(); } }])
+    assert.throws(() => kit.describeTools(driver), { code: 'INVALID_REQUEST' });
+});
+
 test('only missing fields are requested, with no connectivity check or credential round trip', async () => {
   const draft = Object.freeze({ MYSQL_HOST: 'db.invalid', MYSQL_PORT: '', MYSQL_DATABASE: 'shop', MYSQL_USER: 'app' });
   assert.deepEqual(kit.validateConfig('mysql', draft), { ok: false, missing: ['MYSQL_PASSWORD'], invalid: [] });
@@ -85,7 +109,20 @@ test('only missing fields are requested, with no connectivity check or credentia
     assert.deepEqual(kit.validateConfig(provider, env), { ok: true, missing: [], invalid: [] });
     // The packaged worker performs its own independent local validation.
     const db = kit.connect({ provider, env }, path.isAbsolute(python) ? { python } : {});
-    try { assert.ok((await db.listTools()).length); }
+    try {
+      const plan = kit.describeTools(provider);
+      assert.deepEqual(plan, require('./index.cjs').describeTools(provider));
+      const tools = await db.listTools();
+      assert.ok(tools.length);
+      assert.deepEqual(plan, tools.map(({ name, inputSchema, annotations, execution }, i) => ({
+        name, description: plan[i].description, inputSchema, annotations, modes: execution.modes,
+        ...(execution.operations && { operationModes: Object.fromEntries(
+          Object.entries(execution.operations).map(([op, detail]) => [op, detail.modes])) }),
+      })));
+      assert.ok(tools.every((tool, index) => plan[index].description && tool.description.startsWith(plan[index].description)));
+      tools[0].inputSchema.type = 'mutated';
+      assert.equal((await db.listTools())[0].inputSchema.type, 'object');
+    }
     finally { await db.close(); }
   }
   for (const [driver, env, key] of [
@@ -104,6 +141,7 @@ test('only missing fields are requested, with no connectivity check or credentia
     ['postgres', { ...examples.postgres, PG_PASSWORD: 'x'.repeat(16385) }, 'PG_PASSWORD'],
   ]) assert.deepEqual(kit.validateConfig(driver, env), { ok: false, missing: [], invalid: [{ field: key, code: 'INVALID_VALUE' }] });
   for (const [driver, env, keys] of [
+    ['mongodb', { ...examples.mongodb, MONGO_PORT: '28123' }, ['MONGO_SRV', 'MONGO_PORT']],
     ['postgres', { ...examples.postgres, LOCAL_TLS: 'true', DISABLE_TLS: 'true' }, ['LOCAL_TLS', 'DISABLE_TLS']],
     ['elasticsearch', { ...examples.elasticsearch, ES_PASSWORD: 'sample' }, ['ES_API_KEY', 'ES_PASSWORD']],
   ]) assert.deepEqual(kit.validateConfig(driver, env), {

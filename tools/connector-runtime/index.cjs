@@ -229,7 +229,7 @@ function connect(settings, options = {}) {
     fields.includes(key) && typeof value === 'string'));
   const executable = python ?? (process.platform === 'win32' ? 'python.exe' : 'python3');
   const sessions = new Map(), active = new Set();
-  let closing;
+  let closing, toolList;
   function check() {
     if (closing) throw new ConnectorError('CLOSED');
   }
@@ -253,8 +253,22 @@ function connect(settings, options = {}) {
       }
       return closing;
     },
-    async listTools() { return send({ action: 'list' }); },
+    async listTools() {
+      check();
+      // A connection has immutable settings and tool definitions. Share the
+      // first validation, never a result object or a failed discovery attempt.
+      toolList ??= send({ action: 'list' }).catch(error => {
+        toolList = undefined;
+        throw error;
+      });
+      return structuredClone(await toolList);
+    },
     async health() { return send({ action: 'health' }); },
+    async validateQuery(args) {
+      check();
+      requireValid(querySql);
+      return send({ action: 'validate_query', arguments: snapshot(args) });
+    },
     async call(tool, args = {}) {
       check();
       requireValid(tool !== 'database_change' || !transactions);

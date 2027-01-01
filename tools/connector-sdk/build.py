@@ -22,11 +22,18 @@ def build(destination):
         files.update({f"{prefix}/{name}": data for name, data in builder.contents().items()})
     for name in ("index.cjs", "index.d.ts", "configuration.cjs", "README.md", "README.zh-CN.md", "example.cjs"):
         files["connector-sdk/" + name] = net.author.read(HERE / name)
+    # Expose the same quick start at the archive root. Component links are
+    # relative to the source guide in the nested directory.
+    for guide in ("README.md", "README.zh-CN.md"):
+        files[guide] = files["connector-sdk/" + guide].replace(b"](../connector-", b"](connector-")
     # Use the same reviewed field definitions as the extracted Python runtime.
     # The package resolves ./fields to JSON, without a checkout or a host catalog.
-    fields = {name: json.loads(files[f"connector-runtime/{db.PACKAGE}/providers/{name}.json"])["fields"]
-              for name in db.PROVIDERS}
+    providers = {name: json.loads(files[f"connector-runtime/{db.PACKAGE}/providers/{name}.json"])
+                 for name in db.PROVIDERS}
+    fields = {name: spec["fields"] for name, spec in providers.items()}
     files["connector-sdk/fields.json"] = (json.dumps(fields, ensure_ascii=False, indent=2) + "\n").encode()
+    plans = {name: spec["tools"] for name, spec in providers.items()}
+    files["connector-sdk/plans.json"] = (json.dumps(plans, ensure_ascii=False) + "\n").encode()
     files["LICENSE"] = files["connector-runtime/LICENSE"]
     files["package.json"] = net.author.package(
         name="soduwork-connector-sdk", version="0.2.0", main="./connector-sdk/index.cjs",

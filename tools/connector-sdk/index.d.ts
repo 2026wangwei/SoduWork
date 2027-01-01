@@ -1,7 +1,7 @@
 import type * as database from '../connector-runtime/index';
 import type * as network from '../connector-network-runtime/index';
 
-export type { ChangeOperation, ExecutionMode, QueryCapabilities, Tool as DatabaseTool } from '../connector-runtime/index';
+export type { ChangeOperation, ExecutionMode, QueryCapabilities, QueryValidation, Tool as DatabaseTool } from '../connector-runtime/index';
 
 export type Connection = database.Connection | network.Connection;
 export type Settings = database.ConnectionSettings | network.Settings;
@@ -34,6 +34,12 @@ export interface ConfigValidation {
 }
 
 export function drivers(): Driver[];
+export interface ToolPlan extends Omit<database.Tool, 'execution'> {
+  modes: database.ExecutionMode[];
+  operationModes?: Record<string, database.ExecutionMode[]>;
+}
+/** Static database planning information. No account or interpreter required. */
+export function describeTools(driver: string): ToolPlan[];
 /** Offline discovery for the database drivers only. */
 export function describeConnection(driver: string): { driver: string; fields: ConnectionField[] };
 /** Checks the local field format and combinations without contacting the target. */

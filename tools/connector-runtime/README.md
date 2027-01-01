@@ -12,6 +12,10 @@ SQLite, PostgreSQL and MySQL now support `tx.call("query_sql", args)`. Check tha
 
 The same parameter, grammar and result limits apply in both modes. Transactional PostgreSQL queries also require tables without row-level security. Policy expressions can have side effects in a writable transaction. The SDK leaves those policies in place and rejects such queries. Use an independent read-only query after commit if the application requires access to those tables.
 
+For an optional offline check before opening a transaction, use `await db.validateQuery(args)` in Node.js or `db.validate_query(args)` in Python. Supply the same arguments as for `query_sql`. A successful check returns `ok: true`, `dialect`, `verificationScope` and `connectivityTested: false`. SQLite checks the statement prefix, parameter types, placeholders and limits (`parameters`). It only parses SQL when executing it. MySQL and PostgreSQL also compile the supported SQL subset (`compiled`). Check failures leave existing transactions untouched. Execution validates the request again and checks the actual tables, account privileges and PostgreSQL row security where applicable.
+
+With MongoDB SRV discovery, omit `MONGO_PORT` or keep the default `27017`. DNS supplies the actual ports. To select a non-default port, use a direct host with `MONGO_SRV=false`. The SDK rejects a custom port combined with SRV discovery.
+
 ## Migrating from 0.3.x
 
 0.4.0 retains explicit transaction semantics. Inspect `driver` and `capabilities()` locally for the driver identifier, `transactions`, `querySql` and `writes`. Each driver accepts only its declared connection fields.
@@ -87,6 +91,8 @@ const orders = connect({
 });
 async function ship(orderId) {
   if (!Number.isSafeInteger(orderId) || orderId < 1) throw Error('Invalid order');
+  const query = { sql: 'SELECT status FROM orders WHERE id = ?', params: [orderId] };
+  await orders.validateQuery(query);
   const tx = await orders.begin();
   try {
     await tx.call('database_change', {
@@ -95,9 +101,7 @@ async function ship(orderId) {
     await tx.call('database_change', {
       operation: 'insert', table: 'events', values: { order_id: orderId, kind: 'shipped' },
     });
-    const result = await tx.call('query_sql', {
-      sql: 'SELECT status FROM orders WHERE id = ?', params: [orderId],
-    });
+    const result = await tx.call('query_sql', query);
     if (result.rows[0]?.[0] !== 'shipped') throw Error('Unexpected order status');
     await tx.commit();
   } finally {
@@ -118,6 +122,8 @@ orders = connect("sqlite", env={"SQLITE_PATH": os.environ["ORDERS_DB"]})
 def ship(order_id):
     if type(order_id) is not int or order_id < 1:
         raise ValueError("Invalid order")
+    query = {"sql": "SELECT status FROM orders WHERE id = ?", "params": [order_id]}
+    orders.validate_query(query)
     with orders.begin() as tx:
         tx.call("database_change", {
             "operation": "update", "table": "orders", "where": {"id": order_id}, "values": {"status": "shipped"}
@@ -125,9 +131,7 @@ def ship(order_id):
         tx.call("database_change", {
             "operation": "insert", "table": "events", "values": {"order_id": order_id, "kind": "shipped"}
         })
-        result = tx.call("query_sql", {
-            "sql": "SELECT status FROM orders WHERE id = ?", "params": [order_id]
-        })
+        result = tx.call("query_sql", query)
         if result["rows"] != [["shipped"]]:
             raise ValueError("Unexpected order status")
         tx.commit()
@@ -147,6 +151,7 @@ result = orders.call("query_sql", {
 |---|---|
 | `connect` | Copies the provider and connection settings. Supply string values for `env`. Node validates driver settings on the first request |
 | `listTools()` / `list_tools()` | Lists the full set of supported tools, schemas and operation names for this driver. The account can still be denied at execution |
+| `db.validateQuery(args)` / `db.validate_query(args)` | Validate a `query_sql` request locally. Invalid input raises `INVALID_REQUEST`. The report omits SQL and values |
 | `health()` | Performs a read-only connectivity check. Check business permissions separately |
 | `db.call(tool, args)` | Read or run native operations on the other four drivers. Tool arguments are limited to 32 KiB per call. No `confirmed` parameter |
 | `db.autocommit(change)` | Choose one independent SQL commit. Inserts return `inserted` and a possibly null `insertId`. Other successful changes return `completed` |

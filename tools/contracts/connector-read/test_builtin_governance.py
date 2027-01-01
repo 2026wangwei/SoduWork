@@ -130,6 +130,13 @@ class Governance(unittest.TestCase):
         self.assertEqual(affected(plan.retest.PROVIDERS + "providers/private-marker.json"), set(self.rows))
         self.assertEqual(affected(plan.retest.PROVIDERS + "validation.cjs"), set(self.rows))
 
+    def test_runner_dependency_changes_cover_the_database_kits(self):
+        result = plan.retest.select(self.matrix, ["hub-backend/requirements-runner.txt"])
+        self.assertEqual({row["provider"] for row in result["providers"]},
+                         {key for key, row in self.rows.items() if row["lane"] == "database"})
+        self.assertEqual(sum(len(row["tools"]) for row in result["providers"]), 39)
+        self.assertFalse(result["published"])
+
     def test_git_impact_includes_staged_unstaged_deleted_and_new_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

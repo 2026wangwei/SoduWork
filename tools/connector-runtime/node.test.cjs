@@ -42,6 +42,33 @@ function fixture(t) {
 const update = { operation: 'update', table: 'orders', where: { id: 42 }, values: { status: '已发货' } };
 const read = db => db.call('read_rows', { table: 'orders', where: { id: 42 }, columns: ['status'] });
 
+test('tool discovery shares one successful validation per connection and retries failures', integration, async t => {
+  const dir = temporary(t);
+  for (const name of ['index.cjs', 'drivers.json']) fs.copyFileSync(path.join(kit, name), path.join(dir, name));
+  // The fixture records worker launches only, never its request.
+  fs.writeFileSync(path.join(dir, 'worker.py'), [
+    'from pathlib import Path',
+    'import json, sys',
+    'sys.stdin.buffer.read()',
+    'counter = Path("launches")',
+    'run = int(counter.read_text()) + 1 if counter.exists() else 1',
+    'counter.write_text(str(run))',
+    'print(json.dumps({"ok": False, "code": "FAILED"} if run == 1 else {"ok": True, "value": [{"run": run}]}))',
+  ].join('\n'));
+  const open = () => require(path.join(dir, 'index.cjs')).connect(settings('unused'), options);
+  const first = open(), second = open();
+  try {
+    await assert.rejects(first.listTools(), { code: 'FAILED' });
+    const [a, b] = await Promise.all([first.listTools(), first.listTools()]);
+    a[0].run = 0;
+    assert.equal(b[0].run, 2);
+    assert.equal((await first.listTools())[0].run, 2);
+    assert.equal((await second.listTools())[0].run, 3);
+    await first.close();
+    await assert.rejects(first.listTools(), { code: 'CLOSED' });
+  } finally { await Promise.all([first.close(), second.close()]); }
+});
+
 test('server config is strict and tool inputs cannot silently change during JSON encoding', async () => {
   const config = settings('unused');
   for (const invalid of [{ ...config, confirmed: true }, { ...config, _databaseApproved: true },
@@ -156,6 +183,36 @@ test('application owns save and cancellation and exposes only a business functio
   assert.equal(await tracking.label(), 'Order 42 • pending');
   assert.deepEqual(await app.submit(42, 'save'), { saved: true });
   assert.equal(await tracking.label(), 'Order 42 • shipped');
+});
+
+test('query preflight is local, scoped and separate from a caller transaction', integration, async t => {
+  const missing = path.join(temporary(t), 'never-opened.db');
+  const sql = 'SELECT id FROM private_marker WHERE id = ?';
+  for (const config of [
+    settings(missing),
+    { provider: 'mysql', env: { MYSQL_HOST: 'db.invalid', MYSQL_DATABASE: 'shop', MYSQL_USER: 'a', MYSQL_PASSWORD: 'fixture' } },
+    { provider: 'postgres', env: { PG_HOST: 'db.invalid', PG_DATABASE: 'shop', PG_USER: 'a', PG_PASSWORD: 'fixture' } },
+  ]) {
+    const db = connect(config, options);
+    const args = { sql, params: ['private_value'] };
+    const result = db.validateQuery(args);
+    args.params.length = 0;
+    const dialect = db.driver;
+    assert.deepEqual(await result, { ok: true, dialect, connectivityTested: false,
+      verificationScope: dialect === 'sqlite' ? 'parameters' : 'compiled' });
+    await assert.rejects(db.validateQuery(args), e => e.code === 'INVALID_REQUEST' && !/private_/.test(e.stack));
+    await db.close();
+    await assert.rejects(db.validateQuery(args), { code: 'CLOSED' });
+  }
+  assert.equal(fs.existsSync(missing), false);
+  const db = connect(fixture(t), options);
+  t.after(() => db.close());
+  const tx = await db.begin();
+  await tx.call('database_change', update);
+  await assert.rejects(db.validateQuery({ sql }), { code: 'INVALID_REQUEST' });
+  assert.deepEqual((await read(tx)).rows, [['已发货']]);
+  await tx.rollback();
+  assert.deepEqual((await read(db)).rows, [['pending']]);
 });
 
 test('SQL input errors stay distinct from failures after dispatch', integration, async t => {

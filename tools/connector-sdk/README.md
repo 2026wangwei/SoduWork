@@ -26,7 +26,7 @@ async function lookup(id) {
 
 ## Ask for missing database settings
 
-Version 0.2.0 adds two synchronous helpers for all seven database drivers. Existing 0.1.0 calls to `drivers()` and `connect()` still work. When supporting older kits, check for the helpers before calling them.
+Version 0.2.0 adds two synchronous configuration helpers for all seven database drivers. Existing 0.1.0 calls to `drivers()` and `connect()` still work. When supporting older kits, check for the helpers before calling them.
 
 ```js
 const { describeConnection, validateConfig } = require('./connector-sdk');
@@ -48,12 +48,16 @@ An `ok` result covers local field checks only. The helpers do not start Python, 
 | API | Purpose |
 |---|---|
 | `drivers()` | List available drivers, connection field names, transaction and SQL capabilities offline |
+| `describeTools(driver)` | Plan a database call without credentials, Python or a connection. Returns names, descriptions, input schemas, read hints, modes and per-operation `operationModes` for changes. REST and MCP tools depend on a particular declaration |
 | `connect(settings)` | Use `provider` and `env` for a database. REST and MCP accept `declaration`, `target` and `credential`. MCP also requires `catalog` and any necessary `mirrors`. Pass declarations and catalogs as original JSON bytes. Do not mix settings |
 | `capabilities()` | Returns `driver`, `transactions`, `querySql` and `writes`. Actual account privileges may be lower |
 | `await listTools()` | Discover operations by name and input schema. Use declared argument names, which may differ from HTTP parameters |
+| `await db.validateQuery(args)` | Check SQL locally on a supported database connection. SQLite checks the statement prefix and parameters. MySQL and PostgreSQL compile offline. Tables, privileges and row policies are checked at execution |
 | `await health()` | Check `verificationScope`, `connectivityTested` and `authenticationTested`. Network declarations only check local configuration |
 | `await call(name, args)` | Invoke the chosen operation and receive its native result shape. Handle errors by `code`. Verify the target first for `OUTCOME_UNKNOWN` |
 | `await close()` | Release this connection. New requests fail with `CLOSED`. Uncommitted sessions end. Completed commits remain in effect |
+
+For example, `describeTools('mysql').find(t => t.name === 'database_change').operationModes.update` lists the available update modes. These are driver capabilities. Check the account separately. The database connection caches its first successful tool listing and returns independent copies. Failed attempts can be retried.
 
 For database tools, read `execution` from `listTools()`. Consult `execution.operations[operation]` for `required`, `optional` and `modes` before including a change in a caller-owned transaction. Avoid interpreting localized descriptions or automatically changing commit modes. The `query_sql` tool exposes the SQL dialect, grammar and limits in `execution.query`. See [execution modes and a query example](../connector-runtime/README.md#discovering-execution-modes).
 

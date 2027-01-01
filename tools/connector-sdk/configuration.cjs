@@ -71,6 +71,9 @@ function validateConfig(driver, env) {
     needs('MONGO_PASSWORD', 'MONGO_USER');
     if (values.MONGO_SRV === 'true' && values.MONGO_HOST && /^(?:localhost|::1|[0-9.]+)$/i.test(values.MONGO_HOST))
       invalid.push({ field: 'MONGO_HOST', code: 'INVALID_VALUE' });
+    if (values.MONGO_SRV === 'true' && values.MONGO_PORT &&
+        values.MONGO_PORT !== fields.find(field => field.key === 'MONGO_PORT').default)
+      conflict('MONGO_SRV', 'MONGO_PORT');
   }
   if (driver === 'elasticsearch') {
     const basic = ['ES_USERNAME', 'ES_PASSWORD'].filter(key => values[key]);

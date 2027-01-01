@@ -4,7 +4,7 @@
 const { randomBytes } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
-const { connect, drivers, describeConnection, validateConfig } = require('./index.cjs');
+const { connect, drivers, describeConnection, describeTools, validateConfig } = require('./index.cjs');
 
 async function main() {
   const draft = { MYSQL_HOST: 'db.invalid', MYSQL_DATABASE: 'orders', MYSQL_USER: 'reader' };
@@ -23,6 +23,7 @@ async function main() {
     const tools = await service.listTools();
     console.log(JSON.stringify({
       drivers: drivers().map(row => row.driver),
+      databaseTools: describeTools('mysql').map(({ name, modes }) => ({ name, modes })),
       missing: missing.map(({ key, secret }) => ({ key, secret })),
       capabilities,
       tools: tools.map(t => t.name),

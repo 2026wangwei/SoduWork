@@ -101,6 +101,9 @@ def _validate_mongo(values):
     if values["MONGO_SRV"] == "true" and (values["MONGO_HOST"].lower() in LOCAL_HOSTS
             or re.fullmatch(r"[0-9.]+", values["MONGO_HOST"])):
         raise InputError("MongoDB SRV 需要使用集群域名")
+    # SRV uses DNS ports. Keep the provider's default for existing saved profiles.
+    if values["MONGO_SRV"] == "true" and values["MONGO_PORT"] != "27017":
+        raise InputError("MongoDB SRV 不能同时指定自定义端口")
 
 
 def _validate_es(values):
